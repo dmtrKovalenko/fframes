@@ -1503,7 +1503,7 @@ fn mixer_for<'a, 'm: 'a, V: Video>(
 ) -> (AudioMixer<'m>, std::ops::Range<usize>) {
     let options = previewer.options();
     let time_base = crate::TimeBase {
-        fps: V::FPS,
+        fps: previewer.timeline().fps,
         sample_rate: options.audio_encoder_options.sample_rate,
     };
     let samples = AudioTimelineSamples::from_frames(range.start, &time_base).as_usize()
@@ -1578,7 +1578,7 @@ fn audio<'a, 'm: 'a, V: Video>(
             let (mut mixer, samples) = mixer_for(previewer, frames.clone());
             let (left, right) = mixer.render_all();
             let to_samples = |frame: usize| {
-                ((frame as f64 / V::FPS as f64 * sample_rate as f64).round() as usize)
+                ((frame as f64 / timeline.fps as f64 * sample_rate as f64).round() as usize)
                     .clamp(samples.start, samples.end)
                     - samples.start
             };
@@ -1639,11 +1639,12 @@ fn audio<'a, 'm: 'a, V: Video>(
             let (mixer, _) = mixer_for(previewer, timeline.full_range());
             let mut results = Vec::new();
             for (spec, frame) in resolve_frames(previewer, &at)? {
-                let sample = (frame as f64 / V::FPS as f64 * sample_rate as f64).round() as usize;
+                let sample =
+                    (frame as f64 / timeline.fps as f64 * sample_rate as f64).round() as usize;
                 results.push(AudioAt {
                     spec,
                     frame,
-                    seconds: frame as f64 / V::FPS as f64,
+                    seconds: frame as f64 / timeline.fps as f64,
                     tracks: mixer.active_tracks_at(sample),
                 });
             }

@@ -27,6 +27,8 @@ pub struct RenderOptions<'a, 'media> {
     pub logger: FFramesLoggerVariant,
     pub audio_encoder_options: EncoderOptions<'a>,
     pub video_encoder_options: EncoderOptions<'a>,
+    /// Renders and encodes at this frame rate instead of `Video::FPS`. `Frame::seconds`
+    /// follows it, so a 2 s video at `Some(30)` has 60 frames whatever `Video::FPS` is.
     pub override_fps: Option<usize>,
     /// Directory used to store temporary files and artifacts generated for rendering and encoding.
     pub tmp_files_directory: Option<&'a PathBuf>,
@@ -233,7 +235,7 @@ pub fn render<
         mut font_source,
     } = FFramesRendererRuntime::new(
         TimeBase {
-            fps: TVideo::FPS,
+            fps: options.override_fps.unwrap_or(TVideo::FPS),
             sample_rate: options.audio_encoder_options.sample_rate,
         },
         video,
@@ -333,7 +335,7 @@ pub fn render_frame<
         mut font_source,
     } = FFramesRendererRuntime::new(
         TimeBase {
-            fps: TVideo::FPS,
+            fps: options.override_fps.unwrap_or(TVideo::FPS),
             sample_rate: options.audio_encoder_options.sample_rate,
         },
         video,
@@ -371,7 +373,7 @@ pub fn render_frame<
         crate::Frame::__internal_make_for_renderer(
             frame_index,
             frame_index,
-            TVideo::FPS,
+            time_base.fps,
             None,
             decoders,
         ),
