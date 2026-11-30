@@ -29,6 +29,7 @@ pub struct RenderOptions<'a, 'media> {
     pub video_encoder_options: EncoderOptions<'a>,
     /// Renders and encodes at this frame rate instead of `Video::FPS`. `Frame::seconds`
     /// follows it, so a 2 s video at `Some(30)` has 60 frames whatever `Video::FPS` is.
+    /// `Some(0)` makes rendering return an error.
     pub override_fps: Option<usize>,
     /// Directory used to store temporary files and artifacts generated for rendering and encoding.
     pub tmp_files_directory: Option<&'a PathBuf>,
@@ -60,6 +61,17 @@ pub struct RenderOptions<'a, 'media> {
 }
 
 impl RenderOptions<'_, '_> {
+    /// The frame rate to render at: `override_fps`, or `video_fps` when it is `None`.
+    pub(crate) fn fps(&self, video_fps: usize) -> FFramesRendererResult<usize> {
+        match self.override_fps {
+            Some(0) => Err(super::FFramesRendererError::Custom(
+                "override_fps must be positive".to_owned(),
+            )),
+            Some(fps) => Ok(fps),
+            None => Ok(video_fps),
+        }
+    }
+
     /// The frames that will be rendered for a video of `duration_in_frames`, clamped to it.
     pub fn output_frame_range(&self, duration_in_frames: usize) -> std::ops::Range<usize> {
         match &self.frame_range {
@@ -235,7 +247,7 @@ pub fn render<
         mut font_source,
     } = FFramesRendererRuntime::new(
         TimeBase {
-            fps: options.override_fps.unwrap_or(TVideo::FPS),
+            fps: options.fps(TVideo::FPS)?,
             sample_rate: options.audio_encoder_options.sample_rate,
         },
         video,
@@ -335,7 +347,7 @@ pub fn render_frame<
         mut font_source,
     } = FFramesRendererRuntime::new(
         TimeBase {
-            fps: options.override_fps.unwrap_or(TVideo::FPS),
+            fps: options.fps(TVideo::FPS)?,
             sample_rate: options.audio_encoder_options.sample_rate,
         },
         video,

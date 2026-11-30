@@ -306,7 +306,7 @@ impl<'a, 'media: 'a, TVideo: Video> Previewer<'a, 'media, TVideo> {
         let scenes = video.define_scenes();
         let mut runtime = FFramesRendererRuntime::new(
             TimeBase {
-                fps: options.override_fps.unwrap_or(TVideo::FPS),
+                fps: options.fps(TVideo::FPS)?,
                 sample_rate: options.audio_encoder_options.sample_rate,
             },
             video,
@@ -976,7 +976,7 @@ mod batch_tests {
     }
 
     #[test]
-    fn time_specs_follow_override_fps() {
+    fn previewer_follows_override_fps() {
         let video = Changing { panic_at: None };
         let options = RenderOptions {
             override_fps: Some(20),
@@ -987,6 +987,12 @@ mod batch_tests {
             previewer.timeline().resolve_range("0.5s..1s").unwrap(),
             10..20
         );
+
+        let zero = RenderOptions {
+            override_fps: Some(0),
+            ..Default::default()
+        };
+        assert!(Previewer::new(&video, &zero).is_err());
     }
 
     #[cfg(feature = "cli")]

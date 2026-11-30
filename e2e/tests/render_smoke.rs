@@ -115,6 +115,17 @@ fn render_and_check(name: &str, override_fps: Option<usize>) {
         [0, 0, 255],
         after_switch,
     );
+
+    let frames = (SECONDS * expected_fps as f32) as usize;
+    assert_color_close(
+        center_pixel(&mut decoder, frames - 1),
+        [0, 0, 255],
+        frames - 1,
+    );
+    assert!(
+        !unsafe { decoder.decode_up_to(frames as i64) }.unwrap(),
+        "the video has more than {frames} frames"
+    );
     drop(decoder);
 
     let _ = std::fs::remove_dir_all(&dir);
