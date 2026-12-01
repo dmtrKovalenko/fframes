@@ -19,7 +19,7 @@ pub struct Frame {
     /// The frame index without current scene offset. If rendering within a scene will show the frame index within a whole video. Can be used to get the current video timestamp inside a scene.
     /// If passed as an argument to the `Video` always equals to the `index` value.
     pub global_index: usize,
-    /// FPS of the video. Always equals to the FPS constant.
+    /// FPS of the video: `Video::FPS`, or `RenderOptions::override_fps` when it is set.
     pub fps: usize,
     text_cache: Option<TextCache>,
     worker_local_video_decoders: VideoDecodersWorker,
