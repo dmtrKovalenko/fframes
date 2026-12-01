@@ -340,7 +340,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: 0
       # Windows links a prebuilt FFmpeg instead of compiling it (see README). The
       # examples are built by the e2e job.
-      FFMPEG_BUILD: ffmpeg-n9.0-latest-win64-gpl-shared-9.0
+      FFMPEG_BUILD: ffmpeg-n9.1-latest-win64-gpl-shared-9.1
       PACKAGES: -p fframes -p fframes-media -p webvtt-parser -p fframes-media-dir-macro -p svgr-macro -p e2e-tests
     steps:
       - name: Checkout
@@ -410,7 +410,7 @@ jobs:
       - name: Install FFmpeg 9
         if: runner.os == 'Windows'
         env:
-          FFMPEG_BUILD: ffmpeg-n9.0-latest-win64-gpl-shared-9.0
+          FFMPEG_BUILD: ffmpeg-n9.1-latest-win64-gpl-shared-9.1
         run: |
           TMP_DIR="$(cygpath -u "$RUNNER_TEMP")"
           curl -fsSL -o "$TMP_DIR/ffmpeg.zip" \
