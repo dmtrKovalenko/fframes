@@ -85,6 +85,7 @@ name = "anamorphic-video"
 version = "1.4.1"
 dependencies = [
  "fframes",
+ "fframes_native_player",
  "fframes_skia_renderer",
 ]
 
@@ -512,6 +513,7 @@ name = "captions-example"
 version = "1.4.1"
 dependencies = [
  "fframes",
+ "fframes_native_player",
  "fframes_skia_renderer",
  "serde",
 ]
@@ -722,6 +724,7 @@ version = "1.4.1"
 dependencies = [
  "clap",
  "fframes",
+ "fframes_native_player",
  "fframes_skia_renderer",
  "image",
  "rayon",
@@ -1702,6 +1705,7 @@ dependencies = [
  "clap",
  "fframes",
  "fframes-dylib",
+ "fframes_native_player",
  "fframes_skia_renderer",
 ]
 
@@ -2082,6 +2086,7 @@ name = "lottie"
 version = "1.4.1"
 dependencies = [
  "fframes",
+ "fframes_native_player",
  "fframes_skia_renderer",
 ]
 
@@ -2099,6 +2104,7 @@ name = "low-poly-art-example"
 version = "1.4.1"
 dependencies = [
  "fframes",
+ "fframes_native_player",
  "fframes_skia_renderer",
  "fframes_test_utils",
  "libm",
@@ -2144,6 +2150,7 @@ name = "marketing-example"
 version = "1.4.1"
 dependencies = [
  "fframes",
+ "fframes_native_player",
  "fframes_skia_renderer",
  "fframes_test_utils",
  "futures",
@@ -3039,6 +3046,7 @@ name = "podcast-example"
 version = "1.4.1"
 dependencies = [
  "fframes",
+ "fframes_native_player",
  "fframes_skia_renderer",
 ]
 
@@ -3935,14 +3943,15 @@ name = "svg-in-3d-example"
 version = "1.4.1"
 dependencies = [
  "fframes",
+ "fframes_native_player",
  "fframes_skia_renderer",
 ]
 
 [[package]]
 name = "svgr"
-version = "0.50.2"
+version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77dd17415626548d1c5632ed29d6ca53b4c2357328048c93df312f2218559a95"
+checksum = "1c4ca5d70fab22333f7ea7de99b5a7e273cf4b29bd9d8b28e3977b3daac7fc8f"
 dependencies = [
  "bytemuck",
  "gif",
@@ -3971,9 +3980,9 @@ dependencies = [
 
 [[package]]
 name = "svgrtypes"
-version = "0.50.2"
+version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0f9548deca93a15eac9ee428112a890d83483e1e17e9427ee9f2c36e0a50d24"
+checksum = "d01e129db840881357043393e2b2ec41ed2f0f012409d27c324e25346091f070"
 dependencies = [
  "kurbo",
  "proc-macro2",
@@ -4139,6 +4148,7 @@ name = "tiktok-example"
 version = "1.4.1"
 dependencies = [
  "fframes",
+ "fframes_native_player",
  "fframes_skia_renderer",
  "libm",
  "tiktok-media",
@@ -4424,9 +4434,9 @@ checksum = "81e544489bf3d8ef66c953931f56617f423cd4b5494be343d9b9d3dda037b9a3"
 
 [[package]]
 name = "usvgr"
-version = "0.50.2"
+version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e4e01e5fa513a3607babe625eb5e59d3064016124bb70782b20c30642132860"
+checksum = "157a8545c1764f266393e38b1b87450db31aac1edbe82ef32411c20a9c50731a"
 dependencies = [
  "ahash",
  "base64 0.22.1",
