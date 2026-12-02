@@ -51,8 +51,11 @@ impl Studio {
             for track in audio.tracks() {
                 clips.push(Clip {
                     name: track.file.clone(),
-                    waveform: match media.and_then(|m| m.resolve_audio(&track.file)) {
-                        Some(AudioData::Preloaded(data)) => {
+                    waveform: match media
+                        .and_then(|m| m.resolve_audio(&track.file))
+                        .and_then(AudioData::preloaded)
+                    {
+                        Some(data) => {
                             let seconds = track.range.end.to_seconds(&time)
                                 - track.range.start.to_seconds(&time);
                             Some(waveform(
@@ -61,7 +64,7 @@ impl Studio {
                                 seconds * f64::from(track.mix.rate),
                             ))
                         }
-                        _ => None,
+                        None => None,
                     },
                     frames: track.range.start.to_frames(&time)..track.range.end.to_frames(&time),
                 });

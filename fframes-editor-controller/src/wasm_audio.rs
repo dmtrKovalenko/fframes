@@ -22,10 +22,7 @@ pub struct AudioData {
 
 impl AudioData {
     pub fn new(audio: &fframes::AudioData, name: &'static str) -> Self {
-        let preloaded_data = match audio {
-            fframes::AudioData::Preloaded(data) => data,
-            fframes::AudioData::Lazy => panic!("Lazy audio is not supported in wasm"),
-        };
+        let preloaded_data = audio.preloaded().expect("the audio is decoded");
 
         // The editor plays one channel: mix stereo files down instead of dropping the right.
         let fltp_data = match &preloaded_data.right {

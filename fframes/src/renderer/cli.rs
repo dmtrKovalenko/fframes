@@ -1675,7 +1675,7 @@ fn where_command<'a, 'm: 'a, V: Video>(
     let timeline = previewer.timeline().clone();
     let fps = timeline.fps as f64;
     let sample_rate = previewer.options().audio_encoder_options.sample_rate;
-    let (mixer, _) = mixer_for(previewer, timeline.full_range());
+    let (mixer, _) = mixer_for(previewer, timeline.full_range())?;
 
     let mut results = Vec::new();
     for (spec, frame) in resolve_frames(previewer, &args.at)? {
@@ -1862,8 +1862,14 @@ fn track_processing(rate: f32, effects: &[crate::Effect]) -> String {
 fn mixer_for<'a, 'm: 'a, V: Video>(
     previewer: &Previewer<'a, 'm, V>,
     range: std::ops::Range<usize>,
-) -> (AudioMixer<'m>, std::ops::Range<usize>) {
+) -> CliResult<(AudioMixer<'m>, std::ops::Range<usize>)> {
     let options = previewer.options();
+    // A `MediaDirectory` decodes its audio on first use: here, for the files of the mix.
+    AudioMixer::decode_tracks(
+        previewer.resolved_timeline().audio_map.as_ref(),
+        previewer.media(),
+    )
+    .map_err(err)?;
     let time_base = crate::TimeBase {
         fps: previewer.timeline().fps,
         sample_rate: options.audio_encoder_options.sample_rate,
@@ -1881,7 +1887,7 @@ fn mixer_for<'a, 'm: 'a, V: Video>(
         total,
         options.audio_mix,
     );
-    (mixer, samples)
+    Ok((mixer, samples))
 }
 
 fn audio<'a, 'm: 'a, V: Video>(
@@ -1902,7 +1908,7 @@ fn audio<'a, 'm: 'a, V: Video>(
             output,
             float,
         } => {
-            let (mut mixer, samples) = mixer_for(previewer, resolve(&range)?);
+            let (mut mixer, samples) = mixer_for(previewer, resolve(&range)?)?;
             let (left, right) = mixer.render_all();
             ensure_parent(&output)?;
             std::fs::write(
@@ -1937,7 +1943,7 @@ fn audio<'a, 'm: 'a, V: Video>(
         }
         AudioCommand::Analyze { range, waveform } => {
             let frames = resolve(&range)?;
-            let (mut mixer, samples) = mixer_for(previewer, frames.clone());
+            let (mut mixer, samples) = mixer_for(previewer, frames.clone())?;
             let (left, right) = mixer.render_all();
             let to_samples = |frame: usize| {
                 ((frame as f64 / timeline.fps as f64 * sample_rate as f64).round() as usize)
@@ -1998,7 +2004,7 @@ fn audio<'a, 'm: 'a, V: Video>(
             );
         }
         AudioCommand::At { at } => {
-            let (mixer, _) = mixer_for(previewer, timeline.full_range());
+            let (mixer, _) = mixer_for(previewer, timeline.full_range())?;
             let mut results = Vec::new();
             for (spec, frame) in resolve_frames(previewer, &at)? {
                 let sample =

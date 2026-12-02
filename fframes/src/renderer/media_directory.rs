@@ -41,7 +41,9 @@ pub struct SkippedMediaFile {
 
 #[derive(Debug, Clone, Copy)]
 pub struct MediaProcessingOptions {
-    /// Decode audio from video containers as well as standalone audio files.
+    /// Provide the audio of video containers as well as standalone audio files. Neither is
+    /// decoded before something reads its samples or needs its length; `false` skips
+    /// opening the audio tracks of the video files.
     pub decode_video_audio: bool,
 }
 
@@ -145,12 +147,16 @@ impl MediaDirectory {
         Ok((MediaDirectory(folder_content), report))
     }
 
+    /// Prepares the media of the folder. Audio files and the audio tracks of video files
+    /// are opened but not decoded: `frame`, `strip`, `inspect` and other commands that only
+    /// draw do not wait for audio they never read.
     pub fn process_media_source(&self) -> FFramesRendererResult<DynamicMediaProvider<'_>> {
         self.process_media_source_with_options(MediaProcessingOptions::default())
     }
 
     /// Prepare media, optionally skipping audio embedded in video containers.
-    /// Explicit audio files are always decoded; subtitle metadata stays lazy.
+    /// Audio is opened here and decoded on its first use (see `DeferredAudioData`);
+    /// subtitle metadata stays lazy.
     pub fn process_media_source_with_options(
         &self,
         options: MediaProcessingOptions,
@@ -191,14 +197,13 @@ impl MediaDirectory {
                     };
                     match (extension.to_ascii_lowercase().as_str(), raw_file) {
                         ("mp3" | "wav" | "flac" | "aac" | "pcm" | "ogg" | "mp2" | "m4a", _) => {
-                            let audio_data =
-                                crate::media::PreloadedAudioData::decode_raw_file_stereo(
-                                    None, path,
-                                )?;
+                            // Opened here, so a file that is not audio still fails here.
+                            // Decoded by the first reader of its samples or length.
+                            let audio_data = crate::DeferredAudioData::open(path)?;
 
                             audio_hash.lock()?.insert(
                                 filename.to_owned(),
-                                crate::AudioData::Preloaded(audio_data),
+                                crate::AudioData::Deferred(audio_data),
                             );
                         }
                         ("vtt", RawMediaFile::Data(bytes)) => {
@@ -238,14 +243,11 @@ impl MediaDirectory {
                             );
 
                             if options.decode_video_audio
-                                && let Ok(audio_data) =
-                                    crate::media::PreloadedAudioData::decode_raw_file_stereo(
-                                        None, path,
-                                    )
+                                && let Ok(audio_data) = crate::DeferredAudioData::open(path)
                             {
                                 audio_hash.lock()?.insert(
                                     filename.to_owned(),
-                                    crate::AudioData::Preloaded(audio_data),
+                                    crate::AudioData::Deferred(audio_data),
                                 );
                             }
                         }

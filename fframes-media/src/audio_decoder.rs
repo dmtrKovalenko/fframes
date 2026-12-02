@@ -314,6 +314,81 @@ impl AudioDecoder {
         }
     }
 
+    pub fn sample_rate(&self) -> u32 {
+        self.out_sample_rate
+    }
+
+    /// The number of samples per channel `decode_all_channels` returns, when it follows from
+    /// the packet sizes alone. Call it on a new decoder: it reads the file to its end.
+    ///
+    /// Only uncompressed PCM qualifies: its decoder returns `packet size / block size`
+    /// samples for every packet. The packets of compressed codecs do not say how much their
+    /// decoder returns (encoder delay and padding are trimmed, a damaged packet ends the
+    /// decoding), so the answer for them is `None` and the length is known after decoding.
+    pub fn count_pcm_samples(&mut self) -> Option<usize> {
+        use AVCodecID::*;
+
+        unsafe {
+            let codec_ctx = &*self.decoding_ctx;
+            if !matches!(
+                codec_ctx.codec_id,
+                AV_CODEC_ID_PCM_U8
+                    | AV_CODEC_ID_PCM_S16LE
+                    | AV_CODEC_ID_PCM_S16BE
+                    | AV_CODEC_ID_PCM_S24LE
+                    | AV_CODEC_ID_PCM_S24BE
+                    | AV_CODEC_ID_PCM_S32LE
+                    | AV_CODEC_ID_PCM_S32BE
+                    | AV_CODEC_ID_PCM_F32LE
+                    | AV_CODEC_ID_PCM_F32BE
+                    | AV_CODEC_ID_PCM_F64LE
+                    | AV_CODEC_ID_PCM_F64BE
+            ) || i64::from(codec_ctx.sample_rate) != i64::from(self.out_sample_rate)
+            {
+                return None;
+            }
+
+            let streams = std::slice::from_raw_parts(
+                (*self.fmt_context).streams,
+                (*self.fmt_context).nb_streams as usize,
+            );
+            // Demuxers with an index (MOV) then do not read the other streams at all.
+            for (index, stream) in streams.iter().enumerate() {
+                if index as i32 != self.stream_idx {
+                    (**stream).discard = AVDiscard::AVDISCARD_ALL;
+                }
+            }
+            let parameters = (*streams[self.stream_idx as usize]).codecpar;
+
+            let mut total = 0_usize;
+            while av_read_frame(self.fmt_context, self.avpkt) >= 0 {
+                let packet = &*self.avpkt;
+                if packet.stream_index != self.stream_idx {
+                    av_packet_unref(self.avpkt);
+                    continue;
+                }
+
+                let samples = av_get_audio_frame_duration2(parameters, packet.size);
+                // An edit list makes libavcodec drop a part of the decoded samples.
+                let trimmed = packet.flags & AV_PKT_FLAG_DISCARD != 0
+                    || !av_packet_get_side_data(
+                        self.avpkt,
+                        AVPacketSideDataType::AV_PKT_DATA_SKIP_SAMPLES,
+                        ptr::null_mut(),
+                    )
+                    .is_null();
+                av_packet_unref(self.avpkt);
+                // A packet smaller than one block is an error for the decoder.
+                if samples <= 0 || trimmed {
+                    return None;
+                }
+                total += samples as usize;
+            }
+
+            Some(total)
+        }
+    }
+
     /// Decodes the whole file into one mono channel (see `ChannelMode`).
     pub fn decode_all_samples(&mut self) -> Result<(u32, Vec<f32>)> {
         let (sample_rate, mut channels) = self.decode_all_channels()?;
@@ -447,5 +522,20 @@ mod tests {
 
         assert_eq!(channels.len(), 2, "the test files are stereo");
         assert!(channels.iter().all(|c| c.len() == mono.len()));
+    }
+
+    #[test]
+    fn counts_pcm_samples_without_decoding() {
+        let count = |file: &str| {
+            AudioDecoder::new_with_channels(file, None, ChannelMode::KeepStereo)
+                .unwrap()
+                .count_pcm_samples()
+        };
+
+        assert_eq!(count("test_audio/audio.wav"), Some(926_100));
+        // Only decoding tells the length of compressed audio.
+        assert_eq!(count("test_audio/audio.mp3"), None);
+        assert_eq!(count("test_audio/audio.flac"), None);
+        assert_eq!(count("test_audio/audio.aac"), None);
     }
 }

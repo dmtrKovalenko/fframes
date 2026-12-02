@@ -9,6 +9,15 @@ pub struct PreloadedAudioData<'a> {
     pub right: Option<Cow<'a, [f32]>>,
 }
 
+/// What `PreloadedAudioData::probe_raw_file_stereo` learns about a file without decoding it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AudioProbe {
+    pub sample_rate: u32,
+    /// Samples per channel that decoding returns. `None` for compressed audio: only
+    /// decoding it tells.
+    pub samples: Option<usize>,
+}
+
 impl PreloadedAudioData<'_> {
     pub fn is_stereo(&self) -> bool {
         self.right.is_some()
@@ -95,6 +104,19 @@ impl PreloadedAudioData<'_> {
             samples: Cow::Owned(samples),
             sample_rate,
             right,
+        })
+    }
+
+    /// Opens a file like `decode_raw_file_stereo` and fails for the same files it cannot
+    /// open (not a media file, no audio stream, no decoder), without decoding the audio.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn probe_raw_file_stereo(filename: &std::path::Path) -> crate::error::Result<AudioProbe> {
+        use crate::audio_decoder::{AudioDecoder, ChannelMode};
+
+        let mut decoder = AudioDecoder::new_with_channels(filename, None, ChannelMode::KeepStereo)?;
+        Ok(AudioProbe {
+            sample_rate: decoder.sample_rate(),
+            samples: decoder.count_pcm_samples(),
         })
     }
 }

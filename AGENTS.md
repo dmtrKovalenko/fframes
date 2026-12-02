@@ -309,6 +309,10 @@ include_media_dir!(pub struct MyVideoMedia, "examples/my-video/media");
   both bindings alive:
   `let folder = MediaDirectory::read_folder("./dynamic_media")?;`
   `let media = folder.process_media_source()?;`
+  Its audio (files and the audio tracks of video files) is opened there and decoded on first
+  use: by the mix, by `visualize_audio_frame`, or by a timeline that needs the length of a
+  compressed file (`Eof`, `Duration::FromAudio`; a WAV length needs no decoding). `frame`,
+  `strip` and `inspect` decode no audio the timeline does not depend on.
 - Inside `render_frame` resolve media through the context: `ctx.get_image("bg.png")`,
   `ctx.get_audio("track.mp3")`, `ctx.get_subtitles("subs.vtt")`, `ctx.get_video("clip.mp4")`,
   `ctx.get_lottie("anim.json")` (see 7d). Never `.expect()` on these in real code; return a fallback element instead.

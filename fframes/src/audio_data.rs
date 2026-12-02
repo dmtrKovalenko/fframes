@@ -4,50 +4,209 @@ use std::{convert::TryInto, ops::Range};
 #[derive(Clone, Debug)]
 pub enum AudioData<'a> {
     Preloaded(media::PreloadedAudioData<'a>),
-    Lazy,
+    /// A file that is decoded the first time something reads its samples or its length.
+    #[cfg(not(target_arch = "wasm32"))]
+    Deferred(DeferredAudioData),
 }
 
-impl AudioData<'_> {
-    pub fn duration_in_seconds(&self) -> f32 {
-        match self {
-            AudioData::Lazy => 0.,
-            AudioData::Preloaded(data) => data.duration_in_seconds(),
+/// An audio file (or the audio track of a video file) of a `MediaDirectory`. It is opened
+/// when the directory is processed and decoded once, on the first read from any thread.
+/// Commands that only draw frames do not pay for audio they never read.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug)]
+pub struct DeferredAudioData {
+    path: std::path::PathBuf,
+    probe: media::AudioProbe,
+    decoded: std::sync::OnceLock<Result<media::PreloadedAudioData<'static>, String>>,
+    warned: std::sync::OnceLock<()>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl DeferredAudioData {
+    /// Opens the file without decoding it. Fails when it has no audio that can be decoded.
+    pub fn open(path: impl Into<std::path::PathBuf>) -> Result<Self, media::FFramesMediaError> {
+        let path = path.into();
+        let probe = media::PreloadedAudioData::probe_raw_file_stereo(&path)?;
+        Ok(Self {
+            path,
+            probe,
+            decoded: std::sync::OnceLock::new(),
+            warned: std::sync::OnceLock::new(),
+        })
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    /// Whether something has read the samples (or the length of compressed audio) yet.
+    pub fn is_decoded(&self) -> bool {
+        matches!(self.decoded.get(), Some(Ok(_)))
+    }
+
+    /// The decoded file. The first call decodes it; calls from other threads wait for it.
+    pub fn decoded(&self) -> crate::error::Result<&media::PreloadedAudioData<'static>> {
+        self.decoded
+            .get_or_init(|| {
+                media::PreloadedAudioData::decode_raw_file_stereo(None, &self.path)
+                    .inspect(|data| {
+                        debug_assert!(
+                            self.probe
+                                .samples
+                                .is_none_or(|samples| samples == data.samples.len()),
+                            "{}: counted {:?} samples, decoded {}",
+                            self.path.display(),
+                            self.probe.samples,
+                            data.samples.len()
+                        );
+                    })
+                    .map_err(|error| format!("{}: {error:?}", self.path.display()))
+            })
+            .as_ref()
+            .map_err(|error| {
+                crate::error::FFramesError::MediaError(
+                    media::FFramesMediaError::AudioDecodingError(error.clone()),
+                )
+            })
+    }
+
+    /// Samples per channel and the sample rate. Compressed audio is decoded for it: its
+    /// packets do not tell the exact number of samples their decoder returns.
+    fn length(&self) -> crate::error::Result<(usize, u32)> {
+        match (self.decoded.get(), self.probe.samples) {
+            (None, Some(samples)) => Ok((samples, self.probe.sample_rate)),
+            _ => self
+                .decoded()
+                .map(|data| (data.samples.len(), data.sample_rate)),
         }
+    }
+
+    /// For the readers that have no way to return an error: says it once.
+    fn decoded_or_warn(&self) -> Option<&media::PreloadedAudioData<'static>> {
+        self.decoded()
+            .inspect_err(|error| {
+                self.warned.get_or_init(|| eprintln!("fframes: {error}"));
+            })
+            .ok()
+    }
+}
+
+impl<'a> AudioData<'a> {
+    /// The decoded samples. A deferred file is decoded by the first call; `None` when that
+    /// fails (`try_preloaded` returns the error).
+    pub fn preloaded(&self) -> Option<&media::PreloadedAudioData<'a>> {
+        match self {
+            AudioData::Preloaded(data) => Some(data),
+            #[cfg(not(target_arch = "wasm32"))]
+            AudioData::Deferred(deferred) => deferred.decoded_or_warn(),
+        }
+    }
+
+    /// Like `preloaded` with the reason a deferred file could not be decoded.
+    pub fn try_preloaded(&self) -> crate::error::Result<&media::PreloadedAudioData<'a>> {
+        match self {
+            AudioData::Preloaded(data) => Ok(data),
+            #[cfg(not(target_arch = "wasm32"))]
+            AudioData::Deferred(deferred) => deferred.decoded(),
+        }
+    }
+
+    /// Samples per channel and the sample rate, decoding a deferred file only when its
+    /// length is not known without it.
+    pub fn try_length(&self) -> crate::error::Result<(usize, u32)> {
+        match self {
+            AudioData::Preloaded(data) => Ok((data.samples.len(), data.sample_rate)),
+            #[cfg(not(target_arch = "wasm32"))]
+            AudioData::Deferred(deferred) => deferred.length(),
+        }
+    }
+
+    /// Whether `try_length` has to decode the file first.
+    pub(crate) fn length_needs_decoding(&self) -> bool {
+        match self {
+            AudioData::Preloaded(_) => false,
+            #[cfg(not(target_arch = "wasm32"))]
+            AudioData::Deferred(deferred) => {
+                !deferred.is_decoded() && deferred.probe.samples.is_none()
+            }
+        }
+    }
+
+    /// Decodes the deferred files among `audio` on several threads and returns the first
+    /// error. Call it before reading many files one after another (the mixer does).
+    pub fn decode_all<'data>(
+        audio: impl IntoIterator<Item = &'data AudioData<'data>>,
+    ) -> crate::error::Result<()> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use rayon::prelude::*;
+
+            let pending: Vec<&DeferredAudioData> = audio
+                .into_iter()
+                .filter_map(|audio| match audio {
+                    // A file that failed before is kept: its error is the result.
+                    AudioData::Deferred(deferred) if !deferred.is_decoded() => Some(deferred),
+                    _ => None,
+                })
+                .collect();
+            pending
+                .par_iter()
+                .try_for_each(|deferred| deferred.decoded().map(|_| ()))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = audio;
+            Ok(())
+        }
+    }
+
+    fn length(&self) -> (usize, u32) {
+        match self {
+            AudioData::Preloaded(data) => (data.samples.len(), data.sample_rate),
+            #[cfg(not(target_arch = "wasm32"))]
+            AudioData::Deferred(deferred) => deferred
+                .length()
+                .inspect_err(|error| {
+                    deferred
+                        .warned
+                        .get_or_init(|| eprintln!("fframes: {error}"));
+                })
+                .unwrap_or((0, 0)),
+        }
+    }
+
+    pub fn duration_in_seconds(&self) -> f32 {
+        let (samples, sample_rate) = self.length();
+        if sample_rate == 0 {
+            return 0.;
+        }
+        samples as f32 / sample_rate as f32
     }
 
     pub fn duration_in_frames(&self, tb: &TimeBase) -> usize {
-        match self {
-            AudioData::Lazy => 0,
-            AudioData::Preloaded(data) => data.duration_in_frames(tb.fps),
+        let (samples, sample_rate) = self.length();
+        if sample_rate == 0 {
+            return 0;
         }
+        samples * tb.fps / sample_rate as usize
     }
 
     pub fn duration_in_samples(&self) -> usize {
-        match self {
-            AudioData::Lazy => 0,
-            AudioData::Preloaded(data) => data.samples.len(),
-        }
+        self.length().0
     }
 
     pub fn sample_rate(&self) -> u32 {
-        match self {
-            AudioData::Lazy => 0,
-            AudioData::Preloaded(data) => data.sample_rate,
-        }
+        self.length().1
     }
 
     pub fn get_range(&self, range: Range<usize>) -> Option<&[f32]> {
-        match self {
-            AudioData::Preloaded(data) => data.get_range(range),
-            AudioData::Lazy => None,
-        }
+        self.preloaded()?.get_range(range)
     }
 
     pub fn get_frame_data(&self, length: usize, frame: usize, fps: i64) -> &[f32] {
-        match self {
-            AudioData::Preloaded(data) => data.get_frame_data(length, frame, fps).unwrap_or(&[]),
-            AudioData::Lazy => &[],
-        }
+        self.preloaded()
+            .and_then(|data| data.get_frame_data(length, frame, fps))
+            .unwrap_or(&[])
     }
 }
 

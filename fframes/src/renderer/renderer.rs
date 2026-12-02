@@ -184,8 +184,33 @@ impl<'a, 'media: 'a> FFramesRendererRuntime<'a> {
         audio: &crate::AudioMap<'_>,
         media: Option<&'media dyn MediaProvider<'media>>,
     ) -> FFramesRendererResult<ResolvedRenderingTimeline<'a, AudioTimelineSamples>> {
+        let duration = video.duration();
+        if let Some(media) = media {
+            // The timeline needs the length of these files. Decode the deferred ones on
+            // several threads; the resolver below would decode them one by one. An error
+            // is left to the resolver, which names what needed the file.
+            let files = [
+                audio.used_audio_files::<Vec<&str>>(),
+                duration.used_audio_files(),
+                scenes.used_audio_files(),
+            ];
+            let _ = AudioData::decode_all(
+                files
+                    .iter()
+                    .flatten()
+                    .flatten()
+                    .filter(|name| {
+                        media
+                            .resolve_video(name)
+                            .is_none_or(|video| video.metadata.is_none())
+                    })
+                    .filter_map(|name| media.resolve_audio(name))
+                    .filter(|audio| audio.length_needs_decoding()),
+            );
+        }
+
         Ok(crate::resolve_timeline(
-            &video.duration(),
+            &duration,
             scenes,
             &time_base,
             audio,
@@ -201,20 +226,16 @@ impl<'a, 'media: 'a> FFramesRendererRuntime<'a> {
                     .and_then(|video| video.metadata)
                     .map(|metadata| f64::from(metadata.duration));
 
-                video_duration
-                    .or_else(|| {
-                        media
-                            .resolve_audio(name)
-                            .and_then(|main_audio| match main_audio {
-                                AudioData::Preloaded(data) => {
-                                    Some(data.samples.len() as f64 / f64::from(data.sample_rate))
-                                }
-                                AudioData::Lazy => None,
-                            })
-                    })
-                    .ok_or_else(|| {
-                        crate::error::FFramesError::CanNotProcessAudioDuration(name.to_owned())
-                    })
+                if let Some(duration) = video_duration {
+                    return Ok(duration);
+                }
+
+                let audio = media.resolve_audio(name).ok_or_else(|| {
+                    crate::error::FFramesError::CanNotProcessAudioDuration(name.to_owned())
+                })?;
+                // The exact number of decoded samples: a deferred file is decoded here.
+                let (samples, sample_rate) = audio.try_length()?;
+                Ok(samples as f64 / f64::from(sample_rate))
             },
         )?)
     }
@@ -278,6 +299,11 @@ pub fn render<
             options.frame_range, timeline.duration_in_frames
         )));
     }
+
+    // A `MediaDirectory` decodes its audio on first use. The mix reads every file of the
+    // audio map: decode them now on several threads, so a file that cannot be decoded
+    // fails the render before the first frame and not after the last.
+    crate::AudioMixer::decode_tracks(timeline.audio_map.as_ref(), options.media)?;
 
     logger.init_frames_rendering(frame_range.len())?;
     let ctx = FFramesContext {

@@ -387,6 +387,25 @@ pub struct AudioMixer<'m> {
 }
 
 impl<'m> AudioMixer<'m> {
+    /// Decodes the files of the audio map that are not decoded yet (`AudioData::Deferred`,
+    /// the audio of a `MediaDirectory`) on several threads. `new` decodes them as well, one
+    /// after another and without a way to report a file that cannot be decoded, so call
+    /// this first.
+    pub fn decode_tracks(
+        audio_map: Option<&ResolvedAudioMap<AudioTimelineSamples>>,
+        media: Option<&'m dyn MediaProvider<'m>>,
+    ) -> crate::error::Result<()> {
+        let (Some(audio_map), Some(media)) = (audio_map, media) else {
+            return Ok(());
+        };
+        AudioData::decode_all(
+            audio_map
+                .tracks()
+                .iter()
+                .filter_map(|track| media.resolve_audio(&track.file)),
+        )
+    }
+
     /// `output_range` is the part of the timeline being rendered (in samples at
     /// `sample_rate`), `total_samples` the length of the whole video.
     pub fn new(
@@ -436,17 +455,17 @@ impl<'m> AudioMixer<'m> {
 
         let mut tracks = Vec::new();
         for track in resolved {
-            let audio = match media.and_then(|m| m.resolve_audio(&track.file)) {
-                Some(AudioData::Preloaded(data)) => data,
-                Some(AudioData::Lazy) => continue,
-                None => {
-                    crate::diagnostics::report_missing_media(
-                        crate::diagnostics::MediaKind::Audio,
-                        &track.file,
-                    );
-                    missing.push(track.file.clone());
-                    continue;
-                }
+            let Some(audio) = media.and_then(|m| m.resolve_audio(&track.file)) else {
+                crate::diagnostics::report_missing_media(
+                    crate::diagnostics::MediaKind::Audio,
+                    &track.file,
+                );
+                missing.push(track.file.clone());
+                continue;
+            };
+            // `None` is a deferred file that cannot be decoded; `decode_tracks` returns why.
+            let Some(audio) = audio.preloaded() else {
+                continue;
             };
 
             let range =

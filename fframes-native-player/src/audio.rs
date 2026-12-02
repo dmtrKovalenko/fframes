@@ -133,6 +133,10 @@ impl AudioOutput {
             AudioTimelineSamples::from_frames(ctx.duration_in_frames, &ctx.time_base)
                 .as_usize()
                 .max(1) as u64;
+        // A `MediaDirectory` decodes its audio on first use: here, off the render threads.
+        if let Err(error) = AudioMixer::decode_tracks(Some(audio_map), ctx.media_source) {
+            eprintln!("fframes player: {error}");
+        }
         // The same mixer as the encoder: what plays here is what gets rendered.
         let mut mixer = AudioMixer::new(
             Some(audio_map),

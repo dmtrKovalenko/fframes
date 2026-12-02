@@ -479,6 +479,8 @@ impl Encoder {
                         .as_usize();
                 let stream_samples = end_sample - first_sample;
 
+                // Already done by `render`; other callers get the files decoded here.
+                crate::AudioMixer::decode_tracks(Some(audio_map), ctx.media_source)?;
                 let mut mixer = crate::AudioMixer::new_rescaled(
                     Some(audio_map),
                     ctx.time_base.sample_rate,
