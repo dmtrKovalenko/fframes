@@ -25,6 +25,10 @@ thread_local! {
 #[cfg(not(target_arch = "wasm32"))]
 mod audio_decoder;
 #[cfg(not(target_arch = "wasm32"))]
+mod frame_holds;
+#[cfg(not(target_arch = "wasm32"))]
+pub use frame_holds::*;
+#[cfg(not(target_arch = "wasm32"))]
 mod video_decoder;
 #[cfg(not(target_arch = "wasm32"))]
 pub use ffmpeg_sys_fframes;

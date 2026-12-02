@@ -6,6 +6,9 @@
 //! - warnings of the SVG converter (missing fonts, glyphs, font fallbacks),
 //! - a walk over the converted tree (text outside the canvas, non-finite transforms, empty frames).
 //!
+//! `inspect` adds the long frames of the video files the frames play
+//! ([`Diagnostic::SourceFrameHold`]), from the sources [`collect_sources`] records.
+//!
 //! Collection is scoped to the current thread, so it costs nothing unless a caller opted in:
 //!
 //! ```ignore
@@ -62,6 +65,17 @@ pub enum Diagnostic {
     EmptyFrame,
     /// `render_frame` panicked.
     Panic { message: String },
+    /// A video file shows one frame much longer than its other frames (a stalled camera,
+    /// a variable frame rate recording) in a part of it the video plays.
+    SourceFrameHold {
+        file: String,
+        /// The timestamp of the long frame in seconds of the file.
+        source_seconds: f64,
+        /// The time to the next frame of the file.
+        hold_seconds: f64,
+        /// The time a normal frame of the file stays on screen.
+        nominal_seconds: f64,
+    },
 }
 
 /// The cue of a [`Diagnostic::CaptionError`] and the space it needs.
@@ -84,6 +98,11 @@ impl Diagnostic {
         match self {
             Diagnostic::TextClipped { text, .. } => format!("text_clipped:{text}"),
             Diagnostic::TextOffCanvas { text, .. } => format!("text_off_canvas:{text}"),
+            Diagnostic::SourceFrameHold {
+                file,
+                source_seconds,
+                ..
+            } => format!("source_frame_hold:{file}:{source_seconds:.3}"),
             other => other.to_string(),
         }
     }
@@ -98,6 +117,7 @@ impl Diagnostic {
             Diagnostic::MissingFont { .. }
             | Diagnostic::TextClipped { .. }
             | Diagnostic::EmptyFrame
+            | Diagnostic::SourceFrameHold { .. }
             | Diagnostic::RendererWarning { .. } => Severity::Warning,
             Diagnostic::TextOffCanvas { .. } => Severity::Info,
         }
@@ -132,6 +152,17 @@ impl std::fmt::Display for Diagnostic {
             }
             Diagnostic::EmptyFrame => write!(f, "frame is empty"),
             Diagnostic::Panic { message } => write!(f, "render_frame panicked: {message}"),
+            Diagnostic::SourceFrameHold {
+                file,
+                source_seconds,
+                hold_seconds,
+                nominal_seconds,
+            } => write!(
+                f,
+                "\"{file}\" holds one frame for {hold_seconds:.2} s at source \
+                 {source_seconds:.2} s (a normal frame is {nominal_seconds:.3} s); the pause \
+                 is in the file, not a dropped frame"
+            ),
         }
     }
 }
