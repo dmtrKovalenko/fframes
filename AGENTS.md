@@ -794,7 +794,7 @@ See `examples/teej-podcast/src/main.rs`; `cargo fframes new` generates the same 
 
 | command | what |
 | --- | --- |
-| `render [RANGE] [-o out.mp4] [--draft]` | the video or a range of it (default command); `--draft` = half size + fastest preset |
+| `render [RANGE] [-o out.mp4] [--draft] [--verify]` | the video or a range of it (default command); `--draft` = half size + fastest preset; `--verify` decodes the written file to its end and checks its frame count and timestamps, exit code 2 when it fails |
 | `frame 1s,50%,Intro@end [-o dir] [--svg] [--crop x,y,w,h] [--zoom N] [--ids]` | PNGs of single frames plus the problems found in them; `--crop` renders one rectangle sharply (zoomed to about 960 px wide), `--ids` outlines and labels every element with an `id` |
 | `strip [RANGE \| TIMES] -n 12 [--crop x,y,w,h]` | labelled contact sheet of evenly spaced frames (or of comma separated times), one image to review motion |
 | `onion RANGE -n 6` | frames blended into one image, shows the path of a movement |
@@ -882,7 +882,7 @@ $R inspect                          # no errors or warnings in any frame
 $R strip -n 12                      # overall flow; `strip Intro -n 8` for one scene
 $R frame Intro@end,Outro@50%        # full size details, check text stays inside its boxes
 $R audio analyze --waveform w.png   # levels, silence, cue positions
-$R render                           # final file
+$R render --verify                  # final file, decoded again to check its frames
 just clippy && cargo fmt --all && just check-wasm my-video   # if it has an editor bridge
 ```
 

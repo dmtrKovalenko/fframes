@@ -44,6 +44,9 @@ pub use frame_guard::*;
 mod preview;
 pub use preview::*;
 
+mod verify;
+pub use verify::*;
+
 pub mod continuity;
 #[cfg(feature = "cpu_renderer")]
 pub mod element_labels;
