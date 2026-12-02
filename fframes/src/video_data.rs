@@ -396,10 +396,11 @@ impl VideoDecodersWorker {
             return Ok(None);
         };
 
-        // The editor decodes on the grid of the video's frames.
+        // The editor decodes on the grid of the video's frames: the frame on screen at
+        // the source time is the last one that starts at or before it, as in the renderer.
         let speed = i64::from(PlaybackSpeed::new(options.speed).thousandths());
         let scale = i64::from(PlaybackSpeed::SCALE);
-        let offset = (offset * speed + scale - 1) / scale;
+        let offset = offset * speed / scale;
 
         let last_frame_to_display_image = metadata.duration * ctx.time_base.fps as f32;
         if offset > last_frame_to_display_image as i64 && !options.looping {
@@ -442,7 +443,9 @@ impl VideoDecodersWorker {
             return Ok(None);
         }
 
-        let offset = (seconds * ctx.time_base.fps as f64).round() as i64;
+        // The frame on screen at `seconds`; a millionth of a frame absorbs the float error
+        // of a time that is exactly a frame time.
+        let offset = (seconds * ctx.time_base.fps as f64 + 1e-6).floor() as i64;
         Ok(editor_frame(
             media_ref,
             metadata,
