@@ -803,7 +803,7 @@ See `examples/teej-podcast/src/main.rs`; `cargo fframes new` generates the same 
 | `inspect [RANGE] [--every 0.25s] [--pops]` | missing media/fonts/glyphs, text cut by the canvas edge, NaN transforms, panics; exit code 2 on errors. `--pops` also renders every frame small and warns about pops: parts that change in one frame between still frames (an element appearing, vanishing or jumping in front of another) |
 | `audio render/analyze/at` | WAV of the mix, loudness report and waveform, tracks playing at a time |
 | `verify FILE [RANGE]` | decodes every stream of a rendered file to its end and compares it with the timeline (or the range it was rendered from): decode errors with stream and time, video timestamps that do not increase, frame count, video and audio length; exit code 2 when it differs |
-| `preview [TIME] [--paused] [--mute]` | real-time GPU window (`fframes_native_player`), blocks until closed |
+| `preview [TIME] [--paused] [--mute]` | real-time GPU window (`fframes_native_player`), blocks until closed. Prints one line to stdout when the first frame is on screen: `preview ready: <name> pid=… frame=36 (1.200s) backend=metal`, with `--json` `{"event":"preview_ready","pid":..,"title":..,"frame":..,"seconds":..,"duration_frames":..,"fps":..,"paused":..,"backend":..,"built_at":<unix seconds the binary was built>}`. Wait for that line instead of polling the process |
 
 Global flags: `--json` (one JSON document on stdout, JSON progress events on stderr),
 `--scale 0.5`, `--renderer cpu|skia-cpu|gpu` (another backend for this run, see below).

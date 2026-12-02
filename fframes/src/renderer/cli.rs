@@ -573,7 +573,7 @@ impl<'r, 'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend, A: Arg
             }
             Command::Preview(args) => {
                 drop(backend);
-                preview(video, &options, player, args)
+                preview(json, video, &options, player, args)
             }
             command => {
                 let mut frame_renderer = backend.frame_renderer();
@@ -635,6 +635,7 @@ fn print<T: Serialize>(json: bool, value: &T, text: impl FnOnce() -> String) {
 }
 
 fn preview<'a, 'media: 'a, V: Video>(
+    json: bool,
     video: &'a V,
     options: &RenderOptions<'a, 'media>,
     player: Option<Player<'_, 'a, 'media, V>>,
@@ -674,6 +675,7 @@ fn preview<'a, 'media: 'a, V: Video>(
         audio: !args.mute,
         software_decode: args.software_decode,
         backend: args.backend,
+        json,
     };
     play(video, options, &request).map(|()| ExitCode::SUCCESS)
 }

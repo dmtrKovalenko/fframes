@@ -14,6 +14,19 @@ pub enum PlayerBackend {
     Cpu,
 }
 
+/// What the player prints to stdout once the first frame of the video is on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReadySignal {
+    /// Nothing.
+    #[default]
+    None,
+    /// `preview ready: <title> pid=… frame=36 (1.200s) backend=metal`
+    Text,
+    /// One JSON object on one line with `"event":"preview_ready"`, the process id, the
+    /// frame, the backend and the build time of the executable.
+    Json,
+}
+
 /// Options for [`crate::play`]. The media and font fields mirror `fframes::RenderOptions`
 /// so the same video setup can be rendered or previewed.
 #[derive(Debug, Clone)]
@@ -54,6 +67,9 @@ pub struct PlayerOptions<'a, 'media> {
     pub prefetch_frames: usize,
     /// Master bus of the audio mix, see `RenderOptions::audio_mix`.
     pub audio_mix: fframes::AudioMixOptions,
+    /// One line on stdout when the first frame of the video has been presented, so a
+    /// caller that started the player knows the window shows the video.
+    pub ready_signal: ReadySignal,
 }
 
 impl Default for PlayerOptions<'_, '_> {
@@ -74,6 +90,7 @@ impl Default for PlayerOptions<'_, '_> {
             render_threads: None,
             prefetch_frames: usize::MAX,
             audio_mix: fframes::AudioMixOptions::default(),
+            ready_signal: ReadySignal::None,
         }
     }
 }
