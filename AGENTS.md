@@ -800,6 +800,7 @@ See `examples/teej-podcast/src/main.rs`; `cargo fframes new` generates the same 
 | `onion RANGE -n 6` | frames blended into one image, shows the path of a movement |
 | `svg TIME` | the frame as SVG after conversion |
 | `timeline` | size, fps, scenes with frame and second ranges, audio tracks |
+| `where TIME[,TIME]` | what a frame shows and plays, on each clock: the scene and its local time, the second of every video file drawn (with the clip range, `at` and speed), the position in every audio file, the subtitle cues looked up and on which clock |
 | `inspect [RANGE] [--every 0.25s] [--pops]` | missing media/fonts/glyphs, text cut by the canvas edge, NaN transforms, panics; exit code 2 on errors. `--pops` also renders every frame small and warns about pops: parts that change in one frame between still frames (an element appearing, vanishing or jumping in front of another) |
 | `audio render/analyze/at` | WAV of the mix, loudness report and waveform, tracks playing at a time |
 | `verify FILE [RANGE]` | decodes every stream of a rendered file to its end and compares it with the timeline (or the range it was rendered from): decode errors with stream and time, video timestamps that do not increase, frame count, video and audio length; exit code 2 when it differs |
@@ -879,6 +880,7 @@ Look at the video without playing it (`R` = `cargo run --release -p my-video --`
 
 ```bash
 $R timeline                         # the structure is what you intended
+$R where Hook@1.5s                  # which second of each video and audio file a frame uses, and which cue
 $R inspect                          # no errors or warnings in any frame
 $R strip -n 12                      # overall flow; `strip Intro -n 8` for one scene
 $R frame Intro@end,Outro@50%        # full size details, check text stays inside its boxes

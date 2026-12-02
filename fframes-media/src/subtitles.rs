@@ -21,6 +21,11 @@ pub type SubtitlesError = CaptionError;
 
 pub trait FFramesSubtitlesCue<'a> {
     fn text(&'a self) -> &'a str;
+
+    /// Start and end of the cue in seconds of its track, if the cue has them.
+    fn range_seconds(&self) -> Option<(f64, f64)> {
+        None
+    }
 }
 
 /// Legacy subtitle lookup used by frame phrase/cue helpers. Cue ends are inclusive;
@@ -39,6 +44,13 @@ pub trait FFramesSubtitles<'a> {
 impl FFramesSubtitlesCue<'_> for VttCue<'_> {
     fn text(&self) -> &str {
         self.text
+    }
+
+    fn range_seconds(&self) -> Option<(f64, f64)> {
+        Some((
+            self.start.as_milliseconds() as f64 / 1000.0,
+            self.end.as_milliseconds() as f64 / 1000.0,
+        ))
     }
 }
 
@@ -82,6 +94,13 @@ impl<'a> FFramesSubtitles<'a> for Vtt<'a> {
 impl FFramesSubtitlesCue<'_> for OwnedVttCue {
     fn text(&self) -> &str {
         self.text.as_str()
+    }
+
+    fn range_seconds(&self) -> Option<(f64, f64)> {
+        Some((
+            self.start.as_milliseconds() as f64 / 1000.0,
+            self.end.as_milliseconds() as f64 / 1000.0,
+        ))
     }
 }
 
@@ -128,6 +147,10 @@ impl FFramesSubtitles<'_> for OwnedVtt {
 impl FFramesSubtitlesCue<'_> for CaptionCue {
     fn text(&self) -> &str {
         CaptionCue::phrase(self)
+    }
+
+    fn range_seconds(&self) -> Option<(f64, f64)> {
+        Some((self.start, self.end))
     }
 }
 

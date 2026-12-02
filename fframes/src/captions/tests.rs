@@ -424,3 +424,36 @@ fn runtime_and_embedded_subtitles_use_the_same_provider_contract() {
         cloned.resolve_subtitles("speech.json").unwrap().cues()
     ));
 }
+
+#[test]
+fn rendering_records_the_active_cue_for_where() {
+    use crate::diagnostics::{CueClock, SourceUse, collect_sources};
+
+    let fonts = Fonts::default();
+    let media = DynamicMediaProvider::default().with_subtitles("speech.json", track());
+    let ctx = context(Some(&fonts), Some(&media));
+    // The local scene is at 0.2s; the composition is at 1.2s.
+    let mut frame = Frame::new(2, 12, 10);
+    let cue = |lookup_seconds, clock| SourceUse::Cue {
+        file: Some("speech.json".to_owned()),
+        text: "Hello world".to_owned(),
+        start: Some(0.0),
+        end: Some(2.0),
+        lookup_seconds,
+        clock,
+    };
+
+    let component = captions();
+    let (_, sources) = collect_sources(|| component.render(&mut frame, &ctx));
+    assert_eq!(sources, [cue(0.2, CueClock::Scene)]);
+
+    let component = captions().clock(CaptionClock::Global);
+    let (_, sources) = collect_sources(|| component.render(&mut frame, &ctx));
+    assert_eq!(sources, [cue(1.2, CueClock::Global)]);
+
+    let (_, sources) = collect_sources(|| component.render_at(0.7, &mut frame, &ctx));
+    assert_eq!(sources, [cue(0.7, CueClock::Explicit)]);
+
+    let (_, sources) = collect_sources(|| component.render_at(5.0, &mut frame, &ctx));
+    assert!(sources.is_empty(), "no cue is active at 5 s");
+}

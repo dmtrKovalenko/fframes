@@ -407,6 +407,7 @@ impl Frame {
         let milliseconds = (self.seconds() * 1000.0) as u64;
 
         let (_, cue) = subtitles.get_cue_by_time(milliseconds)?;
+        crate::diagnostics::record_cue(self, cue);
         Some(cue.text())
     }
 
@@ -422,7 +423,9 @@ impl Frame {
     ) -> Option<&'a TSubtitles::Cue> {
         let milliseconds = (self.seconds() * 1000.0) as u64;
 
-        subtitles.get_cue_by_time(milliseconds).map(|(_, cue)| cue)
+        let (_, cue) = subtitles.get_cue_by_time(milliseconds)?;
+        crate::diagnostics::record_cue(self, cue);
+        Some(cue)
     }
 
     /// Returns cues whose start is strictly before the current time plus `overlap`.
@@ -437,7 +440,11 @@ impl Frame {
     ) -> Vec<&'a TSubtitles::Cue> {
         let milliseconds = (self.seconds() * 1000.0) as u64;
 
-        subtitles.get_cue_stack(milliseconds, overlap)
+        let stack = subtitles.get_cue_stack(milliseconds, overlap);
+        for cue in &stack {
+            crate::diagnostics::record_cue(self, *cue);
+        }
+        stack
     }
 
     /// Returns a synced video frame of the video file media.
@@ -460,6 +467,29 @@ impl Frame {
         }
 
         let offset = self.index - start_from_frame;
+        crate::diagnostics::record_source(|| {
+            let speed = f64::from(crate::PlaybackSpeed::new(input.speed).thousandths())
+                / f64::from(crate::PlaybackSpeed::SCALE);
+            let mut source_seconds = offset as f64 / self.fps as f64 * speed;
+            // A looping source starts again after the length the file reports.
+            if input.looping
+                && let Some(duration) = video.metadata.map(|m| f64::from(m.duration))
+                && duration > 0.0
+            {
+                source_seconds %= duration;
+            }
+            crate::diagnostics::SourceUse::Video {
+                file: file_name.as_ref().to_owned(),
+                source_seconds,
+                speed,
+                api: crate::diagnostics::VideoApi::Synced,
+                clip_start: None,
+                clip_end: None,
+                at: Some(f64::from(input.start_from)),
+                looping: input.looping,
+                reverse: false,
+            }
+        });
         self.worker_local_video_decoders
             .get_synced_frame(video, offset as i64, ctx, input)
             .map_err(|e| {
@@ -484,11 +514,31 @@ impl Frame {
         seconds: f64,
         editor_fallback_image: Option<&'f crate::media::ImageData<'f>>,
     ) -> Option<Arc<impl FFramesSyncedVideoFrame<'f> + use<'f>>> {
-        self.video_frame_at_keyed(ctx, file_name, seconds, None, 0, editor_fallback_image)
+        self.video_frame_at_keyed(
+            ctx,
+            file_name,
+            seconds,
+            None,
+            0,
+            editor_fallback_image,
+            || crate::diagnostics::SourceUse::Video {
+                file: file_name.to_owned(),
+                source_seconds: seconds,
+                speed: 0.0,
+                api: crate::diagnostics::VideoApi::At,
+                clip_start: None,
+                clip_end: None,
+                at: None,
+                looping: false,
+                reverse: false,
+            },
+        )
     }
 
     /// `video_frame_at` with the decoder of `key`. Different keys never share a decoder.
-    /// With a `loop_start`, seconds past the end of the file wrap to it.
+    /// With a `loop_start`, seconds past the end of the file wrap to it. `describe` is
+    /// what `where` reports for the request.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn video_frame_at_keyed<'f>(
         &self,
         ctx: &crate::FFramesContext<'_, '_>,
@@ -497,8 +547,10 @@ impl Frame {
         loop_start: Option<f64>,
         key: u64,
         editor_fallback_image: Option<&'f crate::media::ImageData<'f>>,
+        describe: impl FnOnce() -> crate::diagnostics::SourceUse,
     ) -> Option<crate::video_data::SourceFrame<'f>> {
         let video = ctx.get_video(file_name)?;
+        crate::diagnostics::record_source(describe);
         self.worker_local_video_decoders
             .get_frame_at_source(video, seconds, loop_start, key, ctx, editor_fallback_image)
             .map_err(|e| {
