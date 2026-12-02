@@ -794,7 +794,7 @@ See `examples/teej-podcast/src/main.rs`; `cargo fframes new` generates the same 
 
 | command | what |
 | --- | --- |
-| `render [RANGE] [-o out.mp4] [--draft]` | the video or a range of it (default command); `--draft` = half size + fastest preset |
+| `render [RANGE] [-o out.mp4] [--draft] [--verify]` | the video or a range of it (default command); `--draft` = half size + fastest preset; `--verify` checks the written file like `verify` |
 | `frame 1s,50%,Intro@end [-o dir] [--svg] [--crop x,y,w,h] [--zoom N] [--ids]` | PNGs of single frames plus the problems found in them; `--crop` renders one rectangle sharply (zoomed to about 960 px wide), `--ids` outlines and labels every element with an `id` |
 | `strip [RANGE \| TIMES] -n 12 [--crop x,y,w,h]` | labelled contact sheet of evenly spaced frames (or of comma separated times), one image to review motion |
 | `onion RANGE -n 6` | frames blended into one image, shows the path of a movement |
@@ -802,6 +802,7 @@ See `examples/teej-podcast/src/main.rs`; `cargo fframes new` generates the same 
 | `timeline` | size, fps, scenes with frame and second ranges, audio tracks |
 | `inspect [RANGE] [--every 0.25s] [--pops]` | missing media/fonts/glyphs, text cut by the canvas edge, NaN transforms, panics; exit code 2 on errors. `--pops` also renders every frame small and warns about pops: parts that change in one frame between still frames (an element appearing, vanishing or jumping in front of another) |
 | `audio render/analyze/at` | WAV of the mix, loudness report and waveform, tracks playing at a time |
+| `verify FILE [RANGE]` | decodes every stream of a rendered file to its end and compares it with the timeline (or the range it was rendered from): decode errors with stream and time, video timestamps that do not increase, frame count, video and audio length; exit code 2 when it differs |
 | `preview [TIME] [--paused] [--mute]` | real-time GPU window (`fframes_native_player`), blocks until closed |
 
 Global flags: `--json` (one JSON document on stdout, JSON progress events on stderr),
@@ -882,7 +883,7 @@ $R inspect                          # no errors or warnings in any frame
 $R strip -n 12                      # overall flow; `strip Intro -n 8` for one scene
 $R frame Intro@end,Outro@50%        # full size details, check text stays inside its boxes
 $R audio analyze --waveform w.png   # levels, silence, cue positions
-$R render                           # final file
+$R render --verify                  # final file, decoded again and compared with the timeline
 just clippy && cargo fmt --all && just check-wasm my-video   # if it has an editor bridge
 ```
 

@@ -115,6 +115,17 @@ pub enum Command {
     Audio(AudioCommand),
     /// Play the video in real time in a native GPU window (needs `fframes_native_player`).
     Preview(PreviewArgs),
+    /// Decode every stream of a rendered file and compare it with the timeline.
+    Verify(VerifyArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct VerifyArgs {
+    /// The rendered file.
+    pub file: PathBuf,
+    /// The range the file was rendered from, e.g. `Intro`, `10s..20s`. The whole video
+    /// without it.
+    pub range: Option<String>,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -149,6 +160,10 @@ pub struct RenderArgs {
     /// Fast low quality preview: half resolution (unless --scale) and fastest encoder preset.
     #[arg(long)]
     pub draft: bool,
+    /// Decode the written file to its end and compare it with the timeline: frame count,
+    /// timestamps, video and audio length. Exit code 2 when it differs.
+    #[arg(long)]
+    pub verify: bool,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -585,6 +600,7 @@ impl<'r, 'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend, A: Arg
                             inspect(json, &mut previewer, frame_renderer, args)
                         }
                         Command::Audio(args) => audio(json, &previewer, args),
+                        Command::Verify(args) => verify(json, &previewer, &args),
                         Command::Preview(_) | Command::Render(_) => unreachable!(),
                     })
             }
@@ -758,6 +774,95 @@ struct RenderResult {
     width: usize,
     height: usize,
     elapsed_seconds: f32,
+    /// With `--verify`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verify: Option<VerifyResult>,
+}
+
+/// The outcome of `verify` and `render --verify`.
+#[derive(Serialize)]
+struct VerifyResult {
+    ok: bool,
+    path: PathBuf,
+    /// Why the file failed, as a sentence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure: Option<super::VerifyFailure>,
+    /// What was decoded. Missing when the file can not be read or decoded to its end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    report: Option<super::VerifyReport>,
+}
+
+impl VerifyResult {
+    fn of(path: &Path, expected: &super::VerifyExpectation) -> Self {
+        match super::verify_file(path, expected) {
+            Ok(report) => Self {
+                ok: true,
+                path: path.to_owned(),
+                message: None,
+                failure: None,
+                report: Some(report),
+            },
+            Err(error) => Self {
+                ok: false,
+                path: error.path,
+                message: Some(error.failure.to_string()),
+                failure: Some(*error.failure),
+                report: error.report.map(|report| *report),
+            },
+        }
+    }
+
+    fn text(&self) -> String {
+        let mut text = String::new();
+        match &self.report {
+            Some(report) => {
+                let _ = writeln!(text, "{report}");
+            }
+            None => {
+                let _ = writeln!(text, "{}", self.path.display());
+            }
+        }
+        match &self.message {
+            Some(message) => {
+                let _ = write!(text, "verify FAILED: {message}");
+            }
+            None => text.push_str("verify ok"),
+        }
+        text
+    }
+
+    /// 2 for a file that differs, like `inspect` for a video with errors.
+    fn exit_code(&self) -> ExitCode {
+        if self.ok {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn verify<'a, 'm: 'a, V: Video>(
+    json: bool,
+    previewer: &Previewer<'a, 'm, V>,
+    args: &VerifyArgs,
+) -> CliResult {
+    let timeline = previewer.timeline();
+    let range = match &args.range {
+        Some(spec) => timeline.resolve_range(spec).map_err(err)?,
+        None => timeline.full_range(),
+    };
+    let result = VerifyResult::of(
+        &args.file,
+        &super::VerifyExpectation {
+            frames: range.len(),
+            fps: timeline.fps,
+            audio: previewer.resolved_timeline().audio_map.is_some(),
+        },
+    );
+    print(json, &result, || result.text());
+    Ok(result.exit_code())
 }
 
 fn render<'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend>(
@@ -771,6 +876,7 @@ fn render<'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend>(
     let started = Instant::now();
     let previewer = Previewer::new(video, &options).map_err(err)?;
     let timeline = previewer.timeline().clone();
+    let has_audio = previewer.resolved_timeline().audio_map.is_some();
     drop(previewer);
 
     let range = match &args.range {
@@ -794,6 +900,20 @@ fn render<'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend>(
     ensure_parent(&output)?;
     super::render(&output, video, backend, &options).map_err(err)?;
 
+    let verify = args.verify.then(|| {
+        VerifyResult::of(
+            &output,
+            &super::VerifyExpectation {
+                frames: range.len(),
+                fps: timeline.fps,
+                audio: has_audio,
+            },
+        )
+    });
+    let exit_code = verify
+        .as_ref()
+        .map_or(ExitCode::SUCCESS, VerifyResult::exit_code);
+
     let size = crate::VideoSize::new_scaled(V::WIDTH, V::HEIGHT, options.scale_resolution);
     let result = RenderResult {
         output,
@@ -803,10 +923,11 @@ fn render<'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend>(
         width: size.width,
         height: size.height,
         elapsed_seconds: started.elapsed().as_secs_f32(),
+        verify,
     };
     print(json, &result, || {
         format!(
-            "{} frames {}..{} ({:.2}s..{:.2}s) {}x{} in {:.1}s",
+            "{} frames {}..{} ({:.2}s..{:.2}s) {}x{} in {:.1}s{}",
             result.output.display(),
             result.frames.start,
             result.frames.end,
@@ -814,10 +935,14 @@ fn render<'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend>(
             result.end_seconds,
             result.width,
             result.height,
-            result.elapsed_seconds
+            result.elapsed_seconds,
+            result
+                .verify
+                .as_ref()
+                .map_or_else(String::new, |verify| format!("\n{}", verify.text()))
         )
     });
-    Ok(ExitCode::SUCCESS)
+    Ok(exit_code)
 }
 
 #[derive(Serialize)]
