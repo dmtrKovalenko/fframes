@@ -251,6 +251,142 @@ fn missing_fonts_can_recover_and_bad_layout_is_reported() {
     );
 }
 
+#[test]
+fn a_cue_that_does_not_fit_is_reported_only_while_it_is_active() {
+    use crate::diagnostics::{Diagnostic, collect};
+
+    // Every character is 10 px wide and a line is 12.5 px high: the area has two lines.
+    let track = CaptionTrack::new([
+        CaptionCue::words(
+            0.0,
+            1.0,
+            [
+                CaptionWord::new("Hello", 0.0, 0.5),
+                CaptionWord::new("world", 0.5, 1.0),
+            ],
+        ),
+        CaptionCue::text(2.0, 3.0, "one two three\nfour five six seven"),
+        CaptionCue::text(4.0, 5.0, "a Supercalifragilistic word"),
+        CaptionCue::text(6.0, 7.0, "Still here"),
+    ])
+    .unwrap();
+    let component = Captions::new(track, CaptionRect::new(0.0, 0.0, 100.0, 25.0))
+        .font("Test", 10)
+        .outline("#000000", 0.0);
+    let fonts = Fonts::default();
+    let ctx = context(Some(&fonts), None);
+    let caption_errors = |index: usize| {
+        let mut frame = Frame::new(index, index, 10);
+        let (svg, findings) = collect(|| component.render(&mut frame, &ctx));
+        let errors: Vec<_> = findings
+            .into_iter()
+            .filter_map(|finding| match finding {
+                Diagnostic::CaptionError { message, cue } => Some((message, cue)),
+                _ => None,
+            })
+            .collect();
+        (format!("{svg:?}"), errors)
+    };
+
+    // The cues that fit are drawn and report nothing, before and after the bad ones.
+    let (svg, errors) = caption_errors(5);
+    assert!(svg.contains("Hello") && svg.contains("world"));
+    assert_eq!(errors, []);
+    let measured = fonts.0.load(Ordering::Relaxed);
+    let (svg, errors) = caption_errors(65);
+    assert!(svg.contains("Still"));
+    assert_eq!(errors, []);
+    assert_eq!(caption_errors(15).1, []);
+    assert_eq!(caption_errors(35).1, []);
+
+    let (svg, errors) = caption_errors(25);
+    assert!(!svg.contains("three"));
+    let [(message, Some(cue))] = errors.as_slice() else {
+        panic!("one finding for the cue that is too tall: {errors:?}");
+    };
+    assert_eq!(
+        message,
+        "cue 1 \"one two three four five six seven\" (2.00s..3.00s track time) needs 50 px \
+         (4 lines × 12.5 px), the caption area is 25 px high; enlarge the area or reduce the \
+         font size"
+    );
+    assert_eq!(
+        (cue.index, cue.start, cue.end, cue.needed, cue.available),
+        (1, 2.0, 3.0, 50.0, 25.0)
+    );
+    // Every frame of the cue gives the same finding, so `inspect` shows one range.
+    assert_eq!(caption_errors(20).1, errors);
+    assert_eq!(caption_errors(29).1, errors);
+
+    let (_, errors) = caption_errors(45);
+    let [(message, Some(cue))] = errors.as_slice() else {
+        panic!("one finding for the word that is too wide: {errors:?}");
+    };
+    assert_eq!(
+        message,
+        "cue 2 \"a Supercalifragilistic word\" (4.00s..5.00s track time): word \
+         \"Supercalifragilistic\" is 200 px wide, the caption area is 100 px wide; widen the \
+         area or reduce the font size"
+    );
+    assert_eq!((cue.index, cue.needed, cue.available), (2, 200.0, 100.0));
+
+    // The strict functions fail only while the bad cue is active.
+    let mut frame = Frame::new(25, 25, 10);
+    assert_eq!(component.words_at(0.25, &mut frame, &ctx).unwrap().len(), 2);
+    assert_eq!(component.words_at(6.5, &mut frame, &ctx).unwrap().len(), 2);
+    let error = component.words_at(2.5, &mut frame, &ctx).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .starts_with("cues[1].layout: cue 1 \"one two")
+    );
+    assert!(component.try_render(&mut frame, &ctx).is_err());
+    assert!(
+        component
+            .try_render(&mut Frame::new(5, 5, 10), &ctx)
+            .is_ok()
+    );
+
+    // The track was laid out once, with its bad cues.
+    assert_eq!(fonts.0.load(Ordering::Relaxed), measured);
+}
+
+#[test]
+fn stacked_cues_that_do_not_fit_name_the_cues() {
+    let track = CaptionTrack::new([
+        CaptionCue::text(0.0, 3.0, "First phrase"),
+        CaptionCue::text(1.0, 2.0, "Second one"),
+    ])
+    .unwrap();
+    let component = Captions::new(track, CaptionRect::new(0.0, 0.0, 200.0, 20.0))
+        .font("Test", 10)
+        .outline("#000000", 2.5);
+    let fonts = Fonts::default();
+    let ctx = context(Some(&fonts), None);
+    let mut frame = Frame::new(15, 15, 10);
+    assert_eq!(component.words_at(0.5, &mut frame, &ctx).unwrap().len(), 2);
+    assert_eq!(
+        component
+            .words_at(1.5, &mut frame, &ctx)
+            .unwrap_err()
+            .to_string(),
+        "layout.overlap: cue 0 \"First phrase\", cue 1 \"Second one\" are shown together \
+         (1.00s..2.00s track time) and need 28 px, the caption area is 15 px high (20 px minus \
+         2.5 px for effects on each side); enlarge the area or use separate components"
+    );
+    let (svg, findings) = crate::diagnostics::collect(|| component.render(&mut frame, &ctx));
+    assert_eq!(format!("{svg:?}"), format!("{:?}", crate::Svgr::empty()));
+    assert_eq!(findings.len(), 1);
+}
+
+#[test]
+fn long_phrases_are_cut_on_a_character_boundary() {
+    assert_eq!(render::excerpt("  two\n words ", 60), "two words");
+    assert_eq!(render::excerpt("привет мир and more", 10), "привет мир…");
+    assert_eq!(render::excerpt("привет мир and more", 7), "привет…");
+    assert_eq!(render::excerpt("exactly", 7), "exactly");
+}
+
 crate::include_media_dir!(struct Embedded, "fframes/src/captions/fixtures");
 
 #[test]

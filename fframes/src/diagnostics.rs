@@ -38,7 +38,12 @@ pub enum MediaKind {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Diagnostic {
     /// A caption cannot be laid out or rendered with the requested settings.
-    CaptionError { message: String },
+    CaptionError {
+        message: String,
+        /// The cue that does not fit, when the problem belongs to one cue.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cue: Option<CaptionCueIssue>,
+    },
     /// `ctx.get_image/get_audio/get_video/get_subtitles` did not find the file.
     MissingMedia { media: MediaKind, name: String },
     /// No font in the database matches the requested family, the text is drawn with a fallback.
@@ -57,6 +62,20 @@ pub enum Diagnostic {
     EmptyFrame,
     /// `render_frame` panicked.
     Panic { message: String },
+}
+
+/// The cue of a [`Diagnostic::CaptionError`] and the space it needs.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct CaptionCueIssue {
+    /// Index of the cue in the track.
+    pub index: usize,
+    /// Start and end of the cue in track seconds (scene-relative with `CaptionClock::Scene`).
+    pub start: f64,
+    pub end: f64,
+    /// Pixels the cue needs: the height of its lines, or the width of its widest word.
+    pub needed: f64,
+    /// Pixels the caption area has in that direction.
+    pub available: f64,
 }
 
 impl Diagnostic {
@@ -97,7 +116,7 @@ impl std::fmt::Display for Diagnostic {
                 write!(f, "{media:?} \"{name}\" is not in the media provider")
             }
             Diagnostic::MissingFont { message }
-            | Diagnostic::CaptionError { message }
+            | Diagnostic::CaptionError { message, .. }
             | Diagnostic::MissingGlyph { message }
             | Diagnostic::RendererWarning { message } => write!(f, "{message}"),
             Diagnostic::TextClipped { text, .. } => write!(
