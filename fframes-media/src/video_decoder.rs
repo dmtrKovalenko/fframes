@@ -381,7 +381,13 @@ pub enum DecodeMode {
 #[derive(Debug)]
 pub struct FFmpegDecoder {
     pub current_loop: i64,
-    hw_frame: *mut AVFrame,
+    /// A decoded frame that starts at or before the target while the frame after it is
+    /// not known yet. Only the newest one is transferred to the output frame.
+    candidate: *mut AVFrame,
+    /// The decoded frame after the one on screen (valid with `has_next`). A frame stays on
+    /// screen until the next one starts, so the decoder reads one frame ahead to know when.
+    next_frame: *mut AVFrame,
+    has_next: bool,
     map_videotoolbox: bool,
     /// Frames are received here and moved into the target frame, so the newest decoded frame
     /// survives `avcodec_receive_frame` returning EOF (which unrefs the frame it is given).
@@ -398,8 +404,11 @@ pub struct FFmpegDecoder {
     last_pts: Option<i64>,
     /// A null packet has been sent; receive delayed frames until decoder EOF.
     draining: bool,
-    /// The target frame holds a frame decoded since the last seek.
-    has_decoded_frame: bool,
+    /// The timestamp of the newest frame shown since the last seek: the frame before
+    /// `next_frame`. `None` until a frame is decoded.
+    head_pts: Option<i64>,
+    /// The timestamp of the last seek. `None` while the stream is read from its start.
+    sought_pts: Option<i64>,
     /// Frames received since the last seek, oldest first, at most `recent_capacity`.
     /// Workers that request frames out of order take one of these instead of seeking back.
     recent: VecDeque<*mut AVFrame>,
@@ -737,7 +746,9 @@ impl FFmpegDecoder {
                 codec_ctx,
                 fmt_ctx,
                 pkt: ptr::null_mut(),
-                hw_frame: ptr::null_mut(),
+                candidate: ptr::null_mut(),
+                next_frame: ptr::null_mut(),
+                has_next: false,
                 map_videotoolbox: cfg!(target_os = "macos") && mode == DecodeMode::Preview,
                 recv_frame: ptr::null_mut(),
                 frame_buf: Arc::new(frame_buf),
@@ -747,7 +758,8 @@ impl FFmpegDecoder {
                 current_loop: 0,
                 last_pts: None,
                 draining: false,
-                has_decoded_frame: false,
+                head_pts: None,
+                sought_pts: None,
                 recent: VecDeque::new(),
                 // Export workers own their decoders and read in order.
                 recent_capacity: if mode == DecodeMode::Configured {
@@ -766,11 +778,10 @@ impl FFmpegDecoder {
             if decoder.recv_frame.is_null() {
                 return Err(FFramesMediaError::LibAVAllocationError("av_frame"));
             }
-            if video_stream_info.hw_pix_fmt.is_some() {
-                decoder.hw_frame = av_frame_alloc();
-                if decoder.hw_frame.is_null() {
-                    return Err(FFramesMediaError::LibAVAllocationError("av_frame"));
-                }
+            decoder.candidate = av_frame_alloc();
+            decoder.next_frame = av_frame_alloc();
+            if decoder.candidate.is_null() || decoder.next_frame.is_null() {
+                return Err(FFramesMediaError::LibAVAllocationError("av_frame"));
             }
             Ok(decoder)
         }
@@ -905,7 +916,10 @@ impl FFmpegDecoder {
             avcodec_flush_buffers(self.codec_ctx);
             self.last_pts = Some(timestamp);
             self.draining = false;
-            self.has_decoded_frame = false;
+            self.head_pts = None;
+            self.sought_pts = Some(timestamp);
+            av_frame_unref(self.next_frame);
+            self.has_next = false;
             self.seeks += 1;
             self.forget_recent();
             av_packet_unref(self.pkt);
@@ -942,20 +956,63 @@ impl FFmpegDecoder {
         }
     }
 
-    /// The frame the stream shows at `target_pts`, if the recent frames cover it. They
-    /// are consecutive, so the first one at or after the target is the right one.
+    /// The frame the stream shows at `target_pts`, if it is one of the recent frames
+    /// before the newest. They are consecutive, so the last one that starts at or before
+    /// the target is on screen until the one after it starts.
     fn recent_frame(&self, target_pts: i64) -> Option<*mut AVFrame> {
+        let pts = |frame: &*mut AVFrame| unsafe { (**frame).pts };
         let covered = self
             .recent
             .front()
-            .is_some_and(|&oldest| unsafe { (*oldest).pts } <= target_pts);
+            .is_some_and(|oldest| pts(oldest) <= target_pts)
+            && self
+                .recent
+                .back()
+                .is_some_and(|newest| pts(newest) > target_pts);
         if !covered {
             return None;
         }
         self.recent
             .iter()
+            .rev()
             .copied()
-            .find(|&frame| unsafe { (*frame).pts } >= target_pts)
+            .find(|frame| pts(frame) <= target_pts)
+    }
+
+    /// Moves a decoded frame to the output frame: it is the newest frame on screen.
+    unsafe fn present(&mut self, frame: *mut AVFrame) -> Result<()> {
+        unsafe {
+            self.transfer_hardware_surface_data(frame)?;
+            self.head_pts = Some((*self.frame_buf.latest_av_frame).pts);
+            self.remember(self.frame_buf.latest_av_frame);
+        }
+        Ok(())
+    }
+
+    /// Makes the newest frame the output frame again, after a recent frame was shown.
+    /// `false` when no frame was decoded since the last seek.
+    unsafe fn show_head(&mut self) -> Result<bool> {
+        unsafe {
+            let Some(head) = self.head_pts else {
+                return Ok(false);
+            };
+            let output = self.frame_buf.latest_av_frame;
+            if (*output).pts != head {
+                let newest = self.recent.back().copied();
+                let Some(newest) = newest.filter(|&frame| (*frame).pts == head) else {
+                    return Err(FFramesMediaError::LibAVAllocationError("frame"));
+                };
+                av_frame_unref(output);
+                let ret = av_frame_ref(output, newest);
+                if ret < 0 {
+                    return Err(FFramesMediaError::LibAVAudioDecodingError((
+                        ret,
+                        "Error reusing a decoded frame".to_string(),
+                    )));
+                }
+            }
+            Ok(true)
+        }
     }
 
     /// Decodes the frame at the offset of the video played in a loop. The position in
@@ -1024,8 +1081,7 @@ impl FFmpegDecoder {
                     }
                 }
 
-                let ret =
-                    av_hwframe_transfer_data(self.frame_buf.latest_av_frame, self.hw_frame, 0);
+                let ret = av_hwframe_transfer_data(self.frame_buf.latest_av_frame, target_frame, 0);
 
                 if ret < 0 {
                     return Err(FFramesMediaError::LibAVAudioDecodingError((
@@ -1042,9 +1098,8 @@ impl FFmpegDecoder {
                     )));
                 }
             }
-            // The decoder fell back to software decoding: the frame it returned already
-            // holds the pixels. Keep a reference in the target too, since EOF may need
-            // to present it again when the output frame rate exceeds the clip's rate.
+            // Software decoding (also as a fallback of a hardware decoder): the frame
+            // already holds the pixels, the output frame takes a reference to them.
             _ if target_frame != self.frame_buf.latest_av_frame => {
                 av_frame_unref(self.frame_buf.latest_av_frame);
                 let ret = av_frame_ref(self.frame_buf.latest_av_frame, target_frame);
@@ -1068,21 +1123,25 @@ impl FFmpegDecoder {
         unsafe { self.decode_up_to_pts(self.offset_pts(offset)) }
     }
 
-    /// Decodes the frame at `seconds` of the stream, independent of the target fps and
-    /// the playback speed. The time is rounded to a microsecond first, so a time like
-    /// `19.2` shows the frame at 19.2 s and not the frame after it.
+    /// Decodes the frame on screen at `seconds` of the stream, independent of the target
+    /// fps and the playback speed. The time is rounded to a microsecond first and a frame
+    /// that starts within that microsecond counts as started, so a time like `19.2` shows
+    /// the frame at 19.2 s and not the frame before it.
     /// # Safety
     /// Generally safe but uses libav functions
     pub unsafe fn decode_at_seconds(&mut self, seconds: f64) -> Result<bool> {
         unsafe {
             let micros = (seconds.max(0.0) * 1_000_000.0).round() as i64;
-            let pts = av_rescale_q(
-                micros,
+            // Half a microsecond past the rounded time, rounded down to a tick: a frame
+            // whose timestamp the rounding moved just after the time is still included.
+            let pts = av_rescale_q_rnd(
+                2 * micros + 1,
                 AVRational {
                     num: 1,
-                    den: 1_000_000,
+                    den: 2_000_000,
                 },
                 self.video_stream_info.time_base,
+                AVRounding::AV_ROUND_DOWN,
             );
             self.decode_up_to_pts(pts)
         }
@@ -1116,83 +1175,55 @@ impl FFmpegDecoder {
         }
     }
 
-    unsafe fn decode_up_to_pts(&mut self, target_pts: i64) -> Result<bool> {
+    /// The first timestamp of the stream, 0 when the container does not tell.
+    fn first_pts(&self) -> i64 {
         unsafe {
-            if (*self.frame_buf.latest_av_frame).pts == target_pts {
-                return Ok(true);
+            let stream = *(*self.fmt_ctx)
+                .streams
+                .add(self.video_stream_info.stream_index as usize);
+            match (*stream).start_time {
+                AV_NOPTS_VALUE => 0,
+                start => start,
             }
-            // A recent frame leaves the stream position alone, so the worker that
-            // reads in order continues without a seek.
-            if let Some(frame) = self.recent_frame(target_pts) {
-                av_frame_unref(self.frame_buf.latest_av_frame);
-                let ret = av_frame_ref(self.frame_buf.latest_av_frame, frame);
-                if ret < 0 {
-                    return Err(FFramesMediaError::LibAVAudioDecodingError((
-                        ret,
-                        "Error reusing a decoded frame".to_string(),
-                    )));
+        }
+    }
+
+    /// Decodes until the frame after `target_pts` is known (`next_frame`) or the stream
+    /// ends (returns `true`). The newest frame that starts at or before the target
+    /// becomes the output frame.
+    unsafe fn read_past(&mut self, target_pts: i64) -> Result<bool> {
+        unsafe {
+            // `candidate` holds a frame that is not on screen yet.
+            let mut pending = false;
+            let reached_end = loop {
+                if self.has_next {
+                    if (*self.next_frame).pts > target_pts {
+                        break false;
+                    }
+                    // It starts at or before the target. Whether it is the one on screen
+                    // is known once the frame after it is decoded.
+                    std::mem::swap(&mut self.candidate, &mut self.next_frame);
+                    av_frame_unref(self.next_frame);
+                    self.has_next = false;
+                    pending = true;
+                    // Skipped frames are kept too, so the recent frames stay consecutive.
+                    if self.recent_capacity > 0 {
+                        pending = false;
+                        self.present(self.candidate)?;
+                    }
                 }
-                return Ok(true);
-            }
 
-            // Going back needs a seek, otherwise the newer frame that was already decoded
-            // would be returned. Far jumps forward (more than 2 seconds of the stream) seek
-            // to the closest keyframe instead of decoding every frame in between (frames can
-            // be requested out of order by parallel renderers). A new decoder is at the start.
-            let seek_ahead = av_rescale_q(
-                2,
-                AVRational { num: 1, den: 1 },
-                self.video_stream_info.time_base,
-            );
-            let last_pts = self.last_pts.unwrap_or(0);
-            if target_pts < last_pts || target_pts - last_pts > seek_ahead {
-                self.seek_to_pts(target_pts)?;
-            }
-            self.last_pts = Some(target_pts);
-
-            if (*self.frame_buf.latest_av_frame).pts >= target_pts {
-                return Ok(true);
-            }
-
-            let target_frame = if self.hw_frame.is_null() {
-                self.frame_buf.latest_av_frame
-            } else {
-                self.hw_frame
-            };
-
-            loop {
                 // A previous call may have returned with more decoded frames queued.
                 // Consume them before sending another packet (which could return EAGAIN).
                 let ret = avcodec_receive_frame(self.codec_ctx, self.recv_frame);
                 match ret {
                     0 => {
-                        av_frame_unref(target_frame);
-                        av_frame_move_ref(target_frame, self.recv_frame);
-                        self.has_decoded_frame = true;
-                        let due = (*target_frame).pts >= target_pts;
-                        // Skipped frames are kept too, so the recent frames stay consecutive.
-                        if due || self.recent_capacity > 0 {
-                            self.transfer_hardware_surface_data(target_frame)?;
-                            self.remember(self.frame_buf.latest_av_frame);
-                        }
-                        if due {
-                            return Ok(true);
-                        }
+                        av_frame_unref(self.next_frame);
+                        av_frame_move_ref(self.next_frame, self.recv_frame);
+                        self.has_next = true;
                         continue;
                     }
-                    AVERROR_EOF => {
-                        // The target lies after the last frame's timestamp but before the end of
-                        // the stream (e.g. a 24 fps clip sampled at 30 fps): the last frame is
-                        // still the one on screen, so return it instead of reporting the end.
-                        let shows_last_frame = self.has_decoded_frame
-                            && self
-                                .stream_duration()
-                                .is_some_and(|duration| target_pts < duration);
-                        if shows_last_frame {
-                            self.transfer_hardware_surface_data(target_frame)?;
-                        }
-                        return Ok(shows_last_frame);
-                    }
+                    AVERROR_EOF => break true,
                     val if val == AVERROR(EAGAIN) && !self.draining => {}
                     _ => {
                         return Err(FFramesMediaError::LibAVAudioDecodingError((
@@ -1233,7 +1264,121 @@ impl FFmpegDecoder {
                     )));
                 }
                 self.draining = read_result == AVERROR_EOF;
+            };
+
+            if pending {
+                self.present(self.candidate)?;
+                av_frame_unref(self.candidate);
             }
+
+            Ok(reached_end)
+        }
+    }
+
+    /// Decodes the frame on screen at `target_pts`: the last frame that starts at or
+    /// before it. A frame stays on screen until the next one starts, however long that
+    /// is (a file with a variable frame rate, a source with a lower frame rate than the
+    /// video). Before the first frame of the stream that first frame is shown.
+    ///
+    /// Reading in order decodes one frame per new picture, one frame ahead of the target.
+    unsafe fn decode_up_to_pts(&mut self, target_pts: i64) -> Result<bool> {
+        unsafe {
+            if (*self.frame_buf.latest_av_frame).pts == target_pts {
+                return Ok(true);
+            }
+            // Still the newest frame: the next one starts after the target.
+            let next_is_later = self.has_next && (*self.next_frame).pts > target_pts;
+            if next_is_later && self.head_pts.is_some_and(|head| head <= target_pts) {
+                self.last_pts = Some(target_pts);
+                return self.show_head();
+            }
+            // A recent frame leaves the stream position alone, so the worker that
+            // reads in order continues without a seek.
+            if let Some(frame) = self.recent_frame(target_pts) {
+                av_frame_unref(self.frame_buf.latest_av_frame);
+                let ret = av_frame_ref(self.frame_buf.latest_av_frame, frame);
+                if ret < 0 {
+                    return Err(FFramesMediaError::LibAVAudioDecodingError((
+                        ret,
+                        "Error reusing a decoded frame".to_string(),
+                    )));
+                }
+                return Ok(true);
+            }
+
+            // Going back needs a seek, otherwise the newer frame that was already decoded
+            // would be returned. Far jumps forward (more than 2 seconds of the stream) seek
+            // to the closest keyframe instead of decoding every frame in between (frames can
+            // be requested out of order by parallel renderers). A new decoder is at the start.
+            let seek_ahead = av_rescale_q(
+                2,
+                AVRational { num: 1, den: 1 },
+                self.video_stream_info.time_base,
+            );
+            let last_pts = self.last_pts.unwrap_or(0);
+            // A target before the previous one that the newest frame still starts
+            // before is ahead of the decoder: no seek.
+            let behind =
+                target_pts < last_pts && self.head_pts.is_none_or(|head| head > target_pts);
+            if behind || target_pts - last_pts > seek_ahead {
+                self.seek_to_pts(target_pts)?;
+            }
+            self.last_pts = Some(target_pts);
+
+            // The first frame of the stream starts after the target and was shown for an
+            // earlier target already.
+            if self.head_pts.is_some_and(|head| head >= target_pts) {
+                return self.show_head();
+            }
+
+            let mut reached_end = self.read_past(target_pts)?;
+
+            // A seek goes to a keyframe by the index of the file, which is in decoding
+            // order: with B-frames, or in front of a long frame, the keyframe it finds
+            // can start after the target. Nothing on screen at the target was decoded
+            // then, so seek further back until a frame starts at or before the target
+            // or the stream has no earlier frame.
+            let first_pts = self.first_pts();
+            let mut back = av_rescale_q(
+                1,
+                AVRational { num: 1, den: 1 },
+                self.video_stream_info.time_base,
+            )
+            .max(1);
+            while self.head_pts.is_none() && self.has_next {
+                let Some(sought) = self.sought_pts.filter(|sought| *sought > first_pts) else {
+                    break;
+                };
+                let earlier = sought.min(target_pts).saturating_sub(back).max(first_pts);
+                // A file that can not seek there keeps the frame it found.
+                if self.seek_to_pts(earlier).is_err() {
+                    break;
+                }
+                self.last_pts = Some(target_pts);
+                back = back.saturating_mul(2);
+                reached_end = self.read_past(target_pts)?;
+            }
+
+            if reached_end {
+                // The last frame is on screen until the stream ends: a target after its
+                // timestamp but before the end of the stream (e.g. a 24 fps clip sampled
+                // at 30 fps) shows it instead of reporting the end.
+                let shows_last_frame = self.head_pts.is_some_and(|head| {
+                    head == target_pts
+                        || self
+                            .stream_duration()
+                            .is_some_and(|duration| target_pts < duration)
+                });
+                return Ok(shows_last_frame && self.show_head()?);
+            }
+
+            if self.head_pts.is_none() {
+                // Nothing starts at or before the target: the stream begins with this frame.
+                self.present(self.next_frame)?;
+                av_frame_unref(self.next_frame);
+                self.has_next = false;
+            }
+            self.show_head()
         }
     }
 }
@@ -1242,7 +1387,8 @@ impl Drop for FFmpegDecoder {
     fn drop(&mut self) {
         unsafe {
             av_frame_free(&raw mut self.recv_frame);
-            av_frame_free(&raw mut self.hw_frame);
+            av_frame_free(&raw mut self.candidate);
+            av_frame_free(&raw mut self.next_frame);
             avcodec_free_context(&raw mut self.codec_ctx);
             avformat_close_input(&raw mut self.fmt_ctx);
             av_packet_free(&raw mut self.pkt);
