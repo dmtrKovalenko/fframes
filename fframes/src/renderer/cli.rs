@@ -111,7 +111,8 @@ pub enum Command {
     /// What a frame shows and plays: the scene and its local time, the second of every
     /// video file, the position in every audio file and the active subtitle cues.
     Where(WhereArgs),
-    /// Check frames for missing media and fonts, clipped text and panics without rendering.
+    /// Check frames for missing media and fonts, clipped text, panics and long frames baked
+    /// into the video files, without rendering.
     Inspect(InspectArgs),
     /// Render, measure and query the audio mix.
     #[command(subcommand)]
@@ -1430,9 +1431,17 @@ fn inspect<'a, 'm: 'a, V: Video>(
     frames.dedup();
 
     let mut findings: Vec<Finding> = Vec::new();
+    let mut source_holds = super::source_holds::SourceHolds::default();
+    let media = previewer.media();
     previewer
-        .inspect_each(&frames, |report| {
+        .inspect_each(&frames, |mut report| {
             let frame = report.frame;
+            source_holds.visit(
+                frame,
+                timeline.fps,
+                std::mem::take(&mut report.sources),
+                media,
+            );
             for diagnostic in report.diagnostics {
                 if diagnostic.severity == Severity::Info && !args.info {
                     continue;
@@ -1464,6 +1473,23 @@ fn inspect<'a, 'm: 'a, V: Video>(
             Ok(())
         })
         .map_err(err)?;
+    // The long frames of the video files, in the parts of them the checked frames play.
+    findings.extend(source_holds.finish().into_iter().map(|hold| {
+        Finding {
+            severity: Severity::Warning,
+            key: hold.message(),
+            message: hold.message(),
+            first_frame: hold.first_frame,
+            last_frame: hold.last_frame,
+            first_seconds: timeline.frame_to_seconds(hold.first_frame),
+            last_seconds: timeline.frame_to_seconds(hold.last_frame),
+            frames: hold.seen,
+            scenes: timeline
+                .scenes_at(hold.first_frame)
+                .map(|scene| scene.name.clone())
+                .collect(),
+        }
+    }));
     let pop_scanned_frames = if args.pops {
         findings.extend(scan_pops(json, previewer, renderer, range.clone())?);
         Some(range.len())
