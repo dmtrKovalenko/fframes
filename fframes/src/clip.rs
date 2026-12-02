@@ -225,6 +225,17 @@ impl<'a> Clip<'a> {
             loop_start,
             self.decoder_key(),
             self.editor_fallback_image,
+            || crate::diagnostics::SourceUse::Video {
+                file: self.video.to_owned(),
+                source_seconds: seconds,
+                speed: self.speed_value(),
+                api: crate::diagnostics::VideoApi::Clip,
+                clip_start: Some(self.source.start),
+                clip_end: self.source.end.is_finite().then_some(self.source.end),
+                at: Some(f64::from(self.at)),
+                looping: self.looping,
+                reverse: self.reverse,
+            },
         )
     }
 

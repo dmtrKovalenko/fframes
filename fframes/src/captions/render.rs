@@ -645,6 +645,18 @@ impl Captions {
         }
         let track = self.track(ctx)?;
         let mut active: Vec<_> = track.active_cues(seconds).collect();
+        for (_, cue) in &active {
+            diagnostics::record_source(|| diagnostics::SourceUse::Cue {
+                file: match &self.source {
+                    CaptionSource::Owned(_) => None,
+                    CaptionSource::Media(name) => Some(name.clone()),
+                },
+                text: cue.phrase().to_owned(),
+                start: Some(cue.start),
+                end: Some(cue.end),
+                lookup_seconds: seconds,
+            });
+        }
         if active.is_empty() {
             return Ok(Vec::new());
         }

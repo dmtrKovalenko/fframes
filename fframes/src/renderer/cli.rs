@@ -108,6 +108,9 @@ pub enum Command {
     Svg(SvgArgs),
     /// Scenes, duration and audio tracks.
     Timeline,
+    /// What a frame shows and plays: the scene and its local time, the second of every
+    /// video file, the position in every audio file and the active subtitle cues.
+    Where(WhereArgs),
     /// Check frames for missing media and fonts, clipped text and panics without rendering.
     Inspect(InspectArgs),
     /// Render, measure and query the audio mix.
@@ -115,6 +118,13 @@ pub enum Command {
     Audio(AudioCommand),
     /// Play the video in real time in a native GPU window (needs `fframes_native_player`).
     Preview(PreviewArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct WhereArgs {
+    /// Times of the video, e.g. `4.5s`, `Hook@1.5s`, `135`.
+    #[arg(required = true, value_delimiter = ',', num_args = 1..)]
+    pub at: Vec<String>,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -585,6 +595,7 @@ impl<'r, 'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend, A: Arg
                         }
                         Command::Svg(args) => svg(json, &mut previewer, args),
                         Command::Timeline => timeline(json, &previewer),
+                        Command::Where(args) => where_command(json, &mut previewer, &args),
                         Command::Inspect(args) => {
                             inspect(json, &mut previewer, frame_renderer, args)
                         }
@@ -1511,6 +1522,193 @@ fn inspect<'a, 'm: 'a, V: Video>(
     })
 }
 
+/// One time of `where`.
+#[derive(Serialize)]
+struct WhereAt {
+    spec: String,
+    frame: usize,
+    seconds: f64,
+    scenes: Vec<WhereScene>,
+    video: Vec<crate::diagnostics::SourceUse>,
+    audio: Vec<crate::ActiveTrack>,
+    cues: Vec<crate::diagnostics::SourceUse>,
+}
+
+#[derive(Serialize)]
+struct WhereScene {
+    index: usize,
+    name: String,
+    /// Frames of the video, end exclusive.
+    start_frame: usize,
+    end_frame: usize,
+    local_frame: usize,
+    local_seconds: f64,
+}
+
+fn where_command<'a, 'm: 'a, V: Video>(
+    json: bool,
+    previewer: &mut Previewer<'a, 'm, V>,
+    args: &WhereArgs,
+) -> CliResult {
+    let timeline = previewer.timeline().clone();
+    let fps = timeline.fps as f64;
+    let sample_rate = previewer.options().audio_encoder_options.sample_rate;
+    let (mixer, _) = mixer_for(previewer, timeline.full_range());
+
+    let mut results = Vec::new();
+    for (spec, frame) in resolve_frames(previewer, &args.at)? {
+        // Several components that read the same cue the same way are one line.
+        let mut sources: Vec<crate::diagnostics::SourceUse> = Vec::new();
+        for source in previewer.sources(frame).map_err(err)? {
+            if !sources.contains(&source) {
+                sources.push(source);
+            }
+        }
+        let (cues, video) = sources
+            .into_iter()
+            .partition(|source| matches!(source, crate::diagnostics::SourceUse::Cue { .. }));
+        let seconds = frame as f64 / fps;
+        results.push(WhereAt {
+            spec,
+            frame,
+            seconds,
+            scenes: timeline
+                .scenes_at(frame)
+                .map(|scene| WhereScene {
+                    index: scene.index,
+                    name: scene.name.clone(),
+                    start_frame: scene.frames.start,
+                    end_frame: scene.frames.end,
+                    local_frame: frame - scene.frames.start,
+                    local_seconds: (frame - scene.frames.start) as f64 / fps,
+                })
+                .collect(),
+            video,
+            audio: mixer.active_tracks_at((seconds * sample_rate as f64).round() as usize),
+            cues,
+        });
+    }
+
+    print(json, &results, || {
+        results
+            .iter()
+            .map(where_text)
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    Ok(ExitCode::SUCCESS)
+}
+
+fn where_text(at: &WhereAt) -> String {
+    use crate::diagnostics::{SourceUse, VideoApi};
+
+    let mut text = format!("{}  frame {}  {:.3}s", at.spec, at.frame, at.seconds);
+    for scene in &at.scenes {
+        let _ = write!(
+            text,
+            "\n  scene #{} {}  {:.3}s local (frames {}..{})",
+            scene.index, scene.name, scene.local_seconds, scene.start_frame, scene.end_frame
+        );
+    }
+    let name_width = at
+        .video
+        .iter()
+        .filter_map(|source| match source {
+            SourceUse::Video { file, .. } => Some(file.len()),
+            SourceUse::Cue { .. } => None,
+        })
+        .chain(at.audio.iter().map(|track| track.file.len()))
+        .max()
+        .unwrap_or(0);
+
+    for source in &at.video {
+        let SourceUse::Video {
+            file,
+            source_seconds,
+            speed,
+            api,
+            clip_start,
+            clip_end,
+            at: starts_at,
+            looping,
+            reverse,
+        } = source
+        else {
+            continue;
+        };
+        let _ = write!(
+            text,
+            "\n  video {file:<name_width$}  {source_seconds:.3}s  "
+        );
+        match api {
+            VideoApi::Clip => {
+                let _ = write!(text, "clip {}..", clip_start.unwrap_or(0.0));
+                if let Some(end) = clip_end {
+                    let _ = write!(text, "{end}");
+                }
+                let _ = write!(
+                    text,
+                    " at {:.1}s, speed {speed:.2}",
+                    starts_at.unwrap_or(0.0)
+                );
+            }
+            VideoApi::Synced => {
+                let _ = write!(
+                    text,
+                    "synced from {:.1}s, speed {speed:.2}",
+                    starts_at.unwrap_or(0.0)
+                );
+            }
+            VideoApi::At => text.push_str("fixed second (video_frame_at)"),
+        }
+        if *reverse {
+            text.push_str(", reversed");
+        }
+        if *looping {
+            text.push_str(", looping");
+        }
+    }
+    for track in &at.audio {
+        let _ = write!(
+            text,
+            "\n  audio {:<name_width$}  {:.3}s  {:.1} dB",
+            track.file, track.file_seconds, track.gain_db
+        );
+        if track.voice {
+            text.push_str(", voice");
+        }
+        if track.ducked_db < -0.05 {
+            let _ = write!(text, ", ducked {:.1} dB", track.ducked_db);
+        }
+        text.push_str(&track_processing(track.rate, &track.effects));
+    }
+    for source in &at.cues {
+        let SourceUse::Cue {
+            file,
+            text: cue,
+            start,
+            end,
+            lookup_seconds,
+        } = source
+        else {
+            continue;
+        };
+        let _ = write!(text, "\n  cue   {cue:?}");
+        if let (Some(start), Some(end)) = (start, end) {
+            let _ = write!(text, "  {start:.2}s..{end:.2}s");
+        }
+        let _ = write!(text, " (looked up at {lookup_seconds:.3}s");
+        if let Some(file) = file {
+            let _ = write!(text, ", {file}");
+        }
+        text.push(')');
+    }
+    if at.video.is_empty() && at.audio.is_empty() && at.cues.is_empty() {
+        text.push_str("\n  no video sources, audio or cues");
+    }
+    text
+}
+
 /// One time of `audio at`.
 #[derive(Serialize)]
 struct AudioAt {
@@ -1907,6 +2105,9 @@ mod tests {
 
         let cli = Cli::<NoArgs>::try_parse_from(["video"]).unwrap();
         assert!(cli.command.is_none());
+
+        let cli = Cli::<NoArgs>::try_parse_from(["video", "where", "4.5s,Hook@1.5s"]).unwrap();
+        assert!(matches!(cli.command, Some(Command::Where(WhereArgs { ref at })) if at.len() == 2));
 
         let cli = Cli::<NoArgs>::try_parse_from(["video", "preview", "Intro", "--paused"]).unwrap();
         assert!(
