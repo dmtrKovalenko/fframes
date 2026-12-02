@@ -79,6 +79,22 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
         )
     }
 
+    /// Checks that the final file `output` can be written with the encoders of this
+    /// render, see [`super::concatenator::preflight_output`]. Call it after
+    /// [`Self::with_encoder_input`] and before the first frame is rendered.
+    pub fn preflight(&self, output: &Path) -> RenderEncodingResult<()> {
+        // like the encoders of the segments, which do not exist yet
+        unsafe {
+            crate::ffmpeg_sys_fframes::av_log_set_level(self.logger.get_libav_log_level());
+        }
+        super::concatenator::preflight_output(
+            output,
+            self.render_options,
+            &self.encoder_info()?,
+            &self.input,
+        )
+    }
+
     /// What every frame given to [`Self::submit_frame`] has to be.
     pub fn encoder_input(&self) -> &EncoderInput {
         &self.input

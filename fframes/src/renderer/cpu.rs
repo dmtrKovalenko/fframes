@@ -210,6 +210,9 @@ impl FFramesRenderBackend for CpuRenderingBackend {
             .and_then(|encoder| self.negotiate_encoder_input(&encoder))
             .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
         let writer = writer.with_encoder_input(encoder_input);
+        writer
+            .preflight(output)
+            .map_err(FFramesRendererError::OutputError)?;
         let failed = AtomicBool::new(false);
         let svgr_images = SvgrImages::new(self.svgr_rasterizer());
 

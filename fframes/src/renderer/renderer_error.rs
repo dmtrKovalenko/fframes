@@ -7,6 +7,11 @@ pub enum RenderEncodingError {
     Aborted,
     MissingVideoStreamInFile(PathBuf),
     CantOpenFile(PathBuf),
+    /// The file can not be created or opened for writing. Contains the reason libav gives.
+    CantCreateFile(PathBuf, String),
+    /// The check before the first frame found that the output file can not be written
+    /// as requested.
+    OutputNotUsable(Box<OutputProblem>),
     CantAllocate(String),
     CantWriteFrame(String),
     /// The encoder (`avcodec_send_frame`) rejected the frame. Contains the ffmpeg
@@ -39,6 +44,11 @@ impl fmt::Display for RenderEncodingError {
                 Self::MissingVideoStreamInFile(file) =>
                     format!("Missing video stream in file {}", file.to_string_lossy().as_ref().cyan()),
                 Self::CantOpenFile(file) => format!("Can not open file {}", file.to_string_lossy().as_ref().cyan()),
+                Self::CantCreateFile(file, reason) => format!(
+                    "Can not create file {}: {reason}",
+                    file.to_string_lossy().as_ref().cyan()
+                ),
+                Self::OutputNotUsable(problem) => problem.to_string(),
                 Self::UnknownExtension(file) => format!(
                     "Can not deduce file format of output file {} from extension.",
                     file.to_string_lossy().as_ref().cyan().bold()
@@ -78,9 +88,45 @@ impl fmt::Debug for RenderEncodingError {
 
 pub type RenderEncodingResult<T> = Result<T, RenderEncodingError>;
 
+/// Why an output file can not be written, with what it was going to be written with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputProblem {
+    /// The file the render was asked to write.
+    pub output: PathBuf,
+    /// What failed, with the reason libav gives.
+    pub problem: String,
+    /// The libav name of the container (`mp4`, `webm`, `matroska`), `unknown` when the
+    /// extension names none.
+    pub container: String,
+    /// The libav name of the video encoder, e.g. `libx264`.
+    pub video_encoder: String,
+    /// The pixel format the video encoder is opened with, e.g. `yuv420p`.
+    pub pixel_format: String,
+    /// The libav name of the audio encoder, `None` when the container has none.
+    pub audio_encoder: Option<String>,
+}
+
+impl fmt::Display for OutputProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Can not write {}: {}\nContainer: {}, video encoder: {} ({}), audio encoder: {}",
+            self.output.to_string_lossy().as_ref().cyan(),
+            self.problem,
+            self.container,
+            self.video_encoder,
+            self.pixel_format,
+            self.audio_encoder.as_deref().unwrap_or("none"),
+        )
+    }
+}
+
 pub enum FFramesRendererError {
     RenderChunkError(usize, RenderEncodingError),
     ConcatChunkError(RenderEncodingError),
+    /// The output file can not be written as requested. Found before the first frame is
+    /// rendered.
+    OutputError(RenderEncodingError),
     IOError(std::io::Error),
     MissingRequiredMedia(String),
     ImageError((String, image::ImageError)),
@@ -135,6 +181,7 @@ impl fmt::Debug for FFramesRendererError {
                 Self::ConcatChunkError(error)=>  format!(
                     "Concatenation of rendered video chunks failed.\nReason: {error}",
                 ),
+                Self::OutputError(error) => error.to_string(),
                 Self::IOError(err) => format!("{}\n{err}", "FS error:".bold()),
                 Self::MissingRequiredMedia(required_media) => format!(
                     "Missing required media {}. Verify that you provided correct media_dir.",

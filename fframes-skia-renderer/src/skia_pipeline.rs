@@ -201,6 +201,9 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
             .min_segment_frames(ctx.time_base.fps),
     );
     let writer = writer.with_encoder_input(encoder_input);
+    writer
+        .preflight(output)
+        .map_err(FFramesRendererError::OutputError)?;
 
     #[cfg(feature = "debug")]
     let metrics = crate::metrics::PipelineMetrics::new(generators, gpu_contexts, workers);

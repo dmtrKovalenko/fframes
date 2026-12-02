@@ -289,6 +289,25 @@ impl Drop for Encoder {
     }
 }
 
+impl Encoder {
+    /// Closes the file without a trailer and frees the encoders. For a file that was
+    /// opened only to find out whether it can be opened.
+    pub(crate) fn discard(mut self) {
+        unsafe {
+            self.video_stream.free();
+            if let Some(mut audio_stream) = self.audio_stream.take() {
+                audio_stream.free();
+            }
+            if !(*self.oc).pb.is_null() {
+                avio_closep(&raw mut (*self.oc).pb);
+            }
+            avformat_free_context(self.oc);
+            // `Drop` has nothing left to do
+            self.oc = std::ptr::null_mut();
+        }
+    }
+}
+
 /// What an [`Encoder`] writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EncoderOutput {
@@ -374,7 +393,7 @@ impl Encoder {
             );
 
             let audio_stream = matches!(output, EncoderOutput::Final { with_audio: true })
-                .then(|| Stream::make_audio(oc, &render_options.audio_encoder_options))
+                .then(|| Stream::make_audio(oc, &render_options.audio_encoder_options, true))
                 .transpose()?;
 
             write_header(oc, matches!(output, EncoderOutput::Final { .. }))?;

@@ -1,7 +1,8 @@
 use super::{
-    encoder::Encoder,
+    encoder::{Encoder, EncoderOptions},
     encoder_frame::EncoderFrame,
-    renderer_error::{RenderEncodingError, RenderEncodingResult},
+    frame_export::{EncoderInput, VideoEncoderInfo},
+    renderer_error::{OutputProblem, RenderEncodingError, RenderEncodingResult},
     stream::Stream,
     stream::StreamVariant,
 };
@@ -131,6 +132,141 @@ unsafe fn can_copy_segment_from_header(
     }
 }
 
+/// The step of opening the final file that failed.
+enum OutputStage {
+    Container,
+    VideoStream,
+    AudioEncoder,
+    File,
+    Header,
+}
+
+/// Where the video stream of the final file takes its parameters from.
+enum FinalVideo<'a> {
+    /// An encoded segment whose packets are copied into the file.
+    Segment(*const AVStream),
+    /// An encoder opened like the encoders of the segments, before a segment exists.
+    Encoder {
+        size: (i32, i32, i32),
+        options: &'a EncoderOptions<'a>,
+        input: &'a EncoderInput,
+    },
+    /// No video stream at all.
+    None,
+}
+
+/// Opens the final file: the container for `output`, the video stream, the audio encoder
+/// and the file itself, then writes the header. The render and the check before it
+/// ([`preflight_output`]) both open the file here, so the check finds what the render
+/// would run into.
+unsafe fn open_final_output(
+    output: &Path,
+    render_options: &RenderOptions,
+    video: FinalVideo<'_>,
+    warn: bool,
+) -> Result<Encoder, (OutputStage, RenderEncodingError)> {
+    unsafe {
+        let output_file = CString::new(output.to_string_lossy().as_ref())
+            .map_err(|err| (OutputStage::File, RenderEncodingError::CStringError(err)))?;
+        let mut oc: *mut AVFormatContext = std::ptr::null_mut();
+        let status = avformat_alloc_output_context2(
+            &raw mut oc,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            output_file.as_ptr(),
+        );
+        if status < 0 || oc.is_null() {
+            return Err((
+                OutputStage::Container,
+                RenderEncodingError::UnknownExtension(output.to_owned()),
+            ));
+        }
+
+        let video_stream = match video {
+            FinalVideo::Segment(segment) => {
+                let st = avformat_new_stream(oc, std::ptr::null_mut());
+                if st.is_null() {
+                    Err(RenderEncodingError::CantAllocate("video stream".to_owned()))
+                } else {
+                    let status = avcodec_parameters_copy((*st).codecpar, (*segment).codecpar);
+                    (*st).time_base = (*segment).time_base;
+                    if status < 0 {
+                        Err(RenderEncodingError::FFmpegError(
+                            status,
+                            crate::renderer::encoder::av_error_to_string(status),
+                        ))
+                    } else {
+                        Ok(Stream {
+                            st,
+                            enc: std::ptr::null_mut(),
+                            variant: StreamVariant::Video,
+                        })
+                    }
+                }
+            }
+            FinalVideo::Encoder {
+                size: (width, height, fps),
+                options,
+                input,
+            } => Stream::make_video(width, height, fps, oc, options, input, 1),
+            FinalVideo::None => Ok(Stream {
+                st: std::ptr::null_mut(),
+                enc: std::ptr::null_mut(),
+                variant: StreamVariant::Video,
+            }),
+        };
+        let mut video_stream = match video_stream {
+            Ok(video_stream) => video_stream,
+            Err(err) => {
+                avformat_free_context(oc);
+                return Err((OutputStage::VideoStream, err));
+            }
+        };
+
+        let mut audio_stream =
+            match Stream::make_audio(oc, &render_options.audio_encoder_options, warn) {
+                Ok(audio_stream) => audio_stream,
+                Err(err) => {
+                    video_stream.free();
+                    avformat_free_context(oc);
+                    return Err((OutputStage::AudioEncoder, err));
+                }
+            };
+
+        let status = avio_open(&raw mut (*oc).pb, output_file.as_ptr(), AVIO_FLAG_WRITE);
+        // `Encoder::drop` writes the trailer, which libavformat only allows
+        // after a successful header write, so the encoder is only built once
+        // the header is out and a failure before that releases the context by hand.
+        let result = if status < 0 {
+            Err((
+                OutputStage::File,
+                RenderEncodingError::CantCreateFile(
+                    output.to_owned(),
+                    crate::renderer::encoder::av_error_to_string(status),
+                ),
+            ))
+        } else {
+            crate::renderer::encoder::write_header(oc, true)
+                .map_err(|err| (OutputStage::Header, err))
+        };
+        if let Err(err) = result {
+            video_stream.free();
+            audio_stream.free();
+            if !(*oc).pb.is_null() {
+                avio_closep(&raw mut (*oc).pb);
+            }
+            avformat_free_context(oc);
+            return Err(err);
+        }
+
+        Ok(Encoder {
+            video_stream,
+            audio_stream: Some(audio_stream),
+            oc,
+        })
+    }
+}
+
 unsafe fn create_encoder_copy_from_file(
     file: &Path,
     output: &Path,
@@ -138,65 +274,156 @@ unsafe fn create_encoder_copy_from_file(
 ) -> Result<Encoder, RenderEncodingError> {
     unsafe {
         let mut input_format_ctx: *mut AVFormatContext = std::ptr::null_mut();
-        let mut output_format_ctx: *mut AVFormatContext = std::ptr::null_mut();
-
         let input_video_stream =
-            open_file_stream(file, &mut input_format_ctx, AVMediaType::AVMEDIA_TYPE_VIDEO)?;
-
-        let output_file = CString::new(output.to_string_lossy().as_ref())
-            .map_err(RenderEncodingError::CStringError)?;
-        avformat_alloc_output_context2(
-            &raw mut output_format_ctx,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            output_file.as_ptr(),
-        );
-
-        let output_video_stream = avformat_new_stream(output_format_ctx, std::ptr::null_mut());
-        let mut audio_stream =
-            match Stream::make_audio(output_format_ctx, &render_options.audio_encoder_options) {
-                Ok(audio_stream) => audio_stream,
-                Err(err) => {
-                    avformat_close_input(&raw mut input_format_ctx);
-                    avformat_free_context(output_format_ctx);
-                    return Err(err);
-                }
-            };
-
-        avcodec_parameters_copy(
-            (*output_video_stream).codecpar,
-            (*input_video_stream).codecpar,
-        );
-        (*output_video_stream).time_base = (*input_video_stream).time_base;
-
-        avformat_close_input(&raw mut input_format_ctx);
-        avio_open(
-            &raw mut (*output_format_ctx).pb,
-            output_file.as_ptr(),
-            AVIO_FLAG_WRITE,
-        );
-
-        // `Encoder::drop` writes the trailer, which libavformat only allows
-        // after a successful header write, so the encoder is only built once
-        // the header is out and a failed header releases the context by hand.
-        if let Err(err) = crate::renderer::encoder::write_header(output_format_ctx, true) {
-            audio_stream.free();
-            if !(*output_format_ctx).pb.is_null() {
-                avio_closep(&raw mut (*output_format_ctx).pb);
-            }
-            avformat_free_context(output_format_ctx);
-            return Err(err);
+            open_file_stream(file, &mut input_format_ctx, AVMediaType::AVMEDIA_TYPE_VIDEO);
+        let encoder = input_video_stream.and_then(|segment| {
+            open_final_output(output, render_options, FinalVideo::Segment(segment), true)
+                .map_err(|(_, err)| err)
+        });
+        if !input_format_ctx.is_null() {
+            avformat_close_input(&raw mut input_format_ctx);
         }
 
-        Ok(Encoder {
-            video_stream: Stream {
-                st: output_video_stream,
-                enc: std::ptr::null_mut(),
-                variant: StreamVariant::Video,
-            },
-            audio_stream: Some(audio_stream),
-            oc: output_format_ctx,
-        })
+        encoder
+    }
+}
+
+/// Removes the file the check wrote, also when the check fails.
+struct RemoveOnDrop(PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn c_name(name: *const std::ffi::c_char) -> Option<String> {
+    (!name.is_null()).then(|| {
+        unsafe { std::ffi::CStr::from_ptr(name) }
+            .to_string_lossy()
+            .into_owned()
+    })
+}
+
+/// Opens the final file the way [`concat_video_files_with_audio`] will after the last
+/// frame, and removes it again. A render that can not deliver its file fails here in a
+/// few milliseconds and not after every frame is rendered: a directory that is missing or
+/// not writable, an audio encoder that is not available or does not open, a video encoder
+/// that does not open with its options and pixel format, or streams that the container
+/// rejects when its header is written.
+///
+/// The file is written as a hidden file next to `output` with the same extension, so the
+/// same directory and the same muxer are checked. `output` itself is not touched.
+///
+/// `encoder` and `input` are the video encoder of the render and what the backend
+/// negotiated for it.
+pub fn preflight_output(
+    output: &Path,
+    render_options: &RenderOptions,
+    encoder: &VideoEncoderInfo<'_>,
+    input: &EncoderInput,
+) -> RenderEncodingResult<()> {
+    let extension = output
+        .extension()
+        .ok_or_else(|| RenderEncodingError::UnknownExtension(output.to_owned()))?
+        .to_string_lossy();
+    let probe = output.with_file_name(format!(
+        ".fframes-preflight-{}.{extension}",
+        uuid::Uuid::new_v4()
+    ));
+    let _remove_probe = RemoveOnDrop(probe.clone());
+
+    unsafe {
+        let probe_name = CString::new(probe.to_string_lossy().as_ref())
+            .map_err(RenderEncodingError::CStringError)?;
+        let format = av_guess_format(std::ptr::null(), probe_name.as_ptr(), std::ptr::null());
+        let describe = |problem: String| {
+            let audio_encoder = (!format.is_null())
+                .then(|| {
+                    super::stream::find_encoder(
+                        render_options.audio_encoder_options.preferred_encoder,
+                        (*format).audio_codec,
+                        false,
+                    )
+                    .ok()
+                })
+                .flatten()
+                .and_then(|codec| c_name((*codec).name));
+            RenderEncodingError::OutputNotUsable(Box::new(OutputProblem {
+                output: output.to_owned(),
+                problem,
+                container: (!format.is_null())
+                    .then(|| c_name((*format).name))
+                    .flatten()
+                    .unwrap_or_else(|| "unknown".to_owned()),
+                video_encoder: encoder.name().to_owned(),
+                pixel_format: c_name(av_get_pix_fmt_name(input.pixel_format))
+                    .unwrap_or_else(|| format!("{:?}", input.pixel_format)),
+                audio_encoder,
+            }))
+        };
+
+        // An encoder for hardware frames needs the device and the frame pool of the
+        // backend, and a hardware encoder opens a session with the driver. Backends that
+        // offer hardware frames have opened the encoder already while they negotiated
+        // (`VideoEncoderInfo::try_open`). So it is not opened a second time here. The
+        // file is checked without a video stream, and the container is only asked
+        // whether it stores the codec.
+        let hardware = encoder.is_hardware()
+            || super::frame_export::is_hardware_pixel_format(input.pixel_format)
+            || input.hw_frames_ctx.is_some()
+            || input.hw_device_ctx.is_some();
+        let video = if hardware {
+            if !format.is_null()
+                && avformat_query_codec(format, (*encoder.as_ptr()).id, FF_COMPLIANCE_NORMAL) == 0
+            {
+                return Err(describe(
+                    "the container does not store video of this encoder".to_owned(),
+                ));
+            }
+            FinalVideo::None
+        } else {
+            FinalVideo::Encoder {
+                size: (encoder.width, encoder.height, encoder.fps),
+                options: encoder.options,
+                input,
+            }
+        };
+
+        match open_final_output(&probe, render_options, video, false) {
+            Ok(encoder) => {
+                encoder.discard();
+                Ok(())
+            }
+            Err((stage, err)) => Err(describe(match stage {
+                OutputStage::Container => {
+                    "no container is known for this file extension".to_owned()
+                }
+                OutputStage::VideoStream => {
+                    format!("the video encoder can not be opened: {err}")
+                }
+                OutputStage::AudioEncoder => {
+                    format!("the audio encoder can not be opened: {err}")
+                }
+                OutputStage::File => {
+                    let reason = match err {
+                        RenderEncodingError::CantCreateFile(_, reason) => reason,
+                        err => err.to_string(),
+                    };
+                    let directory = match output.parent() {
+                        Some(parent) if !parent.as_os_str().is_empty() => parent,
+                        _ => Path::new("."),
+                    };
+                    format!(
+                        "no file can be created in {}: {reason}",
+                        directory.to_string_lossy()
+                    )
+                }
+                OutputStage::Header => {
+                    format!("the container does not accept these streams: {err}")
+                }
+            })),
+        }
     }
 }
 
@@ -779,6 +1006,84 @@ mod tests {
                 "pts must increase: {timestamps:?}"
             );
         }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    fn preflight(output: &Path, video_encoder: &'static str) -> RenderEncodingResult<()> {
+        let options = RenderOptions {
+            video_encoder_options: EncoderOptions {
+                preferred_encoder: Some(video_encoder),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let encoder =
+            VideoEncoderInfo::for_output(output, (64, 48, FPS), &options.video_encoder_options)?;
+        preflight_output(
+            output,
+            &options,
+            &encoder,
+            &EncoderInput::for_options(&options.video_encoder_options),
+        )
+    }
+
+    fn output_problem(result: RenderEncodingResult<()>) -> OutputProblem {
+        match result {
+            Err(RenderEncodingError::OutputNotUsable(problem)) => *problem,
+            other => panic!("expected an output problem, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn preflight_accepts_a_writable_output_and_leaves_no_file() {
+        let directory = temp_directory();
+        let started = std::time::Instant::now();
+        preflight(&directory.join("out.mp4"), "libx264").unwrap();
+        println!("preflight of libx264 in mp4: {:?}", started.elapsed());
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn preflight_names_a_directory_that_can_not_be_written() {
+        let directory = temp_directory();
+        let missing = directory.join("missing");
+        let problem = output_problem(preflight(&missing.join("out.mp4"), "libx264"));
+        assert!(problem.problem.contains("no file can be created"));
+        assert!(problem.problem.contains(missing.to_str().unwrap()));
+        assert_eq!(problem.output, missing.join("out.mp4"));
+        assert_eq!(problem.container, "mp4");
+        assert_eq!(problem.video_encoder, "libx264");
+        assert_eq!(problem.pixel_format, "yuv420p");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let read_only = directory.join("read-only");
+            std::fs::create_dir(&read_only).unwrap();
+            std::fs::set_permissions(&read_only, std::fs::Permissions::from_mode(0o555)).unwrap();
+            // root writes anywhere
+            if std::fs::File::create(read_only.join("probe")).is_err() {
+                let problem = output_problem(preflight(&read_only.join("out.mp4"), "libx264"));
+                assert!(problem.problem.contains("no file can be created"));
+            }
+            std::fs::set_permissions(&read_only, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn preflight_names_the_container_and_the_encoder_it_rejects() {
+        let directory = temp_directory();
+        // WebM stores VP8, VP9 and AV1 only
+        let problem = output_problem(preflight(&directory.join("out.webm"), "libx264"));
+        assert_eq!(problem.container, "webm");
+        assert_eq!(problem.video_encoder, "libx264");
+        let message = problem.to_string();
+        assert!(message.contains("webm") && message.contains("libx264"));
+        assert!(message.contains("yuv420p"));
+        // the file that was written for the check is gone
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0);
         std::fs::remove_dir_all(directory).unwrap();
     }
 

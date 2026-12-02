@@ -288,6 +288,7 @@ impl Stream {
         preferred_encoder: Option<&str>,
         codec_id: AVCodecID,
         oc: *mut AVFormatContext,
+        warn_about_fallback: bool,
     ) -> RenderEncodingResult<(
         *const AVCodec,
         AVCodecID,
@@ -295,7 +296,7 @@ impl Stream {
         *mut AVCodecContext,
     )> {
         unsafe {
-            let codec = find_encoder(preferred_encoder, codec_id, true)?;
+            let codec = find_encoder(preferred_encoder, codec_id, warn_about_fallback)?;
             let codec_id = (*codec).id;
 
             let st = avformat_new_stream(oc, std::ptr::null_mut());
@@ -325,6 +326,7 @@ impl Stream {
                 encoder_options.preferred_encoder,
                 (*(*oc).oformat).video_codec,
                 oc,
+                true,
             )?;
 
             (*st).time_base = AVRational { num: 1, den: fps };
@@ -351,20 +353,24 @@ impl Stream {
         }
     }
 
+    /// `warn` prints the fallbacks (another encoder, another sample rate). The check of
+    /// the output before a render opens the same stream without them.
     pub(crate) unsafe fn make_audio(
         oc: *mut AVFormatContext,
         encoder_options: &EncoderOptions,
+        warn: bool,
     ) -> RenderEncodingResult<Self> {
         unsafe {
             let (codec, _codec_id, st, c) = Self::prepare_stream_codec(
                 encoder_options.preferred_encoder,
                 (*(*oc).oformat).audio_codec,
                 oc,
+                warn,
             )?;
 
             let sample_rate = encoder_options.sample_rate as i32;
             let validated_sample_rate = validate_sample_rate_fits_codec(codec, sample_rate);
-            if validated_sample_rate != sample_rate {
+            if validated_sample_rate != sample_rate && warn {
                 eprintln!(
                     "Warning: sample_rate ({sample_rate}) provided in encoder_options are not available for the codec, using {validated_sample_rate} instead",
                 );

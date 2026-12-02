@@ -140,3 +140,66 @@ fn renders_and_decodes_video() {
 fn override_fps_sets_the_rendered_frame_rate() {
     render_and_check("override-fps", Some(FPS / 2));
 }
+
+/// Counts the frames it is asked for.
+#[derive(Debug, Default)]
+struct CountingVideo {
+    rendered: std::sync::atomic::AtomicUsize,
+}
+
+impl Video for CountingVideo {
+    const FPS: usize = FPS;
+    const WIDTH: usize = 320;
+    const HEIGHT: usize = 240;
+    const BACKGROUND_COLOR: Color = Color::BLACK;
+
+    fn duration(&self) -> Duration<'_> {
+        Duration::Seconds(SECONDS)
+    }
+
+    fn audio(&self) -> AudioMap<'_> {
+        AudioMap::none()
+    }
+
+    fn render_frame<'a>(&'a self, _frame: Frame, _ctx: &FFramesContext<'a, '_>) -> Svgr<'a> {
+        self.rendered
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Svgr::empty()
+    }
+}
+
+#[test]
+fn output_that_can_not_be_written_fails_before_the_first_frame() {
+    let dir = std::env::temp_dir().join(format!("fframes-preflight-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let output = dir.join("missing-directory").join("out.mp4");
+    let video = CountingVideo::default();
+
+    let error = fframes::render(
+        &output,
+        &video,
+        fframes::cpu::CpuRenderingBackend {
+            concurrency: 2,
+            ..Default::default()
+        },
+        &RenderOptions {
+            logger: fframes::fframes_logger::FFramesLoggerVariant::Silent,
+            tmp_files_directory: Some(&dir.join("chunks")),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+
+    assert_eq!(video.rendered.load(std::sync::atomic::Ordering::Relaxed), 0);
+    let message = error.to_string();
+    assert!(
+        message.contains("missing-directory") && message.contains("mp4"),
+        "{message}"
+    );
+    assert!(matches!(
+        error,
+        fframes::FFramesRendererError::OutputError(_)
+    ));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
