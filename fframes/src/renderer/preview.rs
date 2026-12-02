@@ -214,6 +214,8 @@ pub struct PreviewRequest {
     pub software_decode: bool,
     /// `auto`, `metal`, `vulkan` or `cpu`.
     pub backend: String,
+    /// The global `--json` flag: the player reports that it is ready as JSON.
+    pub json: bool,
 }
 
 /// The resolved structure of a video: size, duration, scenes and audio tracks.

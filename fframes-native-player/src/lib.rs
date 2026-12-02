@@ -40,6 +40,7 @@ mod icons;
 mod motion;
 mod options;
 mod presenter;
+mod ready;
 mod scheduler;
 mod studio;
 
@@ -161,6 +162,7 @@ pub fn play<'a, 'media: 'a, TVideo: Video + Sync>(
             window_size,
             fit_portrait_to_screen: aspect < 1. && options.window_size.is_none(),
             backend: options.backend,
+            ready_signal: options.ready_signal,
             vsync: options.vsync,
             studio: studio::Studio::new(
                 time_base,
@@ -273,6 +275,11 @@ pub fn cli_preview<'a, 'media: 'a, TVideo: Video + Sync>(
             audio: request.audio,
             software_decode: request.software_decode,
             audio_mix: options.audio_mix,
+            ready_signal: if request.json {
+                ReadySignal::Json
+            } else {
+                ReadySignal::Text
+            },
             ..Default::default()
         },
     )

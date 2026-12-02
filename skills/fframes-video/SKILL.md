@@ -224,6 +224,11 @@ Choose checks that cover the change:
    play/pause, h/l seek a second, j/k step a frame, q quit). It blocks until closed, so start
    it in the background when running it for the user. Show the command and offer to launch
    it as described above; after edits, use a specific second near the change.
+   To know the window shows the video, read its stdout: it prints one line when the first
+   frame is on screen, `preview ready: <name> pid=… frame=36 (1.200s) backend=metal`. With
+   `--json` the line is `{"event":"preview_ready","pid":..,"frame":..,"seconds":..,
+   "paused":..,"backend":"metal"}`. Wait for this line. Do not poll process ids or sleep a
+   fixed time. No line and an exited process means the preview failed: read stderr.
 
 When an encoded sample is needed, `F render Intro --draft` encodes one scene at half
 resolution. `F render` writes the full video for a requested final export.
@@ -260,7 +265,7 @@ times with commas.
 | `frame TIMES [-o dir] [--svg] [--crop x,y,w,h] [--zoom N] [--ids]` | full-size PNGs (and the laid-out SVG) of chosen frames, sharp crops, labelled elements |
 | `onion RANGE -n N` | see a movement's trajectory and easing |
 | `svg TIME` | read a frame's final SVG as text (positions, text, colors) |
-| `preview [TIME] [--paused] [--mute]` | real-time window with sound, for the user |
+| `preview [TIME] [--paused] [--mute]` | real-time window with sound, for the user; prints `preview ready: ...` to stdout once the first frame is on screen |
 | `render [RANGE] [-o out.mp4] [--draft] [--verify]` | encode the video or a part of it (audio cut to match); `--verify` decodes the written file and checks its frame count and timestamps, exit code 2 when it fails |
 | `audio analyze [RANGE] [--waveform w.png]` | loudness (LUFS), true peak, clipping, silence, per scene |
 | `audio at TIMES` | which sounds play at a moment, where in their file and how loud |

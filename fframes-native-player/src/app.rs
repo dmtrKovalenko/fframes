@@ -73,6 +73,7 @@ pub(crate) struct AppConfig<'a> {
     pub window_size: LogicalSize<u32>,
     pub fit_portrait_to_screen: bool,
     pub backend: PlayerBackend,
+    pub ready_signal: crate::ReadySignal,
     pub vsync: bool,
     pub fps: usize,
     pub duration_in_frames: usize,
@@ -127,6 +128,8 @@ pub(crate) struct App<'s> {
     frames_shown: usize,
     /// The position of the frame last drawn into the window.
     presented: Option<u64>,
+    /// The ready line is still to be printed, see `PlayerOptions::ready_signal`.
+    ready_pending: bool,
     shown_fps: f64,
     title_updated_at: Instant,
 }
@@ -185,6 +188,7 @@ impl<'s> App<'s> {
             stats_since: now,
             frames_shown: 0,
             presented: None,
+            ready_pending: config.ready_signal != crate::ReadySignal::None,
             shown_fps: 0.,
             title_updated_at: now,
             config,
@@ -702,6 +706,22 @@ impl<'s> App<'s> {
                 self.frames_shown += 1;
             }
             self.presented = position;
+
+            // Presents before the first tree draw only the background and the controls.
+            if self.ready_pending
+                && let Some(position) = position
+            {
+                self.ready_pending = false;
+                crate::ready::Ready {
+                    title: self.config.title,
+                    frame: self.scheduler.frame_of(position, self.looping),
+                    fps: self.config.fps,
+                    duration_in_frames: self.config.duration_in_frames,
+                    paused: !self.clock.is_playing(),
+                    backend: presenter.backend_name(),
+                }
+                .announce(self.config.ready_signal);
+            }
         }
 
         Ok(())
@@ -853,6 +873,7 @@ mod tests {
                 window_size: LogicalSize::new(640, 480),
                 fit_portrait_to_screen: false,
                 backend: PlayerBackend::Cpu,
+                ready_signal: crate::ReadySignal::None,
                 vsync: false,
                 fps: time.fps,
                 duration_in_frames: timeline.duration_in_frames,

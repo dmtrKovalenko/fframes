@@ -30,6 +30,10 @@ impl WindowTarget for CpuTarget {
         false
     }
 
+    fn name(&self) -> &'static str {
+        "cpu"
+    }
+
     fn resize(&mut self, width: u32, height: u32) -> PlayerResult<()> {
         let (Some(nonzero_width), Some(nonzero_height)) =
             (NonZeroU32::new(width), NonZeroU32::new(height))
