@@ -265,6 +265,7 @@ times with commas.
 | `frame TIMES [-o dir] [--svg] [--crop x,y,w,h] [--zoom N] [--ids]` | full-size PNGs (and the laid-out SVG) of chosen frames, sharp crops, labelled elements |
 | `onion RANGE -n N` | see a movement's trajectory and easing |
 | `svg TIME` | read a frame's final SVG as text (positions, text, colors) |
+| `where TIME[,TIME]` | the scene and its local time, the second of each video file shown, the position in each audio file, the cues looked up |
 | `preview [TIME] [--paused] [--mute]` | real-time window with sound, for the user; prints `preview ready: ...` to stdout once the first frame is on screen |
 | `render [RANGE] [-o out.mp4] [--draft] [--verify]` | encode the video or a part of it (audio cut to match); `--verify` decodes the written file and checks its frame count and timestamps, exit code 2 when it fails |
 | `audio analyze [RANGE] [--waveform w.png]` | loudness (LUFS), true peak, clipping, silence, per scene |

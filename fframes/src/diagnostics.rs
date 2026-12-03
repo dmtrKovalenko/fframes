@@ -121,6 +121,91 @@ thread_local! {
     static COLLECTOR: RefCell<Option<Vec<Diagnostic>>> = const { RefCell::new(None) };
 }
 
+thread_local! {
+    static SOURCES: RefCell<Option<Vec<SourceUse>>> = const { RefCell::new(None) };
+}
+
+/// How a frame asked for a frame of a video file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoApi {
+    /// [`Clip`](crate::Clip)
+    Clip,
+    /// `Frame::get_synced_video_frame`
+    Synced,
+    /// `Frame::video_frame_at`: a fixed second of the file.
+    At,
+}
+
+/// A timed source a frame read: which second of a video file it shows, which cue of a
+/// subtitle track. Recorded by [`collect_sources`] only, for the `where` command.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SourceUse {
+    Video {
+        file: String,
+        /// The second of the file the frame asked for.
+        source_seconds: f64,
+        /// Seconds of the file per second of the timeline, `0.0` for a fixed second.
+        speed: f64,
+        api: VideoApi,
+        /// The seconds of the file a clip plays. No end: to the end of the file.
+        clip_start: Option<f64>,
+        clip_end: Option<f64>,
+        /// The second of the scene (or of the video) the source starts to play at.
+        at: Option<f64>,
+        looping: bool,
+        reverse: bool,
+    },
+    Cue {
+        /// The subtitle file, when the lookup knows it.
+        file: Option<String>,
+        text: String,
+        /// Start and end of the cue in seconds of its track, when the track has them.
+        start: Option<f64>,
+        end: Option<f64>,
+        /// The time the cue was looked up at.
+        lookup_seconds: f64,
+    },
+}
+
+/// Runs `f` and returns the sources it read on this thread, in the order of the reads.
+/// Nothing is recorded outside of it.
+pub fn collect_sources<R>(f: impl FnOnce() -> R) -> (R, Vec<SourceUse>) {
+    let previous = SOURCES.with(|s| s.borrow_mut().replace(Vec::new()));
+    let result = f();
+    let collected = SOURCES.with(|s| std::mem::replace(&mut *s.borrow_mut(), previous));
+    (result, collected.unwrap_or_default())
+}
+
+/// Records a source for [`collect_sources`]. `describe` runs only while it collects, so a
+/// render pays one thread-local check.
+pub(crate) fn record_source(describe: impl FnOnce() -> SourceUse) {
+    SOURCES.with(|s| {
+        if let Some(sources) = s.borrow_mut().as_mut() {
+            sources.push(describe());
+        }
+    });
+}
+
+/// Records the cue a legacy subtitle lookup of `frame` returned.
+pub(crate) fn record_cue<'a>(
+    frame: &crate::Frame,
+    cue: &'a impl fframes_media::FFramesSubtitlesCue<'a>,
+) {
+    record_source(|| {
+        let lookup_seconds = f64::from(frame.seconds());
+        let range = cue.range_seconds();
+        SourceUse::Cue {
+            file: None,
+            text: cue.text().to_owned(),
+            start: range.map(|(start, _)| start),
+            end: range.map(|(_, end)| end),
+            lookup_seconds,
+        }
+    });
+}
+
 /// Media that was requested but missing during any render in this process. Unlike the scoped
 /// collector this is always on (it only records on a miss) so full renders can report it.
 static MISSING_MEDIA: Mutex<BTreeSet<(MediaKind, String)>> = Mutex::new(BTreeSet::new());
@@ -391,5 +476,236 @@ mod tests {
                 .iter()
                 .any(|d| matches!(d, Diagnostic::TextClipped { text, .. } | Diagnostic::TextOffCanvas { text, .. } if text == "ok" || text == "scrolling"))
         );
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod source_tests {
+    use super::*;
+    use crate::{
+        Clip, DynamicMediaProvider, FFramesContext, FFramesMode, Frame, MediaProvider,
+        SyncVideoFrameInput, TimeBase, VideoSize,
+        media::{CaptionCue, CaptionTrack, CaptionWord, VideoMedia},
+    };
+
+    /// The files do not exist: a request is recorded before the decoder opens the file.
+    fn media() -> DynamicMediaProvider<'static> {
+        let video = |seconds| VideoMedia {
+            path: "missing-source.mp4".into(),
+            metadata: Some(crate::media::GeneralVideoFileMetadata {
+                width: 16,
+                height: 16,
+                duration: seconds,
+                fps: 30.0,
+            }),
+        };
+        DynamicMediaProvider::default()
+            .with_video("take.mov", video(60.0))
+            .with_video("loop.mp4", video(2.0))
+            .with_subtitles(
+                "speech.json",
+                CaptionTrack::new([CaptionCue::words(
+                    1.2,
+                    2.1,
+                    [
+                        CaptionWord::new("ship", 1.2, 1.5),
+                        CaptionWord::new("it", 1.5, 2.1),
+                    ],
+                )])
+                .unwrap(),
+            )
+    }
+
+    fn context<'a>(media: &'a dyn MediaProvider<'a>) -> FFramesContext<'a, 'a> {
+        FFramesContext {
+            time_base: TimeBase {
+                fps: 30,
+                sample_rate: 48_000,
+            },
+            current_video_size: VideoSize {
+                width: 320,
+                height: 180,
+            },
+            duration_in_frames: 900,
+            mode: FFramesMode::Renderer,
+            scenes: None,
+            media_source: Some(media),
+            font_source: None,
+            abort_signal: None,
+        }
+    }
+
+    fn video_seconds(sources: &[SourceUse]) -> Vec<f64> {
+        sources
+            .iter()
+            .filter_map(|source| match source {
+                SourceUse::Video { source_seconds, .. } => Some(*source_seconds),
+                SourceUse::Cue { .. } => None,
+            })
+            .collect()
+    }
+
+    fn close(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn a_clip_records_one_use_with_its_source_second() {
+        let media = media();
+        let ctx = context(&media);
+        // frame 45 of the scene is 1.5 s; the scene starts at frame 90 of the video
+        let frame = Frame::new(45, 135, 30);
+
+        let fast = Clip::new("take.mov", 19.2..24.7).speed(1.5).at(0.5);
+        let ((), sources) = collect_sources(|| drop(fast.frame(&frame, &ctx)));
+        assert_eq!(sources.len(), 1, "the keyed request is not recorded twice");
+        // 1.0 s after `at`, at 1.5x: 19.2 + 1.5
+        close(video_seconds(&sources)[0], 20.7);
+        assert_eq!(
+            sources[0],
+            SourceUse::Video {
+                file: "take.mov".to_owned(),
+                source_seconds: video_seconds(&sources)[0],
+                speed: 1.5,
+                api: VideoApi::Clip,
+                clip_start: Some(19.2),
+                clip_end: Some(24.7),
+                at: Some(0.5),
+                looping: false,
+                reverse: false,
+            }
+        );
+
+        let reversed = Clip::new("take.mov", 19.2..24.7).reverse();
+        let ((), sources) = collect_sources(|| drop(reversed.frame(&frame, &ctx)));
+        // the first frame shows one frame before the end, 45 frames later: 24.7 - 46 / 30
+        close(video_seconds(&sources)[0], 24.7 - 46.0 / 30.0);
+        assert!(matches!(sources[0], SourceUse::Video { reverse: true, .. }));
+
+        let open = Clip::new("take.mov", 3.0..);
+        let ((), sources) = collect_sources(|| drop(open.frame(&frame, &ctx)));
+        close(video_seconds(&sources)[0], 4.5);
+        assert!(matches!(
+            sources[0],
+            SourceUse::Video {
+                clip_start: Some(_),
+                clip_end: None,
+                ..
+            }
+        ));
+
+        // before `at` and after the end nothing is requested
+        let late = Clip::new("take.mov", 0.0..1.0).at(2.0);
+        let ((), sources) = collect_sources(|| drop(late.frame(&frame, &ctx)));
+        assert_eq!(sources, []);
+    }
+
+    #[test]
+    fn synced_and_fixed_frames_record_their_source_second() {
+        let media = media();
+        let ctx = context(&media);
+        let frame = Frame::new(45, 135, 30);
+
+        let input = |speed, looping| SyncVideoFrameInput {
+            start_from: 0.5,
+            looping,
+            speed,
+            editor_fallback_image: None,
+        };
+        let ((), sources) = collect_sources(|| {
+            drop(frame.get_synced_video_frame(&ctx, "take.mov", &input(2.0, false)));
+            // 1.0 s after the start at 3x is 3.0 s: one second into the second pass of 2 s
+            drop(frame.get_synced_video_frame(&ctx, "loop.mp4", &input(3.0, true)));
+            drop(frame.video_frame_at(&ctx, "take.mov", 21.0, None));
+            // not in the media provider: nothing is shown, nothing is recorded
+            drop(frame.video_frame_at(&ctx, "nothing.mov", 1.0, None));
+        });
+        let seconds = video_seconds(&sources);
+        assert_eq!(seconds.len(), 3);
+        close(seconds[0], 2.0);
+        close(seconds[1], 1.0);
+        close(seconds[2], 21.0);
+        assert!(matches!(
+            sources[0],
+            SourceUse::Video {
+                api: VideoApi::Synced,
+                at: Some(at),
+                ..
+            } if at == 0.5
+        ));
+        assert!(matches!(
+            sources[2],
+            SourceUse::Video {
+                api: VideoApi::At,
+                at: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn cue_lookups_record_the_cue() {
+        let media = media();
+        let ctx = context(&media);
+        let subtitles = ctx.get_subtitles("speech.json").unwrap();
+        // 1.5 s of the scene, 4.5 s of the video
+        let frame = Frame::new(45, 135, 30);
+
+        let (phrase, sources) = collect_sources(|| frame.get_subtitle_phrase(subtitles));
+        assert_eq!(phrase, Some("ship it"));
+        assert_eq!(
+            sources,
+            [SourceUse::Cue {
+                file: None,
+                text: "ship it".to_owned(),
+                start: Some(1.2),
+                end: Some(2.1),
+                lookup_seconds: 1.5,
+            }]
+        );
+
+        let global = frame.clone().into_global();
+        let (cue, sources) = collect_sources(|| global.get_subtitle_cue(subtitles).is_some());
+        assert!(!cue, "no cue at 4.5 s of the video");
+        assert_eq!(sources, []);
+
+        let at_cue = Frame::new(45, 45, 30);
+        let (_, sources) = collect_sources(|| at_cue.get_cue_stack(subtitles, 0).len());
+        assert!(matches!(sources[..], [SourceUse::Cue { .. }]));
+    }
+
+    #[test]
+    fn nothing_is_recorded_outside_collect_sources() {
+        let media = media();
+        let ctx = context(&media);
+        let frame = Frame::new(45, 135, 30);
+        let clip = Clip::new("take.mov", 19.2..24.7);
+
+        let mut described = false;
+        record_source(|| {
+            described = true;
+            SourceUse::Cue {
+                file: None,
+                text: String::new(),
+                start: None,
+                end: None,
+                lookup_seconds: 0.0,
+            }
+        });
+        assert!(
+            !described,
+            "the description is not built without a collector"
+        );
+
+        drop(clip.frame(&frame, &ctx));
+        let ((), sources) = collect_sources(|| ());
+        assert_eq!(sources, []);
+
+        // the diagnostics of `inspect` do not contain sources and do not start a collection
+        let ((), sources) = collect_sources(|| {
+            let ((), found) = collect(|| drop(clip.frame(&frame, &ctx)));
+            assert!(found.is_empty(), "{found:?}");
+        });
+        assert_eq!(sources.len(), 1);
     }
 }

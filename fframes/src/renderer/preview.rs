@@ -652,6 +652,14 @@ impl<'a, 'media: 'a, TVideo: Video> Previewer<'a, 'media, TVideo> {
         self.inspect_on(frames, convert_threads(), each)
     }
 
+    /// The timed sources `frame` reads: the second of every video file it shows and the
+    /// cues it looks up. Converts the frame without rasterizing it; video sources decode.
+    pub fn sources(&mut self, frame: usize) -> FFramesRendererResult<Vec<diagnostics::SourceUse>> {
+        let (tree, sources) =
+            diagnostics::collect_sources(|| self.convert_frame(frame, false).map(drop));
+        tree.map(|()| sources)
+    }
+
     fn inspect_on(
         &mut self,
         frames: &[usize],
