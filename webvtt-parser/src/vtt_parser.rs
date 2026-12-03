@@ -1,8 +1,10 @@
 use crate::Span;
 use nom::branch::alt;
+use nom::bytes::complete::{tag, take_while};
 use nom::character::complete::{digit1, line_ending, not_line_ending};
 use nom::error::{Error, ErrorKind, context};
-use nom::{IResult, Slice, bytes::complete::tag, combinator::opt, multi::many0};
+use nom::sequence::preceded;
+use nom::{IResult, Slice, combinator::opt, multi::many0};
 
 use crate::cue_settings_parser::parse_cue_settings;
 use crate::{START_MARKER, Time, Vtt, VttCue};
@@ -93,14 +95,21 @@ fn parse_cue_identifier(input: Span<'_>) -> IResult<Span<'_>, Option<&str>> {
     }
 }
 
+fn timing_whitespace(input: Span) -> IResult<Span, Span> {
+    take_while(|c| matches!(c, ' ' | '\t' | '\x0c'))(input)
+}
+
 fn parse_cue(input: Span) -> IResult<Span, VttCue> {
     let (input, _) = many0(line_ending)(input)?;
 
-    let mut parse_time = alt((parse_time_without_hours, parse_time_with_hours));
+    let mut parse_time = preceded(
+        timing_whitespace,
+        alt((parse_time_without_hours, parse_time_with_hours)),
+    );
 
     let (input, name) = parse_cue_identifier(input)?;
     let (input, start) = parse_time(input)?;
-    let (input, _) = tag(" --> ")(input)?;
+    let (input, _) = preceded(timing_whitespace, tag("-->"))(input)?;
     let (input, end) = parse_time(input)?;
     if end.as_milliseconds() < start.as_milliseconds() {
         return Err(nom::Err::Failure(Error::new(input, ErrorKind::Verify)));
