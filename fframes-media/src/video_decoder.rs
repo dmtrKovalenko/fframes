@@ -660,10 +660,12 @@ impl FFmpegDecoder {
     /// The stream position of the offset, in the stream's time base.
     fn offset_pts(&self, offset: i64) -> i64 {
         unsafe {
-            av_rescale_q(
+            // Rounding up can select a frame that has not started yet.
+            av_rescale_q_rnd(
                 offset,
                 self.custom_time_base,
                 self.video_stream_info.time_base,
+                AVRounding::AV_ROUND_DOWN,
             )
         }
     }
