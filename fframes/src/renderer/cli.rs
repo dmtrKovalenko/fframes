@@ -149,6 +149,10 @@ pub struct RenderArgs {
     /// Fast low quality preview: half resolution (unless --scale) and fastest encoder preset.
     #[arg(long)]
     pub draft: bool,
+    /// Decode the written file to its end and check its frame count and timestamps.
+    /// Exit code 2 when it fails.
+    #[arg(long)]
+    pub verify: bool,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -758,6 +762,17 @@ struct RenderResult {
     width: usize,
     height: usize,
     elapsed_seconds: f32,
+    /// With `--verify`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verify: Option<VerifyResult>,
+}
+
+/// The outcome of `render --verify`.
+#[derive(Serialize)]
+struct VerifyResult {
+    ok: bool,
+    /// What was decoded, or why the file failed.
+    message: String,
 }
 
 fn render<'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend>(
@@ -794,6 +809,16 @@ fn render<'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend>(
     ensure_parent(&output)?;
     super::render(&output, video, backend, &options).map_err(err)?;
 
+    let verify = args.verify.then(|| {
+        let result = super::verify_file(&output, range.len());
+        VerifyResult {
+            ok: result.is_ok(),
+            message: result.unwrap_or_else(|error| error),
+        }
+    });
+    // 2 for a file that fails, like `inspect` for a video with errors.
+    let failed = verify.as_ref().is_some_and(|verify| !verify.ok);
+
     let size = crate::VideoSize::new_scaled(V::WIDTH, V::HEIGHT, options.scale_resolution);
     let result = RenderResult {
         output,
@@ -803,10 +828,11 @@ fn render<'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend>(
         width: size.width,
         height: size.height,
         elapsed_seconds: started.elapsed().as_secs_f32(),
+        verify,
     };
     print(json, &result, || {
         format!(
-            "{} frames {}..{} ({:.2}s..{:.2}s) {}x{} in {:.1}s",
+            "{} frames {}..{} ({:.2}s..{:.2}s) {}x{} in {:.1}s{}",
             result.output.display(),
             result.frames.start,
             result.frames.end,
@@ -814,10 +840,18 @@ fn render<'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend>(
             result.end_seconds,
             result.width,
             result.height,
-            result.elapsed_seconds
+            result.elapsed_seconds,
+            result
+                .verify
+                .as_ref()
+                .map_or_else(String::new, |verify| format!(
+                    "\nverify {}: {}",
+                    if verify.ok { "ok" } else { "FAILED" },
+                    verify.message
+                ))
         )
     });
-    Ok(ExitCode::SUCCESS)
+    Ok(ExitCode::from(if failed { 2 } else { 0 }))
 }
 
 #[derive(Serialize)]

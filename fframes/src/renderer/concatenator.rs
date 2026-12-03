@@ -52,7 +52,7 @@ impl Drop for AvPacketAutoFree {
     }
 }
 
-unsafe fn open_file_stream(
+pub(super) unsafe fn open_file_stream(
     filename: &Path,
     input_format_ctx: &mut *mut AVFormatContext,
     codec_type: AVMediaType,

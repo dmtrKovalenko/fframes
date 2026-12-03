@@ -261,7 +261,7 @@ times with commas.
 | `onion RANGE -n N` | see a movement's trajectory and easing |
 | `svg TIME` | read a frame's final SVG as text (positions, text, colors) |
 | `preview [TIME] [--paused] [--mute]` | real-time window with sound, for the user |
-| `render [RANGE] [-o out.mp4] [--draft]` | encode the video or a part of it (audio cut to match) |
+| `render [RANGE] [-o out.mp4] [--draft] [--verify]` | encode the video or a part of it (audio cut to match); `--verify` decodes the written file and checks its frame count and timestamps, exit code 2 when it fails |
 | `audio analyze [RANGE] [--waveform w.png]` | loudness (LUFS), true peak, clipping, silence, per scene |
 | `audio at TIMES` | which sounds play at a moment, where in their file and how loud |
 | `audio render [RANGE] -o a.wav` | the mix as a WAV file |
@@ -366,9 +366,8 @@ the user listen in `F preview`.
 3. Nothing from the "No slop" list at the top of this file is left in any strip.
 4. `F audio analyze` shows sensible levels.
 5. For GPU work awaiting review, show the preview command and offer to run it at the relevant
-   second. When the user requests the final export, run `F render -o out.mp4`, then confirm
-   size, frame count and audio with
-   `ffprobe -v error -show_entries stream=codec_type,width,height,nb_frames,duration out.mp4`.
+   second. When the user requests the final export, run `F render -o out.mp4 --verify`:
+   it decodes the written file to its end and checks the frame count and the timestamps.
 
 For preview review, provide the concrete preview command, its start time and the offer to
 launch it. After final export, provide the output path and duration.
