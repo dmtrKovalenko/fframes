@@ -257,6 +257,9 @@ pub struct FrameReport {
     pub seconds: f32,
     pub scenes: Vec<String>,
     pub diagnostics: Vec<ReportedDiagnostic>,
+    /// The seconds of the video files and the cues the frame read.
+    #[serde(skip)]
+    pub sources: Vec<diagnostics::SourceUse>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -462,11 +465,7 @@ impl<'a, 'media: 'a, TVideo: Video> Previewer<'a, 'media, TVideo> {
         frames: &[usize],
         batch: Batch,
         keep: impl Fn(usvgr::Tree) -> T + Sync,
-        mut each: impl FnMut(
-            usize,
-            FFramesRendererResult<T>,
-            Vec<Diagnostic>,
-        ) -> FFramesRendererResult<()>,
+        mut each: impl FnMut(usize, FFramesRendererResult<T>, Found) -> FFramesRendererResult<()>,
     ) -> FFramesRendererResult<()> {
         let conversion = Conversion::new(
             self.video,
@@ -479,17 +478,28 @@ impl<'a, 'media: 'a, TVideo: Video> Previewer<'a, 'media, TVideo> {
         );
         let convert = |worker: &mut Worker, frame: usize| {
             if !batch.inspect {
-                return (conversion.convert(worker, frame).map(&keep), Vec::new());
+                return (
+                    conversion.convert(worker, frame).map(&keep),
+                    Found::default(),
+                );
             }
-            let (tree, mut found) = diagnostics::collect(|| conversion.convert(worker, frame));
+            let ((tree, mut diagnostics), sources) = diagnostics::collect_sources(|| {
+                diagnostics::collect(|| conversion.convert(worker, frame))
+            });
             if let Ok(tree) = &tree {
-                found.extend(diagnostics::inspect_tree(
+                diagnostics.extend(diagnostics::inspect_tree(
                     tree,
                     tree.size().width(),
                     tree.size().height(),
                 ));
             }
-            (tree.map(&keep), found)
+            (
+                tree.map(&keep),
+                Found {
+                    diagnostics,
+                    sources,
+                },
+            )
         };
 
         let threads = batch.threads.min(frames.len());
@@ -685,12 +695,24 @@ impl<'a, 'media: 'a, TVideo: Video> Previewer<'a, 'media, TVideo> {
     }
 }
 
-fn report(index: &TimelineIndex, frame: usize, found: Vec<Diagnostic>) -> FrameReport {
+/// What converting a frame reported.
+#[derive(Default)]
+struct Found {
+    diagnostics: Vec<Diagnostic>,
+    sources: Vec<diagnostics::SourceUse>,
+}
+
+fn report(index: &TimelineIndex, frame: usize, found: Found) -> FrameReport {
     FrameReport {
         frame,
         seconds: index.frame_to_seconds(frame),
         scenes: index.scenes_at(frame).map(|s| s.name.clone()).collect(),
-        diagnostics: found.into_iter().map(ReportedDiagnostic::from).collect(),
+        diagnostics: found
+            .diagnostics
+            .into_iter()
+            .map(ReportedDiagnostic::from)
+            .collect(),
+        sources: found.sources,
     }
 }
 
@@ -792,7 +814,8 @@ pub(super) fn default_svgr_rasterizer() -> Option<Box<dyn crate::SvgrRasterizer 
 struct Batch {
     /// See [`FrameRenderer::fast_shapes`].
     fast_shapes: bool,
-    /// Report the problems found while converting and those of [`diagnostics::inspect_tree`].
+    /// Report the problems found while converting, those of [`diagnostics::inspect_tree`]
+    /// and the video files and cues the frames read.
     inspect: bool,
     threads: usize,
     schedule: Schedule,

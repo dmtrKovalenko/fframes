@@ -55,6 +55,8 @@ pub mod sheet;
 
 #[cfg(feature = "cli")]
 pub mod cli;
+#[cfg(feature = "cli")]
+mod source_holds;
 
 pub use rayon;
 #[cfg(test)]
