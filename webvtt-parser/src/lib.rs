@@ -608,6 +608,25 @@ mod tests {
     }
 
     #[test]
+    fn cue_timing_whitespace() {
+        let expected =
+            Vtt::parse("WEBVTT\n\nintro\n00:00.000 --> 00:01.000 align:end\nHello\n").unwrap();
+        for timing in [
+            "   00:00.000   -->   00:01.000",
+            "\t00:00.000\t-->\x0c00:01.000",
+            "\x0c00:00.000\x0c-->\t00:01.000",
+            "00:00.000-->00:01.000",
+        ] {
+            let input = format!("WEBVTT\n\nintro\n{timing} align:end\nHello\n");
+            assert_eq!(Vtt::parse(&input).unwrap(), expected);
+        }
+        for separator in ['\n', '\x0b'] {
+            let input = format!("WEBVTT\n\nintro\n00:00.000{separator}--> 00:01.000\nHello\n");
+            assert!(Vtt::parse(&input).is_err());
+        }
+    }
+
+    #[test]
     fn timing_line_terminates_header_without_blank_separator() {
         for ending in ["\n", "\r\n"] {
             let input =
