@@ -24,6 +24,9 @@ use crate::studio::{Studio, StudioLayout, StudioScroll};
 trait WindowTarget {
     fn is_gpu(&self) -> bool;
 
+    /// `metal`, `vulkan` or `cpu`: what `PlayerBackend::Auto` resolved to.
+    fn name(&self) -> &'static str;
+
     /// An empty cache for the canvas of this target. A target on a GPU that the backend
     /// shares with wgpu samples the wgpu layers of the frames in place.
     fn render_cache(&self) -> RenderCache {
@@ -89,6 +92,10 @@ impl Presenter {
 
         presenter.resize()?;
         Ok(presenter)
+    }
+
+    pub(crate) fn backend_name(&self) -> &'static str {
+        self.target.name()
     }
 
     pub(crate) fn is_gpu(&self) -> bool {

@@ -395,6 +395,10 @@ impl WindowTarget for VulkanTarget {
         true
     }
 
+    fn name(&self) -> &'static str {
+        "vulkan"
+    }
+
     fn render_cache(&self) -> RenderCache {
         RenderCache::new().for_backend(&self.backend)
     }

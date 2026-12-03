@@ -66,6 +66,10 @@ impl WindowTarget for MetalTarget {
         true
     }
 
+    fn name(&self) -> &'static str {
+        "metal"
+    }
+
     fn resize(&mut self, width: u32, height: u32) -> PlayerResult<()> {
         self.layer
             .set_drawable_size(CGSize::new(f64::from(width), f64::from(height)));
