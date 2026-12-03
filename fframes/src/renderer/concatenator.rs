@@ -131,6 +131,14 @@ unsafe fn can_copy_segment_from_header(
     }
 }
 
+fn cant_open_output(output: &Path, code: i32) -> RenderEncodingError {
+    RenderEncodingError::Internal(format!(
+        "Can not open output file {}: {}",
+        output.display(),
+        crate::renderer::encoder::av_error_to_string(code)
+    ))
+}
+
 unsafe fn create_encoder_copy_from_file(
     file: &Path,
     output: &Path,
@@ -145,12 +153,16 @@ unsafe fn create_encoder_copy_from_file(
 
         let output_file = CString::new(output.to_string_lossy().as_ref())
             .map_err(RenderEncodingError::CStringError)?;
-        avformat_alloc_output_context2(
+        let opened = avformat_alloc_output_context2(
             &raw mut output_format_ctx,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             output_file.as_ptr(),
         );
+        if opened < 0 {
+            avformat_close_input(&raw mut input_format_ctx);
+            return Err(cant_open_output(output, opened));
+        }
 
         let output_video_stream = avformat_new_stream(output_format_ctx, std::ptr::null_mut());
         let mut audio_stream =
@@ -170,11 +182,16 @@ unsafe fn create_encoder_copy_from_file(
         (*output_video_stream).time_base = (*input_video_stream).time_base;
 
         avformat_close_input(&raw mut input_format_ctx);
-        avio_open(
+        let opened = avio_open(
             &raw mut (*output_format_ctx).pb,
             output_file.as_ptr(),
             AVIO_FLAG_WRITE,
         );
+        if opened < 0 {
+            audio_stream.free();
+            avformat_free_context(output_format_ctx);
+            return Err(cant_open_output(output, opened));
+        }
 
         // `Encoder::drop` writes the trailer, which libavformat only allows
         // after a successful header write, so the encoder is only built once
@@ -675,6 +692,26 @@ mod tests {
             std::env::temp_dir().join(format!("fframes-remux-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&directory).unwrap();
         directory
+    }
+
+    #[test]
+    fn output_in_a_missing_directory_is_an_error() {
+        let directory = temp_directory();
+        remux_segments(
+            &directory,
+            "libx264",
+            &[("preset", "veryfast")],
+            "mp4",
+            true,
+        );
+        let output = directory.join("missing").join("out.mp4");
+        let options = RenderOptions::default();
+        let segment = directory.join("0-libx264.mp4");
+        let error = unsafe { create_encoder_copy_from_file(&segment, &output, &options) }
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("missing"), "{error}");
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
