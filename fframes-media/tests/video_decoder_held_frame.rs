@@ -14,6 +14,10 @@ impl VideoFixture {
     /// `frames` frames of `rate` fps video with B-frames, changed by the video `filter`.
     // Requires the ffmpeg CLI with libx264, like the other video decoder tests.
     fn new(rate: usize, frames: usize, filter: &str) -> Self {
+        Self::with_timescale(rate, frames, filter, 0)
+    }
+
+    fn with_timescale(rate: usize, frames: usize, filter: &str, timescale: usize) -> Self {
         static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
             "fframes-held-frame-{}-{}",
@@ -44,6 +48,7 @@ impl VideoFixture {
                 "b-adapt=0:scenecut=0",
                 "-an",
             ])
+            .args(["-video_track_timescale", &timescale.to_string()])
             .arg(fixture.path())
             .output()
             .expect("ffmpeg with libx264 is required for video decoder tests");
@@ -186,6 +191,20 @@ fn a_source_with_a_lower_frame_rate_repeats_the_frame_on_screen() {
         .collect();
     assert_eq!(frames, [0, 0, 1, 2, 3, 4, 4, 5, 6, 7, 8]);
     assert_eq!(decoder.seeks(), 0);
+}
+
+#[test]
+fn a_coarse_time_base_does_not_advance_to_the_next_frame_early() {
+    // One tick per source frame. Output frame 1 is at tick 0.8, still in frame 0.
+    let video = VideoFixture::with_timescale(24, 24, "null", 24);
+    let mut decoder = video.decoder(30, DecodeMode::Configured);
+    for offset in 0..30 {
+        assert!(unsafe { decoder.decode_up_to(offset) }.unwrap());
+        assert_eq!(
+            unsafe { decoder.get_raw_frame().get_pts() },
+            offset * 24 / 30
+        );
+    }
 }
 
 #[test]
