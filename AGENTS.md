@@ -496,6 +496,9 @@ let pip = plan.image_at_width(&frame, ctx, 440).map(|image| svgr!( // decoded at
 )); // `{pip}` in svgr!: an Option<Svgr> is nothing when None
 // One frame of a file (a freeze frame): seconds of the file, not of the timeline.
 let still = frame.video_frame_at(ctx, "IMG_0926.mov", 21.0, None);
+// All three show the frame of the file that is on screen at the source time: the last one
+// that starts at or before it. A long frame of a variable frame rate file stays until the
+// next one starts; 24 fps footage in a 30 fps video repeats every fourth frame.
 
 // Audio spectrum for the current frame (see examples/audio-announce).
 let bars = frame.visualize_audio_frame(fframes::VisualizeFrameInput {
