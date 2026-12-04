@@ -157,6 +157,7 @@ fn parse_payload(input: Span<'_>) -> IResult<Span<'_>, Span<'_>> {
 }
 
 pub fn parse(text: Span) -> IResult<Span, Vtt> {
+    let (text, _) = opt(tag("\u{feff}"))(text)?;
     let (text, _) = context("WebVTT file must start with WEBVTT", tag(START_MARKER))(text)?;
     let (text, header_comment) = not_line_ending(text)?;
     if !header_comment.is_empty()
