@@ -1,17 +1,15 @@
 use super::renderer_error::FFramesRendererResult;
 use crate::{
     DynamicMediaProvider, RawFontData,
-    media::{CaptionError, RawMediaFile, Subtitles, VideoMedia},
+    media::{CaptionError, Subtitles, VideoMedia},
 };
 use rayon::prelude::*;
 use serde::Serialize;
 use std::{
-    collections::HashMap,
     ffi::OsStr,
-    fs,
-    io::{self},
+    fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 /// An owned snapshot of a media directory used to prepare a media provider.
@@ -20,10 +18,16 @@ use std::{
 pub struct MediaDirectory(Vec<(PathBuf, DirectoryMedia)>);
 
 enum DirectoryMedia {
-    Raw(RawMediaFile),
+    Audio,
+    Video,
+    Font,
+    Image(Vec<u8>),
+    Vtt(Vec<u8>),
     // Keep subtitle errors until preparation, matching the other media decoders.
     // These become user errors with the file path, as with ordinary subtitle loading.
     Subtitles(Result<Subtitles, String>),
+    #[cfg(feature = "lottie")]
+    Lottie(Vec<u8>),
 }
 
 /// What the directory importer accepted or skipped, before decoding.
@@ -76,71 +80,23 @@ impl MediaDirectory {
             .map(|entry| entry.map(|entry| entry.path()))
             .collect::<io::Result<Vec<_>>>()?;
         files.sort();
-        // File reads and subtitle document parsing are independent. Keep them
-        // outside provider locks and preserve sorted report order on collection.
-        let files = files
+        // Classify files, read byte-backed media, and parse subtitle JSON in parallel
+        // while preserving sorted report order on collection.
+        let entries = files
             .into_par_iter()
-            .map(|path| -> io::Result<_> {
-                let json = if path.is_file()
-                    && path
-                        .extension()
-                        .and_then(OsStr::to_str)
-                        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
-                {
-                    let bytes = fs::read(&path)?;
-                    Some(match parse_subtitle_json_document(&path, &bytes) {
-                        Some(subtitles) => DirectoryMedia::Subtitles(subtitles),
-                        None => DirectoryMedia::Raw(RawMediaFile::Data(bytes)),
-                    })
-                } else {
-                    None
-                };
-                Ok((path, json))
-            })
+            .map(import_entry)
             .collect::<io::Result<Vec<_>>>()?;
+
         let mut folder_content = Vec::new();
         let mut report = MediaImportReport::default();
-        for (path, json) in files {
-            let extension = path
-                .extension()
-                .and_then(OsStr::to_str)
-                .map(str::to_ascii_lowercase);
-            let reason = if path.is_file() {
-                match extension.as_deref() {
-                    Some("json") if matches!(&json, Some(DirectoryMedia::Subtitles(_))) => None,
-                    Some("json") if cfg!(feature = "lottie") => None,
-                    Some("json") => Some(
-                        "JSON is not recognized as subtitles; animations require the lottie feature",
-                    ),
-                    Some(
-                        "jpg" | "jpeg" | "png" | "vtt" | "mp3" | "wav" | "flac" | "aac" | "pcm"
-                        | "ogg" | "mp2" | "m4a" | "mp4" | "webm" | "mkv" | "avi" | "mov" | "flv"
-                        | "wmv" | "m4v" | "ttf" | "ttc" | "otf" | "otc",
-                    ) => None,
-                    _ => Some("unsupported media extension"),
+        for entry in entries {
+            match entry {
+                Ok((path, media)) => {
+                    report.accepted.push(path.clone());
+                    folder_content.push((path, media));
                 }
-            } else {
-                Some("not a file (directory import is not recursive)")
-            };
-            if let Some(reason) = reason {
-                report.skipped.push(SkippedMediaFile {
-                    path,
-                    reason: reason.to_owned(),
-                });
-                continue;
+                Err(skipped) => report.skipped.push(skipped),
             }
-            // Audio is decoded from its path below. Reading the compressed file into an
-            // unused byte vector first wastes both memory and I/O on every command.
-            let media = if let Some(json) = json {
-                json
-            } else {
-                DirectoryMedia::Raw(match extension.as_deref() {
-                    Some("jpg" | "jpeg" | "png" | "vtt") => RawMediaFile::Data(fs::read(&path)?),
-                    _ => RawMediaFile::Stream(path.clone()),
-                })
-            };
-            report.accepted.push(path.clone());
-            folder_content.push((path, media));
         }
         Ok((MediaDirectory(folder_content), report))
     }
@@ -155,117 +111,149 @@ impl MediaDirectory {
         &self,
         options: MediaProcessingOptions,
     ) -> FFramesRendererResult<DynamicMediaProvider<'_>> {
-        let audio_hash = Mutex::new(HashMap::new());
-        let subtitles_hash = Mutex::new(HashMap::new());
-        let image_hash = Mutex::new(HashMap::new());
-        let fontdata = Mutex::new(Vec::new());
-        let video_paths = Mutex::new(HashMap::new());
-        #[cfg(feature = "lottie")]
-        let lottie_hash = Mutex::new(HashMap::new());
-
         self.0
             .par_iter()
-            .try_for_each(|(path, media)| -> FFramesRendererResult<()> {
-                if let Some((extension, filename)) = path
-                    .extension()
-                    .and_then(OsStr::to_str)
-                    .zip(path.file_name().and_then(OsStr::to_str))
-                {
-                    let raw_file = match media {
-                        DirectoryMedia::Subtitles(subtitles) => {
-                            let subtitles = subtitles
-                                .as_ref()
-                                .map_err(|error| {
-                                    crate::error::FFramesError::UserError(format!(
-                                        "{}: {error}",
-                                        path.display()
-                                    ))
-                                })?
-                                .clone();
-                            subtitles_hash
-                                .lock()?
-                                .insert(filename.to_owned(), subtitles);
-                            return Ok(());
-                        }
-                        DirectoryMedia::Raw(raw_file) => raw_file,
-                    };
-                    match (extension.to_ascii_lowercase().as_str(), raw_file) {
-                        ("mp3" | "wav" | "flac" | "aac" | "pcm" | "ogg" | "mp2" | "m4a", _) => {
-                            let audio_data =
-                                crate::media::PreloadedAudioData::decode_raw_file_stereo(
-                                    None, path,
-                                )?;
+            .try_fold(
+                DynamicMediaProvider::default,
+                |mut provider, (path, media)| {
+                    decode_into(&mut provider, path, media, options)?;
+                    Ok(provider)
+                },
+            )
+            .try_reduce(DynamicMediaProvider::default, |mut left, right| {
+                left.audio.extend(right.audio);
+                left.images.extend(right.images);
+                left.subtitles.extend(right.subtitles);
+                left.videos.extend(right.videos);
+                left.fontdata.extend(right.fontdata);
+                #[cfg(feature = "lottie")]
+                left.lottie.extend(right.lottie);
+                Ok(left)
+            })
+    }
+}
 
-                            audio_hash.lock()?.insert(
-                                filename.to_owned(),
-                                crate::AudioData::Preloaded(audio_data),
-                            );
-                        }
-                        ("vtt", RawMediaFile::Data(bytes)) => {
-                            let subtitles = parse_subtitles(path, bytes)?;
-                            subtitles_hash
-                                .lock()?
-                                .insert(filename.to_owned(), subtitles);
-                        }
-                        #[cfg(feature = "lottie")]
-                        ("json", RawMediaFile::Data(bytes)) => {
-                            lottie_hash.lock()?.insert(
-                                filename.to_owned(),
-                                crate::Lottie::parse(bytes)
-                                    .map_err(crate::error::FFramesError::from)?,
-                            );
-                        }
-                        ("ttf" | "ttc" | "otf" | "otc", RawMediaFile::Stream(path)) => {
-                            let bytes = fs::read(path)?;
-                            fontdata.lock()?.push(RawFontData {
-                                file_name: filename.to_owned(),
-                                data: Arc::new(bytes),
-                            });
-                        }
-                        ("jpg" | "jpeg" | "png", RawMediaFile::Data(bytes)) => {
-                            image_hash.lock()?.insert(
-                                filename.to_owned(),
-                                crate::media::ImageData::new_from_bytes(filename, bytes)?,
-                            );
-                        }
-                        ("mp4" | "webm" | "mkv" | "avi" | "mov" | "flv" | "wmv" | "m4v", _) => {
-                            video_paths.lock()?.insert(
-                                filename.to_owned(),
-                                VideoMedia {
-                                    path: path.to_owned(),
-                                    metadata: None,
-                                },
-                            );
+fn import_entry(path: PathBuf) -> io::Result<Result<(PathBuf, DirectoryMedia), SkippedMediaFile>> {
+    if !path.is_file() {
+        return Ok(Err(SkippedMediaFile {
+            path,
+            reason: "not a file (directory import is not recursive)".to_owned(),
+        }));
+    }
 
-                            if options.decode_video_audio
-                                && let Ok(audio_data) =
-                                    crate::media::PreloadedAudioData::decode_raw_file_stereo(
-                                        None, path,
-                                    )
-                            {
-                                audio_hash.lock()?.insert(
-                                    filename.to_owned(),
-                                    crate::AudioData::Preloaded(audio_data),
-                                );
-                            }
-                        }
-                        _ => {}
+    let extension = path
+        .extension()
+        .and_then(OsStr::to_str)
+        .map(str::to_ascii_lowercase);
+
+    // Audio, video, and fonts are decoded or read by path during preparation, avoiding
+    // unused byte buffers on commands that only inspect the directory.
+    let media = match extension.as_deref() {
+        Some("mp3" | "wav" | "flac" | "aac" | "pcm" | "ogg" | "mp2" | "m4a") => {
+            DirectoryMedia::Audio
+        }
+        Some("mp4" | "webm" | "mkv" | "avi" | "mov" | "flv" | "wmv" | "m4v") => {
+            DirectoryMedia::Video
+        }
+        Some("ttf" | "ttc" | "otf" | "otc") => DirectoryMedia::Font,
+        Some("jpg" | "jpeg" | "png") => DirectoryMedia::Image(fs::read(&path)?),
+        Some("vtt") => DirectoryMedia::Vtt(fs::read(&path)?),
+        Some("json") => {
+            let bytes = fs::read(&path)?;
+            match parse_subtitle_json_document(&path, &bytes) {
+                Some(subtitles) => DirectoryMedia::Subtitles(subtitles),
+                None => {
+                    #[cfg(feature = "lottie")]
+                    {
+                        DirectoryMedia::Lottie(bytes)
+                    }
+                    #[cfg(not(feature = "lottie"))]
+                    {
+                        return Ok(Err(SkippedMediaFile {
+                            path,
+                            reason: "JSON is not recognized as subtitles; animations require the lottie feature".to_owned(),
+                        }));
                     }
                 }
+            }
+        }
+        _ => {
+            return Ok(Err(SkippedMediaFile {
+                path,
+                reason: "unsupported media extension".to_owned(),
+            }));
+        }
+    };
 
-                Ok(())
-            })?;
+    Ok(Ok((path, media)))
+}
 
-        Ok(DynamicMediaProvider {
-            audio: audio_hash.into_inner()?,
-            images: image_hash.into_inner()?,
-            subtitles: subtitles_hash.into_inner()?,
-            videos: video_paths.into_inner()?,
-            fontdata: fontdata.into_inner()?,
-            #[cfg(feature = "lottie")]
-            lottie: lottie_hash.into_inner()?,
-        })
+fn decode_into<'a>(
+    provider: &mut DynamicMediaProvider<'a>,
+    path: &'a PathBuf,
+    media: &'a DirectoryMedia,
+    options: MediaProcessingOptions,
+) -> FFramesRendererResult<()> {
+    let Some(filename) = path.file_name().and_then(OsStr::to_str) else {
+        return Ok(());
+    };
+
+    match media {
+        DirectoryMedia::Subtitles(subtitles) => {
+            let subtitles = subtitles
+                .as_ref()
+                .map_err(|error| {
+                    crate::error::FFramesError::UserError(format!("{}: {error}", path.display()))
+                })?
+                .clone();
+            provider.subtitles.insert(filename.to_owned(), subtitles);
+        }
+        DirectoryMedia::Audio => {
+            let audio_data = crate::media::PreloadedAudioData::decode_raw_file_stereo(None, path)?;
+            provider
+                .audio
+                .insert(filename.to_owned(), crate::AudioData::Preloaded(audio_data));
+        }
+        DirectoryMedia::Vtt(bytes) => {
+            let subtitles = parse_subtitles(path, bytes)?;
+            provider.subtitles.insert(filename.to_owned(), subtitles);
+        }
+        #[cfg(feature = "lottie")]
+        DirectoryMedia::Lottie(bytes) => {
+            let lottie = crate::Lottie::parse(bytes).map_err(crate::error::FFramesError::from)?;
+            provider.lottie.insert(filename.to_owned(), lottie);
+        }
+        DirectoryMedia::Font => {
+            let bytes = fs::read(path)?;
+            provider.fontdata.push(RawFontData {
+                file_name: filename.to_owned(),
+                data: Arc::new(bytes),
+            });
+        }
+        DirectoryMedia::Image(bytes) => {
+            let image = crate::media::ImageData::new_from_bytes(filename, bytes)?;
+            provider.images.insert(filename.to_owned(), image);
+        }
+        DirectoryMedia::Video => {
+            provider.videos.insert(
+                filename.to_owned(),
+                VideoMedia {
+                    path: path.to_owned(),
+                    metadata: None,
+                },
+            );
+            if options.decode_video_audio
+                && let Ok(audio_data) =
+                    crate::media::PreloadedAudioData::decode_raw_file_stereo(None, path)
+            {
+                provider
+                    .audio
+                    .insert(filename.to_owned(), crate::AudioData::Preloaded(audio_data));
+            }
+        }
     }
+
+    Ok(())
 }
 
 fn parse_subtitle_json_document(path: &Path, bytes: &[u8]) -> Option<Result<Subtitles, String>> {
@@ -315,4 +303,74 @@ fn parse_subtitles(path: &Path, bytes: &[u8]) -> FFramesRendererResult<Subtitles
     Subtitles::parse(text).map_err(|error| {
         crate::error::FFramesError::UserError(format!("{}: {error}", path.display())).into()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::MediaProvider;
+
+    #[test]
+    fn imports_and_decodes_mixed_media_in_deterministic_order() {
+        let dir = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../examples/tiktok/media/files"
+        );
+        let (directory, report) = MediaDirectory::read_folder_with_report(dir).unwrap();
+        let accepted: Vec<_> = report
+            .accepted
+            .iter()
+            .map(|p| p.file_name().unwrap().to_str().unwrap())
+            .collect();
+        assert_eq!(
+            accepted,
+            vec![
+                "DMSans-Regular.ttf",
+                "JetBrainsMono-Regular.ttf",
+                "goose2.png",
+                "thought.mp3",
+                "thought.vtt",
+            ]
+        );
+        assert_eq!(report.skipped.len(), 1);
+        assert_eq!(report.skipped[0].path.file_name().unwrap(), "test");
+        assert_eq!(report.skipped[0].reason, "unsupported media extension");
+
+        let provider = directory.process_media_source().unwrap();
+        assert!(provider.resolve_image("goose2.png").is_some());
+        assert!(provider.resolve_audio("thought.mp3").is_some());
+        assert!(provider.resolve_subtitles("thought.vtt").is_some());
+        let font_names: Vec<_> = provider
+            .fontdata
+            .iter()
+            .map(|f| f.file_name.as_str())
+            .collect();
+        assert_eq!(
+            font_names,
+            vec!["DMSans-Regular.ttf", "JetBrainsMono-Regular.ttf"]
+        );
+    }
+
+    #[test]
+    fn lottie_json_respects_feature_gate() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/lottie/media");
+        let (directory, report) = MediaDirectory::read_folder_with_report(dir).unwrap();
+        let provider = directory.process_media_source().unwrap();
+
+        #[cfg(feature = "lottie")]
+        {
+            assert!(report.skipped.is_empty());
+            assert_eq!(provider.lottie.len(), 16);
+            assert!(provider.resolve_lottie("tiger.json").is_some());
+        }
+        #[cfg(not(feature = "lottie"))]
+        {
+            assert_eq!(report.skipped.len(), 16);
+            assert!(report.skipped.iter().all(|s| {
+                s.reason
+                    == "JSON is not recognized as subtitles; animations require the lottie feature"
+            }));
+            assert_eq!(provider.fontdata.len(), 4);
+        }
+    }
 }
