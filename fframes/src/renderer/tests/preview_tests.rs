@@ -202,6 +202,42 @@ fn frames_crop_to_a_clamped_rectangle() {
     assert_eq!((corner.width, corner.height), (10, 10));
 }
 
+#[cfg(feature = "cli")]
+#[test]
+fn frame_command_clips_scaled_crops_at_each_edge() {
+    use crate::cli::{self, Cli, NoArgs};
+    use clap::Parser;
+
+    let output = std::env::temp_dir().join(format!("fframes-crop-{}", uuid::Uuid::new_v4()));
+    for (crop, expected) in [
+        ("35,14,10,8", (10, 12)),
+        ("-5,-2,10,8", (10, 12)),
+        ("-15,-10,5,4", (1, 1)),
+    ] {
+        let args = Cli::<NoArgs>::try_parse_from([
+            "video",
+            "frame",
+            "0",
+            "--zoom",
+            "2",
+            &format!("--crop={crop}"),
+            "-o",
+            output.to_str().unwrap(),
+        ])
+        .unwrap();
+        let status = cli::new(&TwoScenes, RenderOptions::default())
+            .args(args)
+            .run();
+        assert_eq!(status, std::process::ExitCode::SUCCESS);
+        assert_eq!(
+            image::image_dimensions(output.join("0.png")).unwrap(),
+            expected,
+            "{crop}"
+        );
+    }
+    std::fs::remove_dir_all(output).unwrap();
+}
+
 #[test]
 fn audio_device_rate_is_only_requested_for_playable_tracks() {
     use crate::{AudioTimestamp::Second, FFramesRendererRuntime, Scenes, TimeBase};
