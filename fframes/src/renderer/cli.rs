@@ -26,6 +26,7 @@ use crate::diagnostics::Severity;
 use crate::{AudioMixer, AudioTimelineSamples, AudioTimelineUnit, RenderOptions, Video};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -894,6 +895,7 @@ fn frame<'a, 'm: 'a, V: Video>(
 
     let mut results = Vec::new();
     let mut images = Vec::new();
+    let mut used_names = HashSet::new();
     for ((spec, frame), (mut pixels, report)) in specs.into_iter().zip(rendered) {
         let elements = if args.ids {
             let tree = previewer.svg_tree(frame).map_err(err)?;
@@ -923,7 +925,11 @@ fn frame<'a, 'm: 'a, V: Video>(
         {
             pixels = crop_frame::<V>(&pixels, crop);
         }
-        let name = file_name(&spec);
+        let mut name = file_name(&spec);
+        if !used_names.insert(name.clone()) {
+            // file_name never emits '~', so a suffixed name cannot match another spec's base name.
+            name = format!("{name}~{}", results.len() + 1);
+        }
         let path = args.output.join(format!("{name}.png"));
         let svg = if args.svg {
             let svg_path = args.output.join(format!("{name}.svg"));
