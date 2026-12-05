@@ -122,7 +122,7 @@ impl EncoderFrame {
                         .then(|| FrameFormatConvertor::new(stream))
                         .transpose()?;
                 }
-                stream::StreamVariant::Audio(_) => {
+                stream::StreamVariant::Audio => {
                     av_channel_layout_copy(
                         &raw mut (*frame).ch_layout,
                         &raw const (*stream.enc).ch_layout,
