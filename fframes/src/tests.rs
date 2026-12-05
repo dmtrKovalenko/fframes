@@ -153,4 +153,16 @@ mod embedded_audio_channels {
         assert!(right.is_none());
         assert!(mixed.iter().any(|s| s.abs() > 0.05));
     }
+
+    #[test]
+    fn new_and_prepare_share_embedded_static_data() {
+        let from_new = mono::Media::new().unwrap();
+        let from_prepare = mono::Media::prepare().unwrap();
+        let (crate::AudioData::Preloaded(a), crate::AudioData::Preloaded(b)) =
+            (&from_new.tone_wav, &from_prepare.tone_wav)
+        else {
+            panic!("embedded audio is preloaded");
+        };
+        assert!(std::ptr::eq(a.samples.as_ptr(), b.samples.as_ptr()));
+    }
 }

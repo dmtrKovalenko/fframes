@@ -203,9 +203,7 @@ pub fn include_media_dir(input: TokenStream) -> TokenStream {
 
         impl #fframes_crate_ident::StaticMediaProvider<'_> for #ident {
             fn prepare() -> #fframes_crate_ident::error::Result<Self> {
-                Ok(Self {
-                    #(#instantiate_fields)*
-                })
+                Self::new()
             }
         }
 
