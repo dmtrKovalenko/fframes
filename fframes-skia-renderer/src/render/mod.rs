@@ -794,8 +794,14 @@ fn build_clip_group(
                 // A clip-path on a clip child intersects that child's
                 // contribution before it joins the union.
                 match (sub, child_group.clip_path()) {
-                    (Some(sub), Some(nested)) => build_clip_path(nested, cache)
-                        .and_then(|nested| sub.op(&nested, skia_safe::PathOp::Intersect)),
+                    (Some(sub), Some(nested)) => {
+                        build_clip_path(nested, cache).and_then(|nested| {
+                            sub.op(
+                                &nested.make_transform(&combined),
+                                skia_safe::PathOp::Intersect,
+                            )
+                        })
+                    }
                     (sub, None) => sub,
                     (None, _) => None,
                 }

@@ -330,6 +330,31 @@ fn clip_paths_match_dom() {
 }
 
 #[test]
+fn translated_clip_child_keeps_its_local_clip() {
+    let tree = parse(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+            <defs>
+                <clipPath id="window"><rect width="12" height="24"/></clipPath>
+                <clipPath id="outer">
+                    <rect width="30" height="24" transform="translate(60 30)" clip-path="url(#window)"/>
+                </clipPath>
+            </defs>
+            <rect width="200" height="200" fill="red" clip-path="url(#outer)"/>
+        </svg>"##,
+    );
+    let direct = render_direct(&tree);
+    assert_px_near(
+        &direct,
+        65,
+        40,
+        [255, 0, 0, 255],
+        0,
+        "inside translated clip",
+    );
+    assert_px_near(&direct, 85, 40, [255; 4], 0, "outside local window");
+}
+
+#[test]
 fn masks_match_dom() {
     assert_matches_dom(
         "mask",
