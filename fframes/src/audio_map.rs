@@ -113,11 +113,12 @@ pub(crate) fn seconds_to_frames_floor(seconds: f64, fps: usize) -> usize {
 
 impl AudioTimestamp<'_> {
     fn infer_relying_on_dynamic_duration_audio_files<'a>(
-        &self,
+        &'a self,
         name: &'a str,
     ) -> Option<Vec<&'a str>> {
         match self {
-            AudioTimestamp::Eof | AudioTimestamp::DurationOfAudio(_) => Some(vec![name]),
+            AudioTimestamp::Eof => Some(vec![name]),
+            AudioTimestamp::DurationOfAudio(file) => Some(vec![file]),
             AudioTimestamp::__Subtract(add) | AudioTimestamp::__Add(add) => {
                 let (a, b) = &**add;
                 let a = a.infer_relying_on_dynamic_duration_audio_files(name);
