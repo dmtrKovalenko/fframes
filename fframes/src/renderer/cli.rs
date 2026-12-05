@@ -301,11 +301,13 @@ fn file_name(spec: &str) -> String {
 
 fn crop_frame<V: Video>(frame: &RgbaFrame, region: Region) -> RgbaFrame {
     let scale = f64::from(frame.width) / V::WIDTH as f64;
+    let width = region.width + region.x.min(0.);
+    let height = region.height + region.y.min(0.);
     frame.crop(
         (region.x * scale).round().max(0.) as u32,
         (region.y * scale).round().max(0.) as u32,
-        (region.width * scale).round().max(1.) as u32,
-        (region.height * scale).round().max(1.) as u32,
+        (width * scale).round().max(1.) as u32,
+        (height * scale).round().max(1.) as u32,
     )
 }
 
