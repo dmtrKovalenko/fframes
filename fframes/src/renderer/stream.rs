@@ -3,7 +3,6 @@ use super::ffmpeg_helper::STEREO_CH_LAYOUT;
 use super::frame_export::EncoderInput;
 use super::pix_fmt::YuvMatrix;
 use super::renderer_error::{RenderEncodingError, RenderEncodingResult};
-use crate::ffmpeg_action;
 use crate::ffmpeg_loggable_action;
 use crate::media::ffmpeg_sys_fframes::*;
 use std::ffi::CStr;
@@ -12,8 +11,35 @@ use std::ffi::CString;
 #[derive(Clone, Copy)]
 pub enum StreamVariant {
     Video,
-    #[allow(dead_code)]
-    Audio(*mut SwrContext),
+    Audio,
+}
+
+struct AvDict(*mut AVDictionary);
+
+impl AvDict {
+    fn from_pairs(pairs: &[(&str, &str)]) -> RenderEncodingResult<Self> {
+        let mut dict = Self(std::ptr::null_mut());
+        for (param, value) in pairs {
+            let c_param = CString::new(*param).map_err(RenderEncodingError::CStringError)?;
+            let c_value = CString::new(*value).map_err(RenderEncodingError::CStringError)?;
+            unsafe {
+                av_dict_set(&raw mut dict.0, c_param.as_ptr(), c_value.as_ptr(), 0);
+            }
+        }
+        Ok(dict)
+    }
+
+    fn as_mut_ptr(&mut self) -> *mut *mut AVDictionary {
+        &raw mut self.0
+    }
+}
+
+impl Drop for AvDict {
+    fn drop(&mut self) {
+        unsafe {
+            av_dict_free(&raw mut self.0);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -214,8 +240,6 @@ pub(crate) unsafe fn open_video_encoder(
             (*c).flags |= AV_CODEC_FLAG_GLOBAL_HEADER as i32;
         }
 
-        let opts: *mut *mut AVDictionary = &mut std::ptr::null_mut();
-
         let codec_options = match encoder_options.codec_params {
             Some(options) => Some(options),
             None if !(*codec).name.is_null() => {
@@ -248,18 +272,8 @@ pub(crate) unsafe fn open_video_encoder(
             _ => None,
         };
 
-        if let Some(codec_params) = codec_options {
-            for (param, value) in codec_params {
-                let c_param = CString::new(*param).map_err(RenderEncodingError::CStringError)?;
-                let c_value = CString::new(*value).map_err(RenderEncodingError::CStringError)?;
-
-                av_dict_set(opts, c_param.as_ptr(), c_value.as_ptr(), 0);
-            }
-        }
-
-        let status = avcodec_open2(c, codec, opts);
-        av_dict_free(opts);
-        ffmpeg_loggable_action!(status);
+        let mut opts = AvDict::from_pairs(codec_options.unwrap_or(&[]))?;
+        ffmpeg_loggable_action!(avcodec_open2(c, codec, opts.as_mut_ptr()));
 
         Ok(())
     }
@@ -272,10 +286,6 @@ impl Stream {
             // in case encoder is not needed (remux) we won't allocate the encoder
             if !self.enc.is_null() {
                 avcodec_free_context(&raw mut self.enc);
-
-                if let StreamVariant::Audio(mut swr_ctx) = self.variant {
-                    swr_free(&raw mut swr_ctx);
-                }
             }
         }
     }
@@ -379,89 +389,49 @@ impl Stream {
             };
 
             (*c).ch_layout = STEREO_CH_LAYOUT;
+
+            let mut opts = AvDict::from_pairs(encoder_options.codec_params.unwrap_or(&[]))?;
+            ffmpeg_loggable_action!(avcodec_open2(c, codec, opts.as_mut_ptr()));
+            ffmpeg_loggable_action!(avcodec_parameters_from_context((*st).codecpar, c));
+
             if let Some((tag, options)) = encoder_options.tag.zip((*st).codecpar.as_mut()) {
                 options.codec_tag = tag as u32;
             }
 
-            let opts: *mut *mut AVDictionary = &mut std::ptr::null_mut();
-            if let Some(codec_params) = encoder_options.codec_params {
-                for (param, value) in codec_params {
-                    let c_param =
-                        CString::new(*param).map_err(RenderEncodingError::CStringError)?;
-                    let c_value =
-                        CString::new(*value).map_err(RenderEncodingError::CStringError)?;
-
-                    av_dict_set(opts, c_param.as_ptr(), c_value.as_ptr(), 0);
-                }
-            }
-
-            ffmpeg_loggable_action!(avcodec_open2(c, codec, opts));
-            ffmpeg_loggable_action!(avcodec_parameters_from_context((*st).codecpar, c));
-
-            let swr_ctx = swr_alloc();
-            if swr_ctx.is_null() {
-                return Err(RenderEncodingError::Internal(
-                    "Can not allocate swr".to_owned(),
-                ));
-            }
-
-            Self::set_swr_option(swr_ctx, "in_sample_rate", (*c).sample_rate);
-            Self::set_swr_option(swr_ctx, "out_sample_rate", (*c).sample_rate);
-
-            Self::set_swr_chlayout(swr_ctx, "in_chlayout", &STEREO_CH_LAYOUT);
-            Self::set_swr_chlayout(swr_ctx, "out_chlayout", &STEREO_CH_LAYOUT);
-
-            Self::set_swr_fmt(swr_ctx, "in_sample_fmt", AVSampleFormat::AV_SAMPLE_FMT_FLTP);
-            Self::set_swr_fmt(swr_ctx, "out_sample_fmt", (*c).sample_fmt);
-
-            ffmpeg_action!(
-                swr_init(swr_ctx),
-                RenderEncodingError::Internal("Can not init swr".to_owned())
-            );
-
             Ok(Stream {
                 st,
                 enc: c,
-                variant: StreamVariant::Audio(swr_ctx),
+                variant: StreamVariant::Audio,
             })
         }
     }
+}
 
-    pub(crate) unsafe fn set_swr_option(swr_ctx: *mut SwrContext, name: &str, val: i32) {
-        if let Ok(name) = CString::new(name).map_err(RenderEncodingError::CStringError) {
-            unsafe {
-                av_opt_set_int(
-                    swr_ctx.cast::<std::ffi::c_void>(),
-                    name.as_ptr(),
-                    val.into(),
-                    0,
-                );
-            }
-        }
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    pub(crate) unsafe fn set_swr_chlayout(
-        swr_ctx: *mut SwrContext,
-        name: &str,
-        val: &AVChannelLayout,
-    ) {
-        if let Ok(name) = CString::new(name).map_err(RenderEncodingError::CStringError) {
-            unsafe {
-                av_opt_set_chlayout(
-                    swr_ctx.cast::<std::ffi::c_void>(),
-                    name.as_ptr(),
-                    std::ptr::from_ref::<AVChannelLayout>(val),
-                    0,
-                );
-            }
-        }
-    }
+    #[test]
+    fn make_audio_preserves_codec_tag_after_copying_context_parameters() {
+        unsafe {
+            let mut oc: *mut AVFormatContext = std::ptr::null_mut();
+            let ret = avformat_alloc_output_context2(
+                &raw mut oc,
+                std::ptr::null(),
+                c"mp4".as_ptr(),
+                std::ptr::null(),
+            );
+            assert!(ret >= 0 && !oc.is_null());
 
-    pub(crate) unsafe fn set_swr_fmt(swr_ctx: *mut SwrContext, name: &str, val: AVSampleFormat) {
-        if let Ok(name) = CString::new(name).map_err(RenderEncodingError::CStringError) {
-            unsafe {
-                av_opt_set_sample_fmt(swr_ctx.cast::<std::ffi::c_void>(), name.as_ptr(), val, 0);
-            }
+            let options = EncoderOptions {
+                tag: Some(0x6134_706d), // "mp4a"
+                ..Default::default()
+            };
+            let mut stream = Stream::make_audio(oc, &options).expect("audio stream opens");
+            assert_eq!((*(*stream.st).codecpar).codec_tag, 0x6134_706d);
+
+            stream.free();
+            avformat_free_context(oc);
         }
     }
 }
