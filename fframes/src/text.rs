@@ -121,6 +121,20 @@ where
         s.finish()
     }
 
+    /// Hash of the fields that affect line wrapping (`value`, `width`, `line_height`,
+    /// `align`, and `font`), excluding presentation attributes (`x`, `y`, `fill`, etc.)
+    /// so animating position or color does not thrash `TextCache::breaks_cache`.
+    pub(crate) fn layout_hash_with_value(&self, value: &str) -> u64 {
+        let mut s = DefaultHasher::new();
+        value.hash(&mut s);
+        self.width.hash(&mut s);
+        self.line_height.to_bits().hash(&mut s);
+        self.align.hash(&mut s);
+        self.font.hash(&mut s);
+
+        s.finish()
+    }
+
     /// When using `frame.text_break_lines_structure` which returns the text structure
     /// use this function to create top level `text` element that applies all the options from the
     /// `BreakLinesOpts` to the `text` svg element.
@@ -241,6 +255,17 @@ impl WrappedTextStructure {
         Y: Into<SvgAttributeValue<'a>> + Hash + Default,
     >(
         &self,
+        opts: BreakLinesOpts<'a, X, Y>,
+    ) -> Svgr<'a> {
+        self.as_svgr_with_id(opts, self.hash)
+    }
+
+    pub(crate) fn as_svgr_with_id<
+        'a,
+        X: Into<SvgAttributeValue<'a>> + Hash + Default,
+        Y: Into<SvgAttributeValue<'a>> + Hash + Default,
+    >(
+        &self,
         BreakLinesOpts {
             x,
             y,
@@ -251,13 +276,14 @@ impl WrappedTextStructure {
             opacity,
             ..
         }: BreakLinesOpts<'a, X, Y>,
+        id: u64,
     ) -> Svgr<'a> {
         let svgr_x: SvgAttributeValue = x.into();
         let svgr_y: SvgAttributeValue = y.into();
 
         svgr_macro::svgr! {
             <text
-                id={self.hash}
+                id={id}
                 x={svgr_x.clone()}
                 y={svgr_y.clone()}
                 fill={fill}
@@ -381,6 +407,8 @@ pub(crate) fn text_fit_impl<'a>(
         total += char_width(char, font_face.as_ref(), font_query.size, font_variant);
         if total + marker_width <= max_width {
             fits_end = index + char.len_utf8();
+        } else if total > max_width {
+            break;
         }
     }
 
@@ -714,5 +742,150 @@ mod tests {
             text_get_width_impl(FontQuery::default(), "Ünïcödé", &MONOSPACED),
             Some(7 * CHAR_WIDTH)
         );
+    }
+
+    #[test]
+    fn breaks_cache_reuses_layout_when_presentation_attrs_change() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Debug, Default)]
+        struct CountingFonts(AtomicUsize);
+
+        impl<'a> FontSource<'a> for CountingFonts {
+            fn add_font(&mut self, _: String, _: Arc<dyn AsRef<[u8]> + Sync + Send>) {}
+
+            fn resolve_font(
+                &'a self,
+                _: &str,
+                _: u16,
+                _: FontStyle,
+                _: FontStretch,
+            ) -> Option<Box<dyn FontFace<'a> + 'a>> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Some(Box::new(FixedWidthFace { monospaced: false }))
+            }
+        }
+
+        let fonts = CountingFonts::default();
+        let ctx = FFramesContext {
+            time_base: crate::TimeBase {
+                fps: 30,
+                sample_rate: 48_000,
+            },
+            current_video_size: crate::VideoSize {
+                width: 1920,
+                height: 1080,
+            },
+            duration_in_frames: 60,
+            mode: crate::FFramesMode::Renderer,
+            scenes: None,
+            media_source: None,
+            font_source: Some(&fonts),
+            abort_signal: None,
+        };
+        let mut frame = crate::Frame::__internal_make_for_renderer(
+            0,
+            0,
+            30,
+            TextCache::new(10),
+            crate::VideoDecodersWorker::default(),
+        );
+
+        for (i, fill) in ["#ffffff", "#ff0000", "#00ff00", "#0000ff", "#123456"]
+            .into_iter()
+            .enumerate()
+        {
+            let opts = BreakLinesOpts {
+                width: 80,
+                x: (i * 10) as i32,
+                y: (i * 5) as i32,
+                fill,
+                ..Default::default()
+            };
+            assert!(
+                frame
+                    .text_break_lines(&ctx, "Hello animated wrapped text", opts)
+                    .is_some()
+            );
+        }
+        assert_eq!(fonts.0.load(Ordering::Relaxed), 1);
+
+        // Returning structures for distinct positions keeps distinct element hashes.
+        let a = frame
+            .text_break_lines_structure(
+                &ctx,
+                "Hello animated wrapped text",
+                BreakLinesOpts {
+                    width: 80,
+                    x: 10,
+                    y: 20,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let b = frame
+            .text_break_lines_structure(
+                &ctx,
+                "Hello animated wrapped text",
+                BreakLinesOpts {
+                    width: 80,
+                    x: 100,
+                    y: 200,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_ne!(a.hash, b.hash);
+        assert_eq!(fonts.0.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn text_fit_stops_measuring_after_exceeding_max_width() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Debug)]
+        struct CountingFace(Arc<AtomicUsize>);
+
+        impl FontFace<'_> for CountingFace {
+            fn is_monospaced(&self) -> Option<bool> {
+                Some(false)
+            }
+
+            fn resolve_char_width(&self, _: usize, _: char) -> Option<usize> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Some(CHAR_WIDTH)
+            }
+        }
+
+        #[derive(Debug, Default)]
+        struct CountingSource(Arc<AtomicUsize>);
+
+        impl<'a> FontSource<'a> for CountingSource {
+            fn add_font(&mut self, _: String, _: Arc<dyn AsRef<[u8]> + Sync + Send>) {}
+
+            fn resolve_font(
+                &'a self,
+                _: &str,
+                _: u16,
+                _: FontStyle,
+                _: FontStretch,
+            ) -> Option<Box<dyn FontFace<'a> + 'a>> {
+                Some(Box::new(CountingFace(Arc::clone(&self.0))))
+            }
+        }
+
+        let source = CountingSource::default();
+        let long = "a".repeat(500);
+        let fitted = text_fit_impl(
+            FontQuery::default(),
+            &long,
+            5 * CHAR_WIDTH,
+            TextOverflow::Ellipsis,
+            &source,
+        )
+        .unwrap();
+        assert_eq!(fitted, "aaaa…");
+        // 1 call for the ellipsis marker + 6 calls to exceed max_width (5 * CHAR_WIDTH).
+        assert_eq!(source.0.load(Ordering::Relaxed), 7);
     }
 }

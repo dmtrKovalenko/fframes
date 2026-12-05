@@ -267,6 +267,40 @@ impl Frame {
     ///    </g>
     /// )
     /// ```
+    fn with_wrapped_text<
+        'a,
+        R,
+        X: Into<SvgAttributeValue<'a>> + std::hash::Hash + Default,
+        Y: Into<SvgAttributeValue<'a>> + std::hash::Hash + Default,
+    >(
+        &self,
+        ctx: &crate::FFramesContext<'a, '_>,
+        value: &str,
+        opts: BreakLinesOpts<'a, X, Y>,
+        render: impl FnOnce(&WrappedTextStructure, u64) -> R,
+    ) -> Option<R> {
+        let font_source = ctx.font_source?;
+        let element_id = opts.hash_with_value(value);
+        let Some(text_cache) = self.text_cache.as_ref() else {
+            let structure = text_wrap_impl(element_id, value, font_source, opts)?;
+            return Some(render(&structure, element_id));
+        };
+
+        let layout_key = opts.layout_hash_with_value(value);
+        if let Some(structure) = text_cache.breaks_cache.borrow_mut().get(&layout_key) {
+            return Some(render(structure, element_id));
+        }
+
+        // See `text_width`: unresolved fonts are retried on the next frame.
+        let structure = text_wrap_impl(element_id, value, font_source, opts)?;
+        let output = render(&structure, element_id);
+        text_cache
+            .breaks_cache
+            .borrow_mut()
+            .put(layout_key, structure);
+        Some(output)
+    }
+
     pub fn text_break_lines_structure<
         'a,
         X: Into<SvgAttributeValue<'a>> + std::hash::Hash + Default,
@@ -277,23 +311,11 @@ impl Frame {
         value: &str,
         opts: BreakLinesOpts<'a, X, Y>,
     ) -> Option<WrappedTextStructure> {
-        let font_source = ctx.font_source?;
-        let Some(text_cache) = self.text_cache.as_ref() else {
-            return text_wrap_impl(opts.hash_with_value(value), value, font_source, opts);
-        };
-
-        let hash = opts.hash_with_value(value);
-        if let Some(structure) = text_cache.breaks_cache.borrow_mut().get(&hash) {
-            return Some(structure.clone());
-        }
-
-        // See `text_width`: unresolved fonts are retried on the next frame.
-        let structure = text_wrap_impl(hash, value, font_source, opts)?;
-        text_cache
-            .breaks_cache
-            .borrow_mut()
-            .put(hash, structure.clone());
-        Some(structure)
+        self.with_wrapped_text(ctx, value, opts, |structure, element_id| {
+            let mut structure = structure.clone();
+            structure.hash = element_id;
+            structure
+        })
     }
 
     /// Wraps the text string into the lines according to the provided content area width.
@@ -332,8 +354,9 @@ impl Frame {
         value: &str,
         opts: BreakLinesOpts<'a, X, Y>,
     ) -> Option<Svgr<'a>> {
-        self.text_break_lines_structure(ctx, value, opts)
-            .map(|text| text.as_svgr(opts))
+        self.with_wrapped_text(ctx, value, opts, |structure, element_id| {
+            structure.as_svgr_with_id(opts, element_id)
+        })
     }
 
     /// Returns the actual text width in pixels of the provided text for a certain font query.
