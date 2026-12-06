@@ -127,6 +127,7 @@ mod svgr;
 #[cfg(not(target_arch = "wasm32"))]
 mod svgr_image;
 mod text;
+mod time_base;
 mod time_spec;
 mod video;
 
@@ -175,6 +176,7 @@ pub use svgr::*;
 pub use svgr_image::*;
 pub use svgr_macro::*;
 pub use text::*;
+pub use time_base::TimeBase;
 pub use time_spec::*;
 pub use transform::*;
 pub use video::*;
