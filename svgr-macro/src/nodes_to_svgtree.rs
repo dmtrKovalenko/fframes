@@ -326,6 +326,23 @@ impl MaybeNodeData {
         }
     }
 
+    /// The node has a runtime value in an attribute that places its content,
+    /// see [`places_descendants`].
+    fn has_dynamic_placement(&self, inside_svg: bool) -> bool {
+        let tag_name = self.tag_name();
+        self.attrs.iter().any(|attr| {
+            matches!(attr.value, MaybeParsedValue::Expression(_))
+                && places_descendants(tag_name, attr.name, inside_svg)
+        })
+    }
+
+    /// A `<use>` whose own attributes move what it draws.
+    fn is_moving_use(&self) -> bool {
+        self.attrs.iter().any(|attr| {
+            matches!(attr.value, MaybeParsedValue::Expression(_)) && places_use_content(attr.name)
+        })
+    }
+
     fn static_attr(&self, name: AId) -> Option<&str> {
         self.attrs
             .iter()
@@ -468,6 +485,38 @@ fn is_viewport_attribute(aid: AId) -> bool {
     )
 }
 
+/// Attributes that place the content of an element on the canvas: its
+/// transform, and the position and viewBox mapping of a nested viewport.
+/// `nested` is true for an `<svg>` inside another `<svg>` of the invocation;
+/// the size of the outermost one is the size of the document, which stays
+/// the same for every frame of a video.
+fn places_descendants(element: Option<EId>, aid: AId, nested: bool) -> bool {
+    match aid {
+        AId::Transform | AId::TransformOrigin | AId::TransformBox => true,
+        AId::X | AId::Y | AId::ViewBox | AId::PreserveAspectRatio => {
+            matches!(element, Some(EId::Svg | EId::Symbol))
+        }
+        AId::Width | AId::Height => {
+            element == Some(EId::Symbol) || (element == Some(EId::Svg) && nested)
+        }
+        _ => false,
+    }
+}
+
+/// Attributes that move what a `<use>` element draws.
+fn places_use_content(aid: AId) -> bool {
+    matches!(
+        aid,
+        AId::Transform
+            | AId::TransformOrigin
+            | AId::TransformBox
+            | AId::X
+            | AId::Y
+            | AId::Width
+            | AId::Height
+    )
+}
+
 /// Collect the element ids a static attribute value refers to:
 /// `url(#id)` anywhere in the value and `href="#id"`.
 fn collect_references(aid: AId, value: &str, out: &mut Vec<String>) {
@@ -498,8 +547,15 @@ struct AncestorContext {
     /// An ancestor viewport has dynamic dimensions, so percentage lengths
     /// resolve differently per frame.
     dynamic_viewport: bool,
-    /// Hash of the static inheritable attributes and viewport dimensions of
-    /// all ancestors.  Mixed into every descendant's hash so that the same
+    /// An ancestor is placed by a value computed at runtime (a dynamic
+    /// `transform`, or the position or viewBox of a nested viewport), so the
+    /// node can be somewhere else, or have another size or angle, in every
+    /// frame.
+    dynamic_placement: bool,
+    /// An ancestor is an `<svg>` element.
+    inside_svg: bool,
+    /// Hash of the static inheritable attributes, viewport dimensions and
+    /// placement of all ancestors.  Mixed into every descendant's hash so that the same
     /// `<rect/>` under `<g fill="red">` and `<g fill="blue">` gets different
     /// cache keys instead of evicting each other every frame.
     inherited_hash: u64,
@@ -512,6 +568,35 @@ struct StaticCandidate {
     local_hash: Option<u64>,
     /// Ids referenced by the node or its inline descendants.
     references: Vec<String>,
+    /// Index after the last candidate of the node's subtree.
+    end: usize,
+}
+
+/// What `<use>` elements placed by runtime values instantiate.  The target
+/// is drawn where the `<use>` is, so it moves with it.
+#[derive(Default)]
+struct MovingUses {
+    targets: Vec<String>,
+    /// A moving `<use>` has a dynamic `href`: any element with an id can be
+    /// its target.
+    any_target: bool,
+}
+
+impl MovingUses {
+    fn record(&mut self, node: &MaybeNodeData) {
+        match node.attrs.iter().find(|attr| attr.name == AId::Href) {
+            Some(MaybeAttribute {
+                value: MaybeParsedValue::Value(href),
+                ..
+            }) => {
+                if let Some(id) = href.trim().strip_prefix('#') {
+                    self.targets.push(id.to_owned());
+                }
+            }
+            Some(_) => self.any_target = true,
+            None => {}
+        }
+    }
 }
 
 fn collect_static_candidates(
@@ -519,6 +604,7 @@ fn collect_static_candidates(
     ctx: AncestorContext,
     candidates: &mut Vec<StaticCandidate>,
     ids: &mut std::collections::HashMap<String, usize>,
+    moving_uses: &mut MovingUses,
 ) -> (Option<u64>, Vec<String>) {
     use std::collections::hash_map::DefaultHasher;
 
@@ -526,20 +612,29 @@ fn collect_static_candidates(
     candidates.push(StaticCandidate {
         local_hash: None,
         references: Vec::new(),
+        end: index + 1,
     });
 
     if let Some(id) = node.static_attr(AId::Id) {
         ids.entry(id.to_owned()).or_insert(index);
     }
 
-    let mut is_static = !ctx.dynamic_inherited;
+    let mut is_static = !ctx.dynamic_inherited && !ctx.dynamic_placement;
     let mut references = Vec::new();
     let mut child_ctx = ctx;
 
-    let is_viewport = node.tag_name().is_some_and(establishes_viewport);
+    let tag_name = node.tag_name();
+    let is_viewport = tag_name.is_some_and(establishes_viewport);
+    child_ctx.dynamic_placement |= node.has_dynamic_placement(ctx.inside_svg);
+    child_ctx.inside_svg |= tag_name == Some(EId::Svg);
+    if tag_name == Some(EId::Use) && (ctx.dynamic_placement || node.is_moving_use()) {
+        moving_uses.record(node);
+    }
+
     for attr in &node.attrs {
-        let affects_descendants =
-            is_inheritable(attr.name) || (is_viewport && is_viewport_attribute(attr.name));
+        let affects_descendants = is_inheritable(attr.name)
+            || (is_viewport && is_viewport_attribute(attr.name))
+            || places_descendants(tag_name, attr.name, ctx.inside_svg);
 
         match &attr.value {
             MaybeParsedValue::Value(value) => {
@@ -571,7 +666,7 @@ fn collect_static_candidates(
         match child {
             MaybeParsedValue::Value(child) => {
                 let (child_hash, child_refs) =
-                    collect_static_candidates(child, child_ctx, candidates, ids);
+                    collect_static_candidates(child, child_ctx, candidates, ids, moving_uses);
                 is_static &= child_hash.is_some();
                 references.extend(child_refs);
             }
@@ -592,6 +687,7 @@ fn collect_static_candidates(
     candidates[index] = StaticCandidate {
         local_hash,
         references: references.clone(),
+        end: candidates.len(),
     };
 
     (local_hash, references)
@@ -658,23 +754,83 @@ fn write_static_hashes(node: &mut MaybeNodeData, hashes: &[Option<u64>], cursor:
     }
 }
 
+/// Children built somewhere else (`{child}`) are trees with static hashes of
+/// their own.  Under an element that is placed by a runtime value they move
+/// like the inline children do, so their hashes are removed when the tree is
+/// built: see `Svgr::moving_subtree`.
+fn mark_moving_subtrees(
+    node: &mut MaybeNodeData,
+    moving: bool,
+    inside_svg: bool,
+    fframes_crate_ident: &syn::Ident,
+) {
+    let tag_name = node.tag_name();
+    // The children of text elements are strings and `<tspan>`s; the hash that
+    // renderers use belongs to the `<text>` element itself.
+    if matches!(tag_name, Some(EId::Text | EId::Tspan | EId::TextPath)) {
+        return;
+    }
+
+    let moving = moving || node.has_dynamic_placement(inside_svg);
+    let inside_svg = inside_svg || tag_name == Some(EId::Svg);
+    for child in &mut node.children {
+        match child {
+            MaybeParsedValue::Value(child) => {
+                mark_moving_subtrees(child, moving, inside_svg, fframes_crate_ident);
+            }
+            MaybeParsedValue::Expression(subtree) if moving => {
+                *subtree = quote! { #fframes_crate_ident::Svgr::moving_subtree(#subtree) };
+            }
+            MaybeParsedValue::Expression(_) => {}
+        }
+    }
+}
+
 /// Assign `static_hash` to every node whose rendering is fully determined by
 /// the macro input.  Renderers use the hash as a cache key, so a node must
 /// only get one when nothing that influences its output can change between
 /// frames: its own attributes and inline children, the attributes it
 /// inherits from ancestors in this invocation, the viewport its percentage
-/// lengths resolve against, and every element it references by id.
+/// lengths resolve against, every element it references by id, and where
+/// its ancestors place it.  A node under a `transform={...}` is drawn at
+/// another position, size or angle whenever the value changes, so it is not
+/// static, and neither is what a `<use>` under such a transform draws.
 ///
 /// What the macro can not see — a parent from another invocation that sets
 /// `fill`, or the `<use>` site a `<symbol>` clone is rendered under — is
 /// covered at runtime: renderers validate every cached entry with a
 /// fingerprint of the resolved node before reusing it.
-fn assign_static_hashes(nodes: &mut [MaybeParsedValue<MaybeNodeData>]) {
+fn assign_static_hashes(
+    nodes: &mut [MaybeParsedValue<MaybeNodeData>],
+    fframes_crate_ident: &syn::Ident,
+) {
     let mut candidates = Vec::new();
     let mut ids = std::collections::HashMap::new();
+    let mut moving_uses = MovingUses::default();
     for node in nodes.iter() {
         if let MaybeParsedValue::Value(node) = node {
-            collect_static_candidates(node, AncestorContext::default(), &mut candidates, &mut ids);
+            collect_static_candidates(
+                node,
+                AncestorContext::default(),
+                &mut candidates,
+                &mut ids,
+                &mut moving_uses,
+            );
+        }
+    }
+
+    let moving_targets: Vec<usize> = if moving_uses.any_target {
+        ids.values().copied().collect()
+    } else {
+        moving_uses
+            .targets
+            .iter()
+            .filter_map(|id| ids.get(id).copied())
+            .collect()
+    };
+    for target in moving_targets {
+        for index in target..candidates[target].end {
+            candidates[index].local_hash = None;
         }
     }
 
@@ -687,6 +843,7 @@ fn assign_static_hashes(nodes: &mut [MaybeParsedValue<MaybeNodeData>]) {
     for node in nodes.iter_mut() {
         if let MaybeParsedValue::Value(node) = node {
             write_static_hashes(node, &hashes, &mut cursor);
+            mark_moving_subtrees(node, false, false, fframes_crate_ident);
         }
     }
 }
@@ -1002,7 +1159,7 @@ pub fn nodes_to_svgtree(
     fframes_crate_ident: &syn::Ident,
 ) -> syn::Result<TokenStream> {
     let mut nodes = map_inline_or_runtime_nodes(nodes, fframes_crate_ident)?;
-    assign_static_hashes(&mut nodes);
+    assign_static_hashes(&mut nodes, fframes_crate_ident);
 
     let tokens = tokenize_nodes(&nodes);
     let output_tree = quote! {
