@@ -65,7 +65,7 @@ impl AudioTimelineUnit for AudioTimelineFrames {
         AudioTimelineFrames(frames)
     }
     fn from_seconds(seconds: f64, tb: &TimeBase) -> Self {
-        AudioTimelineFrames(seconds_to_frames_floor(seconds, tb.fps))
+        AudioTimelineFrames(tb.seconds_to_frames(seconds))
     }
     fn as_usize(&self) -> usize {
         self.0
@@ -103,12 +103,6 @@ impl AudioTimelineUnit for AudioTimelineSamples {
     fn to_seconds(&self, tb: &TimeBase) -> f64 {
         self.0 as f64 / tb.sample_rate as f64
     }
-}
-
-/// Seconds to whole frames, truncating like `(seconds * fps) as usize` but tolerant to
-/// floating point error (`0.99999` frames of a whole second is still a whole frame).
-pub(crate) fn seconds_to_frames_floor(seconds: f64, fps: usize) -> usize {
-    (seconds.max(0.) * fps as f64 + 1e-6).floor() as usize
 }
 
 impl AudioTimestamp<'_> {
