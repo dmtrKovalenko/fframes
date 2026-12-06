@@ -346,7 +346,8 @@ fn last_frame_is_shown_until_the_stream_ends_at_a_higher_fps() {
                 "missing frame {index}"
             );
             let frame = decoder.get_raw_frame();
-            let expected_seconds = (index as f32 / FPS as f32 * 24.).ceil().min(47.) / 24.;
+            // The frame on screen at `index / 30` s: the last one that starts at or before it.
+            let expected_seconds = (index * 24 / FPS as i64).min(47) as f32 / 24.;
             assert!(
                 (frame.timestamp_seconds() - expected_seconds).abs() < 0.0001,
                 "wrong timestamp for frame {index}: {}",
@@ -513,14 +514,15 @@ fn preview_falls_back_for_lossless_alpha_video() {
     }
 }
 
-/// The source frame that offset `n` shows at `num / den` speed: the first frame at or
-/// after `n * num / den` (the last frame until the stream ends), in a loop if `looping`.
+/// The source frame that offset `n` shows at `num / den` speed: the frame on screen at
+/// `n * num / den` frame times, which is the last frame that starts at or before it (the
+/// last frame until the stream ends), in a loop if `looping`.
 fn expected_frame(offset: i64, num: i64, den: i64, looping: bool) -> i64 {
     let mut position = offset * num;
     if looping {
         position %= FRAME_COUNT * den;
     }
-    ((position + den - 1) / den).min(FRAME_COUNT - 1)
+    (position / den).min(FRAME_COUNT - 1)
 }
 
 fn assert_shows(decoder: &FFmpegDecoder, speed: f32, offset: i64, frame: i64) {
