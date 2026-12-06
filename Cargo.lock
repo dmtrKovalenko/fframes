@@ -1299,6 +1299,7 @@ dependencies = [
  "base64 0.22.1",
  "bytemuck",
  "fframes-media",
+ "libc",
  "proc-macro-crate",
  "proc-macro2",
  "quote",

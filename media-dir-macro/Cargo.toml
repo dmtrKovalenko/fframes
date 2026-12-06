@@ -22,6 +22,10 @@ syn = { version = "2.0.98", features = [
 bytemuck = "1.21.0"
 base64 = "0.22.1"
 
+# `dladdr`: each build of this macro's library has its own cache directory.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 fframes-media.workspace = true
 
