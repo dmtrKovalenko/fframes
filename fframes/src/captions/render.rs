@@ -192,11 +192,81 @@ struct PreparedCue {
     height: f64,
 }
 
+/// Why one cue has no layout. The other cues of the track are still drawn.
+#[derive(Debug)]
+struct CueLayoutError {
+    message: String,
+    index: usize,
+}
+
+impl CueLayoutError {
+    fn error(&self) -> CaptionError {
+        CaptionError::invalid(
+            format!("cues[{}].layout", self.index),
+            self.message.as_str(),
+        )
+    }
+
+    fn diagnostic(&self) -> diagnostics::Diagnostic {
+        diagnostics::Diagnostic::CaptionError {
+            message: self.message.clone(),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct PreparedTrack {
     identity: Arc<()>,
-    cues: Vec<PreparedCue>,
+    cues: Vec<Result<PreparedCue, CueLayoutError>>,
     inner: CaptionRect,
+    inset: f64,
+}
+
+/// The phrase of a cue for a message: one line, at most `max` characters.
+pub(super) fn excerpt(text: &str, max: usize) -> String {
+    let mut short = String::new();
+    let mut count = 0;
+    for word in text.split_whitespace() {
+        let separator = (count > 0).then_some(' ');
+        for character in separator.into_iter().chain(word.chars()) {
+            if count == max {
+                short.truncate(short.trim_end().len());
+                short.push('…');
+                return short;
+            }
+            short.push(character);
+            count += 1;
+        }
+    }
+    short
+}
+
+/// Pixels without the noise of `f64` arithmetic: `400`, `12.5`.
+fn px(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+fn describe_cue(index: usize, cue: &super::CaptionCue, max: usize) -> String {
+    format!(
+        "cue {index} \"{}\" ({:.2}s..{:.2}s track time)",
+        excerpt(cue.phrase(), max),
+        cue.start,
+        cue.end
+    )
+}
+
+/// The room for text: the bounds without the inset of the outline, background or underline.
+fn describe_area(inner: f64, inset: f64, dimension: &str) -> String {
+    if inset > 0.0 {
+        format!(
+            "the caption area is {} px {dimension} ({} px minus {} px for effects on each side)",
+            px(inner),
+            px(inner + inset * 2.0),
+            px(inset)
+        )
+    } else {
+        format!("the caption area is {} px {dimension}", px(inner))
+    }
 }
 
 #[derive(Debug)]
@@ -211,6 +281,11 @@ enum CaptionSource {
 /// Named media is resolved from the context and the cache follows loaded track revisions.
 /// Missing fonts and overflow are reported through frame diagnostics by `render`; use
 /// `try_render` or `words_at` when the caller wants an explicit error.
+///
+/// Every cue has its own layout. A cue that does not fit (too many lines, or a word wider
+/// than the area) does not affect the other cues: `render` and the other methods that return
+/// `Svgr` draw the cues that fit and report the cue that does not only while it is active.
+/// The methods that return `Result` return its error while it is active.
 #[derive(Debug)]
 pub struct Captions {
     source: CaptionSource,
@@ -418,120 +493,158 @@ impl Captions {
         let line_height = self.font_size as f64 * self.line_height;
         let mut cues = Vec::with_capacity(track.cues().len());
         for (cue_index, cue) in track.cues().iter().enumerate() {
-            let tokens: Vec<(&str, PreparedToken, bool, bool)> = if cue.words.is_empty() {
-                cue.text
-                    .lines()
-                    .enumerate()
-                    .flat_map(|(line_index, line)| {
-                        line.split_whitespace()
-                            .enumerate()
-                            .map(move |(index, text)| {
-                                let start = text.as_ptr() as usize - cue.text.as_ptr() as usize;
-                                (
-                                    text,
-                                    PreparedToken::Text(start..start + text.len()),
-                                    true,
-                                    line_index > 0 && index == 0,
-                                )
-                            })
-                    })
-                    .collect()
-            } else {
-                cue.words
-                    .iter()
-                    .enumerate()
-                    .map(|(i, word)| {
-                        (
-                            word.text.as_str(),
-                            PreparedToken::Word(i),
-                            word.space_before,
-                            false,
-                        )
-                    })
-                    .collect()
-            };
-            let mut lines: Vec<(Vec<PreparedWord>, f64)> = vec![(Vec::new(), 0.0)];
-            for (text, token, space_before, break_before) in tokens {
-                let width = measure(text)?;
-                if width > inner.width {
-                    return Err(CaptionError::invalid(
-                        format!("cues[{cue_index}].layout"),
-                        format!(
-                            "word {text:?} exceeds caption width; increase width or reduce font size"
-                        ),
-                    ));
-                }
-                if break_before && !lines[lines.len() - 1].0.is_empty() {
-                    lines.push((Vec::new(), 0.0));
-                }
-                let last_index = lines.len() - 1;
-                let (line, line_width) = &mut lines[last_index];
-                let separator = if line.is_empty() || !space_before {
-                    0.0
+            // A cue that does not fit keeps its own error. Only a font that cannot be
+            // measured fails the whole track.
+            let prepared = 'cue: {
+                let tokens: Vec<(&str, PreparedToken, bool, bool)> = if cue.words.is_empty() {
+                    cue.text
+                        .lines()
+                        .enumerate()
+                        .flat_map(|(line_index, line)| {
+                            line.split_whitespace()
+                                .enumerate()
+                                .map(move |(index, text)| {
+                                    let start = text.as_ptr() as usize - cue.text.as_ptr() as usize;
+                                    (
+                                        text,
+                                        PreparedToken::Text(start..start + text.len()),
+                                        true,
+                                        line_index > 0 && index == 0,
+                                    )
+                                })
+                        })
+                        .collect()
                 } else {
-                    space
+                    cue.words
+                        .iter()
+                        .enumerate()
+                        .map(|(i, word)| {
+                            (
+                                word.text.as_str(),
+                                PreparedToken::Word(i),
+                                word.space_before,
+                                false,
+                            )
+                        })
+                        .collect()
                 };
-                if !line.is_empty() && *line_width + separator + width > inner.width {
-                    lines.push((
-                        vec![PreparedWord {
+                let mut lines: Vec<(Vec<PreparedWord>, f64)> = vec![(Vec::new(), 0.0)];
+                for (text, token, space_before, break_before) in tokens {
+                    let width = measure(text)?;
+                    if width > inner.width {
+                        break 'cue Err(CueLayoutError {
+                            message: format!(
+                                "{}: word \"{}\" is {} px wide, {}; widen the area or reduce the font size",
+                                describe_cue(cue_index, cue, 60),
+                                excerpt(text, 60),
+                                px(width),
+                                describe_area(inner.width, inset, "wide"),
+                            ),
+                            index: cue_index,
+                        });
+                    }
+                    if break_before && !lines[lines.len() - 1].0.is_empty() {
+                        lines.push((Vec::new(), 0.0));
+                    }
+                    let last_index = lines.len() - 1;
+                    let (line, line_width) = &mut lines[last_index];
+                    let separator = if line.is_empty() || !space_before {
+                        0.0
+                    } else {
+                        space
+                    };
+                    if !line.is_empty() && *line_width + separator + width > inner.width {
+                        lines.push((
+                            vec![PreparedWord {
+                                token,
+                                rect: CaptionRect::new(0.0, 0.0, width, line_height),
+                            }],
+                            width,
+                        ));
+                    } else {
+                        line.push(PreparedWord {
                             token,
-                            rect: CaptionRect::new(0.0, 0.0, width, line_height),
-                        }],
-                        width,
-                    ));
-                } else {
-                    line.push(PreparedWord {
-                        token,
-                        rect: CaptionRect::new(*line_width + separator, 0.0, width, line_height),
-                    });
-                    *line_width += separator + width;
+                            rect: CaptionRect::new(
+                                *line_width + separator,
+                                0.0,
+                                width,
+                                line_height,
+                            ),
+                        });
+                        *line_width += separator + width;
+                    }
                 }
-            }
-            let height = lines.len() as f64 * line_height;
-            let displayed_height = if self.mode == CaptionMode::Word && !cue.words.is_empty() {
-                line_height
-            } else {
-                height
-            };
-            if displayed_height > inner.height {
-                return Err(CaptionError::invalid(
-                    format!("cues[{cue_index}].layout"),
-                    "wrapped phrase exceeds caption height; enlarge the area or reduce font size",
-                ));
-            }
-            let words = lines
-                .into_iter()
-                .enumerate()
-                .flat_map(|(line_index, (words, width))| {
-                    words.into_iter().map(move |mut word| {
-                        word.rect.x += (inner.width - width) / 2.0;
-                        word.rect.y = line_index as f64 * line_height;
-                        word
+                let height = lines.len() as f64 * line_height;
+                let displayed_height = if self.mode == CaptionMode::Word && !cue.words.is_empty() {
+                    line_height
+                } else {
+                    height
+                };
+                if displayed_height > inner.height {
+                    let count = (displayed_height / line_height).round() as usize;
+                    break 'cue Err(CueLayoutError {
+                        message: format!(
+                            "{} needs {} px ({count} {} × {} px), {}; enlarge the area or reduce the font size",
+                            describe_cue(cue_index, cue, 60),
+                            px(displayed_height),
+                            if count == 1 { "line" } else { "lines" },
+                            px(line_height),
+                            describe_area(inner.height, inset, "high"),
+                        ),
+                        index: cue_index,
+                    });
+                }
+                let words = lines
+                    .into_iter()
+                    .enumerate()
+                    .flat_map(|(line_index, (words, width))| {
+                        words.into_iter().map(move |mut word| {
+                            word.rect.x += (inner.width - width) / 2.0;
+                            word.rect.y = line_index as f64 * line_height;
+                            word
+                        })
                     })
-                })
-                .collect();
-            cues.push(PreparedCue { words, height });
+                    .collect();
+                Ok(PreparedCue { words, height })
+            };
+            cues.push(prepared);
         }
         Ok(PreparedTrack {
             identity: track.cache_identity().clone(),
             cues,
             inner,
+            inset,
         })
     }
 
     /// Word state and positioned advance boxes at explicit track seconds. The full phrase
     /// is laid out once, so changing active words cannot make other words move.
+    ///
+    /// Returns the error of an active cue that does not fit. Cues that are not active
+    /// at `seconds` do not affect the result.
     pub fn words_at<'a, 'ctx, 'media: 'a>(
         &'a self,
         seconds: f64,
         frame: &mut Frame,
         ctx: &FFramesContext<'ctx, 'media>,
     ) -> Result<Vec<CaptionWordView<'a>>, CaptionError> {
+        self.layout_words(seconds, frame, ctx, None)
+    }
+
+    /// `words_at` for both kinds of callers. Without `findings` an active cue that does not
+    /// fit is an error. With `findings` it goes there and the other active cues are returned.
+    fn layout_words<'a, 'ctx, 'media: 'a>(
+        &'a self,
+        seconds: f64,
+        frame: &mut Frame,
+        ctx: &FFramesContext<'ctx, 'media>,
+        mut findings: Option<&mut Vec<diagnostics::Diagnostic>>,
+    ) -> Result<Vec<CaptionWordView<'a>>, CaptionError> {
         if !seconds.is_finite() {
             return Err(CaptionError::invalid("time", "seconds must be finite"));
         }
         let track = self.track(ctx)?;
-        let active: Vec<_> = track.active_cues(seconds).collect();
+        let mut active: Vec<_> = track.active_cues(seconds).collect();
         if active.is_empty() {
             return Ok(Vec::new());
         }
@@ -540,7 +653,8 @@ impl Captions {
             .as_ref()
             .is_none_or(|layout| !Arc::ptr_eq(&layout.identity, track.cache_identity()))
         {
-            // Failed preparation leaves any previous revision intact and retries next time.
+            // A failure of the whole track (font, bounds, style) leaves any previous revision
+            // intact and retries next time. Cues that do not fit are part of the cached layout.
             // The identity token stays allocated with the cached layout, preventing reuse.
             let prepared = self.prepare(track, frame, ctx)?;
             *cached = Some(prepared);
@@ -548,27 +662,68 @@ impl Captions {
         let layout = cached
             .as_ref()
             .ok_or_else(|| CaptionError::invalid("layout", "layout preparation failed"))?;
+        let mut failed = None;
+        active.retain(|(index, _)| match &layout.cues[*index] {
+            Ok(_) => true,
+            Err(error) => {
+                match findings.as_deref_mut() {
+                    Some(findings) => findings.push(error.diagnostic()),
+                    None => failed = failed.take().or_else(|| Some(error.error())),
+                }
+                false
+            }
+        });
+        if let Some(error) = failed {
+            return Err(error);
+        }
+        if active.is_empty() {
+            return Ok(Vec::new());
+        }
         let height = |index: usize| {
             if self.mode == CaptionMode::Word && !track.cues()[index].words.is_empty() {
                 self.font_size as f64 * self.line_height
             } else {
-                layout.cues[index].height
+                layout.cues[index]
+                    .as_ref()
+                    .map_or(0.0, |prepared| prepared.height)
             }
         };
         let gap = self.font_size as f64 * 0.3;
         let total = active.iter().map(|(i, _)| height(*i)).sum::<f64>()
             + active.len().saturating_sub(1) as f64 * gap;
         if total > layout.inner.height {
-            return Err(CaptionError::invalid(
-                "layout.overlap",
-                "simultaneous cues exceed caption height; enlarge the area or use separate components",
-            ));
+            // The same cues give the same message in every frame: one finding for the overlap.
+            let start = active.iter().map(|(_, cue)| cue.start).fold(0.0, f64::max);
+            let end = active
+                .iter()
+                .map(|(_, cue)| cue.end)
+                .fold(f64::INFINITY, f64::min);
+            let names: Vec<_> = active
+                .iter()
+                .map(|(index, cue)| format!("cue {index} \"{}\"", excerpt(cue.phrase(), 30)))
+                .collect();
+            let message = format!(
+                "{} are shown together ({start:.2}s..{end:.2}s track time) and need {} px, {}; enlarge the area or use separate components",
+                names.join(", "),
+                px(total),
+                describe_area(layout.inner.height, layout.inset, "high"),
+            );
+            return match findings {
+                Some(findings) => {
+                    findings.push(diagnostics::Diagnostic::CaptionError { message });
+                    Ok(Vec::new())
+                }
+                None => Err(CaptionError::invalid("layout.overlap", message)),
+            };
         }
         let mut top = layout.inner.y + layout.inner.height - total;
         let mut views = Vec::new();
         for (cue_index, cue) in active {
             let single_word = self.mode == CaptionMode::Word && !cue.words.is_empty();
-            for (token_index, word) in layout.cues[cue_index].words.iter().enumerate() {
+            let Ok(prepared) = &layout.cues[cue_index] else {
+                continue;
+            };
+            for (token_index, word) in prepared.words.iter().enumerate() {
                 let (text, word_index) = match &word.token {
                     PreparedToken::Word(index) => (cue.words[*index].text.as_str(), Some(*index)),
                     PreparedToken::Text(range) => (&cue.text[range.clone()], None),
@@ -618,20 +773,50 @@ impl Captions {
     }
 
     /// Render using the selected global or scene clock; errors become inspection findings.
+    /// An active cue that does not fit is a finding, the other active cues are drawn.
     pub fn render<'a, 'ctx, 'media: 'a>(
         &'a self,
         frame: &mut Frame,
         ctx: &FFramesContext<'ctx, 'media>,
     ) -> Svgr<'a> {
-        match self.try_render(frame, ctx) {
-            Ok(svg) => svg,
-            Err(error) => {
-                diagnostics::report(diagnostics::Diagnostic::CaptionError {
-                    message: error.to_string(),
-                });
-                Svgr::empty()
-            }
+        self.render_reported(self.clock_seconds(frame), frame, ctx, |_, content| content)
+    }
+
+    fn clock_seconds(&self, frame: &Frame) -> Result<f64, CaptionError> {
+        if frame.fps == 0 {
+            return Err(CaptionError::invalid("clock.fps", "FPS must be positive"));
         }
+        let index = match self.clock {
+            CaptionClock::Global => frame.global_index,
+            CaptionClock::Scene => frame.index,
+        };
+        Ok(index as f64 / frame.fps as f64)
+    }
+
+    /// The methods that return `Svgr`: draw the cues that fit, report everything else.
+    fn render_reported<'a, 'ctx, 'media: 'a, F>(
+        &'a self,
+        seconds: Result<f64, CaptionError>,
+        frame: &mut Frame,
+        ctx: &FFramesContext<'ctx, 'media>,
+        render_word: F,
+    ) -> Svgr<'a>
+    where
+        F: for<'frame> FnMut(&CaptionWordScope<'a, 'frame>, Svgr<'a>) -> Svgr<'a>,
+    {
+        let mut findings = Vec::new();
+        let result = seconds.and_then(|seconds| {
+            self.render_words(seconds, frame, ctx, Some(&mut findings), render_word)
+        });
+        for finding in findings {
+            diagnostics::report(finding);
+        }
+        result.unwrap_or_else(|error| {
+            diagnostics::report(diagnostics::Diagnostic::CaptionError {
+                message: error.to_string(),
+            });
+            Svgr::empty()
+        })
     }
 
     pub fn try_render<'a, 'ctx, 'media: 'a>(
@@ -659,7 +844,7 @@ impl Captions {
         frame: &mut Frame,
         ctx: &FFramesContext<'ctx, 'media>,
     ) -> Svgr<'a> {
-        report_render_result(self.try_render_at(seconds, frame, ctx))
+        self.render_reported(Ok(seconds), frame, ctx, |_, content| content)
     }
 
     /// Customize every visible word at explicit track seconds.
@@ -673,7 +858,7 @@ impl Captions {
     where
         F: for<'frame> FnMut(&CaptionWordScope<'a, 'frame>, Svgr<'a>) -> Svgr<'a>,
     {
-        report_render_result(self.try_render_at_with(seconds, frame, ctx, render_word))
+        self.render_reported(Ok(seconds), frame, ctx, render_word)
     }
 
     /// Customize active words at explicit track seconds. Other words keep their preset SVG.
@@ -682,12 +867,18 @@ impl Captions {
         seconds: f64,
         frame: &mut Frame,
         ctx: &FFramesContext<'ctx, 'media>,
-        highlight: F,
+        mut highlight: F,
     ) -> Svgr<'a>
     where
         F: for<'frame> FnMut(&CaptionWordScope<'a, 'frame>, Svgr<'a>) -> Svgr<'a>,
     {
-        report_render_result(self.try_highlight_at_with(seconds, frame, ctx, highlight))
+        self.render_reported(Ok(seconds), frame, ctx, |scope, content| {
+            if scope.is_active() {
+                highlight(scope, content)
+            } else {
+                content
+            }
+        })
     }
 
     pub fn try_highlight_at_with<'a, 'ctx, 'media: 'a, F>(
@@ -722,15 +913,7 @@ impl Captions {
     where
         F: for<'frame> FnMut(&CaptionWordScope<'a, 'frame>, Svgr<'a>) -> Svgr<'a>,
     {
-        match self.try_render_with(frame, ctx, render_word) {
-            Ok(svg) => svg,
-            Err(error) => {
-                diagnostics::report(diagnostics::Diagnostic::CaptionError {
-                    message: error.to_string(),
-                });
-                Svgr::empty()
-            }
-        }
+        self.render_reported(self.clock_seconds(frame), frame, ctx, render_word)
     }
 
     pub fn try_render_with<'a, 'ctx, 'media: 'a, F>(
@@ -742,14 +925,7 @@ impl Captions {
     where
         F: for<'frame> FnMut(&CaptionWordScope<'a, 'frame>, Svgr<'a>) -> Svgr<'a>,
     {
-        if frame.fps == 0 {
-            return Err(CaptionError::invalid("clock.fps", "FPS must be positive"));
-        }
-        let index = match self.clock {
-            CaptionClock::Global => frame.global_index,
-            CaptionClock::Scene => frame.index,
-        };
-        self.try_render_at_with(index as f64 / frame.fps as f64, frame, ctx, render_word)
+        self.try_render_at_with(self.clock_seconds(frame)?, frame, ctx, render_word)
     }
 
     /// Customize only active timed words. Other visible words retain their preset drawing.
@@ -758,20 +934,18 @@ impl Captions {
         &'a self,
         frame: &mut Frame,
         ctx: &FFramesContext<'ctx, 'media>,
-        highlight: F,
+        mut highlight: F,
     ) -> Svgr<'a>
     where
         F: for<'frame> FnMut(&CaptionWordScope<'a, 'frame>, Svgr<'a>) -> Svgr<'a>,
     {
-        match self.try_highlight_with(frame, ctx, highlight) {
-            Ok(svg) => svg,
-            Err(error) => {
-                diagnostics::report(diagnostics::Diagnostic::CaptionError {
-                    message: error.to_string(),
-                });
-                Svgr::empty()
+        self.render_reported(self.clock_seconds(frame), frame, ctx, |scope, content| {
+            if scope.is_active() {
+                highlight(scope, content)
+            } else {
+                content
             }
-        }
+        })
     }
 
     pub fn try_highlight_with<'a, 'ctx, 'media: 'a, F>(
@@ -798,13 +972,27 @@ impl Captions {
         seconds: f64,
         frame: &mut Frame,
         ctx: &FFramesContext<'ctx, 'media>,
+        render_word: F,
+    ) -> Result<Svgr<'a>, CaptionError>
+    where
+        F: for<'frame> FnMut(&CaptionWordScope<'a, 'frame>, Svgr<'a>) -> Svgr<'a>,
+    {
+        self.render_words(seconds, frame, ctx, None, render_word)
+    }
+
+    fn render_words<'a, 'ctx, 'media: 'a, F>(
+        &'a self,
+        seconds: f64,
+        frame: &mut Frame,
+        ctx: &FFramesContext<'ctx, 'media>,
+        findings: Option<&mut Vec<diagnostics::Diagnostic>>,
         mut render_word: F,
     ) -> Result<Svgr<'a>, CaptionError>
     where
         F: for<'frame> FnMut(&CaptionWordScope<'a, 'frame>, Svgr<'a>) -> Svgr<'a>,
     {
-        // words_at releases its layout lock before the callback can execute or re-enter.
-        let words = self.words_at(seconds, frame, ctx)?;
+        // layout_words releases its layout lock before the callback can execute or re-enter.
+        let words = self.layout_words(seconds, frame, ctx, findings)?;
         let invocation = NEXT_RENDER.fetch_add(1, Ordering::Relaxed);
         Ok(words
             .into_iter()
@@ -893,13 +1081,4 @@ impl Captions {
         }
         nodes.into_iter().collect()
     }
-}
-
-fn report_render_result(result: Result<Svgr<'_>, CaptionError>) -> Svgr<'_> {
-    result.unwrap_or_else(|error| {
-        diagnostics::report(diagnostics::Diagnostic::CaptionError {
-            message: error.to_string(),
-        });
-        Svgr::empty()
-    })
 }

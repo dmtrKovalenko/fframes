@@ -86,9 +86,15 @@ are stacked in order. Nothing moves when the active word changes.
 
 In `render_frame` insert `{self.captions.render(&mut frame, ctx)}`. `render` resolves the
 track from the media provider, lays it out on first use (and again if the provider gets a
-new track under that name), and returns the SVG for the frame. Missing font, a word wider
-than the rectangle, or more lines than fit are reported as `inspect` errors and the captions
-are left out of that frame; `try_render` returns them as `CaptionError` instead.
+new track under that name), and returns the SVG for the frame. A missing font is reported
+as an `inspect` error and the captions are left out of the frame. Every cue has its own
+layout: a cue with a word wider than the rectangle, or with more lines than fit, is left out
+and reported only while it is active, the other cues are drawn. The error names the cue,
+its text, its time and the space it needs:
+`cue 17 "…" (31.20s..33.85s track time) needs 400 px (5 lines × 80 px), the caption area
+is 354 px high (360 px minus 3 px for effects on each side)`. Track time is scene time with
+the default `CaptionClock::Scene`. `try_render` and `words_at` return these as `CaptionError`
+instead, also only while the cue is active.
 
 Modes:
 

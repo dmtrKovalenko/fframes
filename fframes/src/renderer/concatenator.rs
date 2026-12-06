@@ -131,6 +131,14 @@ unsafe fn can_copy_segment_from_header(
     }
 }
 
+fn cant_open_output(output: &Path, code: i32) -> RenderEncodingError {
+    RenderEncodingError::Internal(format!(
+        "Can not open output file {}: {}",
+        output.display(),
+        crate::renderer::encoder::av_error_to_string(code)
+    ))
+}
+
 unsafe fn create_encoder_copy_from_file(
     file: &Path,
     output: &Path,
@@ -145,12 +153,16 @@ unsafe fn create_encoder_copy_from_file(
 
         let output_file = CString::new(output.to_string_lossy().as_ref())
             .map_err(RenderEncodingError::CStringError)?;
-        avformat_alloc_output_context2(
+        let opened = avformat_alloc_output_context2(
             &raw mut output_format_ctx,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             output_file.as_ptr(),
         );
+        if opened < 0 {
+            avformat_close_input(&raw mut input_format_ctx);
+            return Err(cant_open_output(output, opened));
+        }
 
         let output_video_stream = avformat_new_stream(output_format_ctx, std::ptr::null_mut());
         let mut audio_stream =
@@ -170,11 +182,16 @@ unsafe fn create_encoder_copy_from_file(
         (*output_video_stream).time_base = (*input_video_stream).time_base;
 
         avformat_close_input(&raw mut input_format_ctx);
-        avio_open(
+        let opened = avio_open(
             &raw mut (*output_format_ctx).pb,
             output_file.as_ptr(),
             AVIO_FLAG_WRITE,
         );
+        if opened < 0 {
+            audio_stream.free();
+            avformat_free_context(output_format_ctx);
+            return Err(cant_open_output(output, opened));
+        }
 
         // `Encoder::drop` writes the trailer, which libavformat only allows
         // after a successful header write, so the encoder is only built once
@@ -323,10 +340,25 @@ impl Encoder {
         }
     }
 
-    unsafe fn fill_streams_from_files(&self, files: &[PathBuf]) -> Result<(), RenderEncodingError> {
+    /// Copies the packets of the segment `files` into the output, one after another.
+    ///
+    /// The video timestamps are counted in frames of `fps`: a packet keeps its frame
+    /// position inside its segment, and a segment starts at the number of frames written
+    /// before it. Packet durations are not used for this. Matroska and `WebM` do not store
+    /// them, so their packets come back with duration 0.
+    unsafe fn fill_streams_from_files(
+        &self,
+        files: &[PathBuf],
+        fps: i32,
+    ) -> Result<(), RenderEncodingError> {
         unsafe {
+            let frame_time_base = AVRational {
+                num: 1,
+                den: fps.max(1),
+            };
+            let output_time_base = (*self.video_stream.st).time_base;
             let mut last_video_mux_dts: Option<i64> = None;
-            let mut next_video_start = 0i64;
+            let mut frames_written = 0i64;
             let mut last_audio_mux_dts: Option<i64> = None;
             let mut packet = AvPacketAutoFree::new();
 
@@ -381,8 +413,9 @@ impl Encoder {
                     ));
                 }
 
-                let mut video_shift: Option<i64> = None;
-                let mut file_video_end = next_video_start;
+                // The first timestamp of the file, in its own time base.
+                let mut video_start: Option<i64> = None;
+                let mut file_frames = 0i64;
 
                 loop {
                     let res = av_read_frame(input_format_ctx, packet.get());
@@ -403,31 +436,58 @@ impl Encoder {
                             // Handle video packet (preserve original keyframe flags)
                             packet.get_mut().stream_index = (*self.video_stream.st).index;
 
-                            av_packet_rescale_ts(
-                                packet.get(),
-                                (*input_video_stream).time_base,
-                                (*self.video_stream.st).time_base,
-                            );
-
                             // Every file continues exactly where the previous one ended.
                             // Its own start is not reliable: mp4 stores a non zero start
                             // in an edit list with millisecond precision.
-                            let shift = *video_shift.get_or_insert_with(|| {
-                                let start = if (*input_video_stream).start_time == AV_NOPTS_VALUE {
+                            let input_time_base = (*input_video_stream).time_base;
+                            let start = *video_start.get_or_insert_with(|| {
+                                if (*input_video_stream).start_time == AV_NOPTS_VALUE {
                                     (*packet.get()).pts
                                 } else {
-                                    av_rescale_q(
-                                        (*input_video_stream).start_time,
-                                        (*input_video_stream).time_base,
-                                        (*self.video_stream.st).time_base,
-                                    )
-                                };
-                                next_video_start - start
+                                    (*input_video_stream).start_time
+                                }
                             });
-                            packet.get_mut().pts += shift;
-                            packet.get_mut().dts += shift;
-                            file_video_end =
-                                file_video_end.max((*packet.get()).pts + (*packet.get()).duration);
+                            // A timestamp of the file as a timestamp of the output: its
+                            // frame in the file, then its frame in the video. A time base
+                            // coarser than a frame (1 ms in Matroska) is rounded once,
+                            // like in a file that was encoded in one piece.
+                            let on_timeline = |timestamp: i64| {
+                                let frame = av_rescale_q(
+                                    timestamp - start,
+                                    input_time_base,
+                                    frame_time_base,
+                                );
+                                (
+                                    frame,
+                                    av_rescale_q(
+                                        frames_written + frame,
+                                        frame_time_base,
+                                        output_time_base,
+                                    ),
+                                )
+                            };
+                            let (frame, pts) = on_timeline((*packet.get()).pts);
+                            let dts = match (*packet.get()).dts {
+                                AV_NOPTS_VALUE => AV_NOPTS_VALUE,
+                                dts => on_timeline(dts).1,
+                            };
+                            let duration = match (*packet.get()).duration {
+                                // one frame, so that the stream ends after its last frame
+                                0 => {
+                                    av_rescale_q(
+                                        frames_written + frame + 1,
+                                        frame_time_base,
+                                        output_time_base,
+                                    ) - pts
+                                }
+                                duration => {
+                                    av_rescale_q(duration, input_time_base, output_time_base)
+                                }
+                            };
+                            packet.get_mut().pts = pts;
+                            packet.get_mut().dts = dts;
+                            packet.get_mut().duration = duration;
+                            file_frames = file_frames.max(frame + 1);
 
                             if let Some(last_mux_dts) = last_video_mux_dts.as_mut() {
                                 validate_non_monotous_dts(packet.get(), last_mux_dts, self.oc);
@@ -479,7 +539,7 @@ impl Encoder {
                 }
 
                 avformat_close_input(&raw mut input_format_ctx);
-                next_video_start = file_video_end;
+                frames_written += file_frames;
             }
 
             Ok(())
@@ -498,7 +558,9 @@ pub unsafe fn concat_video_files_with_audio(
     unsafe {
         let encoder = create_encoder_copy_from_file(&files[0], output, render_options)?;
 
-        encoder.fill_streams_from_files(files)?;
+        // `ctx.time_base.fps` is the rate the frames were rendered and encoded at
+        // (`RenderOptions::override_fps` included).
+        encoder.fill_streams_from_files(files, ctx.time_base.fps as i32)?;
 
         if encoder.audio_stream.is_some() {
             encoder.fill_audio_stream(
@@ -553,12 +615,108 @@ mod tests {
         }
     }
 
-    #[test]
-    fn remux_preserves_packets_and_timing_with_b_frames() {
+    /// Encodes three segments and copies them into one file. Returns the output and the
+    /// packet data of the segments.
+    fn remux_segments(
+        directory: &Path,
+        codec_name: &'static str,
+        codec_params: &'static [(&'static str, &'static str)],
+        extension: &str,
+        expect_header_copy: bool,
+    ) -> (PathBuf, Vec<Vec<u8>>) {
+        let logger = make_logger(FFramesLoggerVariant::Silent);
+        let options = RenderOptions {
+            video_encoder_options: EncoderOptions {
+                preferred_encoder: Some(codec_name),
+                codec_params: Some(codec_params),
+                gop_size: SEGMENT_FRAMES as i32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut files = Vec::new();
+        let mut expected_data = Vec::new();
+        for segment in 0..3 {
+            let path = directory.join(format!("{segment}-{codec_name}.{extension}"));
+            unsafe {
+                let encoder = Encoder::new(
+                    EncoderOutput::IntermediateChunk,
+                    64,
+                    48,
+                    FPS,
+                    &path,
+                    &options,
+                    &logger,
+                )
+                .unwrap();
+                let mut frame = EncoderFrame::new(&encoder.video_stream).unwrap();
+                for index in 0..SEGMENT_FRAMES {
+                    frame.fill_from_rgba_pixmap(&[64 + segment as u8 * 40; 64 * 48 * 4]);
+                    // Nonzero starts and fractional-second segment boundaries.
+                    frame.set_pts(13 + segment * SEGMENT_FRAMES + index);
+                    encoder.send_frame(&encoder.video_stream, &frame).unwrap();
+                }
+                encoder.flush_stream(&encoder.video_stream).unwrap();
+            }
+            expected_data.extend(read_packets(&path).into_iter().map(|packet| packet.3));
+            files.push(path);
+        }
+
+        let output = directory.join(format!("out-{codec_name}.{extension}"));
+        unsafe {
+            let encoder = create_encoder_copy_from_file(&files[0], &output, &options).unwrap();
+            let filename = CString::new(files[0].to_str().unwrap()).unwrap();
+            let mut input = std::ptr::null_mut();
+            assert_eq!(
+                avformat_open_input(
+                    &raw mut input,
+                    filename.as_ptr(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                ),
+                0
+            );
+            assert_eq!(
+                can_copy_segment_from_header(input, encoder.video_stream.st),
+                expect_header_copy
+            );
+            avformat_close_input(&raw mut input);
+            encoder.fill_streams_from_files(&files, FPS).unwrap();
+        }
+
+        (output, expected_data)
+    }
+
+    fn temp_directory() -> PathBuf {
         let directory =
             std::env::temp_dir().join(format!("fframes-remux-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&directory).unwrap();
-        let logger = make_logger(FFramesLoggerVariant::Silent);
+        directory
+    }
+
+    #[test]
+    fn output_in_a_missing_directory_is_an_error() {
+        let directory = temp_directory();
+        remux_segments(
+            &directory,
+            "libx264",
+            &[("preset", "veryfast")],
+            "mp4",
+            true,
+        );
+        let output = directory.join("missing").join("out.mp4");
+        let options = RenderOptions::default();
+        let segment = directory.join("0-libx264.mp4");
+        let error = unsafe { create_encoder_copy_from_file(&segment, &output, &options) }
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("missing"), "{error}");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn remux_preserves_packets_and_timing_with_b_frames() {
+        let directory = temp_directory();
         // H.264 uses the header fast path; MPEG-4 retains stream probing.
         for (codec_name, header_copy) in [("libx264", true), ("mpeg4", false)] {
             let codec_params: &[(&str, &str)] = if header_copy {
@@ -566,64 +724,8 @@ mod tests {
             } else {
                 &[("threads", "1"), ("bf", "0")]
             };
-            let options = RenderOptions {
-                video_encoder_options: EncoderOptions {
-                    preferred_encoder: Some(codec_name),
-                    codec_params: Some(codec_params),
-                    gop_size: SEGMENT_FRAMES as i32,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let mut files = Vec::new();
-            let mut expected_data = Vec::new();
-            for segment in 0..3 {
-                let path = directory.join(format!("{segment}-{codec_name}.mp4"));
-                unsafe {
-                    let encoder = Encoder::new(
-                        EncoderOutput::IntermediateChunk,
-                        64,
-                        48,
-                        FPS,
-                        &path,
-                        &options,
-                        &logger,
-                    )
-                    .unwrap();
-                    let mut frame = EncoderFrame::new(&encoder.video_stream).unwrap();
-                    for index in 0..SEGMENT_FRAMES {
-                        frame.fill_from_rgba_pixmap(&[64 + segment as u8 * 40; 64 * 48 * 4]);
-                        // Nonzero starts and fractional-second segment boundaries.
-                        frame.set_pts(13 + segment * SEGMENT_FRAMES + index);
-                        encoder.send_frame(&encoder.video_stream, &frame).unwrap();
-                    }
-                    encoder.flush_stream(&encoder.video_stream).unwrap();
-                }
-                expected_data.extend(read_packets(&path).into_iter().map(|packet| packet.3));
-                files.push(path);
-            }
-
-            let output = directory.join(format!("out-{codec_name}.mp4"));
-            unsafe {
-                let encoder = create_encoder_copy_from_file(&files[0], &output, &options).unwrap();
-                let filename = CString::new(files[0].to_str().unwrap()).unwrap();
-                let mut input = std::ptr::null_mut();
-                assert_eq!(
-                    avformat_open_input(
-                        &raw mut input,
-                        filename.as_ptr(),
-                        std::ptr::null_mut(),
-                        std::ptr::null_mut(),
-                    ),
-                    0
-                );
-                assert_eq!(
-                    can_copy_segment_from_header(input, encoder.video_stream.st),
-                    header_copy
-                );
-                avformat_close_input(&raw mut input);
-                encoder.fill_streams_from_files(&files).unwrap();
-            }
+            let (output, expected_data) =
+                remux_segments(&directory, codec_name, codec_params, "mp4", header_copy);
 
             let packets = read_packets(&output);
             assert_eq!(packets.len(), (3 * SEGMENT_FRAMES) as usize);
@@ -641,5 +743,90 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// Timestamps of the video packets in the time base of the file.
+    fn read_raw_timestamps(path: &Path) -> (AVRational, Vec<(i64, i64)>) {
+        unsafe {
+            let mut input = std::ptr::null_mut();
+            let stream =
+                open_file_stream(path, &mut input, AVMediaType::AVMEDIA_TYPE_VIDEO).unwrap();
+            let mut packet = AvPacketAutoFree::new();
+            let mut timestamps = Vec::new();
+            while av_read_frame(input, packet.get()) >= 0 {
+                timestamps.push(((*packet.get()).pts, (*packet.get()).dts));
+                av_packet_unref(packet.get());
+            }
+            let time_base = (*stream).time_base;
+            avformat_close_input(&raw mut input);
+            (time_base, timestamps)
+        }
+    }
+
+    /// Matroska and `WebM` store no packet durations and a 1 ms time base: the segments
+    /// must still follow each other frame by frame.
+    fn assert_matroska_remux(codec_name: &'static str, extension: &str, b_frames: bool) {
+        let directory = temp_directory();
+        let codec_params: &[(&str, &str)] = if b_frames {
+            &[("preset", "veryfast"), ("threads", "1"), ("bf", "2")]
+        } else {
+            &[("threads", "1")]
+        };
+        let (output, expected_data) =
+            remux_segments(&directory, codec_name, codec_params, extension, false);
+
+        let packets = read_packets(&output);
+        assert_eq!(packets.len(), (3 * SEGMENT_FRAMES) as usize);
+        let mut pts: Vec<_> = packets.iter().map(|packet| packet.0).collect();
+        pts.sort_unstable();
+        // no frame shares a timestamp with another one and the last is frame N - 1
+        assert_eq!(pts, (0..3 * SEGMENT_FRAMES).collect::<Vec<_>>());
+        assert_eq!(
+            packets
+                .into_iter()
+                .map(|packet| packet.3)
+                .collect::<Vec<_>>(),
+            expected_data
+        );
+
+        // The same in the time base of the file: every frame is at its own rounded time,
+        // as if the file was encoded in one piece.
+        let (time_base, timestamps) = read_raw_timestamps(&output);
+        let frame_time_base = AVRational { num: 1, den: FPS };
+        let mut raw_pts: Vec<_> = timestamps.iter().map(|(pts, _)| *pts).collect();
+        raw_pts.sort_unstable();
+        let expected: Vec<_> = (0..3 * SEGMENT_FRAMES)
+            .map(|frame| unsafe { av_rescale_q(frame, frame_time_base, time_base) })
+            .collect();
+        assert_eq!(raw_pts, expected);
+        // Matroska stores no dts. The demuxer derives it, and with B-frames it has none
+        // for the first packets.
+        let dts: Vec<_> = timestamps
+            .iter()
+            .map(|(_, dts)| *dts)
+            .filter(|dts| *dts != AV_NOPTS_VALUE)
+            .collect();
+        assert!(
+            dts.windows(2).all(|pair| pair[0] < pair[1]),
+            "dts must increase: {timestamps:?}"
+        );
+        if !b_frames {
+            assert!(
+                timestamps.windows(2).all(|pair| pair[0].0 < pair[1].0),
+                "pts must increase: {timestamps:?}"
+            );
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn remux_keeps_matroska_segments_apart_with_b_frames() {
+        assert_matroska_remux("libx264", "mkv", true);
+    }
+
+    #[cfg(feature = "vpx")]
+    #[test]
+    fn remux_keeps_webm_segments_apart() {
+        assert_matroska_remux("libvpx-vp9", "webm", false);
     }
 }
