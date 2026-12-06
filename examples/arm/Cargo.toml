@@ -1,6 +1,7 @@
 [package]
 name = "arm-example"
-version = "1.4.1"
+default-run = "arm"
+version = "1.4.2"
 edition = "2024"
 publish = false
 
