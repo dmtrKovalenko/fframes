@@ -492,6 +492,9 @@ let pip = plan.image_at_width(&frame, ctx, 440).map(|image| svgr!( // decoded at
 )); // `{pip}` in svgr!: an Option<Svgr> is nothing when None
 // One frame of a file (a freeze frame): seconds of the file, not of the timeline.
 let still = frame.video_frame_at(ctx, "IMG_0926.mov", 21.0, None);
+// All three show the frame of the file that is on screen at the source time: the last one
+// that starts at or before it. A long frame of a variable frame rate file stays until the
+// next one starts; 24 fps footage in a 30 fps video repeats every fourth frame.
 
 // Audio spectrum for the current frame (see examples/audio-announce).
 let bars = frame.visualize_audio_frame(fframes::VisualizeFrameInput {
@@ -801,7 +804,7 @@ See `examples/teej-podcast/src/main.rs`; `cargo fframes new` generates the same 
 | `svg TIME` | the frame as SVG after conversion |
 | `timeline` | size, fps, scenes with frame and second ranges, audio tracks |
 | `where TIME[,TIME]` | what a frame shows and plays, on each clock: the scene and its local time, the second of every video file drawn (with the clip range, `at` and speed), the position in every audio file, the subtitle cues looked up and the time of each lookup |
-| `inspect [RANGE] [--every 0.25s] [--pops]` | missing media/fonts/glyphs, text cut by the canvas edge, NaN transforms, panics; exit code 2 on errors. `--pops` also renders every frame small and warns about pops: parts that change in one frame between still frames (an element appearing, vanishing or jumping in front of another) |
+| `inspect [RANGE] [--every 0.25s] [--pops]` | missing media/fonts/glyphs, text cut by the canvas edge, NaN transforms, panics; exit code 2 on errors. Also warns about long frames baked into a video file (`"IMG_1495.MOV" holds one frame for 0.55 s at source 4.03 s`, with the frames of the video that show it): a hitch that is in the footage, in the parts of the file a `Clip` or `get_synced_video_frame` plays, also between the checked frames. `--pops` also renders every frame small and warns about pops: parts that change in one frame between still frames (an element appearing, vanishing or jumping in front of another) |
 | `audio render/analyze/at` | WAV of the mix, loudness report and waveform, tracks playing at a time |
 | `preview [TIME] [--paused] [--mute]` | real-time GPU window (`fframes_native_player`), blocks until closed. Prints one line to stdout when the first frame is on screen: `preview ready: <name> pid=… frame=36 (1.200s) backend=metal`, with `--json` `{"event":"preview_ready","pid":..,"title":..,"frame":..,"seconds":..,"duration_frames":..,"fps":..,"paused":..,"backend":..}`. Wait for that line instead of polling the process |
 
