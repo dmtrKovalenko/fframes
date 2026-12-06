@@ -279,6 +279,23 @@ pub fn render<
         )));
     }
 
+    // Fail before the first frame when the output cannot be written. Appending keeps a
+    // file that is already there until the render replaces it.
+    let existed = output.exists();
+    if let Err(error) = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&output)
+    {
+        return Err(super::FFramesRendererError::Custom(format!(
+            "Can not write the output file {}: {error}",
+            output.display()
+        )));
+    }
+    if !existed {
+        let _ = std::fs::remove_file(&output);
+    }
+
     logger.init_frames_rendering(frame_range.len())?;
     let ctx = FFramesContext {
         time_base,
