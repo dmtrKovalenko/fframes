@@ -172,7 +172,9 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
         .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
 
     // Generators own the segments, so their count also caps how many segments encode at
-    // once. Half of the threads keeps the GPU fed and is enough for hardware encoders. A
+    // once. Half of the threads keeps the GPU fed and is enough for hardware encoders: they
+    // encode on the device, and every one is a session of which the device allows only so
+    // many (the `SegmentWriter` makes the segments above that number wait). A
     // software encoder runs each segment on one thread and uses almost all the CPU of a
     // render, so we start more segments than threads: while some encoders wait for a frame,
     // the rest keep the cores busy. With 1.5x the threads, the 1080p60 x264 fframes-intro
@@ -233,6 +235,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
         for worker in 0..scheduler.workers() {
             let tree_sender = tree_sender.clone();
             let (scheduler, failed, svgr_images) = (&scheduler, &failed, &svgr_images);
+            let writer = &writer;
             #[cfg(feature = "debug")]
             let metrics = metrics.generator_metrics.clone();
             handles.push(scope.spawn(move || {
@@ -241,6 +244,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
                         worker,
                         video,
                         scheduler,
+                        writer,
                         frame_offset,
                         usvg_options,
                         font_db,
@@ -348,6 +352,7 @@ fn generate_frames<'a, 'media: 'a, TVideo: Video + Sync + Send>(
     worker: usize,
     video: &'a TVideo,
     scheduler: &FrameScheduler,
+    writer: &SegmentWriter,
     frame_offset: usize,
     usvg_options: &'a usvgr::Options<'a>,
     font_db: &'a usvgr::fontdb::Database,
@@ -364,6 +369,9 @@ fn generate_frames<'a, 'media: 'a, TVideo: Video + Sync + Send>(
     let video_decoders_worker = VideoDecodersWorker::new(queue_size * 2);
 
     while let Some(claim) = scheduler.claim(worker) {
+        // a segment that waits for its encoder takes no more frames
+        writer.wait_for_encoder(claim, failed);
+
         #[cfg(feature = "debug")]
         let start = Instant::now();
 
