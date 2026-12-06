@@ -45,6 +45,36 @@ impl<'a> Svgr<'a> {
         )
     }
 
+    /// Used by `svgr!` for the `{children}` of an element that a runtime value places, for
+    /// example `<g transform={slide}>{card}</g>`.
+    ///
+    /// A static hash says that a node is drawn the same way in every frame. The macro that
+    /// built `card` could not see the transform it ends up under, so its hashes are removed
+    /// here, like the macro leaves them out for children written inline.
+    #[doc(hidden)]
+    #[cfg(all(feature = "compile-time-svgtree", not(target_arch = "wasm32")))]
+    pub fn moving_subtree(
+        mut nodes: Vec<Option<usvgr::svgtree::NestedNodeData<'a>>>,
+    ) -> Vec<Option<usvgr::svgtree::NestedNodeData<'a>>> {
+        fn remove_static_hashes(nodes: &mut [Option<usvgr::svgtree::NestedNodeData<'_>>]) {
+            for node in nodes.iter_mut().flatten() {
+                node.static_hash = None;
+                remove_static_hashes(&mut node.children);
+            }
+        }
+
+        remove_static_hashes(&mut nodes);
+        nodes
+    }
+
+    #[doc(hidden)]
+    #[cfg(any(not(feature = "compile-time-svgtree"), target_arch = "wasm32"))]
+    pub fn moving_subtree(
+        nodes: Vec<Option<usvgr::svgtree::NestedNodeData<'a>>>,
+    ) -> Vec<Option<usvgr::svgtree::NestedNodeData<'a>>> {
+        nodes
+    }
+
     pub fn empty() -> Self {
         Self::default()
     }
