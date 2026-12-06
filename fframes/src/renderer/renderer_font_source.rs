@@ -1,58 +1,126 @@
 use crate::usvgr::fontdb::{self, Family, Query, Weight};
 use crate::{FontFace, FontStretch, FontStyle};
+use parking_lot::RwLock;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-pub(crate) struct RendererFont<'a> {
-    pub(crate) index: u32,
-    // We can not use the ttf_parser::Face directly because it can be a file
-    // which in theory not a big deal because "parse" here mostly not doing any data transformations
-    pub(crate) data: Arc<dyn AsRef<[u8]> + Send + Sync + 'a>,
+struct LoadedFace {
+    data: Arc<dyn AsRef<[u8]> + Sync + Send>,
+    face_index: u32,
+    monospaced: bool,
+    units_per_em: u16,
+    ascii_advance: [Option<u16>; 128],
+    unicode_advance: RwLock<HashMap<char, Option<u16>>>,
 }
 
-impl std::fmt::Debug for RendererFont<'_> {
+impl std::fmt::Debug for LoadedFace {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RendererFont")
-            .field("index", &self.index)
-            .finish()
+        f.debug_struct("LoadedFace")
+            .field("face_index", &self.face_index)
+            .field("monospaced", &self.monospaced)
+            .field("units_per_em", &self.units_per_em)
+            .field("data_len", &self.data.as_ref().as_ref().len())
+            .finish_non_exhaustive()
     }
 }
 
-impl<'a> crate::FontFace<'a> for RendererFont<'a> {
+impl LoadedFace {
+    fn parse(data: Arc<dyn AsRef<[u8]> + Sync + Send>, face_index: u32) -> Option<Self> {
+        let face = crate::ttf_parser::Face::parse(data.as_ref().as_ref(), face_index).ok()?;
+        let hmtx = face.tables().hmtx;
+        let ascii_advance = std::array::from_fn(|code| {
+            let ch = char::from(u8::try_from(code).ok()?);
+            let glyph_id = face.glyph_index(ch)?;
+            hmtx?.advance(glyph_id)
+        });
+
+        Some(Self {
+            monospaced: face.is_monospaced(),
+            units_per_em: face.units_per_em(),
+            ascii_advance,
+            unicode_advance: RwLock::new(HashMap::new()),
+            data,
+            face_index,
+        })
+    }
+
+    fn advance(&self, ch: char) -> Option<u16> {
+        if let Some(&advance) = self.ascii_advance.get(ch as usize) {
+            return advance;
+        }
+        if let Some(&cached) = self.unicode_advance.read().get(&ch) {
+            return cached;
+        }
+        let face =
+            crate::ttf_parser::Face::parse(self.data.as_ref().as_ref(), self.face_index).ok()?;
+        let advance = face
+            .glyph_index(ch)
+            .and_then(|glyph_id| face.tables().hmtx?.advance(glyph_id));
+        self.unicode_advance.write().insert(ch, advance);
+        advance
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct RendererFont(Arc<LoadedFace>);
+
+impl crate::FontFace<'_> for RendererFont {
     fn is_monospaced(&self) -> Option<bool> {
-        let face = crate::ttf_parser::Face::parse(self.data.as_ref().as_ref(), self.index).ok()?;
-        Some(face.is_monospaced())
+        Some(self.0.monospaced)
     }
 
     fn resolve_char_width(&self, font_size: usize, char: char) -> Option<usize> {
-        let face = crate::ttf_parser::Face::parse(self.data.as_ref().as_ref(), self.index).ok()?;
-        let glyph_id = face.glyph_index(char)?;
-
-        Some(
-            font_size * face.tables().hmtx?.advance(glyph_id)? as usize
-                / face.units_per_em() as usize,
-        )
+        let advance = self.0.advance(char)?;
+        Some(font_size * usize::from(advance) / usize::from(self.0.units_per_em))
     }
 }
 
 #[derive(Debug)]
 pub struct RendererFontSource {
-    pub(crate) fontdb: fontdb::Database,
+    fontdb: fontdb::Database,
+    faces: RwLock<HashMap<fontdb::ID, Arc<LoadedFace>>>,
 }
 
 impl RendererFontSource {
+    pub(crate) fn new() -> Self {
+        Self {
+            fontdb: fontdb::Database::new(),
+            faces: RwLock::new(HashMap::new()),
+        }
+    }
+
     pub fn as_db_ref(&self) -> &fontdb::Database {
         &self.fontdb
     }
 
     /// Read the fonts from the folder
     pub fn read_folder(&mut self, path: impl AsRef<Path>) {
+        self.faces.get_mut().clear();
         self.fontdb.load_fonts_dir(path);
     }
 
     /// Loads the fonts installed on the system (see `RenderOptions::load_system_fonts`).
     pub fn load_system_fonts(&mut self) {
+        self.faces.get_mut().clear();
         self.fontdb.load_system_fonts();
+    }
+
+    fn load_face(&self, font_id: fontdb::ID) -> Option<Arc<LoadedFace>> {
+        if let Some(face) = self.faces.read().get(&font_id) {
+            return Some(Arc::clone(face));
+        }
+
+        let face_info = self.fontdb.face(font_id)?;
+        let data: Arc<dyn AsRef<[u8]> + Sync + Send> = match &face_info.source {
+            fontdb::Source::Binary(data) | fontdb::Source::SharedFile(_, data) => Arc::clone(data),
+            fontdb::Source::File(path) => Arc::new(std::fs::read(path).ok()?),
+        };
+        let loaded = Arc::new(LoadedFace::parse(data, face_info.index)?);
+
+        let mut faces = self.faces.write();
+        let entry = faces.entry(font_id).or_insert(loaded);
+        Some(Arc::clone(entry))
     }
 }
 
@@ -85,20 +153,192 @@ impl<'a> crate::FontSource<'a> for RendererFontSource {
             },
         })?;
 
-        let (source, index) = self.fontdb.face_source(font_id)?;
-        let font_data = match source {
-            fontdb::Source::Binary(data) | fontdb::Source::SharedFile(_, data) => data.clone(),
-            fontdb::Source::File(path) => Arc::new(std::fs::read(path).ok()?),
-        };
-
-        Some(Box::new(RendererFont {
-            index,
-            data: font_data,
-        }))
+        Some(Box::new(RendererFont(self.load_face(font_id)?)))
     }
 
     fn add_font(&mut self, _filename: String, font_data: Arc<dyn AsRef<[u8]> + Sync + Send>) {
         self.fontdb
-            .load_font_source(fontdb::Source::Binary(font_data.clone()));
+            .load_font_source(fontdb::Source::Binary(font_data));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::FontSource;
+
+    const MEDIA_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/hello-world/media");
+    const DM_SANS_PATH: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../examples/hello-world/media/DMSans-Medium.ttf"
+    );
+    const MONO_PATH: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../examples/hello-world/media/JetBrainsMono-Regular.ttf"
+    );
+
+    #[test]
+    fn binary_and_file_fonts_measure_identically() {
+        let bytes = std::fs::read(DM_SANS_PATH).expect("DM Sans test font exists");
+        let mut binary_source = RendererFontSource::new();
+        binary_source.add_font("DMSans-Medium.ttf".into(), Arc::new(bytes));
+
+        let mut file_source = RendererFontSource::new();
+        file_source.read_folder(MEDIA_DIR);
+
+        let binary_face = binary_source
+            .resolve_font("DM Sans", 500, FontStyle::Normal, FontStretch::Normal)
+            .expect("binary DM Sans resolves");
+        let file_face = file_source
+            .resolve_font("DM Sans", 500, FontStyle::Normal, FontStretch::Normal)
+            .expect("file-backed DM Sans resolves");
+
+        assert_eq!(binary_face.is_monospaced(), Some(false));
+        assert_eq!(file_face.is_monospaced(), Some(false));
+        let raw_bytes = std::fs::read(DM_SANS_PATH).expect("DM Sans test font exists");
+        let raw_face = crate::ttf_parser::Face::parse(&raw_bytes, 0).expect("raw DM Sans parses");
+        let expected_width = |ch: char| -> Option<usize> {
+            let glyph_id = raw_face.glyph_index(ch)?;
+            Some(
+                32 * usize::from(raw_face.tables().hmtx?.advance(glyph_id)?)
+                    / usize::from(raw_face.units_per_em()),
+            )
+        };
+        for ch in "Hello, fframes! 0123456789 café — … 🦀".chars() {
+            let expected = expected_width(ch);
+            assert_eq!(
+                binary_face.resolve_char_width(32, ch),
+                expected,
+                "binary mismatch for {ch:?}"
+            );
+            assert_eq!(
+                file_face.resolve_char_width(32, ch),
+                expected,
+                "file mismatch for {ch:?}"
+            );
+        }
+        // Repeated non-ASCII lookups (present and missing) stay consistent via unicode cache.
+        assert_eq!(binary_face.resolve_char_width(32, 'é'), expected_width('é'));
+        assert_eq!(binary_face.resolve_char_width(32, '🦀'), None);
+
+        let mono_face = file_source
+            .resolve_font(
+                "JetBrains Mono",
+                400,
+                FontStyle::Normal,
+                FontStretch::Normal,
+            )
+            .expect("file-backed JetBrains Mono resolves");
+        assert_eq!(mono_face.is_monospaced(), Some(true));
+        assert_eq!(
+            mono_face.resolve_char_width(32, 'i'),
+            mono_face.resolve_char_width(32, 'W')
+        );
+    }
+
+    #[test]
+    fn resolve_font_caches_loaded_faces_across_calls_and_threads() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("fframes-font-cache-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).expect("create temp font dir");
+        let temp_dm = temp_dir.join("DMSans-Medium.ttf");
+        let temp_mono = temp_dir.join("JetBrainsMono-Regular.ttf");
+        std::fs::copy(DM_SANS_PATH, &temp_dm).expect("copy DM Sans");
+        std::fs::copy(MONO_PATH, &temp_mono).expect("copy JetBrains Mono");
+
+        let mut source = RendererFontSource::new();
+        source.read_folder(&temp_dir);
+
+        // Concurrent initial lookups on shared and distinct file-backed fonts.
+        let (dm_width, mono_width) = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|i| {
+                    let source = &source;
+                    scope.spawn(move || {
+                        if i % 2 == 0 {
+                            source
+                                .resolve_font(
+                                    "DM Sans",
+                                    500,
+                                    FontStyle::Normal,
+                                    FontStretch::Normal,
+                                )
+                                .expect("DM Sans resolves")
+                                .resolve_char_width(32, 'A')
+                                .expect("DM Sans 'A' width")
+                        } else {
+                            source
+                                .resolve_font(
+                                    "JetBrains Mono",
+                                    400,
+                                    FontStyle::Normal,
+                                    FontStretch::Normal,
+                                )
+                                .expect("JetBrains Mono resolves")
+                                .resolve_char_width(32, 'A')
+                                .expect("JetBrains Mono 'A' width")
+                        }
+                    })
+                })
+                .collect();
+            let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+            for pair in results.as_chunks::<2>().0 {
+                assert_eq!(pair[0], results[0]);
+                assert_eq!(pair[1], results[1]);
+            }
+            (results[0], results[1])
+        });
+
+        // Remove the files from disk: subsequent public resolve_font calls must use the cache.
+        std::fs::remove_dir_all(&temp_dir).expect("cleanup temp font dir");
+
+        let cached_dm = source
+            .resolve_font("DM Sans", 500, FontStyle::Normal, FontStretch::Normal)
+            .expect("DM Sans stays resolvable after disk removal");
+        let cached_mono = source
+            .resolve_font(
+                "JetBrains Mono",
+                400,
+                FontStyle::Normal,
+                FontStretch::Normal,
+            )
+            .expect("JetBrains Mono stays resolvable after disk removal");
+        assert_eq!(cached_dm.resolve_char_width(32, 'A'), Some(dm_width));
+        assert!(cached_dm.resolve_char_width(32, 'é').is_some());
+        assert_eq!(cached_mono.resolve_char_width(32, 'A'), Some(mono_width));
+    }
+
+    #[test]
+    fn read_folder_invalidates_cached_faces() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("fframes-font-reload-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).expect("create temp font dir");
+        let font_path = temp_dir.join("font.ttf");
+
+        std::fs::copy(DM_SANS_PATH, &font_path).expect("copy DM Sans");
+        let mut source = RendererFontSource::new();
+        source.read_folder(&temp_dir);
+        let first = source
+            .resolve_font("DM Sans", 500, FontStyle::Normal, FontStretch::Normal)
+            .expect("DM Sans resolves before reload");
+        assert_eq!(first.is_monospaced(), Some(false));
+        drop(first);
+
+        // Replace the file at the same path and reload; cached DM Sans bytes must not leak.
+        std::fs::copy(MONO_PATH, &font_path).expect("replace with JetBrains Mono");
+        source.read_folder(&temp_dir);
+        let reloaded = source
+            .resolve_font(
+                "JetBrains Mono",
+                400,
+                FontStyle::Normal,
+                FontStretch::Normal,
+            )
+            .expect("JetBrains Mono resolves after reload");
+        assert_eq!(reloaded.is_monospaced(), Some(true));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }
