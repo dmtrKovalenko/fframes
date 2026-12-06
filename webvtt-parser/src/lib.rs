@@ -355,6 +355,8 @@ impl<'a> Vtt<'a> {
     /// assert_eq!(vtt.cues[0], VttCue { start: Time::from_milliseconds(0), end: Time::from_milliseconds(5000), text: "Hey subtitle one", name: None, note: None, cue_settings: None });
     /// assert_eq!(vtt.cues[1].cue_settings, Some(VttCueSettings { align: Some(Align::End), position: None, vertical: None, size: None, line: None }));
     /// ```
+    /// NUL replacement happens in [`OwnedVtt::parse`]. Borrowed callers needing
+    /// that normalization should use [`OwnedVtt::parse`] instead.
     pub fn parse(content: &'a str) -> Result<Self, VttError> {
         let content = Span::from(content);
 
@@ -378,6 +380,13 @@ impl<'a> Vtt<'a> {
 
 impl OwnedVtt {
     pub fn parse(content: &str) -> Result<Self, VttError> {
+        let normalized;
+        let content = if content.contains('\0') {
+            normalized = content.replace('\0', "\u{fffd}");
+            normalized.as_str()
+        } else {
+            content
+        };
         let borrowed_vtt = Vtt::parse(content)?;
 
         Ok(borrowed_vtt.to_owned())
@@ -424,6 +433,80 @@ pub type Span<'a> = LocatedSpan<&'a str>;
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn skips_arrow_blocks() {
+        let parsed =
+            Vtt::parse("WEBVTT\n\n-->\n\n00:00:00.000 --> 00:00:01.000\nretained\n").unwrap();
+        assert_eq!(parsed.cues.len(), 1);
+        assert_eq!(parsed.cues[0].text, "retained");
+        for invalid in ["-->", "identifier\nnot a timing\npayload", "NOTE -->"] {
+            let input = format!("WEBVTT\n\n{invalid}");
+            assert!(Vtt::parse(&input).unwrap().cues.is_empty());
+        }
+    }
+
+    #[test]
+    fn keeps_reversed_cues() {
+        let parsed = Vtt::parse("WEBVTT\n\n00:00:01.000 --> 00:00:00.000\nreverse\n").unwrap();
+        assert_eq!(parsed.cues.len(), 1);
+        assert_eq!(parsed.cues[0].start.as_milliseconds(), 1000);
+        assert_eq!(parsed.cues[0].end.as_milliseconds(), 0);
+    }
+
+    #[test]
+    fn owned_parser_replaces_nuls() {
+        let parsed =
+            OwnedVtt::parse("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nnul \0 text\n").unwrap();
+        assert_eq!(parsed.cues.len(), 1);
+        assert_eq!(parsed.cues[0].text, "nul \u{fffd} text");
+    }
+
+    #[test]
+    fn payload_arrow_truncates_block() {
+        for ending in ["\n", "\r\n"] {
+            for (line, expected) in [
+                ("x --> y", "head"),
+                ("x --&gt; y", "head\nx --&gt; y\nlast"),
+            ] {
+                let input = format!("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nhead\n{line}\nlast\n\n00:00:02.000 --> 00:00:03.000\nnext\n").replace('\n', ending);
+                let parsed = Vtt::parse(&input).unwrap();
+                assert_eq!(parsed.cues.len(), 2);
+                assert_eq!(parsed.cues[0].text, expected.replace('\n', ending));
+                assert_eq!(parsed.cues[1].text, "next");
+            }
+        }
+    }
+
+    #[test]
+    fn issue_280_five_cases() {
+        for (input, expected) in [
+            (
+                "WEBVTT\n\n-->\n\n00:00:00.000 --> 00:00:01.000\nretained\n",
+                "retained",
+            ),
+            (
+                "WEBVTT\n\n00:00:01.000 --> 00:00:00.000\nreverse\n",
+                "reverse",
+            ),
+            (
+                "\u{feff}WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nbom\n",
+                "bom",
+            ),
+            (
+                "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nnul \0 text\n",
+                "nul \u{fffd} text",
+            ),
+            (
+                "WEBVTT\n\n00:00:00.000\t-->\x0c00:00:01.000\nwhitespace\n",
+                "whitespace",
+            ),
+        ] {
+            let parsed = OwnedVtt::parse(input).unwrap();
+            assert_eq!(parsed.cues.len(), 1);
+            assert_eq!(parsed.cues[0].text, expected);
+        }
+    }
 
     #[test]
     fn load_and_parse_vtt_file() {
@@ -622,7 +705,7 @@ mod tests {
         }
         for separator in ['\n', '\x0b'] {
             let input = format!("WEBVTT\n\nintro\n00:00.000{separator}--> 00:01.000\nHello\n");
-            assert!(Vtt::parse(&input).is_err());
+            assert!(Vtt::parse(&input).unwrap().cues.is_empty());
         }
     }
 
@@ -641,7 +724,7 @@ mod tests {
 
     #[test]
     fn byte_order_mark_preserves_error_offsets() {
-        let plain = include_str!("../tests/invalid.vtt");
+        let plain = "WEBVTTinvalid\n";
         let bom = "\u{feff}";
         let prefixed = format!("{bom}{plain}");
         let plain_error = Vtt::parse(plain).unwrap_err();
@@ -686,30 +769,17 @@ mod tests {
             let exported = parsed.to_string();
             assert_eq!(Vtt::parse(&exported).unwrap(), parsed);
         }
-        assert!(
-            Vtt::parse("WEBVTT\n\nNOTE comment\ninvalid --> comment\n\n").is_err(),
-            "malformed timing-bearing blocks must not silently discard text"
-        );
+        let parsed = Vtt::parse("WEBVTT\n\nNOTE comment\ninvalid --> comment\nignored\n\n00:00.000 --> 00:01.000\nkept\n").unwrap();
+        assert_eq!(parsed.cues.len(), 1);
+        assert_eq!(parsed.cues[0].note, Some("comment"));
     }
 
     #[test]
     fn invalid_file() {
-        match Vtt::parse(include_str!("../tests/invalid.vtt")) {
-            Ok(_) => panic!("The data is invalid, should fail."),
-            Err(VttError {
-                looking_for,
-                fragment,
-                ..
-            }) => {
-                assert_eq!(looking_for, "Tag");
-                assert_eq!(
-                    fragment,
-                    Span::from(",000\nHey subtitle two\n\n")
-                        .fragment()
-                        .to_owned()
-                );
-            }
-        }
+        let parsed = Vtt::parse(include_str!("../tests/invalid.vtt")).unwrap();
+        assert_eq!(parsed.cues.len(), 1);
+        assert_eq!(parsed.cues[0].text, "Hey subtitle one");
+        assert!(Vtt::parse("NOTVTT\n\n").is_err());
     }
 
     #[test]
