@@ -53,18 +53,29 @@ pub(crate) unsafe fn write_header(
             av_dict_set(&raw mut opts, key.as_ptr(), value.as_ptr(), 0);
         }
 
+        crate::media::libav_log::clear_last_error();
         let status = avformat_write_header(oc, &raw mut opts);
         av_dict_free(&raw mut opts);
 
         if status < 0 {
-            return Err(renderer_error::RenderEncodingError::FFmpegError(
-                status,
-                av_error_to_string(status),
-            ));
+            return Err(ffmpeg_error(status));
         }
 
         Ok(())
     }
+}
+
+/// The error of a failed libav call: what the code means and the last error line libav
+/// logged on this thread, which names the cause (an option, a size, a missing device).
+pub(crate) fn ffmpeg_error(code: i32) -> RenderEncodingError {
+    let description = av_error_to_string(code);
+    RenderEncodingError::FFmpegError(
+        code,
+        match crate::media::libav_log::take_last_error() {
+            Some(cause) => format!("{description}: {cause}"),
+            None => description,
+        },
+    )
 }
 
 pub fn av_error_to_string(errnum: i32) -> String {
@@ -350,9 +361,11 @@ impl Encoder {
         input: &EncoderInput,
         logger: &Arc<dyn FFramesLogger>,
     ) -> RenderEncodingResult<Self> {
+        crate::media::libav_log::install();
+        if let Some(level) = logger.get_libav_log_level() {
+            crate::media::libav_log::set_av_level(level);
+        }
         unsafe {
-            av_log_set_level(logger.get_libav_log_level());
-
             let c_filename = CString::new(filename.to_string_lossy().as_ref())
                 .map_err(RenderEncodingError::CStringError)?;
             let mut oc: *mut AVFormatContext = std::ptr::null_mut();
@@ -378,7 +391,7 @@ impl Encoder {
                 // its own thread pool multiplies both threads and buffered frames.
                 i32::from(matches!(output, EncoderOutput::IntermediateChunk)),
             )?;
-            if logger.should_dump_format_info() {
+            if logger.should_dump_format_info() || av_log_get_level() >= AV_LOG_INFO {
                 av_dump_format(oc, 0, c_filename.as_ptr(), 1);
             }
 

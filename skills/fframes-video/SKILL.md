@@ -240,6 +240,14 @@ Rules:
   default; `--scale` does not change a strip). Add `--scale 0.5` to `frame` when composition
   is all you need.
 - Add `--json` when parsing output: the result goes to stdout, progress to stderr.
+- Read stderr after every command. `WARN` and `ERROR` lines (`WARN  fframes::frame: can not
+  decode a video frame ..`) are problems `inspect` does not report: a shader that did not
+  compile, a video frame that did not decode, a GPU or encoder fallback. Each is printed once.
+- When a render or an encoder fails without a reason, rerun with `-v` (the debug log of
+  fframes: the encoder and its options, fallbacks) or `-vv` (also the info log of libav).
+  `FFRAMES_LOG=debug` is `-v`; `RUST_LOG=wgpu_core=info,libav=debug` sets one target.
+- Log from the video with `fframes::log::warn!(..)` or `fframes::log!(..)` (shown with `-v`),
+  not `println!`: stdout is the result of the command.
 - Keep `--release`: debug builds render many times slower.
 
 ### Addressing time

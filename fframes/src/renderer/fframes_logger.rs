@@ -1,5 +1,4 @@
 use super::renderer_error::{FFramesRendererError, FFramesRendererResult};
-use crate::media::ffmpeg_sys_fframes::AV_LOG_FATAL;
 use colored::*;
 use core::fmt::Debug;
 use indicatif::ProgressBar;
@@ -36,10 +35,14 @@ pub trait FFramesLogger: Sync + Send {
     fn log_audio_frame(&self) {}
     fn finish_audio_encoding(&self) {}
 
-    fn get_libav_log_level(&self) -> c_int {
-        AV_LOG_FATAL
+    /// A level of libav (`AV_LOG_*`) for the renders with this logger. `None` keeps the
+    /// level of `fframes::log` (`-vv`, `RUST_LOG=libav=info`), errors only by default.
+    fn get_libav_log_level(&self) -> Option<c_int> {
+        None
     }
 
+    /// Log the output format with its streams. It is always logged when libav logs at the
+    /// info level (`-vv`).
     fn should_dump_format_info(&self) -> bool {
         false
     }

@@ -278,7 +278,8 @@ half4 main(float2 coord) {
   `fframes_skia_renderer::render::compile_shader(&shader)` when needed; do not add a test
   suite or test module for it.
 - `inspect` checks the SVG tree without executing shaders. Also compile the effects, look
-  at rendered frames, and check runtime logs for unset uniforms; a clean inspection alone
+  at rendered frames, and check stderr for `fframes_skia_renderer` lines (a compile error, an
+  unset uniform); a clean inspection alone
   does not establish that a shader ran correctly.
 - Both Skia GPU and `SkiaCpuCtx` execute runtime shaders. The separate tiny-skia CPU backend
   draws nothing in their place. Use the GPU backend for the native preview and GPU validation.

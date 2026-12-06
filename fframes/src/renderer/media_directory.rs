@@ -62,8 +62,8 @@ impl MediaDirectory {
     pub fn read_folder(folder_path: impl AsRef<Path>) -> FFramesRendererResult<MediaDirectory> {
         let (directory, report) = Self::read_folder_with_report(folder_path)?;
         for skipped in report.skipped {
-            eprintln!(
-                "fframes: skipped {}: {}",
+            crate::log::warn!(
+                "skipped media file {}: {}",
                 skipped.path.display(),
                 skipped.reason
             );

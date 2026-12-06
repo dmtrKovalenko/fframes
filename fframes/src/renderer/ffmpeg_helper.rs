@@ -35,16 +35,11 @@ macro_rules! ffmpeg_action {
 #[macro_export]
 macro_rules! ffmpeg_loggable_action {
     ($x:expr) => {
+        $crate::media::libav_log::clear_last_error();
         let res = $x;
 
         if (res < 0) {
-            let error_description = $crate::renderer::encoder::av_error_to_string(res);
-            return Err(
-                $crate::renderer::renderer_error::RenderEncodingError::FFmpegError(
-                    res,
-                    error_description,
-                ),
-            );
+            return Err($crate::renderer::encoder::ffmpeg_error(res));
         }
     };
 }

@@ -176,6 +176,7 @@ fn dedup(diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
 }
 
 /// Classifies a warning of the SVG converter.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn from_renderer_warning(message: String) -> Diagnostic {
     if message.starts_with("No match for") {
         Diagnostic::MissingFont { message }
@@ -186,33 +187,27 @@ fn from_renderer_warning(message: String) -> Diagnostic {
     }
 }
 
-struct CaptureLogger;
-
-impl log::Log for CaptureLogger {
-    fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.level() <= log::Level::Warn
-    }
-
-    fn log(&self, record: &log::Record) {
-        if self.enabled(record.metadata()) {
-            report(from_renderer_warning(record.args().to_string()));
+/// A warning of another crate goes to the collector of the thread. Without one it is logged.
+#[cfg(not(target_arch = "wasm32"))]
+fn capture_warning(message: &str) -> bool {
+    COLLECTOR.with(|c| match c.borrow_mut().as_mut() {
+        Some(collected) => {
+            collected.push(from_renderer_warning(message.to_owned()));
+            true
         }
-    }
-
-    fn flush(&self) {}
+        None => false,
+    })
 }
 
-static CAPTURE_LOGGER: CaptureLogger = CaptureLogger;
-
-/// Routes `log` warnings (the SVG converter reports missing fonts through it) into the
-/// diagnostics collector. Does nothing if the application installed its own logger.
+/// Routes `log` warnings of other crates (the SVG converter reports missing fonts through
+/// it) into the diagnostics collector, with the logger of [`crate::log::init`]. Does nothing
+/// if the application installed its own logger.
 pub fn install_log_capture() {
-    static INSTALLED: std::sync::Once = std::sync::Once::new();
-    INSTALLED.call_once(|| {
-        if log::set_logger(&CAPTURE_LOGGER).is_ok() {
-            log::set_max_level(log::LevelFilter::Warn);
-        }
-    });
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::log::set_warning_capture(capture_warning);
+        crate::log::ensure_init();
+    }
 }
 
 /// Walks a converted frame and reports layout problems. `width`/`height` is the canvas size.

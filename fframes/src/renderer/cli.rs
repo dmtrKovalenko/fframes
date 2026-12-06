@@ -65,6 +65,13 @@ pub struct Cli<A: Args = NoArgs> {
     #[arg(long, global = true)]
     pub scale: Option<f64>,
 
+    /// More log on stderr: `-v` the debug log of fframes (encoder options, fallbacks),
+    /// `-vv` also the info log of libav, `-vvv` traces. Warnings and errors are always
+    /// printed, a repeated one once. `RUST_LOG` and `FFRAMES_LOG` set levels per target
+    /// (`FFRAMES_LOG=debug`, `RUST_LOG=fframes=debug,libav=info,wgpu_core=info`).
+    #[arg(short, long, global = true, action = clap::ArgAction::Count)]
+    pub verbose: u8,
+
     /// Render with this backend instead of the video's own. The Skia ones need
     /// `Runner::renderers`.
     #[arg(long, global = true, value_enum)]
@@ -547,6 +554,10 @@ impl<'r, 'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend, A: Arg
         } else if !std::io::stderr().is_terminal() {
             options.logger = FFramesLoggerVariant::Lines;
         }
+        crate::log::init(crate::log::Options {
+            verbosity: cli.verbose,
+            json,
+        });
         crate::diagnostics::install_log_capture();
 
         let command = cli

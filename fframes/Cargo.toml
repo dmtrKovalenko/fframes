@@ -26,7 +26,6 @@ ttf-parser = "0.25.1"
 lru = "0.18.5"
 serde = { version = "1.0", features = ["derive"] }
 parking_lot = "0.12.1"
-log = "0.4"
 # The `lottie` feature: velato reads and evaluates Lottie files. Its `vello` renderer stays off.
 velato = { version = "0.12", default-features = false, optional = true }
 kurbo = { version = "0.13", optional = true }
@@ -80,6 +79,9 @@ lottie = ["dep:velato", "dep:kurbo", "dep:peniko", "dep:serde_json", "fframes-me
 # `fframes::wgpu_layer`: textures rendered with wgpu on the GPU of the rendering backend go
 # into frames without leaving the GPU. With `3d`, the 3D renders with wgpu.
 wgpu = ["fframes-media/wgpu", "fframes_three_d?/gpu"]
+# `fframes::log` (the log of fframes and of libav) goes to the `tracing` crate, not to `log`.
+# fframes prints nothing then: the subscriber of the application gets the events.
+tracing = ["fframes-media/tracing"]
 
 # Keep FFmpeg source fallbacks portable, including compile-time media decoding.
 # Enable on native non-Windows targets; Windows uses a shared FFmpeg installation.

@@ -805,7 +805,19 @@ See `examples/teej-podcast/src/main.rs`; `cargo fframes new` generates the same 
 | `preview [TIME] [--paused] [--mute]` | real-time GPU window (`fframes_native_player`), blocks until closed |
 
 Global flags: `--json` (one JSON document on stdout, JSON progress events on stderr),
-`--scale 0.5`, `--renderer cpu|skia-cpu|gpu` (another backend for this run, see below).
+`--scale 0.5`, `--renderer cpu|skia-cpu|gpu` (another backend for this run, see below),
+`-v` (the debug log of fframes on stderr: encoder options, fallbacks), `-vv` (also the info
+log of libav), `-vvv` (traces).
+
+Log: warnings and errors of fframes, of its dependencies and of libav (errors only) go to
+stderr as `WARN  fframes::frame: message`, a repeated one once, and as
+`{"event":"log","level":..,"target":..,"message":..}` with `--json`. `RUST_LOG` sets levels per
+target like `env_logger` (`RUST_LOG=fframes=debug,libav=info,wgpu_core=info`);
+`FFRAMES_LOG=debug` is `-v`. In code use `fframes::log::{error!, warn!, info!, debug!, trace!}`
+(in the browser console in the editor), never `println!`: stdout is the result of the command.
+`fframes::log!` is `info!`, shown with `-v`. `fframes = { features = ["tracing"] }` sends all of
+it to the `tracing` crate: fframes prints nothing and the subscriber of the application
+filters.
 Times: frames `120`, `3.2s`, `1:05`, `50%`, `start`/`end`, scenes `Intro` (`IntroScene` also
 matches), `#3`, `Intro[1]`, `Intro@1.5s`/`@50%`/`@end`; ranges `a..b`, `a..`, `..b`, `all` or
 a scene name.
