@@ -309,6 +309,10 @@ include_media_dir!(pub struct MyVideoMedia, "examples/my-video/media");
   both bindings alive:
   `let folder = MediaDirectory::read_folder("./dynamic_media")?;`
   `let media = folder.process_media_source()?;`
+  Audio of 30 seconds or more in that folder (also the audio of a video file) stays in its
+  file (`AudioData::Lazy`): its length is exact, the mix and `visualize_audio_frame` decode
+  the part they read. `get_range`, `get_frame_data` and the visualisation of AAC or Opus
+  (their decoders only run forward) decode the whole file on first use.
 - Inside `render_frame` resolve media through the context: `ctx.get_image("bg.png")`,
   `ctx.get_audio("track.mp3")`, `ctx.get_subtitles("subs.vtt")`, `ctx.get_video("clip.mp4")`,
   `ctx.get_lottie("anim.json")` (see 7d). Never `.expect()` on these in real code; return a fallback element instead.

@@ -211,14 +211,29 @@ impl Frame {
     }
 
     pub fn visualize_audio_frame(&self, input: VisualizeFrameInput) -> Vec<f32> {
-        if self.index < input.smooth_level * 2 + 1 {
-            return get_visualization(self.index, self.fps, &input);
-        }
+        let frames = if self.index < input.smooth_level * 2 + 1 {
+            self.index..self.index + 1
+        } else {
+            (self.index - input.smooth_level)..(self.index + input.smooth_level)
+        };
 
-        let frames_to_smooth = ((self.index - input.smooth_level)
-            ..(self.index + input.smooth_level))
-            .map(|i| get_visualization(i, self.fps, &input))
-            .collect::<Vec<_>>();
+        let mut frames_to_smooth = match input.audio {
+            // The file is not in memory: the decoder of this worker reads the samples
+            // around the frame.
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::AudioData::Lazy(stream)
+                if self.worker_local_video_decoders.reads_audio(stream) =>
+            {
+                self.worker_local_video_decoders
+                    .audio_spectra(stream, frames, self.fps, &input)
+            }
+            _ => frames
+                .map(|i| get_visualization(i, self.fps, &input))
+                .collect::<Vec<_>>(),
+        };
+        if self.index < input.smooth_level * 2 + 1 {
+            return frames_to_smooth.swap_remove(0);
+        }
 
         (0..frames_to_smooth[1].len())
             .map(|frame| {

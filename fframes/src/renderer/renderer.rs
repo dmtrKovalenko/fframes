@@ -202,16 +202,7 @@ impl<'a, 'media: 'a> FFramesRendererRuntime<'a> {
                     .map(|metadata| f64::from(metadata.duration));
 
                 video_duration
-                    .or_else(|| {
-                        media
-                            .resolve_audio(name)
-                            .and_then(|main_audio| match main_audio {
-                                AudioData::Preloaded(data) => {
-                                    Some(data.samples.len() as f64 / f64::from(data.sample_rate))
-                                }
-                                AudioData::Lazy => None,
-                            })
-                    })
+                    .or_else(|| media.resolve_audio(name).map(AudioData::seconds))
                     .ok_or_else(|| {
                         crate::error::FFramesError::CanNotProcessAudioDuration(name.to_owned())
                     })

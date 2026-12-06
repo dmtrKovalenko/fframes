@@ -1,5 +1,26 @@
 use std::borrow::Cow;
 
+/// An audio file that is decoded while it is read. The editor holds every file in memory,
+/// so on wasm there is no value of this type.
+#[cfg(target_arch = "wasm32")]
+#[derive(Debug, Clone)]
+pub struct AudioStream(std::convert::Infallible);
+
+#[cfg(target_arch = "wasm32")]
+impl AudioStream {
+    pub fn sample_rate(&self) -> u32 {
+        match self.0 {}
+    }
+
+    pub fn samples(&self) -> usize {
+        match self.0 {}
+    }
+
+    pub fn is_stereo(&self) -> bool {
+        match self.0 {}
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PreloadedAudioData<'a> {
     /// The only channel of a mono file or the left channel of a stereo file.
@@ -85,16 +106,7 @@ impl PreloadedAudioData<'_> {
     ) -> crate::error::Result<Self> {
         use crate::audio_decoder::{AudioDecoder, ChannelMode};
 
-        let mut decoder =
-            AudioDecoder::new_with_channels(filename, sample_rate, ChannelMode::KeepStereo)?;
-        let (sample_rate, mut channels) = decoder.decode_all_channels()?;
-        let right = (channels.len() > 1).then(|| Cow::Owned(channels.pop().unwrap_or_default()));
-        let samples = channels.pop().unwrap_or_default();
-
-        Ok(PreloadedAudioData {
-            samples: Cow::Owned(samples),
-            sample_rate,
-            right,
-        })
+        AudioDecoder::new_with_channels(filename, sample_rate, ChannelMode::KeepStereo)?
+            .decode_all_preloaded()
     }
 }
