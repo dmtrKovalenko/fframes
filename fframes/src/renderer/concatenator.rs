@@ -140,18 +140,31 @@ unsafe fn create_encoder_copy_from_file(
         let mut input_format_ctx: *mut AVFormatContext = std::ptr::null_mut();
         let mut output_format_ctx: *mut AVFormatContext = std::ptr::null_mut();
 
-        let input_video_stream =
-            open_file_stream(file, &mut input_format_ctx, AVMediaType::AVMEDIA_TYPE_VIDEO)?;
-
         let output_file = CString::new(output.to_string_lossy().as_ref())
             .map_err(RenderEncodingError::CStringError)?;
-        avformat_alloc_output_context2(
+        let input_video_stream =
+            open_file_stream(file, &mut input_format_ctx, AVMediaType::AVMEDIA_TYPE_VIDEO)?;
+        let output_error = |code| {
+            RenderEncodingError::FFmpegError(
+                code,
+                format!(
+                    "Cannot open output file {}: {}",
+                    output.display(),
+                    crate::renderer::encoder::av_error_to_string(code)
+                ),
+            )
+        };
+        let status = avformat_alloc_output_context2(
             &raw mut output_format_ctx,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             output_file.as_ptr(),
         );
 
+        if status < 0 {
+            avformat_close_input(&raw mut input_format_ctx);
+            return Err(output_error(status));
+        }
         let output_video_stream = avformat_new_stream(output_format_ctx, std::ptr::null_mut());
         let mut audio_stream =
             match Stream::make_audio(output_format_ctx, &render_options.audio_encoder_options) {
@@ -170,7 +183,7 @@ unsafe fn create_encoder_copy_from_file(
         (*output_video_stream).time_base = (*input_video_stream).time_base;
 
         avformat_close_input(&raw mut input_format_ctx);
-        avio_open(
+        let status = avio_open(
             &raw mut (*output_format_ctx).pb,
             output_file.as_ptr(),
             AVIO_FLAG_WRITE,
@@ -179,7 +192,12 @@ unsafe fn create_encoder_copy_from_file(
         // `Encoder::drop` writes the trailer, which libavformat only allows
         // after a successful header write, so the encoder is only built once
         // the header is out and a failed header releases the context by hand.
-        if let Err(err) = crate::renderer::encoder::write_header(output_format_ctx, true) {
+        let result = if status < 0 {
+            Err(output_error(status))
+        } else {
+            crate::renderer::encoder::write_header(output_format_ctx, true)
+        };
+        if let Err(err) = result {
             audio_stream.free();
             if !(*output_format_ctx).pb.is_null() {
                 avio_closep(&raw mut (*output_format_ctx).pb);
