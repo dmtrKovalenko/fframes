@@ -91,21 +91,45 @@ pub fn take_last_error() -> Option<String> {
 /// Encoders report a setting they do not support at the info level (`This device does not
 /// support the qmax option. Value ignored.`): such info lines are returned as well.
 pub fn capture_warnings<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
-    let set = |captured: Option<Vec<String>>| {
-        LINE.try_with(|line| {
-            line.try_borrow_mut()
-                .map(|mut line| std::mem::replace(&mut line.captured, captured))
-                .ok()
-                .flatten()
-        })
-        .ok()
-        .flatten()
-    };
-
     install();
-    let outer = set(Some(Vec::new()));
+    let mut capture = Capture {
+        outer: replace_captured(Some(Vec::new())),
+        finished: false,
+    };
     let result = f();
-    (result, set(outer).unwrap_or_default())
+    (result, capture.finish())
+}
+
+fn replace_captured(captured: Option<Vec<String>>) -> Option<Vec<String>> {
+    LINE.try_with(|line| {
+        line.try_borrow_mut()
+            .map(|mut line| std::mem::replace(&mut line.captured, captured))
+            .ok()
+            .flatten()
+    })
+    .ok()
+    .flatten()
+}
+
+/// Gives the capture back to the caller of `capture_warnings`, also when its closure panics.
+struct Capture {
+    outer: Option<Vec<String>>,
+    finished: bool,
+}
+
+impl Capture {
+    fn finish(&mut self) -> Vec<String> {
+        if std::mem::replace(&mut self.finished, true) {
+            return Vec::new();
+        }
+        replace_captured(self.outer.take()).unwrap_or_default()
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        self.finish();
+    }
 }
 
 const MAX_LINE: usize = 16 * 1024;
@@ -140,7 +164,7 @@ unsafe extern "C" fn callback(ptr: *mut c_void, level: c_int, fmt: *const c_char
             return;
         }
 
-        let mut part = [0u8; 1024];
+        let mut part = [0u8; 4096];
         let written = unsafe {
             av_log_format_line2(
                 ptr,

@@ -281,6 +281,14 @@ mod native {
     /// Sets the levels (see the [module](crate::log)) and installs the logger of fframes, unless
     /// the application has its own. Call it again to change the options.
     pub fn init(options: Options) {
+        let _serialized = INIT.lock();
+        configure(options);
+    }
+
+    // One at a time: a lazy `ensure_init` must not replace the options of an `init`.
+    static INIT: Mutex<()> = Mutex::new(());
+
+    fn configure(options: Options) {
         static INSTALLED: OnceLock<bool> = OnceLock::new();
 
         INITIALIZED.store(true, Ordering::Release);
@@ -307,8 +315,12 @@ mod native {
     /// [`init`] with the default options, unless the logging is set up already. The
     /// `warn!` and `error!` macros call it, so a warning before `init` is printed.
     pub fn ensure_init() {
+        if INITIALIZED.load(Ordering::Acquire) {
+            return;
+        }
+        let _serialized = INIT.lock();
         if !INITIALIZED.load(Ordering::Acquire) {
-            init(Options::default());
+            configure(Options::default());
         }
     }
 

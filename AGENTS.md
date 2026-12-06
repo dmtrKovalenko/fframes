@@ -809,15 +809,21 @@ Global flags: `--json` (one JSON document on stdout, JSON progress events on std
 `-v` (the debug log of fframes on stderr: encoder options, fallbacks), `-vv` (also the info
 log of libav), `-vvv` (traces).
 
-Log: warnings and errors of fframes, of its dependencies and of libav (errors only) go to
-stderr as `WARN  fframes::frame: message`, a repeated one once, and as
-`{"event":"log","level":..,"target":..,"message":..}` with `--json`. `RUST_LOG` sets levels per
-target like `env_logger` (`RUST_LOG=fframes=debug,libav=info,wgpu_core=info`);
-`FFRAMES_LOG=debug` is `-v`. In code use `fframes::log::{error!, warn!, info!, debug!, trace!}`
-(in the browser console in the editor), never `println!`: stdout is the result of the command.
-`fframes::log!` is `info!`, shown with `-v`. `fframes = { features = ["tracing"] }` sends all of
-it to the `tracing` crate: fframes prints nothing and the subscriber of the application
-filters. The flags and variables still set what libav and the crates that use `log` produce.
+Log:
+
+- Warnings and errors of fframes and its dependencies, and errors of libav, go to stderr as
+  `WARN  fframes::frame: message`. A repeated one is printed once. With `--json` a record is
+  `{"event":"log","level":..,"target":..,"message":..}`.
+- `RUST_LOG` sets levels per target in the form of `env_logger`
+  (`RUST_LOG=fframes=debug,libav=info,wgpu_core=info`). `FFRAMES_LOG=debug` is `-v`.
+- In code use `fframes::log::{error!, warn!, info!, debug!, trace!}`, not `println!`: stdout is
+  the result of the command. `fframes::log!` is `info!`, shown with `-v`. In the editor the
+  records go to the browser console.
+- A failed encoder names the error line of libav. The encoder warns about each option it does
+  not have (`crf` for `hevc_videotoolbox`): give an encoder its own options.
+- `fframes = { features = ["tracing"] }` sends the records to the `tracing` crate. fframes
+  prints nothing, and the subscriber of the application filters. The flags and variables
+  still set what libav and the crates that use `log` produce.
 Times: frames `120`, `3.2s`, `1:05`, `50%`, `start`/`end`, scenes `Intro` (`IntroScene` also
 matches), `#3`, `Intro[1]`, `Intro@1.5s`/`@50%`/`@end`; ranges `a..b`, `a..`, `..b`, `all` or
 a scene name.

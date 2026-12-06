@@ -202,10 +202,13 @@ impl<T: Animatable + Copy + Default> KeyFramesAnimation<T> {
                     // animation
                     (None, None) if matches!(tween.easing, Easing::Spring { .. }) => f32::MAX,
                     (None, None) => {
-                        crate::log::warn!("the last keyframe, starting at {:?}, has no duration: the animation is skipped", tween.start);
+                        crate::log::warn!(
+                            "the last keyframe, starting at {:?}, has no duration: it is skipped",
+                            tween.start
+                        );
 
                         return vec![];
-                    },
+                    }
                 };
 
                 let animation_runtime = AnimationRuntime::new(tween_duration, tween.easing);
