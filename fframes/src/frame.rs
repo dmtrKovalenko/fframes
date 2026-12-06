@@ -102,9 +102,10 @@ impl Frame {
         frame as f32 / self.fps as f32
     }
 
-    /// Converts a second value to a frame index within current scene.
+    /// Converts a second value to a frame index within current scene: the frame that
+    /// shows this second. `frame.second_to_frame(frame.frame_to_second(i))` is `i`.
     pub fn second_to_frame(&self, second: f32) -> usize {
-        (f64::from(second.max(0.0)) * self.fps as f64).round() as usize
+        crate::time_base::seconds_to_frames(f64::from(second), self.fps)
     }
 
     /// Calculates animation in runtime.
