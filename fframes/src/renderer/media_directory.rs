@@ -209,10 +209,9 @@ fn decode_into<'a>(
             provider.subtitles.insert(filename.to_owned(), subtitles);
         }
         DirectoryMedia::Audio => {
-            let audio_data = crate::media::PreloadedAudioData::decode_raw_file_stereo(None, path)?;
             provider
                 .audio
-                .insert(filename.to_owned(), crate::AudioData::Preloaded(audio_data));
+                .insert(filename.to_owned(), open_audio(path)?);
         }
         DirectoryMedia::Vtt(bytes) => {
             let subtitles = parse_subtitles(path, bytes)?;
@@ -243,17 +242,27 @@ fn decode_into<'a>(
                 },
             );
             if options.decode_video_audio
-                && let Ok(audio_data) =
-                    crate::media::PreloadedAudioData::decode_raw_file_stereo(None, path)
+                && let Ok(audio) = open_audio(path)
             {
-                provider
-                    .audio
-                    .insert(filename.to_owned(), crate::AudioData::Preloaded(audio_data));
+                provider.audio.insert(filename.to_owned(), audio);
             }
         }
     }
 
     Ok(())
+}
+
+/// A long file stays on the disk and is decoded while it is read, a short one is decoded
+/// now.
+fn open_audio(path: &Path) -> Result<crate::AudioData<'static>, crate::media::FFramesMediaError> {
+    use crate::media::{AudioStream, OpenedAudio};
+
+    Ok(
+        match AudioStream::open_or_decode(path, AudioStream::MIN_SECONDS)? {
+            OpenedAudio::Stream(stream) => crate::AudioData::Lazy(stream),
+            OpenedAudio::Decoded(data) => crate::AudioData::Preloaded(data),
+        },
+    )
 }
 
 fn parse_subtitle_json_document(path: &Path, bytes: &[u8]) -> Option<Result<Subtitles, String>> {
@@ -338,7 +347,16 @@ mod tests {
 
         let provider = directory.process_media_source().unwrap();
         assert!(provider.resolve_image("goose2.png").is_some());
-        assert!(provider.resolve_audio("thought.mp3").is_some());
+        // 51 seconds: it stays on the disk and still has the length of its decoded samples.
+        let thought = provider.resolve_audio("thought.mp3").unwrap();
+        assert!(matches!(thought, crate::AudioData::Lazy(_)));
+        let decoded = crate::media::PreloadedAudioData::decode_raw_file_stereo(
+            None,
+            &Path::new(dir).join("thought.mp3"),
+        )
+        .unwrap();
+        assert_eq!(thought.duration_in_samples(), decoded.samples.len());
+        assert_eq!(thought.sample_rate(), decoded.sample_rate);
         assert!(provider.resolve_subtitles("thought.vtt").is_some());
         let font_names: Vec<_> = provider
             .fontdata

@@ -211,6 +211,10 @@ impl<'media> FFramesSyncedVideoFrame<'media> for crate::media::FFmpegFrameBuf {
 #[cfg(not(target_arch = "wasm32"))]
 type DecoderSlot = Arc<Mutex<Option<fframes_media::FFmpegDecoder>>>;
 
+/// The audio decoder of a worker for one `AudioData::Lazy` file.
+#[cfg(not(target_arch = "wasm32"))]
+type AudioReaderSlot = Arc<Mutex<Option<fframes_media::AudioStreamReader>>>;
+
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct DecoderEntry {
@@ -331,6 +335,11 @@ pub struct VideoDecodersWorker {
     buffer_size: usize,
     #[cfg(not(target_arch = "wasm32"))]
     pool: Arc<Mutex<DecoderPool>>,
+    /// The audio decoders of this worker, one per `AudioData::Lazy` file that
+    /// `Frame::visualize_audio_frame` reads. Like the video decoders they follow the
+    /// frames the worker renders, so they decode forward.
+    #[cfg(not(target_arch = "wasm32"))]
+    audio: Arc<Mutex<HashMap<PathBuf, AudioReaderSlot>>>,
     #[cfg(not(target_arch = "wasm32"))]
     mode: fframes_media::DecodeMode,
 }
@@ -355,8 +364,73 @@ impl VideoDecodersWorker {
             #[cfg(not(target_arch = "wasm32"))]
             pool: Arc::default(),
             #[cfg(not(target_arch = "wasm32"))]
+            audio: Arc::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             mode: fframes_media::DecodeMode::Configured,
         }
+    }
+
+    /// Whether this worker reads `stream` with a decoder of its own (`audio_spectra`). A
+    /// codec that only decodes forward would make every worker decode from the start of
+    /// the file to its first frame, and again when it moves back to another segment: such a
+    /// file is decoded once for all workers instead (`AudioStream::decoded`). A preview
+    /// restarts these codecs near the frame, see `AudioStreamReader::set_approximate`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn reads_audio(&self, stream: &fframes_media::AudioStream) -> bool {
+        stream.restarts_exactly() || self.mode != fframes_media::DecodeMode::Configured
+    }
+
+    /// The spectrum of every frame of `frames`, see `Frame::visualize_audio_frame`. One
+    /// read covers all of them: frames that are smoothed together overlap.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn audio_spectra(
+        &self,
+        stream: &fframes_media::AudioStream,
+        frames: std::ops::Range<usize>,
+        fps: usize,
+        input: &crate::VisualizeFrameInput,
+    ) -> Vec<Vec<f32>> {
+        let length = input.sample_size.samples();
+        let start_of = |frame: usize| frame * stream.sample_rate() as usize / fps;
+        let spectrum = |samples: &[f32]| {
+            crate::audio_data::spectrum(&input.sample_size, &input.window, samples)
+        };
+
+        // Like a video decoder slot: decoding never holds the lock of the map.
+        let slot = Arc::clone(
+            self.audio
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(stream.path().to_owned())
+                .or_default(),
+        );
+        let mut slot = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let reader = match slot.as_mut() {
+            Some(reader) => reader,
+            None => match stream.reader() {
+                Ok(mut reader) => {
+                    // A preview seeks wherever the playhead is dropped.
+                    reader.set_approximate(self.mode != fframes_media::DecodeMode::Configured);
+                    slot.insert(reader)
+                }
+                Err(error) => {
+                    crate::log!("Error while opening {:?}: {error:?}", stream.path());
+                    return frames.map(|_| spectrum(&[])).collect();
+                }
+            },
+        };
+
+        let first = start_of(frames.start);
+        let window = reader.read(first..start_of(frames.end.max(frames.start + 1) - 1) + length);
+        frames
+            .map(|frame| {
+                // Like preloaded audio, a frame that reaches past the end has no samples.
+                let start = start_of(frame) - first;
+                spectrum(window.left.get(start..start + length).unwrap_or(&[]))
+            })
+            .collect()
     }
 
     /// The native studio keeps only recently used source decoders between frames.

@@ -7,6 +7,8 @@
 //!   `rate`,
 //! - a track with effects (`Effect`) is rendered with its effects once, when the mixer is
 //!   built, and is then read from that buffer,
+//! - a file that is not in memory (`AudioData::Lazy`) is decoded while the mix reads it, by
+//!   a decoder of the track,
 //! - the mixer sums overlapping tracks linearly and runs the sum through a lookahead peak
 //!   limiter, so loud overlaps neither intermodulate nor clip.
 use crate::{
@@ -134,8 +136,9 @@ impl SincResampler {
         }
     }
 
-    /// Value of `samples` at the fractional position `t`.
-    fn sample(&self, samples: &[f32], t: f64) -> f32 {
+    /// Value of the file at the fractional position `t`. `samples` are the samples of the
+    /// file from `start` on.
+    fn sample(&self, samples: &[f32], start: usize, t: f64) -> f32 {
         let base = t.floor();
         let frac = t - base;
         let base = base as isize;
@@ -148,7 +151,7 @@ impl SincResampler {
 
         let mut acc = 0.;
         for j in 0..taps {
-            let index = base + j as isize - self.half as isize + 1;
+            let index = base + j as isize - self.half as isize + 1 - start as isize;
             if index >= 0 && (index as usize) < samples.len() {
                 let coef = row0[j] + (row1[j] - row0[j]) * w;
                 acc += samples[index as usize] * coef;
@@ -258,21 +261,71 @@ impl Limiter {
     }
 }
 
-/// Value of `channel` at the source position `position`.
-fn read_sample(resampler: Option<&SincResampler>, channel: &[f32], position: f64) -> f32 {
+/// Value of a channel at the source position `position`. `channel` are its samples from
+/// `start` on.
+fn read_sample(
+    resampler: Option<&SincResampler>,
+    channel: &[f32],
+    start: usize,
+    position: f64,
+) -> f32 {
     match resampler {
-        None => channel
-            .get(position.round() as usize)
+        None => (position.round() as usize)
+            .checked_sub(start)
+            .and_then(|index| channel.get(index))
             .copied()
             .unwrap_or(0.),
-        Some(resampler) => resampler.sample(channel, position),
+        Some(resampler) => resampler.sample(channel, start, position),
     }
 }
 
-struct PreparedTrack<'m> {
+/// Samples of a file from `start` on.
+#[derive(Clone, Copy, Default)]
+struct FileSamples<'a> {
+    start: usize,
+    left: &'a [f32],
+    right: Option<&'a [f32]>,
+}
+
+/// Where a track reads its file.
+enum TrackSource<'m> {
+    Memory(&'m crate::media::PreloadedAudioData<'m>),
+    /// The decoder of this track. The mix reads forward, so every packet is decoded once.
+    #[cfg(not(target_arch = "wasm32"))]
+    Stream(Box<crate::media::AudioStreamReader>),
+    /// Nothing to read: effects rendered the track into `PreparedTrack::processed`.
+    Rendered,
+}
+
+impl TrackSource<'_> {
+    /// At least the samples of `range` (source samples) that are in the file.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(unused_variables, reason = "the editor has every file in memory")
+    )]
+    fn read(&mut self, range: Range<usize>) -> FileSamples<'_> {
+        match self {
+            TrackSource::Memory(data) => FileSamples {
+                start: 0,
+                left: data.samples.as_ref(),
+                right: data.right.as_deref(),
+            },
+            #[cfg(not(target_arch = "wasm32"))]
+            TrackSource::Stream(reader) => {
+                let window = reader.read(range);
+                FileSamples {
+                    start: window.start,
+                    left: window.left,
+                    right: window.right,
+                }
+            }
+            TrackSource::Rendered => FileSamples::default(),
+        }
+    }
+}
+
+struct PreparedTrack {
     file: String,
-    left: &'m [f32],
-    right: Option<&'m [f32]>,
     /// The track after its effects, one or two channels from `range.start` at the output
     /// rate. `None` for a track without effects, which is read from the file.
     processed: Option<Vec<Vec<f32>>>,
@@ -297,9 +350,70 @@ struct PreparedTrack<'m> {
     duck_under: Vec<Range<f64>>,
 }
 
-impl PreparedTrack<'_> {
-    /// Left sample and right sample (`None` for mono) at output sample `n`.
-    fn frame(&self, n: usize) -> (f32, Option<f32>) {
+/// The source samples that `outputs` (output samples from the start of a track) read.
+fn source_range(
+    resampler: Option<&SincResampler>,
+    source_start: f64,
+    ratio: f64,
+    outputs: Range<usize>,
+) -> Range<usize> {
+    let reach = resampler.map_or(1, |resampler| resampler.half);
+    let first = source_start + outputs.start as f64 * ratio;
+    let last = source_start + outputs.end.saturating_sub(1) as f64 * ratio;
+    (first.floor() as usize).saturating_sub(reach)..last.ceil() as usize + reach + 1
+}
+
+/// The first `length` output samples of a track before gain and effects, one or two
+/// channels.
+fn read_track(
+    source: &mut TrackSource,
+    resampler: Option<&SincResampler>,
+    source_start: f64,
+    ratio: f64,
+    length: usize,
+) -> Vec<Vec<f32>> {
+    const BLOCK: usize = 1 << 15;
+
+    let mut channels: Vec<Vec<f32>> = Vec::new();
+    for block in (0..length).step_by(BLOCK) {
+        let outputs = block..(block + BLOCK).min(length);
+        let file = source.read(source_range(
+            resampler,
+            source_start,
+            ratio,
+            outputs.clone(),
+        ));
+        if channels.is_empty() {
+            let count = if file.right.is_some() { 2 } else { 1 };
+            channels = vec![Vec::with_capacity(length); count];
+        }
+        for (channel, samples) in channels
+            .iter_mut()
+            .zip(std::iter::once(file.left).chain(file.right))
+        {
+            channel.extend(outputs.clone().map(|i| {
+                let position = source_start + i as f64 * ratio;
+                read_sample(resampler, samples, file.start, position)
+            }));
+        }
+    }
+    channels
+}
+
+impl PreparedTrack {
+    /// The file samples that the output samples `outputs` of the timeline read.
+    fn source_range(&self, outputs: Range<usize>) -> Range<usize> {
+        source_range(
+            self.resampler.as_ref(),
+            self.source_start,
+            self.ratio,
+            outputs.start - self.range.start..outputs.end - self.range.start,
+        )
+    }
+
+    /// Left sample and right sample (`None` for mono) at output sample `n`. `file` has the
+    /// samples of `source_range` for a range that contains `n`.
+    fn frame(&self, file: FileSamples, n: usize) -> (f32, Option<f32>) {
         if let Some(channels) = &self.processed {
             let i = n - self.range.start;
             return (channels[0][i], channels.get(1).map(|right| right[i]));
@@ -307,9 +421,9 @@ impl PreparedTrack<'_> {
         let position = self.source_start + (n - self.range.start) as f64 * self.ratio;
         let resampler = self.resampler.as_ref();
         (
-            read_sample(resampler, self.left, position),
-            self.right
-                .map(|right| read_sample(resampler, right, position)),
+            read_sample(resampler, file.left, file.start, position),
+            file.right
+                .map(|right| read_sample(resampler, right, file.start, position)),
         )
     }
 
@@ -374,7 +488,8 @@ fn duck_db(voices: &[Range<f64>], ducking: &Ducking, n: f64, sample_rate: f64) -
 /// Mixes the resolved audio map block by block. Blocks are expected in order (the limiter is
 /// stateful); jumping elsewhere resets the limiter.
 pub struct AudioMixer<'m> {
-    tracks: Vec<PreparedTrack<'m>>,
+    /// Every track with the file it reads.
+    tracks: Vec<(PreparedTrack, TrackSource<'m>)>,
     sample_rate: usize,
     master_gain: f32,
     limiter: Option<Limiter>,
@@ -436,31 +551,44 @@ impl<'m> AudioMixer<'m> {
 
         let mut tracks = Vec::new();
         for track in resolved {
-            let audio = match media.and_then(|m| m.resolve_audio(&track.file)) {
-                Some(AudioData::Preloaded(data)) => data,
-                Some(AudioData::Lazy) => continue,
-                None => {
-                    crate::diagnostics::report_missing_media(
-                        crate::diagnostics::MediaKind::Audio,
-                        &track.file,
-                    );
-                    missing.push(track.file.clone());
-                    continue;
-                }
+            let Some(audio) = media.and_then(|m| m.resolve_audio(&track.file)) else {
+                crate::diagnostics::report_missing_media(
+                    crate::diagnostics::MediaKind::Audio,
+                    &track.file,
+                );
+                missing.push(track.file.clone());
+                continue;
             };
 
             let range =
                 to_output(track.range.start.as_usize())..to_output(track.range.end.as_usize());
-            if range.is_empty() || audio.sample_rate == 0 {
+            if range.is_empty() || audio.sample_rate() == 0 {
                 continue;
             }
+            let mut source = match audio {
+                AudioData::Preloaded(data) => TrackSource::Memory(data),
+                #[cfg(not(target_arch = "wasm32"))]
+                AudioData::Lazy(stream) => match stream.in_memory() {
+                    // A frame asked for all of the file: it is not decoded again.
+                    Some(data) => TrackSource::Memory(data),
+                    None => match stream.reader() {
+                        Ok(reader) => TrackSource::Stream(Box::new(reader)),
+                        Err(error) => {
+                            crate::log!("Error while opening {:?}: {error:?}", stream.path());
+                            continue;
+                        }
+                    },
+                },
+                #[cfg(target_arch = "wasm32")]
+                AudioData::Lazy(_) => continue,
+            };
 
-            let source_rate = f64::from(audio.sample_rate);
+            let source_rate = f64::from(audio.sample_rate());
             let speed = f64::from(track.mix.rate);
             let ratio = source_rate / rate * speed;
             let source_start = f64::from(track.mix.offset) * source_rate;
             let natural_end =
-                range.start as f64 + (audio.samples.len() as f64 - source_start) / ratio;
+                range.start as f64 + (audio.duration_in_samples() as f64 - source_start) / ratio;
             #[expect(
                 clippy::float_cmp,
                 reason = "1.0 means the file is read sample by sample"
@@ -468,19 +596,20 @@ impl<'m> AudioMixer<'m> {
             let resampler = (ratio != 1.).then(|| SincResampler::new(source_rate * speed, rate));
 
             let mut normalize_db = 0.;
+            let file_is_stereo = match audio {
+                AudioData::Preloaded(data) => data.is_stereo(),
+                AudioData::Lazy(stream) => stream.is_stereo(),
+            };
             let processed = (!track.mix.effects.is_empty()).then(|| {
-                let read = |channel: &[f32]| -> Vec<f32> {
-                    (0..range.len())
-                        .map(|i| {
-                            let position = source_start + i as f64 * ratio;
-                            read_sample(resampler.as_ref(), channel, position)
-                        })
-                        .collect()
-                };
-                let mut channels: Vec<Vec<f32>> = std::iter::once(audio.samples.as_ref())
-                    .chain(audio.right.as_deref())
-                    .map(read)
-                    .collect();
+                let mut channels = read_track(
+                    &mut source,
+                    resampler.as_ref(),
+                    source_start,
+                    ratio,
+                    range.len(),
+                );
+                // The decoder of a file that is not in memory is closed here.
+                source = TrackSource::Rendered;
                 normalize_db = crate::audio_effects::apply_effects(
                     &track.mix.effects,
                     sample_rate,
@@ -490,7 +619,7 @@ impl<'m> AudioMixer<'m> {
             });
             let stereo = processed
                 .as_ref()
-                .map_or(audio.is_stereo(), |channels| channels.len() == 2);
+                .map_or(file_is_stereo, |channels| channels.len() == 2);
 
             let pan = track.mix.pan.clamp(-1., 1.);
             let pan = if pan.abs() < 1e-6 {
@@ -527,10 +656,8 @@ impl<'m> AudioMixer<'m> {
                 None => Vec::new(),
             };
 
-            tracks.push(PreparedTrack {
+            let prepared = PreparedTrack {
                 file: track.file.clone(),
-                left: audio.samples.as_ref(),
-                right: audio.right.as_deref(),
                 processed,
                 normalize_db,
                 source_start,
@@ -545,7 +672,8 @@ impl<'m> AudioMixer<'m> {
                 declick_out: options.declick && (range.end as f64) < natural_end - 1.,
                 range,
                 duck_under,
-            });
+            };
+            tracks.push((prepared, source));
         }
 
         Self {
@@ -561,6 +689,25 @@ impl<'m> AudioMixer<'m> {
         }
     }
 
+    /// For a preview: a seek restarts the decoders of files that are not in memory near the
+    /// new position instead of decoding up to it. For codecs that carry state through the
+    /// whole file (AAC, Opus) the samples right after a seek are then close to the
+    /// rendered ones, not equal.
+    #[must_use]
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(unused_mut, reason = "the editor has every file in memory")
+    )]
+    pub fn with_fast_seeks(mut self) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        for (_, source) in &mut self.tracks {
+            if let TrackSource::Stream(reader) = source {
+                reader.set_approximate(true);
+            }
+        }
+        self
+    }
+
     /// Audio files of the map the media provider does not have.
     pub fn missing_files(&self) -> &[String] {
         &self.missing
@@ -571,19 +718,20 @@ impl<'m> AudioMixer<'m> {
     }
 
     /// Sums all tracks for `start..start + left.len()` without the master bus.
-    fn mix_raw(&self, start: usize, left: &mut [f32], right: &mut [f32]) {
+    fn mix_raw(&mut self, start: usize, left: &mut [f32], right: &mut [f32]) {
         left.fill(0.);
         right.fill(0.);
         let end = start + left.len();
         let rate = self.sample_rate as f64;
 
-        for track in &self.tracks {
+        for (track, source) in &mut self.tracks {
             let from = track.range.start.max(start);
             let to = track.range.end.min(end);
             if from >= to {
                 continue;
             }
 
+            let file = source.read(track.source_range(from..to));
             for n in from..to {
                 let gain = track.envelope(n, rate);
                 if gain == 0. {
@@ -591,7 +739,7 @@ impl<'m> AudioMixer<'m> {
                 }
 
                 let i = n - start;
-                let (l, r) = track.frame(n);
+                let (l, r) = track.frame(file, n);
                 if let Some(r) = r {
                     left[i] += l * gain * track.pan.0;
                     right[i] += r * gain * track.pan.1;
@@ -690,6 +838,7 @@ impl<'m> AudioMixer<'m> {
         let rate = self.sample_rate as f64;
         self.tracks
             .iter()
+            .map(|(track, _)| track)
             .filter(|t| t.range.contains(&sample))
             .map(|t| {
                 let position = t.source_start + (sample - t.range.start) as f64 * t.ratio;
@@ -1163,5 +1312,137 @@ mod tests {
         let (part_left, part_right) = part.render_all();
         assert_eq!(part_left, left[RATE / 2..]);
         assert_eq!(part_right, right[RATE / 2..]);
+    }
+
+    /// A stereo AAC file and a mono MP3 file, in memory and as streams.
+    fn in_memory_and_streamed() -> (Media, Media) {
+        let files = [
+            ("voice", "/../fframes-media/test_audio/audio.aac"),
+            ("music", "/../examples/tiktok/media/files/thought.mp3"),
+        ];
+        let open = |min_seconds: f64| {
+            Media(HashMap::from(files.map(|(name, file)| {
+                let path = format!("{}{file}", env!("CARGO_MANIFEST_DIR"));
+                let audio = match crate::media::AudioStream::open_or_decode(path, min_seconds) {
+                    Ok(crate::media::OpenedAudio::Stream(stream)) => AudioData::Lazy(stream),
+                    Ok(crate::media::OpenedAudio::Decoded(data)) => AudioData::Preloaded(data),
+                    Err(error) => panic!("{file}: {error:?}"),
+                };
+                (name.to_owned(), audio)
+            })))
+        };
+        let (memory, streamed) = (open(f64::INFINITY), open(0.));
+        assert!(matches!(memory.0["voice"], AudioData::Preloaded(_)));
+        assert!(matches!(streamed.0["voice"], AudioData::Lazy(_)));
+        assert!(matches!(streamed.0["music"], AudioData::Lazy(_)));
+        (memory, streamed)
+    }
+
+    #[test]
+    fn a_file_that_is_not_in_memory_mixes_to_the_same_samples() {
+        let (memory, streamed) = in_memory_and_streamed();
+        let tracks = || {
+            AudioMap::from([
+                // Read sample by sample, from the start and to the end of the file.
+                AudioTrack::new("voice", Second(0.)..Eof).voice(),
+                // Resampled, from the middle of the file.
+                AudioTrack::new("music", Second(0.25)..Eof)
+                    .offset(13.37)
+                    .rate(1.25)
+                    .fade_in(0.5)
+                    .duck_under_voice(),
+                // Rendered once with its effects.
+                AudioTrack::new("music", Second(2.)..Second(9.))
+                    .offset(30.)
+                    .highpass(200.)
+                    .normalize_lufs(-20.)
+                    .pan(-0.5),
+            ])
+        };
+        let map = resolve(tracks(), &memory);
+        assert_eq!(map.tracks(), resolve(tracks(), &streamed).tracks());
+
+        let total = 40 * RATE;
+        // The whole video, and a range of it as `render 10s..12s` mixes it.
+        for range in [0..total, 10 * RATE..12 * RATE] {
+            let mix = |media: &Media| {
+                AudioMixer::new(
+                    Some(&map),
+                    Some(media),
+                    RATE,
+                    range.clone(),
+                    total,
+                    AudioMixOptions::default(),
+                )
+                .render_all()
+            };
+            let bits = |samples: &[f32]| samples.iter().map(|s| s.to_bits()).collect::<Vec<_>>();
+            let (left, right) = mix(&memory);
+            let (streamed_left, streamed_right) = mix(&streamed);
+            assert!(left.iter().any(|sample| *sample != 0.));
+            assert!(bits(&left) == bits(&streamed_left), "left of {range:?}");
+            assert!(bits(&right) == bits(&streamed_right), "right of {range:?}");
+        }
+    }
+
+    /// `get_range` and `get_frame_data` hand out slices, so the file is decoded for them.
+    #[test]
+    fn a_file_that_is_not_in_memory_still_gives_its_samples() {
+        let (memory, streamed) = in_memory_and_streamed();
+        let (memory, streamed) = (&memory.0["music"], &streamed.0["music"]);
+        for range in [0..1000, 1_000_000..1_004_096, usize::MAX - 1..usize::MAX] {
+            assert_eq!(
+                memory.get_range(range.clone()),
+                streamed.get_range(range.clone()),
+                "{range:?}"
+            );
+        }
+        assert!(streamed.get_range(1_000_000..1_004_096).is_some());
+        for frame in [0, 700, 100_000] {
+            assert_eq!(
+                memory.get_frame_data(1024, frame, 30),
+                streamed.get_frame_data(1024, frame, 30),
+                "frame {frame}"
+            );
+        }
+        assert_eq!(streamed.get_frame_data(1024, 700, 30).len(), 1024);
+    }
+
+    #[test]
+    fn the_spectrum_of_a_file_that_is_not_in_memory_is_the_same() {
+        let (memory, streamed) = in_memory_and_streamed();
+        let fps = 30;
+        let worker = crate::VideoDecodersWorker::default();
+        // Out of order, like the frames of two segments, and past the end of the file. The
+        // MP3 file is read by the decoder of the worker, the AAC file is decoded once.
+        let cases = [0, 5, 6, 7, 300, 301, 20, 21, 1530, 1535, 1540, 100]
+            .into_iter()
+            .flat_map(|index| [("music", index), ("voice", index)]);
+        for (file, index) in cases {
+            for (smooth_level, samples) in [(4, 256), (1, 1024)] {
+                let spectrum = |media: &Media| {
+                    crate::Frame::__internal_make_for_renderer(
+                        index,
+                        index,
+                        fps,
+                        None,
+                        worker.clone(),
+                    )
+                    .visualize_audio_frame(crate::VisualizeFrameInput {
+                        audio: &media.0[file],
+                        sample_size: if samples == 256 {
+                            crate::SampleSize::S256
+                        } else {
+                            crate::SampleSize::S1024
+                        },
+                        smooth_level,
+                        window: Some(crate::WindowFunction::Hann),
+                    })
+                };
+                let expected = spectrum(&memory);
+                assert_eq!(expected.len(), samples / 2);
+                assert_eq!(expected, spectrum(&streamed), "{file}, frame {index}");
+            }
+        }
     }
 }

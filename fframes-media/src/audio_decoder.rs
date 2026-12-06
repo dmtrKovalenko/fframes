@@ -25,6 +25,19 @@ pub struct AudioDecoder {
     out_sample_rate: u32,
 }
 
+/// What a packet of the audio stream says before it is decoded.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PacketInfo {
+    /// Byte position in the file, negative when the demuxer does not know it.
+    pub pos: i64,
+    /// Timestamp to seek to, in the time base of the stream.
+    pub ts: i64,
+    /// Samples its decoder returns for it, when the packet tells.
+    pub samples: Option<usize>,
+    /// The decoder drops a part of it: encoder delay, padding or an edit list.
+    pub trimmed: bool,
+}
+
 impl AudioDecoder {
     pub fn new(filename: impl AsRef<Path>, sample_rate: Option<u32>) -> Result<Self> {
         Self::new_with_channels(filename, sample_rate, ChannelMode::Mono)
@@ -92,6 +105,13 @@ impl AudioDecoder {
                 (*fmt_context).streams,
                 (*fmt_context).nb_streams as usize,
             );
+            // Demuxers with an index (MP4, MOV) then never read the packets of the video
+            // stream from the disk.
+            for (index, stream) in streams.iter().enumerate() {
+                if index as i32 != stream_idx {
+                    (**stream).discard = AVDiscard::AVDISCARD_ALL;
+                }
+            }
             let audio_stream = *streams[stream_idx as usize];
             let codec_id = (*audio_stream.codecpar).codec_id;
 
@@ -322,37 +342,200 @@ impl AudioDecoder {
 
     /// Decodes the whole file, one buffer per output channel.
     pub fn decode_all_channels(&mut self) -> Result<(u32, Vec<Vec<f32>>)> {
-        unsafe {
-            let mut samples = vec![Vec::new(); self.out_channels];
+        let mut samples = vec![Vec::new(); self.out_channels];
 
-            while av_read_frame(self.fmt_context, self.avpkt) >= 0 {
-                if (*self.avpkt).stream_index == self.stream_idx
-                    && self.decode_packet(&mut samples).is_err()
-                {
-                    // Trailing garbage (ID3 tags, truncated downloads) is
-                    // common; keep what decoded so far instead of failing
-                    // the whole file.
-                    av_packet_unref(self.avpkt);
-                    break;
-                }
-
-                av_packet_unref(self.avpkt);
+        while self.read_packet().is_some() {
+            // Trailing garbage (ID3 tags, truncated downloads) is common; keep what
+            // decoded so far instead of failing the whole file.
+            if self.decode_read_packet(&mut samples).is_err() {
+                break;
             }
+        }
+        self.drain(&mut samples)?;
 
-            // Flush the decoder
-            self.decode_packet(&mut samples)?;
+        Ok((self.out_sample_rate, samples))
+    }
+
+    /// Decodes the whole file: the left (or only) channel and the right one.
+    pub(crate) fn decode_all_preloaded(&mut self) -> Result<crate::PreloadedAudioData<'static>> {
+        use std::borrow::Cow;
+
+        let (sample_rate, mut channels) = self.decode_all_channels()?;
+        let right = (channels.len() > 1).then(|| Cow::Owned(channels.pop().unwrap_or_default()));
+        Ok(crate::PreloadedAudioData {
+            samples: Cow::Owned(channels.pop().unwrap_or_default()),
+            sample_rate,
+            right,
+        })
+    }
+
+    pub(crate) fn out_channels(&self) -> usize {
+        self.out_channels
+    }
+
+    pub(crate) fn out_sample_rate(&self) -> u32 {
+        self.out_sample_rate
+    }
+
+    /// Length of the file as its container states it. An estimate for some formats.
+    pub(crate) fn container_seconds(&self) -> Option<f64> {
+        let duration = unsafe { (*self.fmt_context).duration };
+        (duration > 0).then(|| duration as f64 / f64::from(AV_TIME_BASE))
+    }
+
+    /// Whether decoding that restarts some packets before a position returns the samples
+    /// that decoding from the start of the file returns there, bit for bit. True for the
+    /// codecs whose decoder forgets everything older than a few packets.
+    pub(crate) fn restarts_exactly(&self) -> bool {
+        use AVCodecID::*;
+
+        let codec = unsafe { &*self.decoding_ctx };
+        match codec.codec_id {
+            AV_CODEC_ID_PCM_U8
+            | AV_CODEC_ID_PCM_S16LE
+            | AV_CODEC_ID_PCM_S16BE
+            | AV_CODEC_ID_PCM_S24LE
+            | AV_CODEC_ID_PCM_S24BE
+            | AV_CODEC_ID_PCM_S32LE
+            | AV_CODEC_ID_PCM_S32BE
+            | AV_CODEC_ID_PCM_F32LE
+            | AV_CODEC_ID_PCM_F32BE
+            | AV_CODEC_ID_PCM_F64LE
+            | AV_CODEC_ID_PCM_F64BE
+            | AV_CODEC_ID_FLAC
+            | AV_CODEC_ID_ALAC
+            | AV_CODEC_ID_MP3
+            | AV_CODEC_ID_VORBIS => true,
+            // AAC fills noise bands (PNS) from a random generator that runs from the first
+            // packet on, MP2 dithers the same way, Opus and SBR predict from older frames.
+            _ => false,
+        }
+    }
+
+    /// Reads the next packet of the audio stream. `None` at the end of the file.
+    pub(crate) fn read_packet(&mut self) -> Option<PacketInfo> {
+        unsafe {
+            loop {
+                av_packet_unref(self.avpkt);
+                if av_read_frame(self.fmt_context, self.avpkt) < 0 {
+                    return None;
+                }
+                if (*self.avpkt).stream_index == self.stream_idx {
+                    return Some(self.packet_info());
+                }
+            }
+        }
+    }
+
+    unsafe fn packet_info(&self) -> PacketInfo {
+        unsafe {
+            let packet = &*self.avpkt;
+            let stream = &**(*self.fmt_context).streams.add(self.stream_idx as usize);
+            let rate = (*self.decoding_ctx).sample_rate;
+
+            let fixed = av_get_audio_frame_duration2(stream.codecpar, packet.size);
+            let samples = if fixed > 0 {
+                Some(fixed as usize)
+            } else if stream.time_base.num == 1 && stream.time_base.den == rate {
+                // The parser of the demuxer measured the frame, in samples.
+                (packet.duration > 0).then_some(packet.duration as usize)
+            } else {
+                None
+            };
+
+            let trimmed = packet.flags & AV_PKT_FLAG_DISCARD != 0
+                || !av_packet_get_side_data(
+                    self.avpkt,
+                    AVPacketSideDataType::AV_PKT_DATA_SKIP_SAMPLES,
+                    ptr::null_mut(),
+                )
+                .is_null();
+
+            PacketInfo {
+                pos: packet.pos,
+                ts: if packet.dts == AV_NOPTS_VALUE {
+                    packet.pts
+                } else {
+                    packet.dts
+                },
+                samples,
+                trimmed,
+            }
+        }
+    }
+
+    /// Decodes the packet `read_packet` returned and appends its samples.
+    pub(crate) fn decode_read_packet(&mut self, channels: &mut [Vec<f32>]) -> Result<()> {
+        unsafe {
+            let result = self.decode_packet(channels);
+            av_packet_unref(self.avpkt);
+            result
+        }
+    }
+
+    /// Appends what the decoder and the resampler still hold at the end of the file.
+    pub(crate) fn drain(&mut self, channels: &mut [Vec<f32>]) -> Result<()> {
+        unsafe {
+            av_packet_unref(self.avpkt);
+            self.decode_packet(channels)?;
             av_frame_unref(self.frame);
 
-            // Drain samples the resampler still buffers.
             let delay = swr_get_delay(self.swr_ctx, i64::from(self.out_sample_rate));
             if delay > 0 {
-                self.convert_into(&mut samples, delay as i32, std::ptr::null_mut(), 0)?;
+                self.convert_into(channels, delay as i32, std::ptr::null_mut(), 0)?;
             }
+            Ok(())
+        }
+    }
 
-            Ok((self.out_sample_rate, samples))
+    /// Moves the demuxer to a packet at or before `ts` and makes the decoder forget what
+    /// it decoded. Where exactly the demuxer lands depends on the container.
+    pub(crate) fn seek(&mut self, ts: i64) -> bool {
+        unsafe {
+            av_packet_unref(self.avpkt);
+            avcodec_flush_buffers(self.decoding_ctx);
+            av_seek_frame(self.fmt_context, self.stream_idx, ts, AVSEEK_FLAG_BACKWARD) >= 0
+        }
+    }
+
+    /// A copy of the packet `read_packet` returned, to decode it again later.
+    pub(crate) fn clone_read_packet(&self) -> HeldPacket {
+        HeldPacket(unsafe { av_packet_clone(self.avpkt) })
+    }
+
+    /// Forgets what was decoded and decodes `packets` in order.
+    pub(crate) fn redecode<'p>(
+        &mut self,
+        packets: impl IntoIterator<Item = &'p HeldPacket>,
+        mut decoded: impl FnMut(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        unsafe {
+            avcodec_flush_buffers(self.decoding_ctx);
+            for packet in packets {
+                av_packet_unref(self.avpkt);
+                if packet.0.is_null() || av_packet_ref(self.avpkt, packet.0) < 0 {
+                    return Err(FFramesMediaError::AudioDecodingError(
+                        "Could not allocate packet".to_string(),
+                    ));
+                }
+                decoded(self)?;
+            }
+            Ok(())
         }
     }
 }
+
+/// A packet kept after the demuxer moved on.
+pub(crate) struct HeldPacket(*mut AVPacket);
+
+impl Drop for HeldPacket {
+    fn drop(&mut self) {
+        unsafe { av_packet_free(&raw mut self.0) }
+    }
+}
+
+// The decoder owns its libav contexts and is used by one thread at a time.
+unsafe impl Send for AudioDecoder {}
 
 impl Drop for AudioDecoder {
     fn drop(&mut self) {

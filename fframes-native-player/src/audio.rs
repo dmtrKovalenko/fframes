@@ -141,7 +141,9 @@ impl AudioOutput {
             0..total_samples as usize,
             total_samples as usize,
             mix_options,
-        );
+        )
+        // A scrub must not wait for a decoder to run up to the new position.
+        .with_fast_seeks();
         for file in mixer.missing_files() {
             eprintln!("fframes player: audio \"{file}\" is not in the media provider");
         }

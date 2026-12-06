@@ -24,7 +24,7 @@ impl AudioData {
     pub fn new(audio: &fframes::AudioData, name: &'static str) -> Self {
         let preloaded_data = match audio {
             fframes::AudioData::Preloaded(data) => data,
-            fframes::AudioData::Lazy => panic!("Lazy audio is not supported in wasm"),
+            fframes::AudioData::Lazy(_) => panic!("Lazy audio is not supported in wasm"),
         };
 
         // The editor plays one channel: mix stereo files down instead of dropping the right.

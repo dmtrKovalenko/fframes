@@ -51,18 +51,18 @@ impl Studio {
             for track in audio.tracks() {
                 clips.push(Clip {
                     name: track.file.clone(),
-                    waveform: match media.and_then(|m| m.resolve_audio(&track.file)) {
-                        Some(AudioData::Preloaded(data)) => {
-                            let seconds = track.range.end.to_seconds(&time)
-                                - track.range.start.to_seconds(&time);
-                            Some(waveform(
-                                data,
-                                f64::from(track.mix.offset),
-                                seconds * f64::from(track.mix.rate),
-                            ))
-                        }
-                        _ => None,
-                    },
+                    waveform: media
+                        .and_then(|m| m.resolve_audio(&track.file))
+                        .and_then(|audio| {
+                            let offset = f64::from(track.mix.offset);
+                            let seconds = (track.range.end.to_seconds(&time)
+                                - track.range.start.to_seconds(&time))
+                                * f64::from(track.mix.rate);
+                            match audio {
+                                AudioData::Preloaded(data) => Some(waveform(data, offset, seconds)),
+                                AudioData::Lazy(stream) => stream_waveform(stream, offset, seconds),
+                            }
+                        }),
                     frames: track.range.start.to_frames(&time)..track.range.end.to_frames(&time),
                 });
             }
@@ -154,22 +154,56 @@ pub(crate) fn thumbnail(tree: &fframes::usvgr::Tree, bg: fframes::Color) -> Opti
 // A source envelope in unit coordinates, computed once per clip. Include both channels
 // and keep silence past EOF when a cue extends beyond the source.
 fn waveform(data: &PreloadedAudioData<'_>, offset: f64, seconds: f64) -> Path {
-    const BINS: usize = 512;
-    let rate = f64::from(data.sample_rate);
     let (left, right) = data.channels();
+    envelope(data.sample_rate, offset, seconds, |start, end| {
+        let (start, end) = (start.min(left.len()), end.min(left.len()));
+        // Bound startup work even for a multi-hour file.
+        let step = end.saturating_sub(start).div_ceil(64).max(1);
+        (start..end)
+            .step_by(step)
+            .map(|j| left[j].abs().max(right.get(j).copied().unwrap_or(0.).abs()))
+            .fold(0., f32::max)
+    })
+}
+
+/// The envelope of a file that is not in memory: the start of every bin is decoded, which
+/// is one short seek for each.
+fn stream_waveform(
+    stream: &fframes::media::AudioStream,
+    offset: f64,
+    seconds: f64,
+) -> Option<Path> {
+    let mut reader = stream.reader().ok()?;
+    reader.set_approximate(true);
+    Some(envelope(
+        stream.sample_rate(),
+        offset,
+        seconds,
+        |start, end| {
+            let window = reader.read(start..end.min(start + 256));
+            window
+                .left
+                .iter()
+                .chain(window.right.unwrap_or(&[]))
+                .fold(0., |peak: f32, sample| peak.max(sample.abs()))
+        },
+    ))
+}
+
+/// `peak` returns the largest sample between two positions of the file.
+fn envelope(
+    sample_rate: u32,
+    offset: f64,
+    seconds: f64,
+    mut peak: impl FnMut(usize, usize) -> f32,
+) -> Path {
+    const BINS: usize = 512;
+    let rate = f64::from(sample_rate);
     let mut path = PathBuilder::new();
     path.move_to((0., 1.));
     let sample = |i: usize| ((offset + seconds * i as f64 / BINS as f64) * rate) as usize;
     for i in 0..BINS {
-        let start = sample(i).min(left.len());
-        let end = sample(i + 1).min(left.len());
-        // Bound startup work even for a multi-hour file.
-        let step = end.saturating_sub(start).div_ceil(64).max(1);
-        let peak = (start..end)
-            .step_by(step)
-            .map(|j| left[j].abs().max(right.get(j).copied().unwrap_or(0.).abs()))
-            .fold(0., f32::max)
-            .min(1.);
+        let peak = peak(sample(i), sample(i + 1)).min(1.);
         path.line_to(((i as f32 + 0.5) / BINS as f32, 1. - peak));
     }
     path.line_to((1., 1.)).close();
