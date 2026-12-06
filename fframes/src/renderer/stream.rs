@@ -361,7 +361,13 @@ pub(crate) unsafe fn open_video_encoder(
         }
         (*c).gop_size = encoder_options.gop_size;
         (*c).qmin = encoder_options.qmin;
-        (*c).qmax = encoder_options.qmax;
+        // Most devices have no maximum quantizer in VideoToolbox, and libav logs that it
+        // ignores the value. The default of `EncoderOptions` is no request for one.
+        if !(encoder_name(codec).ends_with("_videotoolbox")
+            && encoder_options.qmax == EncoderOptions::default().qmax)
+        {
+            (*c).qmax = encoder_options.qmax;
+        }
         (*c).qcompress = encoder_options.qcompress;
         (*c).max_qdiff = encoder_options.max_qdiff;
         (*c).bit_rate_tolerance = encoder_options.bitrate_tolerance;
@@ -398,9 +404,9 @@ pub(crate) unsafe fn open_video_encoder(
                     || "of the encoder".to_owned(),
                     |bitrate| bitrate.to_string()
                 ),
-                encoder_options.gop_size,
-                encoder_options.qmin,
-                encoder_options.qmax,
+                (*c).gop_size,
+                (*c).qmin,
+                (*c).qmax,
                 codec_options.unwrap_or(&[]),
             )
         });
@@ -580,9 +586,18 @@ mod open_encoder_tests {
 
     /// Opens libx264 for a 64x64 stream with `options`.
     fn open(options: &[(&str, &str)]) -> (RenderEncodingResult<()>, IgnoredByEncoder) {
+        open_with("libx264", AVCodecID::AV_CODEC_ID_H264, options)
+    }
+
+    fn open_with(
+        encoder: &str,
+        codec_id: AVCodecID,
+        options: &[(&str, &str)],
+    ) -> (RenderEncodingResult<()>, IgnoredByEncoder) {
         unsafe {
-            let codec = find_encoder(Some("libx264"), AVCodecID::AV_CODEC_ID_H264, false)
-                .unwrap_or_else(|err| panic!("libx264: {err}"));
+            let codec = find_encoder(Some(encoder), codec_id, false)
+                .unwrap_or_else(|err| panic!("{encoder}: {err}"));
+            assert_eq!(encoder_name(codec), encoder);
             let mut c = avcodec_alloc_context3(codec);
             (*c).width = 64;
             (*c).height = 64;
@@ -614,6 +629,18 @@ mod open_encoder_tests {
     #[test]
     fn libx264_takes_the_default_options() {
         let (result, ignored) = open(default_codec_options("libx264").unwrap());
+        result.unwrap_or_else(|err| panic!("open: {err}"));
+        assert!(ignored.options.is_empty(), "{ignored:?}");
+    }
+
+    #[cfg(feature = "h265")]
+    #[test]
+    fn libx265_takes_the_default_options() {
+        let (result, ignored) = open_with(
+            "libx265",
+            AVCodecID::AV_CODEC_ID_HEVC,
+            default_codec_options("libx265").unwrap(),
+        );
         result.unwrap_or_else(|err| panic!("open: {err}"));
         assert!(ignored.options.is_empty(), "{ignored:?}");
     }
