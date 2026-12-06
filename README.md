@@ -1,8 +1,8 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="landing/brand/fframes-wordmark-dark.svg" />
-    <img alt="fframes" src="landing/brand/fframes-wordmark.svg" width="360" />
-  </picture>
+    <img alt="fframes" src="landing/brand/fframes-wordmark.svg" width="290" align="bottom" />
+  </picture>&emsp;&emsp;<a href="https://trendshift.io/repositories/266160?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-266160" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/266160" alt="fframes on Trendshift" width="180" align="bottom" /></a>
 </p>
 
 <p align="center">
@@ -12,7 +12,6 @@
 <p align="center">
   <a href="https://crates.io/crates/fframes"><img alt="crates.io" src="https://img.shields.io/crates/v/fframes.svg" /></a>
   <a href="https://docs.rs/fframes"><img alt="docs.rs" src="https://img.shields.io/docsrs/fframes" /></a>
-  <a href="./LICENSE.txt"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue.svg" /></a>
   <a href="https://x.com/fframes_rust"><img alt="@fframes_rust on X" src="https://img.shields.io/badge/X-@fframes__rust-black.svg" /></a>
 </p>
 
