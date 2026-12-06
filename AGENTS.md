@@ -369,7 +369,10 @@ Rules for `render_frame`:
   number as a child needs `.to_string()`. Comments are `// ...` lines inside the markup.
 - Subtrees whose markup contains no `{}` get a compile-time `static_hash` and are cached by
   the renderers across frames (paths, paints, whole groups). Keep decorative geometry lexically
-  static and put the animated values on a wrapping `<g transform={...} opacity={...}>`.
+  static and put animated values on a wrapping `<g opacity={...}>`. Everything under a
+  `transform={...}` moves with its value, so it has no static hash and is drawn again in every
+  frame, also when it comes from another `svgr!` (`<g transform={slide}>{card}</g>`). Write a
+  transform that never changes as a literal (`transform="translate(100,200)"`) to keep the cache.
 - Return `Svgr::empty()` for "nothing this frame".
 
 ### 4. Animate
