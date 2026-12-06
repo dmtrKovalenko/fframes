@@ -39,7 +39,7 @@ macro_rules! ffmpeg_loggable_action {
         let res = $x;
 
         if (res < 0) {
-            return Err($crate::renderer::encoder::ffmpeg_error(res));
+            return Err($crate::renderer::encoder::ffmpeg_error_with_cause(res));
         }
     };
 }

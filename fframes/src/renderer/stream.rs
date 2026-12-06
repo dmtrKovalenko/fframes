@@ -236,14 +236,19 @@ unsafe fn open_encoder_reporting(
         let (status, warnings) = crate::media::libav_log::capture_warnings(|| {
             avcodec_open2(c, codec, opts.as_mut_ptr())
         });
-        let result = if status < 0 {
-            Err(super::encoder::ffmpeg_error(status))
-        } else {
-            Ok(())
-        };
+        if status < 0 {
+            // libav did not get to the options it does not know: the dictionary is as given.
+            return Ok((
+                Err(super::encoder::ffmpeg_error_with_cause(status)),
+                IgnoredByEncoder {
+                    options: Vec::new(),
+                    warnings,
+                },
+            ));
+        }
 
         Ok((
-            result,
+            Ok(()),
             IgnoredByEncoder {
                 options: opts.entries(),
                 warnings,
@@ -257,6 +262,9 @@ unsafe fn open_encoder_reporting(
 unsafe fn log_encoder(codec: *const AVCodec, options: impl FnOnce() -> String) {
     static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
+    if !crate::log::debug_enabled(module_path!()) {
+        return;
+    }
     let name = unsafe { encoder_name(codec) };
     let message = format!("encoder {name}: {}", options());
     if let Ok(mut last) = LAST.lock() {
@@ -647,10 +655,12 @@ mod open_encoder_tests {
 
     #[test]
     fn a_failure_names_the_cause_libav_logged() {
-        let (result, _) = open(&[("g", "not-a-number")]);
+        let (result, ignored) = open(&[("crf", "23"), ("g", "not-a-number")]);
         let error = result
             .expect_err("a GOP size that is no number")
             .to_string();
         assert!(error.contains("not-a-number"), "{error}");
+        // The dictionary still has every option: none of them is reported as unknown.
+        assert!(ignored.options.is_empty(), "{ignored:?}");
     }
 }

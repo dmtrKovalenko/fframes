@@ -5,7 +5,6 @@ use indicatif::ProgressBar;
 use once_cell::sync::OnceCell;
 use std::fmt::Write as _;
 use std::{
-    ffi::c_int,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -35,14 +34,8 @@ pub trait FFramesLogger: Sync + Send {
     fn log_audio_frame(&self) {}
     fn finish_audio_encoding(&self) {}
 
-    /// A level of libav (`AV_LOG_*`) for the renders with this logger. `None` keeps the
-    /// level of `fframes::log` (`-vv`, `RUST_LOG=libav=info`), errors only by default.
-    fn get_libav_log_level(&self) -> Option<c_int> {
-        None
-    }
-
     /// Log the output format with its streams. It is always logged when libav logs at the
-    /// info level (`-vv`).
+    /// info level (`-vv`, `RUST_LOG=libav=info`).
     fn should_dump_format_info(&self) -> bool {
         false
     }

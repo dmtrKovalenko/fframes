@@ -60,6 +60,8 @@ criterion = "0.5"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2.100"
+# The capture of converter warnings for `diagnostics`. Native targets use `fframes::log`.
+log = "0.4"
 
 [features]
 # by default we enable only platform specific encoders that 
@@ -80,7 +82,7 @@ lottie = ["dep:velato", "dep:kurbo", "dep:peniko", "dep:serde_json", "fframes-me
 # into frames without leaving the GPU. With `3d`, the 3D renders with wgpu.
 wgpu = ["fframes-media/wgpu", "fframes_three_d?/gpu"]
 # `fframes::log` (the log of fframes and of libav) goes to the `tracing` crate, not to `log`.
-# fframes prints nothing then: the subscriber of the application gets the events.
+# With a subscriber fframes prints nothing: the subscriber gets the events.
 tracing = ["fframes-media/tracing"]
 
 # Keep FFmpeg source fallbacks portable, including compile-time media decoding.

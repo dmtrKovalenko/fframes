@@ -176,7 +176,6 @@ fn dedup(diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
 }
 
 /// Classifies a warning of the SVG converter.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn from_renderer_warning(message: String) -> Diagnostic {
     if message.starts_with("No match for") {
         Diagnostic::MissingFont { message }
@@ -202,12 +201,38 @@ fn capture_warning(message: &str) -> bool {
 /// Routes `log` warnings of other crates (the SVG converter reports missing fonts through
 /// it) into the diagnostics collector, with the logger of [`crate::log::init`]. Does nothing
 /// if the application installed its own logger.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn install_log_capture() {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        crate::log::set_warning_capture(capture_warning);
-        crate::log::ensure_init();
+    crate::log::set_warning_capture(capture_warning);
+    crate::log::ensure_init();
+}
+
+/// Routes `log` warnings (the SVG converter reports missing fonts through it) into the
+/// diagnostics collector. Does nothing if the application installed its own logger.
+#[cfg(target_arch = "wasm32")]
+pub fn install_log_capture() {
+    struct CaptureLogger;
+
+    impl log::Log for CaptureLogger {
+        fn enabled(&self, metadata: &log::Metadata) -> bool {
+            metadata.level() <= log::Level::Warn
+        }
+
+        fn log(&self, record: &log::Record) {
+            if self.enabled(record.metadata()) {
+                report(from_renderer_warning(record.args().to_string()));
+            }
+        }
+
+        fn flush(&self) {}
     }
+
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        if log::set_logger(&CaptureLogger).is_ok() {
+            log::set_max_level(log::LevelFilter::Warn);
+        }
+    });
 }
 
 /// Walks a converted frame and reports layout problems. `width`/`height` is the canvas size.

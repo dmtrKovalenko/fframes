@@ -90,8 +90,19 @@ pub enum Renderer {
 }
 
 impl<A: Args> Cli<A> {
+    /// Parses the command line and sets the log up from `-v` and `--json`, so what the
+    /// application does before `run` (reading media, creating a GPU context) logs with them.
     pub fn parse() -> Self {
-        <Self as Parser>::parse()
+        let cli = <Self as Parser>::parse();
+        cli.init_log();
+        cli
+    }
+
+    fn init_log(&self) {
+        crate::log::init(crate::log::Options {
+            verbosity: self.verbose,
+            json: self.json,
+        });
     }
 }
 
@@ -554,10 +565,7 @@ impl<'r, 'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend, A: Arg
         } else if !std::io::stderr().is_terminal() {
             options.logger = FFramesLoggerVariant::Lines;
         }
-        crate::log::init(crate::log::Options {
-            verbosity: cli.verbose,
-            json,
-        });
+        cli.init_log();
         crate::diagnostics::install_log_capture();
 
         let command = cli

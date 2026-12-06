@@ -10,9 +10,16 @@ use std::{
 };
 
 use ffmpeg_sys_fframes::{
-    AV_LOG_DEBUG, AV_LOG_ERROR, AV_LOG_INFO, AV_LOG_QUIET, AV_LOG_VERBOSE, AV_LOG_WARNING,
-    av_log_format_line2, av_log_get_level, av_log_set_callback, av_log_set_level, va_list,
+    AV_LOG_DEBUG, AV_LOG_ERROR, AV_LOG_INFO, AV_LOG_QUIET, AV_LOG_TRACE, AV_LOG_WARNING,
+    av_log_format_line2, av_log_get_level, av_log_set_callback, av_log_set_level,
 };
+
+// The `va_list` of a C function parameter. On x86-64 (System V) `va_list` is an array, and an
+// array parameter is a pointer to its element.
+#[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
+type VaListArg = *mut ffmpeg_sys_fframes::__va_list_tag;
+#[cfg(not(all(target_arch = "x86_64", not(target_os = "windows"))))]
+type VaListArg = ffmpeg_sys_fframes::va_list;
 use log::LevelFilter;
 
 use crate::log::LIBAV_TARGET;
@@ -37,13 +44,13 @@ pub fn set_level(level: LevelFilter) {
         LevelFilter::Error => AV_LOG_ERROR,
         LevelFilter::Warn => AV_LOG_WARNING,
         LevelFilter::Info => AV_LOG_INFO,
-        LevelFilter::Debug => AV_LOG_VERBOSE,
-        LevelFilter::Trace => AV_LOG_DEBUG,
+        // `AV_LOG_VERBOSE` and `AV_LOG_DEBUG` are both debug records.
+        LevelFilter::Debug => AV_LOG_DEBUG,
+        LevelFilter::Trace => AV_LOG_TRACE,
     });
 }
 
-/// [`set_level`] with a level of libav (`AV_LOG_*`).
-pub fn set_av_level(level: c_int) {
+fn set_av_level(level: c_int) {
     LEVEL.store(level, Ordering::Relaxed);
     install();
     unsafe { av_log_set_level(level) };
@@ -101,6 +108,8 @@ pub fn capture_warnings<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
     (result, set(outer).unwrap_or_default())
 }
 
+const MAX_LINE: usize = 16 * 1024;
+
 thread_local! {
     static LINE: RefCell<Line> = const {
         RefCell::new(Line {
@@ -113,7 +122,7 @@ thread_local! {
     };
 }
 
-unsafe extern "C" fn callback(ptr: *mut c_void, level: c_int, fmt: *const c_char, args: va_list) {
+unsafe extern "C" fn callback(ptr: *mut c_void, level: c_int, fmt: *const c_char, args: VaListArg) {
     // The low byte is the level, the rest is a tint of the terminal output.
     let level = level & 0xff;
     // Errors are kept for `take_last_error` and warnings for `capture_warnings` at any level.
@@ -152,9 +161,11 @@ unsafe extern "C" fn callback(ptr: *mut c_void, level: c_int, fmt: *const c_char
         if line.text.is_empty() {
             line.level = level;
         }
-        line.text.extend_from_slice(part);
-        // libav builds a line from several calls: log it when it ends.
-        if line.text.last() != Some(&b'\n') {
+        // libav builds a line from several calls. A line that never ends is cut.
+        let room = MAX_LINE.saturating_sub(line.text.len());
+        line.text.extend_from_slice(&part[..part.len().min(room)]);
+        // `print_prefix` says that the line ended, also when its end did not fit `part`.
+        if line.print_prefix == 0 && room > 0 {
             return;
         }
 
@@ -197,7 +208,7 @@ fn emit(level: c_int, message: &str) {
         crate::log::warn!(target: LIBAV_TARGET, "{message}");
     } else if level <= AV_LOG_INFO {
         crate::log::info!(target: LIBAV_TARGET, "{message}");
-    } else if level <= AV_LOG_VERBOSE {
+    } else if level <= AV_LOG_DEBUG {
         crate::log::debug!(target: LIBAV_TARGET, "{message}");
     } else {
         crate::log::trace!(target: LIBAV_TARGET, "{message}");

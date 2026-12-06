@@ -17,8 +17,13 @@
 //! 4. [`Options::verbosity`], the `-v` flags of `fframes::cli`.
 //!
 //! An application that installed its own `log` logger keeps it: fframes then only sets the
-//! level of libav. With the `tracing` feature nothing is printed by fframes: the subscriber of
-//! the application gets the events and filters them.
+//! level of libav.
+//!
+//! With the `tracing` feature the records of fframes and of libav are `tracing` events (libav
+//! has the target `libav`) and fframes prints nothing: the subscriber of the application
+//! filters them, and without a subscriber `tracing` drops them. The levels above still decide
+//! what libav and the crates that use `log` produce. A `log` record of another crate is an
+//! event of the target `log` with the field `log_target`, and is printed without a subscriber.
 //!
 //! libav (`FFmpeg`) logs through the same macros with the target `libav`.
 
@@ -63,13 +68,19 @@ macro_rules! __fframes_log {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __fframes_log_error {
-    ($($arg:tt)+) => { $crate::__fframes_log!(error, $($arg)+) };
+    ($($arg:tt)+) => {{
+        $crate::log::__ensure_init();
+        $crate::__fframes_log!(error, $($arg)+)
+    }};
 }
 /// A problem fframes worked around. Printed once for the same message.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __fframes_log_warn {
-    ($($arg:tt)+) => { $crate::__fframes_log!(warn, $($arg)+) };
+    ($($arg:tt)+) => {{
+        $crate::log::__ensure_init();
+        $crate::__fframes_log!(warn, $($arg)+)
+    }};
 }
 #[doc(hidden)]
 #[macro_export]
@@ -91,6 +102,14 @@ pub use crate::{
     __fframes_log_debug as debug, __fframes_log_error as error, __fframes_log_info as info,
     __fframes_log_trace as trace, __fframes_log_warn as warn,
 };
+
+/// A warning or an error before `init` is not lost: it sets the logger up.
+#[doc(hidden)]
+#[inline]
+pub fn __ensure_init() {
+    #[cfg(not(target_arch = "wasm32"))]
+    ensure_init();
+}
 
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
@@ -121,7 +140,10 @@ mod native {
         collections::HashSet,
         hash::{DefaultHasher, Hash, Hasher},
         io::IsTerminal,
-        sync::{Mutex, OnceLock, RwLock},
+        sync::{
+            Mutex, OnceLock, RwLock,
+            atomic::{AtomicBool, Ordering},
+        },
     };
 
     use log::{Level, LevelFilter};
@@ -245,8 +267,6 @@ mod native {
         }
     }
 
-    // With `tracing` the subscriber of the application formats the events.
-    #[cfg_attr(feature = "tracing", allow(dead_code))]
     struct State {
         filter: Filter,
         json: bool,
@@ -254,14 +274,16 @@ mod native {
     }
 
     static STATE: RwLock<Option<State>> = RwLock::new(None);
+    static INITIALIZED: AtomicBool = AtomicBool::new(false);
     static CAPTURE: OnceLock<fn(&str) -> bool> = OnceLock::new();
     static LOGGER: Logger = Logger;
 
-    /// Sets the levels (see the [module](self)) and installs the logger of fframes, unless
+    /// Sets the levels (see the [module](crate::log)) and installs the logger of fframes, unless
     /// the application has its own. Call it again to change the options.
     pub fn init(options: Options) {
         static INSTALLED: OnceLock<bool> = OnceLock::new();
 
+        INITIALIZED.store(true, Ordering::Release);
         let filter = Filter::from_env(options.verbosity);
         crate::libav_log::set_level(filter.level(LIBAV_TARGET));
 
@@ -282,11 +304,17 @@ mod native {
         }
     }
 
-    /// [`init`] with the default options, unless the logging is set up already.
+    /// [`init`] with the default options, unless the logging is set up already. The
+    /// `warn!` and `error!` macros call it, so a warning before `init` is printed.
     pub fn ensure_init() {
-        if STATE.read().is_ok_and(|state| state.is_none()) {
+        if !INITIALIZED.load(Ordering::Acquire) {
             init(Options::default());
         }
+    }
+
+    /// Whether a debug record of `target` is logged. With `tracing` the subscriber decides.
+    pub fn debug_enabled(target: &str) -> bool {
+        cfg!(feature = "tracing") || log::log_enabled!(target: target, Level::Debug)
     }
 
     /// `capture` gets the warnings and errors of the other crates (the SVG converter reports
@@ -329,9 +357,13 @@ mod native {
                 return;
             }
 
+            // Without a subscriber `tracing` drops its events, or sends them back to `log`
+            // (its `log` feature): the record is printed then.
             #[cfg(feature = "tracing")]
-            forward_to_tracing(level, target, &message);
-            #[cfg(not(feature = "tracing"))]
+            if tracing::dispatcher::has_been_set() {
+                forward_to_tracing(level, target, &message);
+                return;
+            }
             print(state, level, target, &message);
         }
 
@@ -349,14 +381,23 @@ mod native {
             return false;
         };
         let seen = seen.get_or_insert_with(HashSet::new);
-        if seen.len() >= REMEMBERED {
-            return seen.contains(&hasher.finish());
+        // A full set starts again: a warning of every frame is then printed once more,
+        // not for every frame.
+        if seen.len() >= REMEMBERED && !seen.contains(&hasher.finish()) {
+            seen.clear();
         }
         !seen.insert(hasher.finish())
     }
 
-    #[cfg(not(feature = "tracing"))]
     fn print(state: &State, level: Level, target: &str, message: &str) {
+        // Text of media files (metadata, file names) must not control the terminal.
+        let sanitized;
+        let message = if !state.json && message.contains(is_terminal_control) {
+            sanitized = message.replace(is_terminal_control, "\u{fffd}");
+            sanitized.as_str()
+        } else {
+            message
+        };
         let line = if state.json {
             serde_json::json!({
                 "event": "log",
@@ -384,9 +425,20 @@ mod native {
         );
     }
 
+    fn is_terminal_control(c: char) -> bool {
+        c.is_control() && c != '\n' && c != '\t'
+    }
+
     /// A `log` record of another crate as a `tracing` event of the target `log`.
     #[cfg(feature = "tracing")]
     fn forward_to_tracing(level: Level, target: &str, message: &str) {
+        thread_local! {
+            static FORWARDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        // `tracing` with its `log-always` feature logs the event again: not twice.
+        if FORWARDING.replace(true) {
+            return;
+        }
         match level {
             Level::Error => tracing::error!(target: "log", log_target = target, "{message}"),
             Level::Warn => tracing::warn!(target: "log", log_target = target, "{message}"),
@@ -394,6 +446,7 @@ mod native {
             Level::Debug => tracing::debug!(target: "log", log_target = target, "{message}"),
             Level::Trace => tracing::trace!(target: "log", log_target = target, "{message}"),
         }
+        FORWARDING.set(false);
     }
 
     #[cfg(test)]

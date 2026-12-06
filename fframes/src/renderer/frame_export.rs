@@ -3,7 +3,7 @@ use super::pix_fmt::YuvMatrix;
 use super::renderer_error::{
     FFramesRendererError, FFramesRendererResult, RenderEncodingError, RenderEncodingResult,
 };
-use super::{FrameRenderer, stream};
+use super::{FrameRenderer, encoder::av_error_to_string, stream};
 use crate::media::ffmpeg_sys_fframes::SwsFlags::SWS_BICUBIC;
 use crate::media::ffmpeg_sys_fframes::*;
 use crate::{Color, usvgr};
@@ -11,7 +11,9 @@ use std::ffi::{CStr, CString};
 use std::path::Path;
 use std::ptr::NonNull;
 
-use super::encoder::ffmpeg_error;
+fn ffmpeg_error(code: i32) -> RenderEncodingError {
+    RenderEncodingError::FFmpegError(code, av_error_to_string(code))
+}
 
 /// A counted reference to a libav buffer (`AVBufferRef`). Hardware device and frames contexts
 /// are passed around this way.

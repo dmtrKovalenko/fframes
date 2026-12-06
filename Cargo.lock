@@ -1217,6 +1217,7 @@ dependencies = [
  "kurbo",
  "lazy_static",
  "libm",
+ "log",
  "lru",
  "memmap",
  "microfft",

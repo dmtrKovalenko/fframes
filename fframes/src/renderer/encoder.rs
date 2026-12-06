@@ -58,7 +58,7 @@ pub(crate) unsafe fn write_header(
         av_dict_free(&raw mut opts);
 
         if status < 0 {
-            return Err(ffmpeg_error(status));
+            return Err(ffmpeg_error_with_cause(status));
         }
 
         Ok(())
@@ -67,7 +67,8 @@ pub(crate) unsafe fn write_header(
 
 /// The error of a failed libav call: what the code means and the last error line libav
 /// logged on this thread, which names the cause (an option, a size, a missing device).
-pub(crate) fn ffmpeg_error(code: i32) -> RenderEncodingError {
+/// Call `libav_log::clear_last_error` before the libav call, or the line is of another call.
+pub(crate) fn ffmpeg_error_with_cause(code: i32) -> RenderEncodingError {
     let description = av_error_to_string(code);
     RenderEncodingError::FFmpegError(
         code,
@@ -362,9 +363,6 @@ impl Encoder {
         logger: &Arc<dyn FFramesLogger>,
     ) -> RenderEncodingResult<Self> {
         crate::media::libav_log::install();
-        if let Some(level) = logger.get_libav_log_level() {
-            crate::media::libav_log::set_av_level(level);
-        }
         unsafe {
             let c_filename = CString::new(filename.to_string_lossy().as_ref())
                 .map_err(RenderEncodingError::CStringError)?;

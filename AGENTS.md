@@ -817,7 +817,7 @@ target like `env_logger` (`RUST_LOG=fframes=debug,libav=info,wgpu_core=info`);
 (in the browser console in the editor), never `println!`: stdout is the result of the command.
 `fframes::log!` is `info!`, shown with `-v`. `fframes = { features = ["tracing"] }` sends all of
 it to the `tracing` crate: fframes prints nothing and the subscriber of the application
-filters.
+filters. The flags and variables still set what libav and the crates that use `log` produce.
 Times: frames `120`, `3.2s`, `1:05`, `50%`, `start`/`end`, scenes `Intro` (`IntroScene` also
 matches), `#3`, `Intro[1]`, `Intro@1.5s`/`@50%`/`@end`; ranges `a..b`, `a..`, `..b`, `all` or
 a scene name.

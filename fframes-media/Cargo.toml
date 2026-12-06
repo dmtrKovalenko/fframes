@@ -82,7 +82,7 @@ exif = ["kamadak-exif"]
 # frames without leaving the GPU (fframes re-exports it, fframes_three_d uses it)
 wgpu = ["dep:wgpu"]
 # `fframes::log` (the log of fframes and of libav) goes to the `tracing` crate, not to `log`.
-# fframes prints nothing then: the subscriber of the application gets the events.
+# With a subscriber fframes prints nothing: the subscriber gets the events.
 tracing = ["dep:tracing"]
 
 # licensing stuff
