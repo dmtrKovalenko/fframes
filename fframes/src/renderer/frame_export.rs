@@ -306,9 +306,18 @@ impl<'a> VideoEncoderInfo<'a> {
         }
     }
 
-    /// The encoder runs on dedicated hardware (`AV_CODEC_CAP_HARDWARE`), e.g. `h264_videotoolbox`.
+    /// The encoder runs on dedicated hardware, e.g. `hevc_videotoolbox` or `h264_nvenc`.
+    ///
+    /// libav marks such encoders in three ways, and no release uses one of them for all:
+    /// `AV_CODEC_CAP_HARDWARE` (NVENC, VAAPI, AMF, Vulkan), `AV_CODEC_CAP_HYBRID` for the
+    /// ones that may fall back to software inside their API (QSV, Media Foundation, and
+    /// `VideoToolbox` since `FFmpeg` 9), and the hardware configurations they take frames
+    /// from (`h264_videotoolbox` has neither flag in `FFmpeg` 8).
     pub fn is_hardware(&self) -> bool {
-        unsafe { (*self.codec).capabilities & AV_CODEC_CAP_HARDWARE as i32 != 0 }
+        unsafe {
+            (*self.codec).capabilities & (AV_CODEC_CAP_HARDWARE | AV_CODEC_CAP_HYBRID) as i32 != 0
+                || !avcodec_get_hw_config(self.codec, 0).is_null()
+        }
     }
 
     /// `EncoderOptions::pixel_format`: what the user asked the video to be stored in.
@@ -892,5 +901,37 @@ mod tests {
         assert_eq!(releases, 0);
         drop(frame);
         assert_eq!(releases, 1);
+    }
+
+    fn is_hardware(encoder: &str) -> bool {
+        let options = EncoderOptions {
+            preferred_encoder: Some(encoder),
+            ..Default::default()
+        };
+        VideoEncoderInfo::for_output(Path::new("out.mp4"), (64, 64, 30), &options)
+            .unwrap_or_else(|err| panic!("{encoder}: {err}"))
+            .is_hardware()
+    }
+
+    #[test]
+    fn software_encoders_are_not_hardware() {
+        assert!(!is_hardware("mpeg4"));
+        #[cfg(feature = "h264")]
+        assert!(!is_hardware("libx264"));
+        #[cfg(feature = "h265")]
+        assert!(!is_hardware("libx265"));
+    }
+
+    // `FFmpeg` 9 marks them `AV_CODEC_CAP_HYBRID`, `FFmpeg` 8 gave `h264_videotoolbox` no flag
+    #[cfg(all(target_os = "macos", feature = "videotoolbox"))]
+    #[test]
+    fn videotoolbox_encoders_are_hardware() {
+        for encoder in [
+            "h264_videotoolbox",
+            "hevc_videotoolbox",
+            "prores_videotoolbox",
+        ] {
+            assert!(is_hardware(encoder), "{encoder}");
+        }
     }
 }
