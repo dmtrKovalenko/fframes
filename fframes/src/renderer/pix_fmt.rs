@@ -304,6 +304,14 @@ pub unsafe fn fill_yuv420_from_rgba_pixmap_accelerated(
     }
 }
 
+/// ! Publicly exported only for benchmarking.
+/// The accelerated converter for targets without NEON (`x86_64`, `wasm32`, ...). It gives bit for
+/// bit what [`fill_yuv420_from_rgba_pixmap_base`] gives, but walks the image two rows at a
+/// time: the chroma of a 2x2 block is computed once per block instead of testing every pixel
+/// for even coordinates, the rows are sliced up front so the loops carry no bounds checks, and
+/// Y is summed in 16 bit lanes (see `LUMA_FITS_U16`), twice as many per vector as `i32`.
+/// LLVM vectorizes the loops; on `x86_64` they are also compiled for AVX2, picked at runtime.
+/// Odd widths and heights go to the scalar converter, which handles the edge pixels.
 #[cfg(not(target_feature = "neon"))]
 pub unsafe fn fill_yuv420_from_rgba_pixmap_accelerated(
     matrix: YuvMatrix,
@@ -317,16 +325,152 @@ pub unsafe fn fill_yuv420_from_rgba_pixmap_accelerated(
     cb_pixels_destination: *mut u8,
     cr_pixels_destination: *mut u8,
 ) {
-    fill_yuv420_from_rgba_pixmap_base(
-        matrix,
-        width,
-        height,
-        y_linesize,
-        cb_linesize,
-        cr_linesize,
-        rgba_pixels,
-        y_pixels_destination,
-        cb_pixels_destination,
-        cr_pixels_destination,
-    );
+    if width <= 0 || height <= 0 || width % 2 != 0 || height % 2 != 0 {
+        return fill_yuv420_from_rgba_pixmap_base(
+            matrix,
+            width,
+            height,
+            y_linesize,
+            cb_linesize,
+            cr_linesize,
+            rgba_pixels,
+            y_pixels_destination,
+            cb_pixels_destination,
+            cr_pixels_destination,
+        );
+    }
+
+    let planes = row_pairs::Planes {
+        weights: matrix.weights(),
+        width: width as usize,
+        height: height as usize,
+        y_linesize: y_linesize as usize,
+        cb_linesize: cb_linesize as usize,
+        cr_linesize: cr_linesize as usize,
+        y: y_pixels_destination,
+        cb: cb_pixels_destination,
+        cr: cr_pixels_destination,
+    };
+
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 is available, and the planes are those the caller passed.
+        return unsafe { row_pairs::convert_avx2(&planes, rgba_pixels) };
+    }
+    // SAFETY: the planes are those the caller passed.
+    unsafe { row_pairs::convert(&planes, rgba_pixels) }
+}
+
+/// Y of every matrix fits 16 bit lanes: its weights are positive and the largest sum,
+/// 255 * (r + g + b weights) + 128 + (16 << 8), stays below 65536.
+const LUMA_FITS_U16: bool = {
+    let mut fits = true;
+    let matrices = [YuvMatrix::Bt601.weights(), YuvMatrix::Bt709.weights()];
+    let mut i = 0;
+    while i < matrices.len() {
+        let [r, g, b] = matrices[i][0];
+        fits &= r >= 0 && g >= 0 && b >= 0 && 255 * (r + g + b) + 128 + (16 << 8) < 65536;
+        i += 1;
+    }
+    fits
+};
+const _: () = assert!(LUMA_FITS_U16);
+
+#[cfg(not(target_feature = "neon"))]
+mod row_pairs {
+    /// The destination of [`super::fill_yuv420_from_rgba_pixmap_accelerated`], even sized.
+    pub(super) struct Planes {
+        pub weights: [[i32; 3]; 3],
+        pub width: usize,
+        pub height: usize,
+        pub y_linesize: usize,
+        pub cb_linesize: usize,
+        pub cr_linesize: usize,
+        pub y: *mut u8,
+        pub cb: *mut u8,
+        pub cr: *mut u8,
+    }
+
+    #[inline(always)]
+    fn luma_row(weights: [u16; 3], rgba: &[u8], y: &mut [u8]) {
+        for (pixel, y) in rgba.as_chunks::<4>().0.iter().zip(y.iter_mut()) {
+            let sum = weights[0] * u16::from(pixel[0])
+                + weights[1] * u16::from(pixel[1])
+                + weights[2] * u16::from(pixel[2])
+                + (128 + (16 << 8));
+            *y = (sum >> 8) as u8;
+        }
+    }
+
+    /// Cb and Cr of the top left pixel of every 2x2 block, floored like the scalar converter.
+    #[inline(always)]
+    fn chroma_row(weights: &[[i32; 3]; 3], rgba: &[u8], cb: &mut [u8], cr: &mut [u8]) {
+        let [_, wcb, wcr] = weights;
+        for ((pixels, cb), cr) in rgba
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(cb.iter_mut())
+            .zip(cr.iter_mut())
+        {
+            let (r, g, b) = (
+                i32::from(pixels[0]),
+                i32::from(pixels[1]),
+                i32::from(pixels[2]),
+            );
+            *cb = (128 + ((wcb[0] * r + wcb[1] * g + wcb[2] * b) >> 8)) as u8;
+            *cr = (128 + ((wcr[0] * r + wcr[1] * g + wcr[2] * b) >> 8)) as u8;
+        }
+    }
+
+    /// # Safety
+    /// `planes` holds `height` rows of `width` Y bytes and `height / 2` rows of `width / 2`
+    /// Cb and Cr bytes at their line sizes, and `rgba` holds `width * height` pixels.
+    #[inline(always)]
+    pub(super) unsafe fn convert(planes: &Planes, rgba: &[u8]) {
+        let [luma_weights, ..] = planes.weights;
+        let luma_weights = luma_weights.map(|weight| weight as u16);
+        let line = planes.width * 4;
+        for (pair, rows) in rgba[..line * planes.height]
+            .chunks_exact(2 * line)
+            .enumerate()
+        {
+            let (top, bottom) = rows.split_at(line);
+            // SAFETY: the caller guarantees these rows exist in the planes.
+            let (y_top, y_bottom, cb, cr) = unsafe {
+                (
+                    std::slice::from_raw_parts_mut(
+                        planes.y.add(2 * pair * planes.y_linesize),
+                        planes.width,
+                    ),
+                    std::slice::from_raw_parts_mut(
+                        planes.y.add((2 * pair + 1) * planes.y_linesize),
+                        planes.width,
+                    ),
+                    std::slice::from_raw_parts_mut(
+                        planes.cb.add(pair * planes.cb_linesize),
+                        planes.width / 2,
+                    ),
+                    std::slice::from_raw_parts_mut(
+                        planes.cr.add(pair * planes.cr_linesize),
+                        planes.width / 2,
+                    ),
+                )
+            };
+            luma_row(luma_weights, top, y_top);
+            luma_row(luma_weights, bottom, y_bottom);
+            chroma_row(&planes.weights, top, cb, cr);
+        }
+    }
+
+    /// [`convert`] compiled for AVX2.
+    ///
+    /// # Safety
+    /// As [`convert`], and the CPU supports AVX2.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn convert_avx2(planes: &Planes, rgba: &[u8]) {
+        // SAFETY: forwarded from the caller.
+        unsafe { convert(planes, rgba) }
+    }
 }
