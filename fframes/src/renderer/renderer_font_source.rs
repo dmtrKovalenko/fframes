@@ -3,7 +3,10 @@ use crate::{FontFace, FontStretch, FontStyle};
 use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+/// Advances of the 256 characters that share the upper byte of their code point.
+type AdvancePage = [Option<u16>; 256];
 
 struct LoadedFace {
     data: Arc<dyn AsRef<[u8]> + Sync + Send>,
@@ -11,7 +14,12 @@ struct LoadedFace {
     monospaced: bool,
     units_per_em: u16,
     ascii_advance: [Option<u16>; 128],
-    unicode_advance: RwLock<HashMap<char, Option<u16>>>,
+    /// The rest of the Basic Multilingual Plane, one page per 256 code points. A page is
+    /// filled the first time one of its characters is measured and read without a lock
+    /// after that, so render threads measuring the same text do not contend.
+    bmp_advance: [OnceLock<Box<AdvancePage>>; 256],
+    /// Characters above U+FFFF (emoji, rare CJK).
+    astral_advance: RwLock<HashMap<char, Option<u16>>>,
 }
 
 impl std::fmt::Debug for LoadedFace {
@@ -28,38 +36,53 @@ impl std::fmt::Debug for LoadedFace {
 impl LoadedFace {
     fn parse(data: Arc<dyn AsRef<[u8]> + Sync + Send>, face_index: u32) -> Option<Self> {
         let face = crate::ttf_parser::Face::parse(data.as_ref().as_ref(), face_index).ok()?;
-        let hmtx = face.tables().hmtx;
-        let ascii_advance = std::array::from_fn(|code| {
-            let ch = char::from(u8::try_from(code).ok()?);
-            let glyph_id = face.glyph_index(ch)?;
-            hmtx?.advance(glyph_id)
-        });
+        let ascii_advance =
+            std::array::from_fn(|code| glyph_advance(&face, char::from(u8::try_from(code).ok()?)));
 
         Some(Self {
             monospaced: face.is_monospaced(),
             units_per_em: face.units_per_em(),
             ascii_advance,
-            unicode_advance: RwLock::new(HashMap::new()),
+            bmp_advance: [const { OnceLock::new() }; 256],
+            astral_advance: RwLock::new(HashMap::new()),
             data,
             face_index,
         })
     }
 
     fn advance(&self, ch: char) -> Option<u16> {
-        if let Some(&advance) = self.ascii_advance.get(ch as usize) {
+        let code = ch as usize;
+        if let Some(&advance) = self.ascii_advance.get(code) {
             return advance;
         }
-        if let Some(&cached) = self.unicode_advance.read().get(&ch) {
+        if let Some(page) = self.bmp_advance.get(code >> 8) {
+            let page = page.get_or_init(|| self.load_page(code >> 8));
+            return page[code & 0xff];
+        }
+        if let Some(&cached) = self.astral_advance.read().get(&ch) {
             return cached;
         }
-        let face =
-            crate::ttf_parser::Face::parse(self.data.as_ref().as_ref(), self.face_index).ok()?;
-        let advance = face
-            .glyph_index(ch)
-            .and_then(|glyph_id| face.tables().hmtx?.advance(glyph_id));
-        self.unicode_advance.write().insert(ch, advance);
+        let advance = self.parse_face().and_then(|face| glyph_advance(&face, ch));
+        self.astral_advance.write().insert(ch, advance);
         advance
     }
+
+    fn parse_face(&self) -> Option<crate::ttf_parser::Face<'_>> {
+        crate::ttf_parser::Face::parse(self.data.as_ref().as_ref(), self.face_index).ok()
+    }
+
+    fn load_page(&self, page: usize) -> Box<AdvancePage> {
+        let face = self.parse_face();
+        Box::new(std::array::from_fn(|low| {
+            // Surrogates are not characters and stay `None`.
+            let ch = char::from_u32(u32::try_from((page << 8) | low).ok()?)?;
+            glyph_advance(face.as_ref()?, ch)
+        }))
+    }
+}
+
+fn glyph_advance(face: &crate::ttf_parser::Face<'_>, ch: char) -> Option<u16> {
+    face.tables().hmtx?.advance(face.glyph_index(ch)?)
 }
 
 #[derive(Debug)]
@@ -204,7 +227,8 @@ mod tests {
                     / usize::from(raw_face.units_per_em()),
             )
         };
-        for ch in "Hello, fframes! 0123456789 café — … 🦀".chars() {
+        for ch in "Hello, fframes! 0123456789 café — … 🦀 Żółć Привіт ₴ 你好 \u{ffff} 𝄞".chars()
+        {
             let expected = expected_width(ch);
             assert_eq!(
                 binary_face.resolve_char_width(32, ch),
@@ -217,9 +241,10 @@ mod tests {
                 "file mismatch for {ch:?}"
             );
         }
-        // Repeated non-ASCII lookups (present and missing) stay consistent via unicode cache.
+        // Repeated non-ASCII lookups (present and missing) stay consistent via the page and astral caches.
         assert_eq!(binary_face.resolve_char_width(32, 'é'), expected_width('é'));
         assert_eq!(binary_face.resolve_char_width(32, '🦀'), None);
+        assert_eq!(file_face.resolve_char_width(32, 'ł'), expected_width('ł'));
 
         let mono_face = file_source
             .resolve_font(
