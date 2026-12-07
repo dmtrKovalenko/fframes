@@ -26,6 +26,7 @@ use crate::diagnostics::Severity;
 use crate::{AudioMixer, AudioTimelineSamples, AudioTimelineUnit, RenderOptions, Video};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -301,11 +302,13 @@ fn file_name(spec: &str) -> String {
 
 fn crop_frame<V: Video>(frame: &RgbaFrame, region: Region) -> RgbaFrame {
     let scale = f64::from(frame.width) / V::WIDTH as f64;
+    let width = region.width + region.x.min(0.);
+    let height = region.height + region.y.min(0.);
     frame.crop(
         (region.x * scale).round().max(0.) as u32,
         (region.y * scale).round().max(0.) as u32,
-        (region.width * scale).round().max(1.) as u32,
-        (region.height * scale).round().max(1.) as u32,
+        (width * scale).round().max(1.) as u32,
+        (height * scale).round().max(1.) as u32,
     )
 }
 
@@ -894,6 +897,7 @@ fn frame<'a, 'm: 'a, V: Video>(
 
     let mut results = Vec::new();
     let mut images = Vec::new();
+    let mut used_names = HashSet::new();
     for ((spec, frame), (mut pixels, report)) in specs.into_iter().zip(rendered) {
         let elements = if args.ids {
             let tree = previewer.svg_tree(frame).map_err(err)?;
@@ -923,7 +927,11 @@ fn frame<'a, 'm: 'a, V: Video>(
         {
             pixels = crop_frame::<V>(&pixels, crop);
         }
-        let name = file_name(&spec);
+        let mut name = file_name(&spec);
+        if !used_names.insert(name.clone()) {
+            // file_name never emits '~', so a suffixed name cannot match another spec's base name.
+            name = format!("{name}~{}", results.len() + 1);
+        }
         let path = args.output.join(format!("{name}.png"));
         let svg = if args.svg {
             let svg_path = args.output.join(format!("{name}.svg"));
