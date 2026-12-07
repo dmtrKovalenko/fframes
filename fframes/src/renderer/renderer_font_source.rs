@@ -50,11 +50,17 @@ impl LoadedFace {
         })
     }
 
+    #[inline]
     fn advance(&self, ch: char) -> Option<u16> {
-        let code = ch as usize;
-        if let Some(&advance) = self.ascii_advance.get(code) {
-            return advance;
+        match self.ascii_advance.get(ch as usize) {
+            Some(&advance) => advance,
+            None => self.non_ascii_advance(ch),
         }
+    }
+
+    #[inline(never)]
+    fn non_ascii_advance(&self, ch: char) -> Option<u16> {
+        let code = ch as usize;
         if let Some(page) = self.bmp_advance.get(code >> 8) {
             let page = page.get_or_init(|| self.load_page(code >> 8));
             return page[code & 0xff];
