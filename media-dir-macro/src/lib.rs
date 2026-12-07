@@ -391,16 +391,6 @@ impl Embedded {
         }
     }
 
-    /// A `Cow<'static, [f32]>` expression for embedded samples.
-    fn samples_tokens(&self, fframes_crate_ident: &syn::Ident) -> proc_macro2::TokenStream {
-        let bytes = self.aligned_bytes_tokens(&quote! { f32 });
-        quote! {
-            std::borrow::Cow::Borrowed(
-                #fframes_crate_ident::bytemuck::cast_slice::<u8, f32>(#bytes)
-            )
-        }
-    }
-
     /// A `&'static str` expression. The bytes are UTF-8.
     fn str_tokens(&self) -> proc_macro2::TokenStream {
         match self {
@@ -429,8 +419,9 @@ enum Prepared {
     },
     Audio {
         sample_rate: u32,
-        left: Embedded,
-        right: Option<Embedded>,
+        /// Planar samples: the entire left channel followed by the right, if present.
+        samples: Embedded,
+        stereo: bool,
     },
     /// Fonts, subtitles and Lottie files are embedded as they are.
     Source,
@@ -550,7 +541,30 @@ fn prepare_image(path: &Path, cache: Option<&MediaCache>) -> Result<Prepared, St
     })
 }
 
-/// Files of audio: `<key>.<sample rate>.left.f32` and, for stereo, `<key>.<sample rate>.right.f32`.
+/// One atomic file per source: `<key>.<rate>x<frames>x<channels>.f32`.
+fn cached_audio(cache: &MediaCache, key: &str, keep_stereo: bool) -> Option<Prepared> {
+    let (layout, bytes) = cache.find(key, ".f32")?;
+    let (rate, dimensions) = layout.split_once('x')?;
+    let (frames, channels) = dimensions.split_once('x')?;
+    let sample_rate = rate.parse::<u32>().ok()?;
+    let frames = frames.parse::<u64>().ok()?;
+    let channels = channels.parse::<u64>().ok()?;
+    let stereo = match channels {
+        1 => false,
+        2 if keep_stereo => true,
+        _ => return None,
+    };
+    let frame_bytes = channels * size_of::<f32>() as u64;
+    if sample_rate == 0 || frames.checked_mul(frame_bytes)? != bytes {
+        return None;
+    }
+    Some(Prepared::Audio {
+        sample_rate,
+        samples: Embedded::file(cache, &format!("{key}.{layout}.f32")),
+        stereo,
+    })
+}
+
 fn prepare_audio(
     path: &Path,
     stereo: bool,
@@ -558,23 +572,13 @@ fn prepare_audio(
 ) -> Result<Prepared, String> {
     // The decoder reads the file itself. Only the cache needs the content.
     let entry = match cache {
-        Some(_) => cache_entry(cache, path, "audio", &stereo, &read_source(path)?),
+        Some(_) => cache_entry(cache, path, "audio-planar", &stereo, &read_source(path)?),
         None => None,
     };
-    let sample_size = std::mem::size_of::<f32>() as u64;
-    let audio = |cache: &MediaCache, key: &str, sample_rate: u32, right: bool| Prepared::Audio {
-        sample_rate,
-        left: Embedded::file(cache, &format!("{key}.{sample_rate}.left.f32")),
-        right: right.then(|| Embedded::file(cache, &format!("{key}.{sample_rate}.right.f32"))),
-    };
-
     if let Some((cache, key)) = &entry
-        && let Some((sample_rate, bytes)) = cache.find(key, ".left.f32")
-        && let Ok(sample_rate) = sample_rate.parse::<u32>()
-        && bytes % sample_size == 0
+        && let Some(audio) = cached_audio(cache, key, stereo)
     {
-        let right = cache.has(&format!("{key}.{sample_rate}.right.f32"));
-        return Ok(audio(cache, key, sample_rate, right));
+        return Ok(audio);
     }
 
     let path_buf = path.to_path_buf();
@@ -593,31 +597,35 @@ fn prepare_audio(
             path.display()
         )
     })?;
-    // Samples are embedded in the byte order of the machine that compiles.
+    if right.as_ref().is_some_and(|r| r.len() != samples.len()) {
+        return Err(format!(
+            "Unequal audio channel lengths in {}",
+            path.display()
+        ));
+    }
+    // Write both planes sequentially without allocating another copy of the audio.
+    let stereo = right.is_some();
     let left = bytemuck::cast_slice::<f32, u8>(&samples);
-    let right = right.as_deref().map(bytemuck::cast_slice::<f32, u8>);
-
+    let right = bytemuck::cast_slice::<f32, u8>(right.as_deref().unwrap_or_default());
+    let planes = [left, right];
     if let Some((cache, key)) = &entry {
-        let modified = cache::modified(path);
-        // The entry counts once its left channel is there, so that is written last.
-        let stored = right
-            .map_or(Ok(()), |right| {
-                let name = format!("{key}.{sample_rate}.right.f32");
-                cache.write(&name, right, modified)
-            })
-            .and_then(|()| {
-                let name = format!("{key}.{sample_rate}.left.f32");
-                cache.write(&name, left, modified)
+        let channels = if stereo { 2 } else { 1 };
+        let name = format!("{key}.{sample_rate}x{}x{channels}.f32", samples.len());
+        if cache
+            .write_parts(&name, &planes, cache::modified(path))
+            .is_ok()
+        {
+            return Ok(Prepared::Audio {
+                sample_rate,
+                samples: Embedded::file(cache, &name),
+                stereo,
             });
-        if stored.is_ok() {
-            return Ok(audio(cache, key, sample_rate, right.is_some()));
         }
     }
-
     Ok(Prepared::Audio {
         sample_rate,
-        left: Embedded::Inline(left.to_vec()),
-        right: right.map(|right| Embedded::Inline(right.to_vec())),
+        samples: Embedded::Inline(planes.concat()),
+        stereo,
     })
 }
 
@@ -675,26 +683,26 @@ impl MediaFile {
         match prepared {
             Prepared::Audio {
                 sample_rate,
-                left,
-                right,
+                samples,
+                stereo,
             } => {
-                let samples = left.samples_tokens(fframes_crate_ident);
-                let right = if let Some(right) = right {
-                    let right = right.samples_tokens(fframes_crate_ident);
-                    quote! { Some(#right) }
-                } else {
-                    quote! { None }
-                };
-
-                return quote! {
+                let bytes = samples.aligned_bytes_tokens(&quote! { f32 });
+                return quote! {{
+                    let samples = #fframes_crate_ident::bytemuck::cast_slice::<u8, f32>(#bytes);
+                    let (samples, right) = if #stereo {
+                        let (left, right) = samples.split_at(samples.len() / 2);
+                        (left, Some(std::borrow::Cow::Borrowed(right)))
+                    } else {
+                        (samples, None)
+                    };
                     #fframes_crate_ident::AudioData::Preloaded(
                         #fframes_crate_ident::media::PreloadedAudioData {
-                            samples: #samples,
+                            samples: std::borrow::Cow::Borrowed(samples),
                             sample_rate: #sample_rate,
-                            right: #right,
+                            right,
                         }
                     )
-                };
+                }};
             }
             Prepared::Image {
                 width,
