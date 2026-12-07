@@ -162,6 +162,11 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
         )
     }
 
+    /// The encoder is a session on a hardware device (`VideoEncoderInfo::is_hardware`).
+    pub fn hardware_encoder(&self) -> bool {
+        self.hardware_encoder
+    }
+
     /// What every frame given to [`Self::submit_frame`] has to be.
     pub fn encoder_input(&self) -> &EncoderInput {
         &self.input
@@ -256,8 +261,8 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
                 let opened = self.new_encoder(id);
                 let err = match opened {
                     Ok(encoder) => {
-                        let slot = self.open.lock().unwrap().entry(id).or_default().clone();
-                        slot.lock()
+                        self.slot(id)
+                            .lock()
                             .unwrap()
                             .get_or_insert_with(|| Segment::new(encoder, id));
 
@@ -304,6 +309,10 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
         }
     }
 
+    fn slot(&self, id: usize) -> SegmentSlot {
+        self.open.lock().unwrap().entry(id).or_default().clone()
+    }
+
     fn new_encoder(&self, id: usize) -> RenderEncodingResult<Encoder> {
         #[cfg(test)]
         if let Some(device) = &self.device {
@@ -329,13 +338,7 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
         claim: FrameClaim,
         frame: impl FnOnce(&mut Segment) -> RenderEncodingResult<VideoFrame>,
     ) -> RenderEncodingResult<()> {
-        let slot = self
-            .open
-            .lock()
-            .unwrap()
-            .entry(claim.segment)
-            .or_default()
-            .clone();
+        let slot = self.slot(claim.segment);
 
         let mut guard = slot.lock().unwrap();
         if guard.is_none() {
@@ -419,7 +422,6 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::CString;
     use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc;
     use std::time::Instant;
@@ -427,11 +429,14 @@ mod tests {
     use super::*;
     use crate::media::ffmpeg_sys_fframes::*;
     use crate::renderer::FrameScheduler;
+    use crate::renderer::concatenator::open_file_stream;
     use crate::renderer::fframes_logger::make_logger;
     use crate::{EncoderOptions, FFramesLoggerVariant};
 
     const WIDTH: usize = 64;
     const HEIGHT: usize = 48;
+    /// Width, height and frames per second.
+    const SIZE: (i32, i32, i32) = (WIDTH as i32, HEIGHT as i32, 24);
     const SEGMENTS: usize = 24;
     const SEGMENT_FRAMES: usize = 4;
 
@@ -503,19 +508,26 @@ mod tests {
         seconds: f32,
     }
 
+    fn directory() -> PathBuf {
+        std::env::temp_dir().join(format!("fframes-segments-{}", uuid::Uuid::new_v4()))
+    }
+
+    fn options() -> RenderOptions<'static, 'static> {
+        RenderOptions {
+            video_encoder_options: EncoderOptions {
+                preferred_encoder: Some("mpeg4"),
+                codec_params: Some(&[("threads", "1")]),
+                gop_size: SEGMENT_FRAMES as i32,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
     fn packets(path: &Path) -> usize {
         unsafe {
-            let filename = CString::new(path.to_str().unwrap()).unwrap();
             let mut input = std::ptr::null_mut();
-            assert_eq!(
-                avformat_open_input(
-                    &raw mut input,
-                    filename.as_ptr(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                ),
-                0
-            );
+            open_file_stream(path, &mut input, AVMediaType::AVMEDIA_TYPE_VIDEO).unwrap();
             let mut packet = AvPacketAutoFree::new();
             let mut count = 0;
             while av_read_frame(input, packet.get()) >= 0 {
@@ -542,23 +554,14 @@ mod tests {
     ) -> Rendered {
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
-            let directory =
-                std::env::temp_dir().join(format!("fframes-segments-{}", uuid::Uuid::new_v4()));
+            let directory = directory();
             std::fs::create_dir(&directory).unwrap();
             let logger = make_logger(FFramesLoggerVariant::Silent);
-            let options = RenderOptions {
-                video_encoder_options: EncoderOptions {
-                    preferred_encoder: Some("mpeg4"),
-                    codec_params: Some(&[("threads", "1")]),
-                    gop_size: SEGMENT_FRAMES as i32,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
+            let options = options();
             let device = Arc::new(TestDevice::default());
             device.capacity.store(capacity, Ordering::SeqCst);
             device.opening_alone.store(opening_alone, Ordering::SeqCst);
-            let mut writer = SegmentWriter::new(&directory, "mp4", (64, 48, 24), &options, &logger);
+            let mut writer = SegmentWriter::new(&directory, "mp4", SIZE, &options, &logger);
             writer.device = Some(device.clone());
             writer.hardware_encoder = hardware;
 
@@ -734,18 +737,11 @@ mod tests {
 
     #[test]
     fn a_segment_file_that_can_not_be_created_fails_the_render() {
-        let directory =
-            std::env::temp_dir().join(format!("fframes-segments-{}", uuid::Uuid::new_v4()));
+        let directory = directory();
         let logger = make_logger(FFramesLoggerVariant::Silent);
-        let options = RenderOptions {
-            video_encoder_options: EncoderOptions {
-                preferred_encoder: Some("mpeg4"),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
+        let options = options();
         // the directory does not exist
-        let mut writer = SegmentWriter::new(&directory, "mp4", (64, 48, 24), &options, &logger);
+        let mut writer = SegmentWriter::new(&directory, "mp4", SIZE, &options, &logger);
         writer.hardware_encoder = true;
         let stopped = AtomicBool::new(false);
         let open = |segment: usize| {
