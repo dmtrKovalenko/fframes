@@ -363,6 +363,9 @@ impl Encoder {
         logger: &Arc<dyn FFramesLogger>,
     ) -> RenderEncodingResult<Self> {
         crate::media::libav_log::install();
+        crate::log::raise_libav_level(crate::media::libav_log::level_filter(
+            logger.get_libav_log_level(),
+        ));
         unsafe {
             let c_filename = CString::new(filename.to_string_lossy().as_ref())
                 .map_err(RenderEncodingError::CStringError)?;

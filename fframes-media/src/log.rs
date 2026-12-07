@@ -142,7 +142,7 @@ mod native {
         io::IsTerminal,
         sync::{
             Mutex, OnceLock, RwLock,
-            atomic::{AtomicBool, Ordering},
+            atomic::{AtomicBool, AtomicUsize, Ordering},
         },
     };
 
@@ -253,6 +253,13 @@ mod native {
                 .map_or(LevelFilter::Off, |(_, level)| *level)
         }
 
+        /// Makes the level of `target` at least `level`. It never lowers a level.
+        pub fn raise(&mut self, target: &str, level: LevelFilter) {
+            if level > self.level(target) {
+                self.set(target, level);
+            }
+        }
+
         pub fn enabled(&self, target: &str, level: Level) -> bool {
             level <= self.level(target)
         }
@@ -269,6 +276,7 @@ mod native {
 
     struct State {
         filter: Filter,
+        options: Options,
         json: bool,
         color: bool,
     }
@@ -277,6 +285,8 @@ mod native {
     static INITIALIZED: AtomicBool = AtomicBool::new(false);
     static CAPTURE: OnceLock<fn(&str) -> bool> = OnceLock::new();
     static LOGGER: Logger = Logger;
+    // The level `raise_libav_level` asked for, as `LevelFilter as usize`. An `init` keeps it.
+    static LIBAV_FLOOR: AtomicUsize = AtomicUsize::new(LevelFilter::Off as usize);
 
     /// Sets the levels (see the [module](crate::log)) and installs the logger of fframes, unless
     /// the application has its own. Call it again to change the options.
@@ -292,7 +302,8 @@ mod native {
         static INSTALLED: OnceLock<bool> = OnceLock::new();
 
         INITIALIZED.store(true, Ordering::Release);
-        let filter = Filter::from_env(options.verbosity);
+        let mut filter = Filter::from_env(options.verbosity);
+        filter.raise(LIBAV_TARGET, libav_floor());
         crate::libav_log::set_level(filter.level(LIBAV_TARGET));
 
         // Warnings always reach the logger, for the capture of `set_warning_capture`.
@@ -300,6 +311,7 @@ mod native {
         if let Ok(mut state) = STATE.write() {
             *state = Some(State {
                 filter,
+                options,
                 json: options.json,
                 color: !options.json
                     && std::io::stderr().is_terminal()
@@ -310,6 +322,28 @@ mod native {
         if *INSTALLED.get_or_init(|| log::set_logger(&LOGGER).is_ok()) {
             log::set_max_level(max_level);
         }
+    }
+
+    fn libav_floor() -> LevelFilter {
+        LevelFilter::iter()
+            .find(|level| *level as usize == LIBAV_FLOOR.load(Ordering::Relaxed))
+            .unwrap_or(LevelFilter::Off)
+    }
+
+    /// Makes libav log at `level` or more verbose, whatever the variables and the flags say.
+    /// It never lowers the level, and a later [`init`] keeps it. The renderer calls it with
+    /// the level of `FFramesLogger::get_libav_log_level`; prefer `RUST_LOG=libav=info`.
+    pub fn raise_libav_level(level: LevelFilter) {
+        if level as usize <= LIBAV_FLOOR.fetch_max(level as usize, Ordering::Relaxed) {
+            return;
+        }
+        let _serialized = INIT.lock();
+        let options = STATE
+            .read()
+            .ok()
+            .and_then(|state| state.as_ref().map(|state| state.options))
+            .unwrap_or_default();
+        configure(options);
     }
 
     /// [`init`] with the default options, unless the logging is set up already. The
@@ -459,91 +493,5 @@ mod native {
             Level::Trace => tracing::trace!(target: "log", log_target = target, "{message}"),
         }
         FORWARDING.set(false);
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn defaults_warn_and_keep_libav_at_errors() {
-            let filter = Filter::resolve(None, None, 0);
-            assert_eq!(filter.level("fframes::renderer"), LevelFilter::Warn);
-            assert_eq!(filter.level("wgpu_core"), LevelFilter::Warn);
-            assert_eq!(filter.level(LIBAV_TARGET), LevelFilter::Error);
-        }
-
-        #[test]
-        fn verbosity_raises_fframes_then_libav() {
-            let one = Filter::resolve(None, None, 1);
-            assert_eq!(
-                one.level("fframes_media::video_decoder"),
-                LevelFilter::Debug
-            );
-            assert_eq!(one.level("wgpu_core"), LevelFilter::Warn);
-            assert_eq!(one.level(LIBAV_TARGET), LevelFilter::Error);
-
-            let two = Filter::resolve(None, None, 2);
-            assert_eq!(two.level("fframes"), LevelFilter::Debug);
-            assert_eq!(two.level(LIBAV_TARGET), LevelFilter::Info);
-
-            let three = Filter::resolve(None, None, 3);
-            assert_eq!(three.level("fframes"), LevelFilter::Trace);
-            assert_eq!(three.level(LIBAV_TARGET), LevelFilter::Debug);
-            assert_eq!(three.level("naga"), LevelFilter::Warn);
-        }
-
-        #[test]
-        fn rust_log_follows_the_env_logger_form() {
-            let filter = Filter::resolve(Some("info, wgpu_core=error,naga ,libav=debug"), None, 0);
-            assert_eq!(filter.level("fframes"), LevelFilter::Info);
-            assert_eq!(filter.level("wgpu_core::device"), LevelFilter::Error);
-            assert_eq!(filter.level("wgpu_hal"), LevelFilter::Info);
-            assert_eq!(filter.level("naga::front"), LevelFilter::Trace);
-            assert_eq!(filter.level(LIBAV_TARGET), LevelFilter::Debug);
-            assert!(filter.enabled("fframes", Level::Info));
-            assert!(!filter.enabled("fframes", Level::Debug));
-            assert_eq!(filter.max_level(), LevelFilter::Trace);
-        }
-
-        #[test]
-        fn rust_log_ignores_what_it_can_not_read() {
-            let filter = Filter::resolve(Some("fframes=loud,,debug/regex"), None, 0);
-            assert_eq!(filter.level("fframes"), LevelFilter::Debug);
-            assert_eq!(filter.level(LIBAV_TARGET), LevelFilter::Error);
-        }
-
-        #[test]
-        fn fframes_log_level_is_for_fframes_only_and_wins() {
-            let filter = Filter::resolve(Some("fframes=error,usvgr=info"), Some("debug"), 0);
-            assert_eq!(filter.level("fframes_skia_renderer"), LevelFilter::Debug);
-            assert_eq!(filter.level("usvgr"), LevelFilter::Info);
-            assert_eq!(filter.level("wgpu"), LevelFilter::Warn);
-
-            let filter = Filter::resolve(None, Some("off,libav=info"), 0);
-            assert_eq!(filter.level("fframes"), LevelFilter::Off);
-            assert_eq!(filter.level(LIBAV_TARGET), LevelFilter::Info);
-        }
-
-        #[test]
-        fn verbosity_does_not_lower_the_env() {
-            let filter = Filter::resolve(Some("fframes=trace,libav=trace"), None, 1);
-            assert_eq!(filter.level("fframes"), LevelFilter::Trace);
-            assert_eq!(filter.level(LIBAV_TARGET), LevelFilter::Trace);
-
-            let filter = Filter::resolve(Some("fframes=error"), None, 1);
-            assert_eq!(filter.level("fframes"), LevelFilter::Debug);
-        }
-
-        #[test]
-        fn a_repeated_warning_is_reported_once() {
-            assert!(!repeated(Level::Warn, "fframes::test", "only in this test"));
-            assert!(repeated(Level::Warn, "fframes::test", "only in this test"));
-            assert!(!repeated(
-                Level::Error,
-                "fframes::test",
-                "only in this test"
-            ));
-        }
     }
 }

@@ -1,10 +1,12 @@
 use super::renderer_error::{FFramesRendererError, FFramesRendererResult};
+use crate::media::ffmpeg_sys_fframes::AV_LOG_FATAL;
 use colored::*;
 use core::fmt::Debug;
 use indicatif::ProgressBar;
 use once_cell::sync::OnceCell;
 use std::fmt::Write as _;
 use std::{
+    ffi::c_int,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -33,6 +35,13 @@ pub trait FFramesLogger: Sync + Send {
     }
     fn log_audio_frame(&self) {}
     fn finish_audio_encoding(&self) {}
+
+    /// A libav level (`AV_LOG_INFO`, ..) this logger wants libav to log at. It only raises
+    /// the level `fframes::log` sets (`RUST_LOG=libav=info`, `-vv`), and the default asks for
+    /// nothing. The records go through `fframes::log` with the target `libav`.
+    fn get_libav_log_level(&self) -> c_int {
+        AV_LOG_FATAL
+    }
 
     /// Log the output format with its streams. It is always logged when libav logs at the
     /// info level (`-vv`, `RUST_LOG=libav=info`).

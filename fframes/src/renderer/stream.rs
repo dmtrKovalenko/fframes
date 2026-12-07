@@ -185,9 +185,8 @@ unsafe fn encoder_name<'a>(codec: *const AVCodec) -> std::borrow::Cow<'a, str> {
     }
 }
 
-/// Opens the encoder with `options` and warns about what it did not take: the options that
-/// are not options of this encoder (libav leaves them in the dictionary and goes on) and the
-/// warnings libav logs while it opens (a field the encoder ignores). A failure carries the
+/// Opens the encoder with `options` and warns about the options that are not options of
+/// this encoder: libav leaves them in the dictionary and goes on. A failure carries the
 /// error line of libav.
 unsafe fn open_encoder(
     c: *mut AVCodecContext,
@@ -196,64 +195,31 @@ unsafe fn open_encoder(
 ) -> RenderEncodingResult<()> {
     unsafe {
         let name = encoder_name(codec);
-        let (result, ignored) = open_encoder_reporting(c, codec, options)?;
-        for (option, value) in ignored.options {
+        for (option, value) in open_encoder_reporting(c, codec, options)? {
             crate::log::warn!(
                 "the encoder {name} has no option \"{option}\": {option}={value} is ignored"
             );
         }
-        for warning in ignored.warnings {
-            // Without `[hevc_videotoolbox @ 0x..]`: the address differs in every segment,
-            // and the same warning is logged once.
-            let warning = warning
-                .strip_prefix('[')
-                .and_then(|rest| rest.split_once("] "))
-                .map_or(warning.as_str(), |(_, message)| message);
-            crate::log::warn!("encoder {name}: {warning}");
-        }
-        result
+        Ok(())
     }
 }
 
-/// What an encoder did not take when it opened.
-#[derive(Debug, Default)]
-struct IgnoredByEncoder {
-    /// Options that are not options of the encoder.
-    options: Vec<(String, String)>,
-    /// The warnings of libav.
-    warnings: Vec<String>,
-}
-
+/// Opens the encoder and returns the options that are not options of it.
 unsafe fn open_encoder_reporting(
     c: *mut AVCodecContext,
     codec: *const AVCodec,
     options: &[(&str, &str)],
-) -> RenderEncodingResult<(RenderEncodingResult<()>, IgnoredByEncoder)> {
+) -> RenderEncodingResult<Vec<(String, String)>> {
     unsafe {
         let mut opts = AvDict::from_pairs(options)?;
 
         crate::media::libav_log::clear_last_error();
-        let (status, warnings) = crate::media::libav_log::capture_warnings(|| {
-            avcodec_open2(c, codec, opts.as_mut_ptr())
-        });
+        let status = avcodec_open2(c, codec, opts.as_mut_ptr());
         if status < 0 {
-            // libav did not get to the options it does not know: the dictionary is as given.
-            return Ok((
-                Err(super::encoder::ffmpeg_error_with_cause(status)),
-                IgnoredByEncoder {
-                    options: Vec::new(),
-                    warnings,
-                },
-            ));
+            return Err(super::encoder::ffmpeg_error_with_cause(status));
         }
 
-        Ok((
-            Ok(()),
-            IgnoredByEncoder {
-                options: opts.entries(),
-                warnings,
-            },
-        ))
+        Ok(opts.entries())
     }
 }
 
@@ -592,8 +558,8 @@ mod tests {
 mod open_encoder_tests {
     use super::*;
 
-    /// Opens libx264 for a 64x64 stream with `options`.
-    fn open(options: &[(&str, &str)]) -> (RenderEncodingResult<()>, IgnoredByEncoder) {
+    /// Opens libx264 for a 64x64 stream with `options`: the options it does not have.
+    fn open(options: &[(&str, &str)]) -> RenderEncodingResult<Vec<(String, String)>> {
         open_with("libx264", AVCodecID::AV_CODEC_ID_H264, options)
     }
 
@@ -601,7 +567,7 @@ mod open_encoder_tests {
         encoder: &str,
         codec_id: AVCodecID,
         options: &[(&str, &str)],
-    ) -> (RenderEncodingResult<()>, IgnoredByEncoder) {
+    ) -> RenderEncodingResult<Vec<(String, String)>> {
         unsafe {
             let codec = find_encoder(Some(encoder), codec_id, false)
                 .unwrap_or_else(|err| panic!("{encoder}: {err}"));
@@ -612,55 +578,47 @@ mod open_encoder_tests {
             (*c).time_base = AVRational { num: 1, den: 30 };
             (*c).pix_fmt = AVPixelFormat::AV_PIX_FMT_YUV420P;
 
-            let report = open_encoder_reporting(c, codec, options)
-                .unwrap_or_else(|err| panic!("options: {err}"));
+            let ignored = open_encoder_reporting(c, codec, options);
             avcodec_free_context(&raw mut c);
-            report
+            ignored
         }
     }
 
     #[test]
     fn options_the_encoder_does_not_have_are_reported() {
         // `g` and `bf` are options of every encoder (the GOP size and the B-frames).
-        let (result, ignored) = open(&[("g", "12"), ("no_such_option", "2"), ("bf", "0")]);
-        result.unwrap_or_else(|err| panic!("open: {err}"));
-        assert_eq!(
-            ignored.options,
-            [("no_such_option".to_owned(), "2".to_owned())]
-        );
+        let ignored = open(&[("g", "12"), ("no_such_option", "2"), ("bf", "0")])
+            .unwrap_or_else(|err| panic!("open: {err}"));
+        assert_eq!(ignored, [("no_such_option".to_owned(), "2".to_owned())]);
 
-        let (result, ignored) = open(&[("g", "12"), ("bf", "0")]);
-        result.unwrap_or_else(|err| panic!("open: {err}"));
-        assert!(ignored.options.is_empty(), "{ignored:?}");
+        let ignored = open(&[("g", "12"), ("bf", "0")]).unwrap_or_else(|err| panic!("open: {err}"));
+        assert!(ignored.is_empty(), "{ignored:?}");
     }
 
     #[test]
     fn libx264_takes_the_default_options() {
-        let (result, ignored) = open(default_codec_options("libx264").unwrap());
-        result.unwrap_or_else(|err| panic!("open: {err}"));
-        assert!(ignored.options.is_empty(), "{ignored:?}");
+        let ignored = open(default_codec_options("libx264").unwrap())
+            .unwrap_or_else(|err| panic!("open: {err}"));
+        assert!(ignored.is_empty(), "{ignored:?}");
     }
 
     #[cfg(feature = "h265")]
     #[test]
     fn libx265_takes_the_default_options() {
-        let (result, ignored) = open_with(
+        let ignored = open_with(
             "libx265",
             AVCodecID::AV_CODEC_ID_HEVC,
             default_codec_options("libx265").unwrap(),
-        );
-        result.unwrap_or_else(|err| panic!("open: {err}"));
-        assert!(ignored.options.is_empty(), "{ignored:?}");
+        )
+        .unwrap_or_else(|err| panic!("open: {err}"));
+        assert!(ignored.is_empty(), "{ignored:?}");
     }
 
     #[test]
     fn a_failure_names_the_cause_libav_logged() {
-        let (result, ignored) = open(&[("crf", "23"), ("g", "not-a-number")]);
-        let error = result
+        let error = open(&[("crf", "23"), ("g", "not-a-number")])
             .expect_err("a GOP size that is no number")
             .to_string();
         assert!(error.contains("not-a-number"), "{error}");
-        // The dictionary still has every option: none of them is reported as unknown.
-        assert!(ignored.options.is_empty(), "{ignored:?}");
     }
 }
