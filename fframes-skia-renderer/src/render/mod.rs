@@ -1157,11 +1157,18 @@ fn render_raster_image(
     #[cfg(feature = "wgpu")]
     if let Some(layer) = fframes::resolve_wgpu_layer(img) {
         if let Some(image) = wgpu_layer::image(&layer, canvas, cache.shared_gpu) {
-            draw_raster_image(&image, view_box, rendering_mode, canvas, alpha);
+            draw_raster_image(&image, view_box, rendering_mode, canvas, alpha, false);
         } else if let Some(pixels) = layer.pixels()
             && let Some(image) = SkiaImage::new(&pixels)
         {
-            draw_raster_image(image.image(), view_box, rendering_mode, canvas, alpha);
+            draw_raster_image(
+                image.image(),
+                view_box,
+                rendering_mode,
+                canvas,
+                alpha,
+                false,
+            );
         }
         return;
     }
@@ -1169,16 +1176,27 @@ fn render_raster_image(
     let Some(sk_image) = cache.image(img).map(SkiaImage::image) else {
         return;
     };
-    draw_raster_image(sk_image, view_box, rendering_mode, canvas, alpha);
+    draw_raster_image(sk_image, view_box, rendering_mode, canvas, alpha, true);
 }
 
+/// Images drawn below this scale are sampled from mipmaps. From half size up bilinear
+/// filtering reads every source pixel.
+const MIPMAP_SCALE: f32 = 0.5;
+
 /// Draws `sk_image` into the `view_box` of an `<image>` element.
+///
+/// With `mipmaps` an image drawn below half its size is sampled from mipmaps, which Skia
+/// builds when the image is first drawn like this. Bilinear filtering alone reads 2x2
+/// source pixels per sample and skips the rest, which shows as moire and shimmer. Pass
+/// `false` for an image backed by a texture without mipmaps: Skia would copy it into a
+/// new texture on every draw.
 fn draw_raster_image(
     sk_image: &skia_safe::Image,
     view_box: usvgr::ViewBox,
     rendering_mode: usvgr::ImageRendering,
     canvas: &Canvas,
     alpha: f32,
+    mipmaps: bool,
 ) {
     let (width, height) = (sk_image.width(), sk_image.height());
     let Some(img_size) = usvgr::Size::from_wh(width as f32, height as f32) else {
@@ -1219,21 +1237,40 @@ fn draw_raster_image(
         ts.ty + vb_rect.y(),
     )));
 
+    // The less reduced axis decides, like in the CPU renderer.
+    let minified = mipmaps
+        && rendering_mode == usvgr::ImageRendering::OptimizeQuality
+        && canvas.local_to_device_as_3x3().max_scale() < MIPMAP_SCALE;
+    let mipmap_mode = if !minified {
+        skia_safe::MipmapMode::None
+    } else if canvas.recording_context().is_some() {
+        skia_safe::MipmapMode::Linear
+    } else {
+        // Skia's CPU rasterizer takes about three times as long to blend two levels. One
+        // level costs nothing: it is the level the image is at most halved from.
+        skia_safe::MipmapMode::Nearest
+    };
     let sampling = match rendering_mode {
-        usvgr::ImageRendering::OptimizeQuality => skia_safe::SamplingOptions::new(
-            skia_safe::FilterMode::Linear,
-            skia_safe::MipmapMode::None,
-        ),
+        usvgr::ImageRendering::OptimizeQuality => {
+            skia_safe::SamplingOptions::new(skia_safe::FilterMode::Linear, mipmap_mode)
+        }
         usvgr::ImageRendering::OptimizeSpeed => skia_safe::SamplingOptions::new(
             skia_safe::FilterMode::Nearest,
             skia_safe::MipmapMode::None,
         ),
     };
+    // Skia ignores mipmaps under a strict constraint. The source is the whole image, so
+    // no pixel outside of it is sampled either way.
+    let constraint = if minified {
+        skia_safe::canvas::SrcRectConstraint::Fast
+    } else {
+        skia_safe::canvas::SrcRectConstraint::Strict
+    };
 
     let rect = skia_safe::Rect::from_wh(width as f32, height as f32);
     canvas.draw_image_rect_with_sampling_options(
         sk_image,
-        Some((&rect, skia_safe::canvas::SrcRectConstraint::Strict)),
+        Some((&rect, constraint)),
         rect,
         sampling,
         &{
