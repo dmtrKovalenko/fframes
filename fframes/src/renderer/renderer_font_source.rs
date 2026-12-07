@@ -85,6 +85,29 @@ fn glyph_advance(face: &crate::ttf_parser::Face<'_>, ch: char) -> Option<u16> {
     face.tables().hmtx?.advance(face.glyph_index(ch)?)
 }
 
+/// The bytes of a font file, shared by everything that reads the font.
+///
+/// On Unix the file is memory mapped: a font stays loaded for as long as its media directory
+/// or font source lives, and a mapping costs only the pages that are read, which the system
+/// shares with every other mapping of the file and takes back under memory pressure. Like
+/// fontdb, which maps the same files to draw text, this expects a font file to be replaced
+/// by a rename and not truncated while it is in use.
+///
+/// Other systems read the file: Windows does not let a mapped file be replaced or deleted.
+pub(crate) fn font_file_data(path: &Path) -> std::io::Result<Arc<dyn AsRef<[u8]> + Sync + Send>> {
+    #[cfg(unix)]
+    {
+        let file = std::fs::File::open(path)?;
+        // An empty file cannot be mapped, it is read (and rejected by the font parser) below.
+        if file.metadata()?.len() > 0 {
+            // SAFETY: the mapping is read-only. The file must not be truncated while it is
+            // mapped, see above.
+            return Ok(Arc::new(unsafe { memmap2::Mmap::map(&file)? }));
+        }
+    }
+    Ok(Arc::new(std::fs::read(path)?))
+}
+
 #[derive(Debug)]
 pub(crate) struct RendererFont(Arc<LoadedFace>);
 
@@ -137,7 +160,7 @@ impl RendererFontSource {
         let face_info = self.fontdb.face(font_id)?;
         let data: Arc<dyn AsRef<[u8]> + Sync + Send> = match &face_info.source {
             fontdb::Source::Binary(data) | fontdb::Source::SharedFile(_, data) => Arc::clone(data),
-            fontdb::Source::File(path) => Arc::new(std::fs::read(path).ok()?),
+            fontdb::Source::File(path) => font_file_data(path).ok()?,
         };
         let loaded = Arc::new(LoadedFace::parse(data, face_info.index)?);
 
@@ -282,6 +305,23 @@ mod tests {
         // The cache holds the provider's allocation and goes away with the font source.
         drop((first, second, source));
         assert_eq!(Arc::strong_count(&media_font), 1);
+    }
+
+    #[test]
+    fn font_file_data_gives_the_bytes_of_the_file() {
+        let data = font_file_data(Path::new(DM_SANS_PATH)).expect("DM Sans test font exists");
+        let read = std::fs::read(DM_SANS_PATH).expect("DM Sans test font exists");
+        assert!(data.as_ref().as_ref() == read.as_slice());
+
+        // An empty file cannot be mapped. It is still not an error to open one.
+        let empty = std::env::temp_dir().join(format!("fframes-empty-{}.ttf", std::process::id()));
+        std::fs::write(&empty, b"").expect("write empty file");
+        let data = font_file_data(&empty).expect("empty file opens");
+        let bytes: &[u8] = data.as_ref().as_ref();
+        assert_eq!(bytes, b"");
+        let _ = std::fs::remove_file(&empty);
+
+        assert!(font_file_data(Path::new("/no/such/font.ttf")).is_err());
     }
 
     #[test]

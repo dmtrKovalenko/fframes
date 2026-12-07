@@ -11,7 +11,7 @@ use std::{
     fs,
     io::{self},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Mutex,
 };
 
 /// An owned snapshot of a media directory used to prepare a media provider.
@@ -216,10 +216,9 @@ impl MediaDirectory {
                             );
                         }
                         ("ttf" | "ttc" | "otf" | "otc", RawMediaFile::Stream(path)) => {
-                            let bytes = fs::read(path)?;
                             fontdata.lock()?.push(RawFontData {
                                 file_name: filename.to_owned(),
-                                data: Arc::new(bytes),
+                                data: super::renderer_font_source::font_file_data(path)?,
                             });
                         }
                         ("jpg" | "jpeg" | "png", RawMediaFile::Data(bytes)) => {
