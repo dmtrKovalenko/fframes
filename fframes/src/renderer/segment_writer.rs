@@ -50,10 +50,19 @@ type SegmentSlot = Arc<Mutex<Option<Segment>>>;
 /// are opened at once than were open at that moment. The limit goes up by one again after
 /// as many segments finished as it allows at once, because other programs release their
 /// sessions too.
+/// What a segment does with its session of the device.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Session {
+    /// A thread opens the encoder of the segment.
+    Opening,
+    /// The segment has its encoder.
+    Open,
+}
+
 #[derive(Default)]
 struct Encoders {
-    /// The segments that have an encoder (`true`) or a thread that opens one (`false`).
-    segments: HashMap<usize, bool>,
+    /// The segments that take a session of the device, by their first frame.
+    sessions: HashMap<usize, Session>,
     /// An encoder of this render opened, so its options are valid.
     opened_once: bool,
     /// How many may be open at once, `None` until an encoder did not open.
@@ -64,7 +73,7 @@ struct Encoders {
 
 impl Encoders {
     fn has_room(&self) -> bool {
-        self.limit.is_none_or(|limit| self.segments.len() < limit)
+        self.limit.is_none_or(|limit| self.sessions.len() < limit)
     }
 
     /// The device refused an encoder while `others` were open or opening.
@@ -105,7 +114,7 @@ pub struct SegmentWriter<'a, 'o, 'm> {
     logger: &'a Arc<dyn FFramesLogger>,
     input: EncoderInput,
     /// The encoder is a session on a shared device, see [`Encoders`].
-    hardware_encoder: bool,
+    is_hardware_encoder: bool,
     open: Mutex<HashMap<usize, SegmentSlot>>,
     finished: Mutex<Vec<(usize, PathBuf)>>,
     encoders: Mutex<Encoders>,
@@ -132,7 +141,7 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
             render_options,
             logger,
             input: EncoderInput::for_options(&render_options.video_encoder_options),
-            hardware_encoder: false,
+            is_hardware_encoder: false,
             open: Mutex::new(HashMap::new()),
             finished: Mutex::new(Vec::new()),
             encoders: Mutex::new(Encoders::default()),
@@ -140,7 +149,7 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
             #[cfg(test)]
             device: None,
         };
-        writer.hardware_encoder = writer
+        writer.is_hardware_encoder = writer
             .encoder_info()
             .is_ok_and(|encoder| encoder.is_hardware());
         writer
@@ -163,8 +172,8 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
     }
 
     /// The encoder is a session on a hardware device (`VideoEncoderInfo::is_hardware`).
-    pub fn hardware_encoder(&self) -> bool {
-        self.hardware_encoder
+    pub fn is_hardware_encoder(&self) -> bool {
+        self.is_hardware_encoder
     }
 
     /// What every frame given to [`Self::submit_frame`] has to be.
@@ -228,7 +237,7 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
         claim: FrameClaim,
         stopped: &AtomicBool,
     ) -> RenderEncodingResult<()> {
-        if !self.hardware_encoder {
+        if !self.is_hardware_encoder {
             return Ok(());
         }
 
@@ -239,8 +248,8 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
                 if stopped.load(Ordering::Relaxed) {
                     return Ok(());
                 }
-                match encoders.segments.get(&id) {
-                    Some(true) => return Ok(()),
+                match encoders.sessions.get(&id) {
+                    Some(Session::Open) => return Ok(()),
                     None if encoders.has_room() => break,
                     // no room, or another thread opens the encoder of this segment
                     _ => {}
@@ -252,11 +261,11 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
                     .unwrap()
                     .0;
             }
-            encoders.segments.insert(id, false);
+            encoders.sessions.insert(id, Session::Opening);
 
             let mut retries = 0;
             loop {
-                let alone = encoders.segments.len() == 1;
+                let alone = encoders.sessions.len() == 1;
                 drop(encoders);
                 let opened = self.new_encoder(id);
                 let err = match opened {
@@ -267,7 +276,7 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
                             .get_or_insert_with(|| Segment::new(encoder, id));
 
                         let mut encoders = self.encoders.lock().unwrap();
-                        encoders.segments.insert(id, true);
+                        encoders.sessions.insert(id, Session::Open);
                         encoders.opened_once = true;
                         self.encoder_released.notify_all();
                         return Ok(());
@@ -276,11 +285,11 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
                 };
 
                 encoders = self.encoders.lock().unwrap();
-                let others = encoders.segments.len() - 1;
+                let others = encoders.sessions.len() - 1;
                 // only the encoder itself can be refused a session
                 let refused = matches!(err, RenderEncodingError::FFmpegError(..));
                 if refused && others > 0 && retries >= ENCODER_RETRIES_BEFORE_WAITING {
-                    encoders.segments.remove(&id);
+                    encoders.sessions.remove(&id);
                     encoders.refused(others);
                     continue 'room;
                 }
@@ -296,7 +305,7 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
                     (!alone).then_some(0)
                 };
                 let Some(pause) = pause else {
-                    encoders.segments.remove(&id);
+                    encoders.sessions.remove(&id);
                     self.encoder_released.notify_all();
                     return Err(err);
                 };
@@ -385,7 +394,7 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
                 .push((claim.segment, self.segment_path(claim.segment)));
 
             let mut encoders = self.encoders.lock().unwrap();
-            if encoders.segments.remove(&claim.segment).is_some() {
+            if encoders.sessions.remove(&claim.segment).is_some() {
                 encoders.finished();
                 self.encoder_released.notify_all();
             }
@@ -563,7 +572,7 @@ mod tests {
             device.opening_alone.store(opening_alone, Ordering::SeqCst);
             let mut writer = SegmentWriter::new(&directory, "mp4", SIZE, &options, &logger);
             writer.device = Some(device.clone());
-            writer.hardware_encoder = hardware;
+            writer.is_hardware_encoder = hardware;
 
             let workers = match threads {
                 Threads::Claiming(workers) => workers,
@@ -742,7 +751,7 @@ mod tests {
         let options = options();
         // the directory does not exist
         let mut writer = SegmentWriter::new(&directory, "mp4", SIZE, &options, &logger);
-        writer.hardware_encoder = true;
+        writer.is_hardware_encoder = true;
         let stopped = AtomicBool::new(false);
         let open = |segment: usize| {
             let claim = FrameClaim {
@@ -790,16 +799,16 @@ mod tests {
 
         // 4 are open, the fifth was refused
         encoders
-            .segments
-            .extend((0..4).map(|segment| (segment, true)));
+            .sessions
+            .extend((0..4).map(|segment| (segment, Session::Open)));
         encoders.refused(4);
         assert_eq!(encoders.limit, Some(4));
         assert!(!encoders.has_room());
 
-        encoders.segments.remove(&0);
+        encoders.sessions.remove(&0);
         encoders.finished();
         assert!(encoders.has_room());
-        encoders.segments.insert(4, true);
+        encoders.sessions.insert(4, Session::Open);
         assert!(!encoders.has_room());
 
         // one more may be tried once 4 segments finished

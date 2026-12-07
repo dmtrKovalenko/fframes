@@ -167,7 +167,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
         .encoder_info()
         .and_then(|encoder| crate::frame_export::negotiate(skia, frame_export, &encoder))
         .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
-    let hardware_encoder = writer.hardware_encoder();
+    let hardware_encoder = writer.is_hardware_encoder();
 
     // Generators own the segments, so their count also caps how many segments encode at
     // once. Half of the threads keeps the GPU fed and is enough for hardware encoders: they
