@@ -174,7 +174,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
     // Generators own the segments, so their count also caps how many segments encode at
     // once. Half of the threads keeps the GPU fed and is enough for hardware encoders: they
     // encode on the device, and every one is a session of which the device allows only so
-    // many (the `SegmentWriter` makes the segments above that number wait). A
+    // many (`SegmentWriter::ensure_encoder` makes the segments above that number wait). A
     // software encoder runs each segment on one thread and uses almost all the CPU of a
     // render, so we start more segments than threads: while some encoders wait for a frame,
     // the rest keep the cores busy. With 1.5x the threads, the 1080p60 x264 fframes-intro
@@ -369,8 +369,10 @@ fn generate_frames<'a, 'media: 'a, TVideo: Video + Sync + Send>(
     let video_decoders_worker = VideoDecodersWorker::new(queue_size * 2);
 
     while let Some(claim) = scheduler.claim(worker) {
-        // a segment that waits for its encoder takes no more frames
-        writer.wait_for_encoder(claim, failed);
+        // blocks while the device has no session for the encoder of the segment
+        writer
+            .ensure_encoder(claim, failed)
+            .map_err(|err| FFramesRendererError::RenderChunkError(claim.segment, err))?;
 
         #[cfg(feature = "debug")]
         let start = Instant::now();

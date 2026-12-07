@@ -225,8 +225,10 @@ impl FFramesRenderBackend for CpuRenderingBackend {
 
             let mut rendered_frames = 0;
             while let Some(claim) = scheduler.claim(worker) {
-                // a segment that waits for its encoder takes no more frames
-                writer.wait_for_encoder(claim, &failed);
+                // blocks while the device has no session for the encoder of the segment
+                writer
+                    .ensure_encoder(claim, &failed)
+                    .map_err(|err| FFramesRendererError::RenderChunkError(worker, err))?;
                 if failed.load(Ordering::Relaxed) {
                     return Ok(());
                 }
