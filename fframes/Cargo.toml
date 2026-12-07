@@ -48,11 +48,14 @@ rayon = "1.5.1"
 colored = "2"
 futures = "0.3.24"
 image = "0.25.0"
-memmap = "0.7.0"
 indicatif = "0.18"
 once_cell = "1.10.0"
 uuid = { version = "1.8.0", features = ["v4"] }
 clap = { version = "4.5", features = ["derive"], optional = true }
+
+# Font files are memory mapped (see `renderer_font_source::font_file_data`).
+[target.'cfg(unix)'.dependencies]
+memmap2 = "0.9"
 
 [dev-dependencies]
 approx = "0.5.0"
