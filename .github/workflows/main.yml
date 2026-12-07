@@ -325,12 +325,19 @@ jobs:
         run: |
           git fetch --tags --force
           VERSION="$(scripts/release-version.sh)"
-          # A night without new commits on main has nothing new to publish
-          if [[ "$GITHUB_REF" != refs/tags/* ]] &&
-            curl -sf -A "fframes-release (github.com/dmtrKovalenko/fframes)" \
-              "https://crates.io/api/v1/crates/fframes/$VERSION" >/dev/null; then
-            echo "fframes $VERSION is already published"
-            exit 0
+          # A night without new commits on main has nothing new to publish. @fframes/editor
+          # is published last, so it is there only when everything else is. A failed lookup
+          # other than "not found" fails the job.
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+            if published=$(npm view "@fframes/editor@$VERSION" version 2>&1); then
+              if [ "$published" = "$VERSION" ]; then
+                echo "$VERSION is already published"
+                exit 0
+              fi
+            elif ! grep -q E404 <<<"$published"; then
+              echo "$published"
+              exit 1
+            fi
           fi
           scripts/publish.sh "$VERSION"
 
