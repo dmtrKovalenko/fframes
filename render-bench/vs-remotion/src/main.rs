@@ -219,7 +219,12 @@ fn run<B: FFramesRenderBackend>(pipeline: impl Fn() -> B, name: &str, out: &Path
             bitrate: Some(8_000_000),
             gop_size: 30,
             qmin: 0,
-            qmax: 69,
+            // VideoToolbox has no maximum quantizer on most devices.
+            qmax: if hardware_encoding {
+                EncoderOptions::default().qmax
+            } else {
+                69
+            },
             ..Default::default()
         },
         ..Default::default()

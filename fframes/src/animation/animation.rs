@@ -174,9 +174,7 @@ pub struct KeyFramesAnimation<T: Animatable + Copy + Default> {
 impl<T: Animatable + Copy + Default> KeyFramesAnimation<T> {
     pub fn new(mut tweens: Vec<KeyFrame<T>>) -> Self {
         if tweens.is_empty() {
-            crate::log!(
-                "WARN: some of the keyframe animations did not receive any keyframes. Behaviour is undefined."
-            );
+            crate::log::warn!("a keyframe animation has no keyframes, its value is undefined");
 
             return KeyFramesAnimation {
                 keyframes: vec![],
@@ -204,10 +202,13 @@ impl<T: Animatable + Copy + Default> KeyFramesAnimation<T> {
                     // animation
                     (None, None) if matches!(tween.easing, Easing::Spring { .. }) => f32::MAX,
                     (None, None) => {
-                        crate::log!("WARN: for a last kefyrame starting at {:?} there is no duration defined. Skipping", tween.start);
+                        crate::log::warn!(
+                            "the last keyframe, starting at {:?}, has no duration: it is skipped",
+                            tween.start
+                        );
 
                         return vec![];
-                    },
+                    }
                 };
 
                 let animation_runtime = AnimationRuntime::new(tween_duration, tween.easing);

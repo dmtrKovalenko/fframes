@@ -233,6 +233,8 @@ pub fn render<
     render_backend: TBackend,
     options: &'a RenderOptions<'a, 'media>,
 ) -> FFramesRendererResult<()> {
+    // Warnings on stderr, unless `fframes::log::init` or the application set the log up.
+    crate::log::ensure_init();
     let logger = fframes_logger::make_logger(options.logger.clone());
 
     let output = PathBuf::from(output.as_ref());

@@ -32,6 +32,25 @@ impl AvDict {
     fn as_mut_ptr(&mut self) -> *mut *mut AVDictionary {
         &raw mut self.0
     }
+
+    /// The entries of the dictionary. After `avcodec_open2` these are the options the
+    /// encoder did not take.
+    fn entries(&self) -> Vec<(String, String)> {
+        let mut entries = Vec::new();
+        unsafe {
+            let mut entry = av_dict_iterate(self.0, std::ptr::null());
+            while !entry.is_null() {
+                entries.push((
+                    CStr::from_ptr((*entry).key).to_string_lossy().into_owned(),
+                    CStr::from_ptr((*entry).value)
+                        .to_string_lossy()
+                        .into_owned(),
+                ));
+                entry = av_dict_iterate(self.0, entry);
+            }
+        }
+        entries
+    }
 }
 
 impl Drop for AvDict {
@@ -134,6 +153,95 @@ unsafe fn is_pixel_format_supported(codec: *const AVCodec, pixel_format: AVPixel
     unsafe { supported_pixel_formats(codec) }.is_none_or(|formats| formats.contains(&pixel_format))
 }
 
+/// The options of the encoders fframes knows, when `EncoderOptions::codec_params` is not set.
+fn default_codec_options(encoder: &str) -> Option<&'static [(&'static str, &'static str)]> {
+    match encoder {
+        "libx264" => Some(&[
+            ("preset", "ultrafast"),
+            ("tune", "animation"),
+            ("profile", "main"),
+            // `bf`, the option of libav: libx264 has no `bframes` option.
+            ("bf", "2"),
+            ("crf", "23"),
+        ]),
+        "libx265" => Some(&[
+            ("preset", "ultrafast"),
+            ("tune", "animation"),
+            ("profile", "main"),
+            ("crf", "23"),
+            ("x265-params", "log-level=none"),
+        ]),
+        _ => None,
+    }
+}
+
+unsafe fn encoder_name<'a>(codec: *const AVCodec) -> std::borrow::Cow<'a, str> {
+    unsafe {
+        if (*codec).name.is_null() {
+            std::borrow::Cow::Borrowed("unknown")
+        } else {
+            CStr::from_ptr((*codec).name).to_string_lossy()
+        }
+    }
+}
+
+/// Opens the encoder with `options` and warns about the options that are not options of
+/// this encoder: libav leaves them in the dictionary and goes on. A failure carries the
+/// error line of libav.
+unsafe fn open_encoder(
+    c: *mut AVCodecContext,
+    codec: *const AVCodec,
+    options: &[(&str, &str)],
+) -> RenderEncodingResult<()> {
+    unsafe {
+        let name = encoder_name(codec);
+        for (option, value) in open_encoder_reporting(c, codec, options)? {
+            crate::log::warn!(
+                "the encoder {name} has no option \"{option}\": {option}={value} is ignored"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Opens the encoder and returns the options that are not options of it.
+unsafe fn open_encoder_reporting(
+    c: *mut AVCodecContext,
+    codec: *const AVCodec,
+    options: &[(&str, &str)],
+) -> RenderEncodingResult<Vec<(String, String)>> {
+    unsafe {
+        let mut opts = AvDict::from_pairs(options)?;
+
+        crate::media::libav_log::clear_last_error();
+        let status = avcodec_open2(c, codec, opts.as_mut_ptr());
+        if status < 0 {
+            return Err(super::encoder::ffmpeg_error_with_cause(status));
+        }
+
+        Ok(opts.entries())
+    }
+}
+
+/// The debug log of an encoder and what it is opened with (`-v`). A render opens one video
+/// encoder per segment with the same options: those are logged once.
+unsafe fn log_encoder(codec: *const AVCodec, options: impl FnOnce() -> String) {
+    static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+    if !crate::log::debug_enabled(module_path!()) {
+        return;
+    }
+    let name = unsafe { encoder_name(codec) };
+    let message = format!("encoder {name}: {}", options());
+    if let Ok(mut last) = LAST.lock() {
+        if *last == message {
+            return;
+        }
+        last.clone_from(&message);
+    }
+    crate::log::debug!("{message}");
+}
+
 /// The encoder named `preferred_encoder`, otherwise the default encoder of `codec_id`.
 pub(crate) unsafe fn find_encoder(
     preferred_encoder: Option<&str>,
@@ -158,8 +266,8 @@ pub(crate) unsafe fn find_encoder(
             {
                 let found_encoder_name = CStr::from_ptr((*codec).name);
 
-                eprintln!(
-                    "Warning: Can not find encoder {preferred_codec_name}, continue with {found_encoder_name}",
+                crate::log::warn!(
+                    "can not find the encoder {preferred_codec_name}, using {found_encoder_name}",
                     found_encoder_name =
                         found_encoder_name.to_str().unwrap_or("unknown codec name")
                 );
@@ -227,7 +335,13 @@ pub(crate) unsafe fn open_video_encoder(
         }
         (*c).gop_size = encoder_options.gop_size;
         (*c).qmin = encoder_options.qmin;
-        (*c).qmax = encoder_options.qmax;
+        // Most devices have no maximum quantizer in VideoToolbox, and libav logs that it
+        // ignores the value. The default of `EncoderOptions` is no request for one.
+        if !(encoder_name(codec).ends_with("_videotoolbox")
+            && encoder_options.qmax == EncoderOptions::default().qmax)
+        {
+            (*c).qmax = encoder_options.qmax;
+        }
         (*c).qcompress = encoder_options.qcompress;
         (*c).max_qdiff = encoder_options.max_qdiff;
         (*c).bit_rate_tolerance = encoder_options.bitrate_tolerance;
@@ -245,37 +359,33 @@ pub(crate) unsafe fn open_video_encoder(
             None if !(*codec).name.is_null() => {
                 let codec_name = CStr::from_ptr((*codec).name).to_string_lossy();
 
-                match codec_name.as_ref() {
-                    "libx264" => Some(
-                        [
-                            ("preset", "ultrafast"),
-                            ("tune", "animation"),
-                            ("profile", "main"),
-                            ("bframes", "2"),
-                            ("crf", "23"),
-                        ]
-                        .as_slice(),
-                    ),
-                    "libx265" => Some(
-                        [
-                            ("preset", "ultrafast"),
-                            ("tune", "animation"),
-                            ("profile", "main"),
-                            ("crf", "23"),
-                            ("x265-params", "log-level=none"),
-                        ]
-                        .as_slice(),
-                    ),
-                    _ => None,
-                }
+                default_codec_options(codec_name.as_ref())
             }
             _ => None,
         };
 
-        let mut opts = AvDict::from_pairs(codec_options.unwrap_or(&[]))?;
-        ffmpeg_loggable_action!(avcodec_open2(c, codec, opts.as_mut_ptr()));
+        log_encoder(codec, || {
+            format!(
+                "{width}x{height} at {fps} fps, {:?} ({:?}), {}, threads {thread_count}, bitrate {}, gop {}, q {}..{}, options {:?}",
+                input.pixel_format,
+                input.color_matrix,
+                if input.hw_frames_ctx.is_some() {
+                    "hardware frames"
+                } else {
+                    "software frames"
+                },
+                encoder_options.bitrate.map_or_else(
+                    || "of the encoder".to_owned(),
+                    |bitrate| bitrate.to_string()
+                ),
+                (*c).gop_size,
+                (*c).qmin,
+                (*c).qmax,
+                codec_options.unwrap_or(&[]),
+            )
+        });
 
-        Ok(())
+        open_encoder(c, codec, codec_options.unwrap_or(&[]))
     }
 }
 
@@ -375,8 +485,8 @@ impl Stream {
             let sample_rate = encoder_options.sample_rate as i32;
             let validated_sample_rate = validate_sample_rate_fits_codec(codec, sample_rate);
             if validated_sample_rate != sample_rate {
-                eprintln!(
-                    "Warning: sample_rate ({sample_rate}) provided in encoder_options are not available for the codec, using {validated_sample_rate} instead",
+                crate::log::warn!(
+                    "the audio encoder does not support the sample rate {sample_rate}, using {validated_sample_rate}",
                 );
             }
 
@@ -390,8 +500,16 @@ impl Stream {
 
             (*c).ch_layout = STEREO_CH_LAYOUT;
 
-            let mut opts = AvDict::from_pairs(encoder_options.codec_params.unwrap_or(&[]))?;
-            ffmpeg_loggable_action!(avcodec_open2(c, codec, opts.as_mut_ptr()));
+            log_encoder(codec, || {
+                format!(
+                    "{validated_sample_rate} Hz stereo, {:?}, bitrate {}, options {:?}",
+                    (*c).sample_fmt,
+                    (*c).bit_rate,
+                    encoder_options.codec_params.unwrap_or(&[]),
+                )
+            });
+
+            open_encoder(c, codec, encoder_options.codec_params.unwrap_or(&[]))?;
             ffmpeg_loggable_action!(avcodec_parameters_from_context((*st).codecpar, c));
 
             if let Some((tag, options)) = encoder_options.tag.zip((*st).codecpar.as_mut()) {
@@ -433,5 +551,74 @@ mod tests {
             stream.free();
             avformat_free_context(oc);
         }
+    }
+}
+
+#[cfg(all(test, feature = "h264"))]
+mod open_encoder_tests {
+    use super::*;
+
+    /// Opens libx264 for a 64x64 stream with `options`: the options it does not have.
+    fn open(options: &[(&str, &str)]) -> RenderEncodingResult<Vec<(String, String)>> {
+        open_with("libx264", AVCodecID::AV_CODEC_ID_H264, options)
+    }
+
+    fn open_with(
+        encoder: &str,
+        codec_id: AVCodecID,
+        options: &[(&str, &str)],
+    ) -> RenderEncodingResult<Vec<(String, String)>> {
+        unsafe {
+            let codec = find_encoder(Some(encoder), codec_id, false)
+                .unwrap_or_else(|err| panic!("{encoder}: {err}"));
+            assert_eq!(encoder_name(codec), encoder);
+            let mut c = avcodec_alloc_context3(codec);
+            (*c).width = 64;
+            (*c).height = 64;
+            (*c).time_base = AVRational { num: 1, den: 30 };
+            (*c).pix_fmt = AVPixelFormat::AV_PIX_FMT_YUV420P;
+
+            let ignored = open_encoder_reporting(c, codec, options);
+            avcodec_free_context(&raw mut c);
+            ignored
+        }
+    }
+
+    #[test]
+    fn options_the_encoder_does_not_have_are_reported() {
+        // `g` and `bf` are options of every encoder (the GOP size and the B-frames).
+        let ignored = open(&[("g", "12"), ("no_such_option", "2"), ("bf", "0")])
+            .unwrap_or_else(|err| panic!("open: {err}"));
+        assert_eq!(ignored, [("no_such_option".to_owned(), "2".to_owned())]);
+
+        let ignored = open(&[("g", "12"), ("bf", "0")]).unwrap_or_else(|err| panic!("open: {err}"));
+        assert!(ignored.is_empty(), "{ignored:?}");
+    }
+
+    #[test]
+    fn libx264_takes_the_default_options() {
+        let ignored = open(default_codec_options("libx264").unwrap())
+            .unwrap_or_else(|err| panic!("open: {err}"));
+        assert!(ignored.is_empty(), "{ignored:?}");
+    }
+
+    #[cfg(feature = "h265")]
+    #[test]
+    fn libx265_takes_the_default_options() {
+        let ignored = open_with(
+            "libx265",
+            AVCodecID::AV_CODEC_ID_HEVC,
+            default_codec_options("libx265").unwrap(),
+        )
+        .unwrap_or_else(|err| panic!("open: {err}"));
+        assert!(ignored.is_empty(), "{ignored:?}");
+    }
+
+    #[test]
+    fn a_failure_names_the_cause_libav_logged() {
+        let error = open(&[("crf", "23"), ("g", "not-a-number")])
+            .expect_err("a GOP size that is no number")
+            .to_string();
+        assert!(error.contains("not-a-number"), "{error}");
     }
 }

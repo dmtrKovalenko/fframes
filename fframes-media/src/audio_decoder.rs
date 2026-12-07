@@ -35,9 +35,8 @@ impl AudioDecoder {
         sample_rate: Option<u32>,
         channel_mode: ChannelMode,
     ) -> Result<Self> {
+        crate::libav_log::install();
         unsafe {
-            av_log_set_level(AV_LOG_FATAL);
-
             let filename = std::ffi::CString::new(filename.as_ref().to_string_lossy().as_ref())?;
 
             let mut fmt_context = avformat_alloc_context();

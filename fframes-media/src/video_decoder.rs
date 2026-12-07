@@ -681,6 +681,7 @@ impl FFmpegDecoder {
         buffer_size: usize,
         mode: DecodeMode,
     ) -> Result<Self> {
+        crate::libav_log::install();
         unsafe {
             let filename = path
                 .file_name()
@@ -1337,7 +1338,7 @@ unsafe extern "C" fn get_hw_format(
 
         // The device has no decoder for this stream (a driver without the codec, an
         // unsupported profile). The formats that are left decode in software.
-        eprintln!("Failed to get HW surface format, falling back to software decoding");
+        crate::log::info!("no hardware surface format for this stream, decoding in software");
         let mut p = pix_fmts;
         while !p.is_null() && *p != AVPixelFormat::AV_PIX_FMT_NONE {
             let desc = av_pix_fmt_desc_get(*p);

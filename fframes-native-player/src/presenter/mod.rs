@@ -271,16 +271,16 @@ fn create_target(
             #[cfg(feature = "metal")]
             match metal::MetalTarget::new(window, vsync) {
                 Ok(target) => return Ok(Box::new(target)),
-                Err(err) => eprintln!("fframes player: metal is not available ({err})"),
+                Err(err) => fframes::log::warn!("metal is not available ({err})"),
             }
 
             #[cfg(feature = "vulkan")]
             match create_target(window, PlayerBackend::Vulkan, vsync) {
                 Ok(target) => return Ok(target),
-                Err(err) => eprintln!("fframes player: vulkan is not available ({err})"),
+                Err(err) => fframes::log::warn!("vulkan is not available ({err})"),
             }
 
-            eprintln!("fframes player: falling back to the Skia CPU renderer");
+            fframes::log::warn!("falling back to the Skia CPU renderer");
             create_target(window, PlayerBackend::Cpu, vsync)
         }
         #[cfg(feature = "metal")]
