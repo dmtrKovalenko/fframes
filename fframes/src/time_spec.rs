@@ -295,7 +295,7 @@ impl TimelineIndex {
 
     /// Frames, seconds, clock time or a percentage of `length` frames.
     fn try_parse_offset(&self, spec: &str, length: usize) -> Option<usize> {
-        let to_frames = |seconds: f64| (seconds * self.fps as f64).round().max(0.) as usize;
+        let to_frames = |seconds: f64| crate::time_base::seconds_to_frames(seconds, self.fps);
 
         if let Some(percent) = spec.strip_suffix('%') {
             let percent: f64 = percent.trim().parse().ok()?;

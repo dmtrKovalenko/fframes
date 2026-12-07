@@ -302,8 +302,9 @@ impl Video for MyVideo<'_> {
   `AnimationRuntime` values for starts that change after construction or custom/subframe
   clocks. Camera parameters and shader uniforms can use these APIs too; do not duplicate
   springs or tween interpolation. See `references/design.md` and `references/api.md`.
-- Markup without `{}` is cached across frames. Keep decoration literal and put animated values
-  on a wrapping `<g transform={..} opacity={..}>`.
+- Markup without `{}` is cached across frames. Keep decoration literal and put an animated
+  opacity on a wrapping `<g opacity={..}>`. Everything under a `transform={..}` is drawn again
+  in every frame; write a transform that never changes as a literal to keep the cache.
 - `render_frame` runs for every frame on several threads: no panics, file reads or heavy work
   in it. Prepare data in the constructor or a `OnceLock`. Media lookups return `Option`; fall
   back to `Svgr::empty()` instead of `expect`.

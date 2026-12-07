@@ -31,7 +31,8 @@ fframes::svgr!(
 
 - Literal text children are quoted strings. `Svgr::empty()` renders nothing.
 - Subtrees without `{}` are hashed at compile time and cached by the renderers: keep static
-  decoration static, wrap animated values around it.
+  decoration static, wrap an animated opacity around it. What sits under a `transform={..}`
+  moves with it and is not cached, also when it comes from another `svgr!`.
 - Gradients, clip paths, masks, filters go into `<defs>` like normal SVG and are referenced
   with `url(#id)`. Give ids unique names per component instance if repeated.
 - Images: `href={self.media.logo_png.href()}` (field named after the file in `media/`), or

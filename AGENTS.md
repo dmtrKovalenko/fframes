@@ -296,6 +296,13 @@ compile time unless the macro gets the `stereo` option
 (`include_media_dir!(pub struct MyVideoMedia, "examples/my-video/media", stereo)`, twice the
 embedded size); files loaded with `MediaDirectory` keep stereo.
 
+Images and audio are decoded once and kept in the build directory (`fframes-media/` in
+`OUT_DIR`, or next to the crate's build output when it has no build script). A rebuild
+decodes only the files that changed; an update of fframes or of its dependencies decodes
+all of them again. A changed, renamed or deleted file compiles the crate again. A file added to the
+folder does so only with the `build.rs` of `cargo fframes new` (it watches `media/`);
+without it, edit a source file of the crate.
+
 ```rust
 use fframes::include_media_dir;
 
@@ -369,7 +376,10 @@ Rules for `render_frame`:
   number as a child needs `.to_string()`. Comments are `// ...` lines inside the markup.
 - Subtrees whose markup contains no `{}` get a compile-time `static_hash` and are cached by
   the renderers across frames (paths, paints, whole groups). Keep decorative geometry lexically
-  static and put the animated values on a wrapping `<g transform={...} opacity={...}>`.
+  static and put animated values on a wrapping `<g opacity={...}>`. Everything under a
+  `transform={...}` moves with its value, so it has no static hash and is drawn again in every
+  frame, also when it comes from another `svgr!` (`<g transform={slide}>{card}</g>`). Write a
+  transform that never changes as a literal (`transform="translate(100,200)"`) to keep the cache.
 - Return `Svgr::empty()` for "nothing this frame".
 
 ### 4. Animate

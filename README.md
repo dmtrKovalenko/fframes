@@ -1,8 +1,8 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="landing/brand/fframes-wordmark-dark.svg" />
-    <img alt="fframes" src="landing/brand/fframes-wordmark.svg" width="360" />
-  </picture>
+    <img alt="fframes" src="landing/brand/fframes-wordmark.svg" width="290" align="bottom" />
+  </picture>&emsp;&emsp;<a href="https://trendshift.io/repositories/266160?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-266160" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/266160" alt="fframes on Trendshift" width="180" align="bottom" /></a>
 </p>
 
 <p align="center">
@@ -12,7 +12,6 @@
 <p align="center">
   <a href="https://crates.io/crates/fframes"><img alt="crates.io" src="https://img.shields.io/crates/v/fframes.svg" /></a>
   <a href="https://docs.rs/fframes"><img alt="docs.rs" src="https://img.shields.io/docsrs/fframes" /></a>
-  <a href="./LICENSE.txt"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue.svg" /></a>
   <a href="https://x.com/fframes_rust"><img alt="@fframes_rust on X" src="https://img.shields.io/badge/X-@fframes__rust-black.svg" /></a>
 </p>
 
@@ -289,13 +288,23 @@ the selected drawing backend. Playback and filmstrip workers release idle source
 The GPU preview draws each scene through Skia directly into the window drawable or swapchain.
 The default buffer holds up to four prepared scene trees, and only the frame under the pointer
 is prepared while you drag the timeline. Decoders reuse the pixel buffers of frames that no
-scene tree holds any more. The CPU backend draws directly into the window buffer.
+scene tree holds any more. The native player can also draw through Skia on the CPU, directly
+into the window buffer. This is separate from the tiny-skia project backend selected by
+`cargo fframes new --backend cpu`.
 
 `cargo fframes new` takes `--template single-scene|multi-scene`, `--format landscape|portrait|square|uhd`, `--fps`,
 `--title` and `--backend`. On macOS and Linux (arm64, x86_64) the first build downloads prebuilt Skia and ffmpeg
 libraries and takes under a minute on a fast machine; other targets and feature combinations
-compile them from source (up to ~20 minutes). Later builds take seconds. `--backend cpu` skips Skia (no preview window, slower renders). To track `main`, install with
+compile them from source (up to ~20 minutes). Later builds take seconds. To track `main`, install with
 `--git https://github.com/dmtrKovalenko/fframes`.
+
+A project generated with `--backend cpu` skips Skia and does not include the `preview` command.
+To inspect a frame without the preview window, run:
+
+```sh
+cargo fframes new my-cpu-video --backend cpu --yes
+cd my-cpu-video && cargo run --release -- frame 1s
+```
 
 ## Requirements
 
