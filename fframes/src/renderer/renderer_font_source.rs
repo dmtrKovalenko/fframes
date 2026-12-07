@@ -58,6 +58,8 @@ impl LoadedFace {
         }
     }
 
+    // Out of line on purpose: inlined into `advance` it made ASCII text 0.4 ns per character
+    // slower to measure.
     #[inline(never)]
     fn non_ascii_advance(&self, ch: char) -> Option<u16> {
         let code = ch as usize;
