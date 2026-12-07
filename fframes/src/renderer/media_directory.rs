@@ -9,7 +9,6 @@ use std::{
     ffi::OsStr,
     fs, io,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 /// An owned snapshot of a media directory used to prepare a media provider.
@@ -224,10 +223,9 @@ fn decode_into<'a>(
             provider.lottie.insert(filename.to_owned(), lottie);
         }
         DirectoryMedia::Font => {
-            let bytes = fs::read(path)?;
             provider.fontdata.push(RawFontData {
                 file_name: filename.to_owned(),
-                data: Arc::new(bytes),
+                data: super::renderer_font_source::font_file_data(path)?,
             });
         }
         DirectoryMedia::Image(bytes) => {

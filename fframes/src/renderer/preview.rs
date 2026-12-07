@@ -315,7 +315,7 @@ impl<'a, 'media: 'a, TVideo: Video> Previewer<'a, 'media, TVideo> {
         )?;
 
         if options.load_system_fonts {
-            runtime.font_source.fontdb.load_system_fonts();
+            runtime.font_source.load_system_fonts();
         }
 
         let mut image_source = HashMap::new();
