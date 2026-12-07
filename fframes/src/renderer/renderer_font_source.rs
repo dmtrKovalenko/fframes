@@ -148,13 +148,11 @@ impl RendererFontSource {
 
     /// Read the fonts from the folder
     pub fn read_folder(&mut self, path: impl AsRef<Path>) {
-        self.faces.get_mut().clear();
         self.fontdb.load_fonts_dir(path);
     }
 
     /// Loads the fonts installed on the system (see `RenderOptions::load_system_fonts`).
     pub fn load_system_fonts(&mut self) {
-        self.faces.get_mut().clear();
         self.fontdb.load_system_fonts();
     }
 
@@ -404,7 +402,7 @@ mod tests {
     }
 
     #[test]
-    fn read_folder_invalidates_cached_faces() {
+    fn rescanned_folder_measures_the_replaced_font() {
         let temp_dir =
             std::env::temp_dir().join(format!("fframes-font-reload-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp_dir);
@@ -420,7 +418,8 @@ mod tests {
         assert_eq!(first.is_monospaced(), Some(false));
         drop(first);
 
-        // Replace the file at the same path and reload; cached DM Sans bytes must not leak.
+        // Replace the file at the same path and scan again. fontdb registers the new font
+        // under a new id, so the face cached for the old id is not used for it.
         std::fs::copy(MONO_PATH, &font_path).expect("replace with JetBrains Mono");
         source.read_folder(&temp_dir);
         let reloaded = source
