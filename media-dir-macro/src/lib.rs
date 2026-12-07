@@ -9,7 +9,7 @@ use std::{
     error::Error,
     path::{Path, PathBuf},
     sync::{
-        Mutex, PoisonError,
+        OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -349,17 +349,14 @@ struct MediaFile {
 #[derive(Debug)]
 enum Embedded {
     /// A file of the cache, embedded with `include_bytes!`.
-    File { path: IncludePath, len: usize },
+    File(IncludePath),
     /// Without a cache the bytes go into the token stream.
     Inline(Vec<u8>),
 }
 
 impl Embedded {
-    fn len(&self) -> usize {
-        match self {
-            Embedded::File { len, .. } => *len,
-            Embedded::Inline(bytes) => bytes.len(),
-        }
+    fn file(cache: &MediaCache, name: &str) -> Self {
+        Embedded::File(cache.include_path(name))
     }
 
     fn include_path_tokens(path: &IncludePath) -> proc_macro2::TokenStream {
@@ -375,9 +372,8 @@ impl Embedded {
     /// the alignment of pixels (`u32`) and samples (`f32`), see
     /// <https://jack.wrenn.fyi/blog/include-transmute/>.
     fn aligned_bytes_tokens(&self, align: &proc_macro2::TokenStream) -> proc_macro2::TokenStream {
-        let len = Literal::usize_unsuffixed(self.len());
         let bytes = match self {
-            Embedded::File { path, .. } => {
+            Embedded::File(path) => {
                 let path = Self::include_path_tokens(path);
                 quote! { include_bytes!(#path) }
             }
@@ -385,7 +381,7 @@ impl Embedded {
         };
         quote! {
             {
-                static ALIGNED: FFramesForceAlignTo<#align, [u8; #len]> = FFramesForceAlignTo {
+                static ALIGNED: &FFramesForceAlignTo<#align, [u8]> = &FFramesForceAlignTo {
                     _align: [],
                     bytes: *#bytes
                 };
@@ -408,7 +404,7 @@ impl Embedded {
     /// A `&'static str` expression. The bytes are UTF-8.
     fn str_tokens(&self) -> proc_macro2::TokenStream {
         match self {
-            Embedded::File { path, .. } => {
+            Embedded::File(path) => {
                 let path = Self::include_path_tokens(path);
                 quote! { include_str!(#path) }
             }
@@ -447,7 +443,7 @@ fn prepare_media_files(media_files: &[MediaFile], cache: Option<&MediaCache>) ->
         .iter()
         .map(|file| (&file.variant, file.path.as_path(), file.stereo))
         .collect::<Vec<_>>();
-    let results = Mutex::new(Vec::new());
+    let results = jobs.iter().map(|_| OnceLock::new()).collect::<Vec<_>>();
     let next = AtomicUsize::new(0);
     let workers = std::thread::available_parallelism()
         .map_or(1, std::num::NonZero::get)
@@ -456,9 +452,11 @@ fn prepare_media_files(media_files: &[MediaFile], cache: Option<&MediaCache>) ->
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
-                while let Some((variant, path, stereo)) =
-                    jobs.get(next.fetch_add(1, Ordering::Relaxed))
-                {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some((variant, path, stereo)) = jobs.get(index) else {
+                        break;
+                    };
                     let prepared = match variant {
                         MediaVariant::Image => prepare_image(path, cache),
                         MediaVariant::Audio => prepare_audio(path, *stereo, cache),
@@ -466,149 +464,117 @@ fn prepare_media_files(media_files: &[MediaFile], cache: Option<&MediaCache>) ->
                             Ok(Prepared::Source)
                         }
                     };
-                    results
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push((*path, prepared));
+                    let _ = results[index].set(prepared);
                 }
             });
         }
     });
 
-    let mut results = results.into_inner().unwrap_or_else(PoisonError::into_inner);
-    // Paths are unique and sorted, like `media_files`.
-    results.sort_by_key(|(path, _)| *path);
     results
         .into_iter()
-        // A panic of this thread is the compile error the user sees.
-        .map(|(_, prepared)| prepared.unwrap_or_else(|message| panic!("{message}")))
+        .map(|prepared| {
+            prepared
+                .into_inner()
+                .expect("a worker took every file")
+                // A panic of this thread is the compile error the user sees.
+                .unwrap_or_else(|message: String| panic!("{message}"))
+        })
         .collect()
 }
 
-fn cache_stem(path: &Path) -> String {
-    to_valid_rust_identifier(&path.file_name().unwrap_or_default().to_string_lossy())
+/// The cache and the key of a source file in it.
+fn cache_entry<'a>(
+    cache: Option<&'a MediaCache>,
+    path: &Path,
+    kind: &str,
+    options: &impl std::hash::Hash,
+    source: &[u8],
+) -> Option<(&'a MediaCache, String)> {
+    let stem = to_valid_rust_identifier(&path.file_name()?.to_string_lossy());
+    cache.map(|cache| (cache, cache.key(&stem, kind, options, source)))
 }
 
 fn read_source(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|err| format!("Unable to read \"{}\": {err}", path.display()))
 }
 
+/// Files of an image: `<key>.<width>x<height>.rgba` and `<key>.dataurl`.
 fn prepare_image(path: &Path, cache: Option<&MediaCache>) -> Result<Prepared, String> {
     let file_name = path
         .file_name()
         .and_then(|f| f.to_str())
         .unwrap_or_default();
     let file_bytes = read_source(path)?;
-
-    let key = cache.map_or_else(String::new, |cache| {
-        cache.key(&cache_stem(path), "image", &(), &file_bytes)
-    });
-    let (meta, pixels_name, data_url_name) = (
-        format!("{key}.meta"),
-        format!("{key}.rgba"),
-        format!("{key}.dataurl"),
-    );
-    let cached = |cache: &MediaCache| {
-        let meta = cache.read_to_string(&meta)?;
-        let mut numbers = meta.split(' ').map(str::parse::<usize>);
-        let (width, height, data_url_len) = (
-            numbers.next()?.ok()?,
-            numbers.next()?.ok()?,
-            numbers.next()?.ok()?,
-        );
-        let pixels_len = width.checked_mul(height)?.checked_mul(4)?;
-        let found = cache.has(&pixels_name, pixels_len) && cache.has(&data_url_name, data_url_len);
-        found.then(|| Prepared::Image {
-            width: width as u32,
-            height: height as u32,
-            pixels: Embedded::File {
-                path: cache.include_path(&pixels_name),
-                len: pixels_len,
-            },
-            data_url: Embedded::File {
-                path: cache.include_path(&data_url_name),
-                len: data_url_len,
-            },
-        })
+    let entry = cache_entry(cache, path, "image", &(), &file_bytes);
+    let image = |cache: &MediaCache, key: &str, width: u32, height: u32| Prepared::Image {
+        width,
+        height,
+        pixels: Embedded::file(cache, &format!("{key}.{width}x{height}.rgba")),
+        data_url: Embedded::file(cache, &format!("{key}.dataurl")),
     };
-    if let Some(prepared) = cache.and_then(cached) {
-        return Ok(prepared);
+
+    if let Some((cache, key)) = &entry
+        && let Some((size, bytes)) = cache.find(key, ".rgba")
+        && let Some((width, height)) = size.split_once('x')
+        && let (Ok(width), Ok(height)) = (width.parse::<u32>(), height.parse::<u32>())
+        && bytes == u64::from(width) * u64::from(height) * 4
+        && cache.has(&format!("{key}.dataurl"))
+    {
+        return Ok(image(cache, key, width, height));
     }
 
-    let image = fframes_media::decode_image(file_name, &file_bytes)
+    let decoded = fframes_media::decode_image(file_name, &file_bytes)
         .map_err(|err| format!("Unable to decode the image {}: {err:?}", path.display()))?;
     let data_url = image_data_url(file_name, &file_bytes).into_bytes();
+    let (width, height) = (decoded.width, decoded.height);
 
-    if let Some(cache) = cache {
+    if let Some((cache, key)) = &entry {
         let modified = cache::modified(path);
+        // The entry counts once its pixels are there, so they are written last.
         let stored = cache
-            .write(&pixels_name, &image.data, modified)
-            .and_then(|()| cache.write(&data_url_name, &data_url, modified))
-            // The entry counts once its description is there.
+            .write(&format!("{key}.dataurl"), &data_url, modified)
             .and_then(|()| {
-                let description = format!("{} {} {}", image.width, image.height, data_url.len());
-                cache.write(&meta, description.as_bytes(), modified)
+                let pixels = format!("{key}.{width}x{height}.rgba");
+                cache.write(&pixels, &decoded.data, modified)
             });
-        if stored.is_ok()
-            && let Some(prepared) = cached(cache)
-        {
-            return Ok(prepared);
+        if stored.is_ok() {
+            return Ok(image(cache, key, width, height));
         }
     }
 
     Ok(Prepared::Image {
-        width: image.width,
-        height: image.height,
-        pixels: Embedded::Inline(image.data.into_owned()),
+        width,
+        height,
+        pixels: Embedded::Inline(decoded.data.into_owned()),
         data_url: Embedded::Inline(data_url),
     })
 }
 
+/// Files of audio: `<key>.<sample rate>.left.f32` and, for stereo, `<key>.<sample rate>.right.f32`.
 fn prepare_audio(
     path: &Path,
     stereo: bool,
     cache: Option<&MediaCache>,
 ) -> Result<Prepared, String> {
     // The decoder reads the file itself. Only the cache needs the content.
-    let key = match cache {
-        Some(cache) => cache.key(&cache_stem(path), "audio", &stereo, &read_source(path)?),
-        None => String::new(),
+    let entry = match cache {
+        Some(_) => cache_entry(cache, path, "audio", &stereo, &read_source(path)?),
+        None => None,
     };
-    let (meta, left_name, right_name) = (
-        format!("{key}.meta"),
-        format!("{key}.left.f32"),
-        format!("{key}.right.f32"),
-    );
-    let sample_size = std::mem::size_of::<f32>();
-    let cached = |cache: &MediaCache| {
-        let meta = cache.read_to_string(&meta)?;
-        let mut fields = meta.split(' ');
-        let sample_rate = fields.next()?.parse::<u32>().ok()?;
-        let left_len = fields
-            .next()?
-            .parse::<usize>()
-            .ok()?
-            .checked_mul(sample_size)?;
-        let right_len = match fields.next()? {
-            "-" => None,
-            samples => Some(samples.parse::<usize>().ok()?.checked_mul(sample_size)?),
-        };
-        let found = cache.has(&left_name, left_len)
-            && right_len.is_none_or(|right_len| cache.has(&right_name, right_len));
-        found.then(|| Prepared::Audio {
-            sample_rate,
-            left: Embedded::File {
-                path: cache.include_path(&left_name),
-                len: left_len,
-            },
-            right: right_len.map(|len| Embedded::File {
-                path: cache.include_path(&right_name),
-                len,
-            }),
-        })
+    let sample_size = std::mem::size_of::<f32>() as u64;
+    let audio = |cache: &MediaCache, key: &str, sample_rate: u32, right: bool| Prepared::Audio {
+        sample_rate,
+        left: Embedded::file(cache, &format!("{key}.{sample_rate}.left.f32")),
+        right: right.then(|| Embedded::file(cache, &format!("{key}.{sample_rate}.right.f32"))),
     };
-    if let Some(prepared) = cache.and_then(cached) {
-        return Ok(prepared);
+
+    if let Some((cache, key)) = &entry
+        && let Some((sample_rate, bytes)) = cache.find(key, ".left.f32")
+        && let Ok(sample_rate) = sample_rate.parse::<u32>()
+        && bytes % sample_size == 0
+    {
+        let right = cache.has(&format!("{key}.{sample_rate}.right.f32"));
+        return Ok(audio(cache, key, sample_rate, right));
     }
 
     let path_buf = path.to_path_buf();
@@ -631,27 +597,20 @@ fn prepare_audio(
     let left = bytemuck::cast_slice::<f32, u8>(&samples);
     let right = right.as_deref().map(bytemuck::cast_slice::<f32, u8>);
 
-    if let Some(cache) = cache {
+    if let Some((cache, key)) = &entry {
         let modified = cache::modified(path);
-        let stored = cache
-            .write(&left_name, left, modified)
-            .and_then(|()| match right {
-                Some(right) => cache.write(&right_name, right, modified),
-                None => Ok(()),
+        // The entry counts once its left channel is there, so that is written last.
+        let stored = right
+            .map_or(Ok(()), |right| {
+                let name = format!("{key}.{sample_rate}.right.f32");
+                cache.write(&name, right, modified)
             })
             .and_then(|()| {
-                let right_samples = right.map_or_else(
-                    || "-".to_owned(),
-                    |right| (right.len() / sample_size).to_string(),
-                );
-                let description =
-                    format!("{sample_rate} {} {right_samples}", left.len() / sample_size);
-                cache.write(&meta, description.as_bytes(), modified)
+                let name = format!("{key}.{sample_rate}.left.f32");
+                cache.write(&name, left, modified)
             });
-        if stored.is_ok()
-            && let Some(prepared) = cached(cache)
-        {
-            return Ok(prepared);
+        if stored.is_ok() {
+            return Ok(audio(cache, key, sample_rate, right.is_some()));
         }
     }
 

@@ -298,8 +298,8 @@ embedded size); files loaded with `MediaDirectory` keep stereo.
 
 Images and audio are decoded once and kept in the build directory (`fframes-media/` in
 `OUT_DIR`, or next to the crate's build output when it has no build script). A rebuild
-decodes only the files that changed; a new build of fframes itself decodes all of them
-again. A changed, renamed or deleted file compiles the crate again. A file added to the
+decodes only the files that changed; an update of fframes or of its dependencies decodes
+all of them again. A changed, renamed or deleted file compiles the crate again. A file added to the
 folder does so only with the `build.rs` of `cargo fframes new` (it watches `media/`);
 without it, edit a source file of the crate.
 
