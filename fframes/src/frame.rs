@@ -464,7 +464,7 @@ impl Frame {
         self.worker_local_video_decoders
             .get_synced_frame(video, offset as i64, ctx, input)
             .map_err(|e| {
-                crate::log!("Error while decoding video frame: {:?}", e);
+                crate::log::warn!("can not decode a video frame: {e:?}");
             })
             .ok()
             .flatten()
@@ -503,7 +503,7 @@ impl Frame {
         self.worker_local_video_decoders
             .get_frame_at_source(video, seconds, loop_start, key, ctx, editor_fallback_image)
             .map_err(|e| {
-                crate::log!("Error while decoding video frame: {:?}", e);
+                crate::log::warn!("can not decode a video frame: {e:?}");
             })
             .ok()
             .flatten()

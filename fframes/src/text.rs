@@ -441,8 +441,9 @@ pub(crate) fn text_wrap_impl<
 
     let Some(face) = font_source.resolve_font(font.family, font.weight, font.style, font.stretch)
     else {
-        crate::log!(
-            "ERROR breaking lines: font is not resolved. Make sure that system fonts are not available for break_lines feature in editor."
+        crate::log::warn!(
+            "can not break lines: the font \"{}\" is not resolved (system fonts are not available in the editor)",
+            font.family
         );
         return None;
     };
