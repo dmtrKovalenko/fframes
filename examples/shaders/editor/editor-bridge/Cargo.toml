@@ -1,6 +1,6 @@
 [package]
 name = "shaders-bridge-example"
-version = "1.4.3"
+version = "1.4.4"
 authors = ["Dmitriy Kovalenko <dmtr.kovalenko@outlook.com>"]
 edition = "2024"
 
