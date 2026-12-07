@@ -1,6 +1,6 @@
 [package]
 name = "hello-world-example"
-version = "1.4.2"
+version = "1.4.3"
 edition = "2024"
 build = "../../cargo-fframes/templates/build.rs"
 
