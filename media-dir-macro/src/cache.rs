@@ -9,7 +9,7 @@
 //! ```
 //!
 //! `<what>` is what the generated code needs besides the bytes (the size of an image, the
-//! sample rate of audio), so an entry is found by its name alone.
+//! sample rate, frame count and channel count of audio).
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -72,6 +72,10 @@ impl MediaCache {
             _ => (rustc_out_dir()?, None),
         };
         let dir = base.join(scope_dir);
+        Self::open(dir, out_dir_suffix)
+    }
+
+    fn open(dir: PathBuf, out_dir_suffix: Option<String>) -> Option<Self> {
         fs::create_dir_all(&dir).ok()?;
         // `include_bytes!` gets the path as a string.
         dir.to_str()?;
@@ -153,6 +157,15 @@ impl MediaCache {
         content: &[u8],
         modified: Option<SystemTime>,
     ) -> io::Result<()> {
+        self.write_parts(name, &[content], modified)
+    }
+
+    pub fn write_parts(
+        &self,
+        name: &str,
+        parts: &[&[u8]],
+        modified: Option<SystemTime>,
+    ) -> io::Result<()> {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         // The name tells `prune` the age: the file itself gets the time of the source.
         let temporary = self.dir.join(format!(
@@ -161,15 +174,8 @@ impl MediaCache {
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
-        let result = (|| {
-            let mut file = fs::File::create(&temporary)?;
-            file.write_all(content)?;
-            if let Some(modified) = modified {
-                file.set_modified(modified)?;
-            }
-            drop(file);
-            fs::rename(&temporary, self.dir.join(name))
-        })();
+        let result = write_temporary(&temporary, parts, modified)
+            .and_then(|()| fs::rename(&temporary, self.dir.join(name)));
         if result.is_err() {
             let _ = fs::remove_file(&temporary);
         }
@@ -218,6 +224,17 @@ impl MediaCache {
     }
 }
 
+fn write_temporary(path: &Path, parts: &[&[u8]], modified: Option<SystemTime>) -> io::Result<()> {
+    let mut file = fs::File::create(path)?;
+    for part in parts {
+        file.write_all(part)?;
+    }
+    if let Some(modified) = modified {
+        file.set_modified(modified)?;
+    }
+    Ok(())
+}
+
 fn seconds_since_epoch() -> u64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -249,4 +266,76 @@ fn rustc_out_dir() -> Option<PathBuf> {
 
 pub fn modified(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).ok()?.modified().ok()
+}
+
+#[cfg(test)]
+mod audio_cache_tests {
+    use super::*;
+    use crate::{Embedded, Prepared, prepare_audio};
+
+    fn check(source: &str, expect_stereo: bool) {
+        let dir = std::env::temp_dir().join(format!(
+            "fframes-audio-{}-{expect_stereo}",
+            std::process::id()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let build = || {
+            let cache = MediaCache::open(dir.clone(), None).unwrap();
+            let Prepared::Audio {
+                samples: Embedded::File(IncludePath::Absolute(path)),
+                stereo,
+                ..
+            } = prepare_audio(Path::new(source), true, Some(&cache)).unwrap()
+            else {
+                panic!("expected cached audio");
+            };
+            assert_eq!(stereo, expect_stereo);
+            PathBuf::from(path)
+        };
+        let path = build();
+        let original = fs::read(&path).unwrap();
+        // Rewriting a healthy entry would restore the source timestamp.
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH)
+            .unwrap();
+        assert_eq!(build(), path);
+        assert_eq!(modified(&path), Some(SystemTime::UNIX_EPOCH));
+
+        let verify_repair = || {
+            assert_eq!(build(), path);
+            assert!(fs::read(&path).unwrap() == original);
+        };
+        let sample = size_of::<f32>();
+        if expect_stereo {
+            let (left, right) = original.split_at(original.len() / 2);
+            assert_ne!(left, right);
+            fs::write(&path, left).unwrap();
+            verify_repair();
+            fs::write(&path, &original[..original.len() - sample]).unwrap();
+            verify_repair();
+            // Both channels are equally short and still frame-aligned.
+            fs::write(
+                &path,
+                [&left[..left.len() - sample], &right[..right.len() - sample]].concat(),
+            )
+            .unwrap();
+        } else {
+            fs::write(&path, &original[..original.len() - sample]).unwrap();
+        }
+        verify_repair();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn stereo_requires_both_complete_channels() {
+        check("../fframes/test-media/stereo/tone.wav", true);
+    }
+
+    #[test]
+    fn mono_stays_mono_with_stereo_requested() {
+        check("../examples/marketing/media/end.mp3", false);
+    }
 }
