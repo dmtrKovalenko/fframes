@@ -189,8 +189,17 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
     pub fn add_subtitles_source(&self, file: String, content: String) -> Result<usize, JsValue> {
         use fframes::media::FFramesSubtitles;
 
-        let parsed_subtitle = fframes::media::CaptionTrack::parse(&content)
-            .map_err(|error| JsValue::from_str(&format!("{file}: {error}")))?;
+        // An empty `.srt` is an empty track; content detection cannot tell its format.
+        let empty_srt = file.to_ascii_lowercase().ends_with(".srt")
+            && content
+                .trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+                .is_empty();
+        let parsed_subtitle = if empty_srt {
+            fframes::media::CaptionTrack::new([])
+        } else {
+            fframes::media::CaptionTrack::parse(&content)
+        }
+        .map_err(|error| JsValue::from_str(&format!("{file}: {error}")))?;
         let phrases_count = (&parsed_subtitle).cues_count();
 
         self.media_provider

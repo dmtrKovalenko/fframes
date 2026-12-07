@@ -305,7 +305,7 @@ fn srt_is_detected_from_content_and_shares_the_caption_model() {
 #[test]
 fn malformed_srt_reports_the_original_line() {
     // Leading blank lines and a BOM must not shift the reported line.
-    let error = Subtitles::parse("\u{feff}\n\n1\n00:00:01 --> 00:00:02,000\nx\n")
+    let error = Subtitles::parse("\u{feff}\n\n1\n00:00:01,x --> 00:00:02,000\nx\n")
         .unwrap_err()
         .to_string();
     assert!(

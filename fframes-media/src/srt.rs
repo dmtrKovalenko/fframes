@@ -1,8 +1,8 @@
 //! `SubRip` (`.srt`) cue parsing for [`CaptionTrack::from_srt`](crate::CaptionTrack::from_srt).
 //!
-//! A cue is an optional number line, a `00:00:01,000 --> 00:00:02,500` timing line and one or
-//! more text lines, ended by a blank line. Text is kept raw, like `WebVTT` payloads: inline
-//! tags such as `<i>` are left for a renderer to interpret.
+//! A cue is an optional number line, a `00:00:01,000 --> 00:00:02,500` timing line and its
+//! text lines. Text is kept raw, like `WebVTT` payloads: inline tags such as `<i>` are left
+//! for a renderer to interpret.
 
 use crate::CaptionError;
 
@@ -19,50 +19,55 @@ pub(crate) struct SrtCue {
 /// its first line is a cue number or a timing line.
 pub(crate) fn looks_like_srt(content: &str) -> bool {
     lines(content)
-        .map(|(_, line)| line.trim())
+        .into_iter()
+        .map(clean)
         .find(|line| !line.is_empty())
-        .is_some_and(|line| is_cue_number(line) || line.contains("-->"))
+        .is_some_and(|line| is_cue_number(line) || is_timing(line))
 }
 
 /// Parse every cue in document order. Errors name the 1-based line they occur on.
-/// Cues without text are dropped, as `WebVTT` spacer cues are.
+/// Cues without text are dropped, as `WebVTT` spacer cues are. Blank lines inside the text
+/// of a cue are dropped too: real files have them, and players read on to the next cue.
 pub(crate) fn parse(content: &str) -> Result<Vec<SrtCue>, CaptionError> {
-    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
-    let mut lines = lines(content).peekable();
+    let lines = lines(content);
     let mut cues = Vec::new();
-    while let Some((line_number, line)) = lines.next() {
-        let line = line.trim();
+    let mut index = 0;
+    while index < lines.len() {
+        let line = clean(lines[index]);
         if line.is_empty() {
+            index += 1;
             continue;
         }
-        let (number, timing_line_number, timing) = if line.contains("-->") {
-            (None, line_number, line)
+        let number = if is_timing(line) {
+            None
         } else if is_cue_number(line) {
-            match lines.next() {
-                Some((next_number, next)) if next.contains("-->") => {
-                    (Some(line.to_owned()), next_number, next.trim())
-                }
-                _ => {
-                    return Err(error(
-                        line_number + 1,
-                        "expected a timing line such as `00:00:01,000 --> 00:00:02,000` after the cue number",
-                    ));
-                }
+            index += 1;
+            if !lines.get(index).is_some_and(|next| is_timing(next)) {
+                return Err(error(
+                    index + 1,
+                    "expected a timing line such as `00:00:01,000 --> 00:00:02,000` after the cue number",
+                ));
             }
+            Some(line.to_owned())
         } else {
             return Err(error(
-                line_number,
+                index + 1,
                 format!("expected a cue number or a timing line, found `{line}`"),
             ));
         };
-        let (start, end) = parse_timing(timing, timing_line_number)?;
+        let (start, end) = parse_timing(clean(lines[index]), index + 1)?;
+        index += 1;
 
         let mut text = String::new();
-        while let Some((_, text_line)) = lines.next_if(|(_, line)| !line.trim().is_empty()) {
-            if !text.is_empty() {
-                text.push('\n');
+        while index < lines.len() && !starts_cue(&lines, index) {
+            let text_line = lines[index].trim_end();
+            if !clean(text_line).is_empty() {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(text_line);
             }
-            text.push_str(text_line.trim_end());
+            index += 1;
         }
         if !text.is_empty() {
             cues.push(SrtCue {
@@ -76,30 +81,36 @@ pub(crate) fn parse(content: &str) -> Result<Vec<SrtCue>, CaptionError> {
     Ok(cues)
 }
 
-/// Split on `\n`, `\r\n` or a lone `\r`, numbering lines from 1.
-fn lines(content: &str) -> impl Iterator<Item = (usize, &str)> {
-    let mut rest = Some(content);
-    std::iter::from_fn(move || {
-        let current = rest?;
-        if let Some(index) = current.find(['\r', '\n']) {
-            let skip = if current[index..].starts_with("\r\n") {
-                2
-            } else {
-                1
-            };
-            rest = Some(&current[index + skip..]);
-            Some(&current[..index])
-        } else {
-            rest = None;
-            Some(current)
-        }
-    })
-    .enumerate()
-    .map(|(index, line)| (index + 1, line))
+/// Whether the line at `index`, which follows a timing line, ends the text of that cue: a cue
+/// number followed by a timing line, or a timing line after a blank line. Any other line is
+/// text, so a missing blank line between cues does not merge them and a number is valid text.
+fn starts_cue(lines: &[&str], index: usize) -> bool {
+    let timing = |index: usize| lines.get(index).is_some_and(|line| is_timing(line));
+    (is_cue_number(clean(lines[index])) && timing(index + 1))
+        || (timing(index) && clean(lines[index - 1]).is_empty())
+}
+
+/// Split on `\n`, `\r\n` or a lone `\r`. Line `n` of the document is at index `n - 1`.
+fn lines(content: &str) -> Vec<&str> {
+    content
+        .split("\r\n")
+        .flat_map(|part| part.split(['\r', '\n']))
+        .collect()
+}
+
+/// Trim whitespace and byte order marks, which some tools write after leading blank lines.
+fn clean(line: &str) -> &str {
+    line.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
 }
 
 fn is_cue_number(line: &str) -> bool {
     !line.is_empty() && line.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// A timing line has an arrow after something that starts like a timestamp.
+fn is_timing(line: &str) -> bool {
+    line.split_once("-->")
+        .is_some_and(|(start, _)| clean(start).starts_with(|c: char| c.is_ascii_digit()))
 }
 
 fn parse_timing(line: &str, line_number: usize) -> Result<(f64, f64), CaptionError> {
@@ -116,8 +127,8 @@ fn parse_timing(line: &str, line_number: usize) -> Result<(f64, f64), CaptionErr
     Ok((start, end))
 }
 
-/// `HH:MM:SS,mmm`. Also accepts `.` before the fraction, one to three fraction digits,
-/// any number of hour digits, and `MM:SS,mmm` without hours.
+/// `HH:MM:SS,mmm`. Also accepts `.` before the fraction, one to three fraction digits or no
+/// fraction at all, any number of hour digits, and `MM:SS,mmm` without hours.
 fn parse_timestamp(value: &str, line_number: usize) -> Result<f64, CaptionError> {
     let invalid = || {
         error(
@@ -125,7 +136,7 @@ fn parse_timestamp(value: &str, line_number: usize) -> Result<f64, CaptionError>
             format!("invalid timestamp `{value}`, expected `HH:MM:SS,mmm`"),
         )
     };
-    let (clock, fraction) = value.split_once([',', '.']).ok_or_else(invalid)?;
+    let (clock, fraction) = value.split_once([',', '.']).unwrap_or((value, "0"));
     if fraction.is_empty()
         || fraction.len() > 3
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
@@ -212,6 +223,7 @@ mod tests {
             "\u{feff}1\r\n00:00:00,500 --> 00:00:01,000\r\nHello  \r\nworld\r\n\r\n2\r\n00:00:02,000 --> 00:00:03,000\r\nAgain\r\n",
             "1\r00:00:00,500 --> 00:00:01,000\rHello\rworld\r\r2\r00:00:02,000 --> 00:00:03,000\rAgain",
             "\n\n1\n00:00:00,500 --> 00:00:01,000\nHello\nworld\n \t\n\n\n2\n00:00:02,000 --> 00:00:03,000\nAgain\n\n\n",
+            "\n\u{feff}1\n00:00:00,500 --> 00:00:01,000\nHello\nworld\n\n2\n00:00:02,000 --> 00:00:03,000\nAgain\n",
         ] {
             assert_eq!(parse(document).unwrap(), expected, "{document:?}");
         }
@@ -236,7 +248,8 @@ mod tests {
         let cues = parse(
             "00:00:01.250 --> 00:00:02,5 X1:10 X2:20 Y1:30 Y2:40\nNo number, dot, short fraction\n\n\
              7\n01:02:03,004 --> 101:00:00,000\nLong hours\n\n\
-             8\n00:05,000 --> 00:06,000\nNo hours\n",
+             8\n00:05,000 --> 00:06,000\nNo hours\n\n\
+             9\n00:00:07 --> 00:00:08\nNo fraction\n",
         )
         .unwrap();
         assert_eq!(
@@ -246,12 +259,42 @@ mod tests {
         assert_eq!(cues[1].start, 3723.004);
         assert_eq!(cues[1].end, 363_600.0);
         assert_eq!((cues[2].start, cues[2].end), (5.0, 6.0));
+        assert_eq!((cues[3].start, cues[3].end), (7.0, 8.0));
     }
 
     #[test]
     fn keeps_raw_markup_and_numeric_text_lines() {
         let cues = parse("1\n00:00:01,000 --> 00:00:02,000\n<i>The year</i>\n1984\n").unwrap();
         assert_eq!(cues, [cue(Some("1"), 1.0, 2.0, "<i>The year</i>\n1984")]);
+    }
+
+    #[test]
+    fn splits_cues_that_have_no_blank_line_between_them() {
+        let cues = parse(
+            "1\n00:00:01,000 --> 00:00:02,000\nA\n2\n00:00:03,000 --> 00:00:04,000\n\
+             3\n00:00:05,000 --> 00:00:06,000\nC\n",
+        )
+        .unwrap();
+        assert_eq!(
+            cues,
+            [cue(Some("1"), 1.0, 2.0, "A"), cue(Some("3"), 5.0, 6.0, "C")]
+        );
+    }
+
+    #[test]
+    fn reads_over_blank_lines_inside_cue_text() {
+        let cues = parse(
+            "1\n00:00:01,000 --> 00:00:02,000\nA\n\nstill the first cue\n\n1984\n\n\
+             00:00:03,000 --> 00:00:04,000\nA --> B\n",
+        )
+        .unwrap();
+        assert_eq!(
+            cues,
+            [
+                cue(Some("1"), 1.0, 2.0, "A\nstill the first cue\n1984"),
+                cue(None, 3.0, 4.0, "A --> B"),
+            ]
+        );
     }
 
     #[test]
@@ -280,8 +323,8 @@ mod tests {
                 "SRT line 2: expected a timing line",
             ),
             (
-                "1\n00:00:01 --> 00:00:02,000\nx\n",
-                "SRT line 2: invalid timestamp `00:00:01`",
+                "1\n00:00:01,x --> 00:00:02,000\nx\n",
+                "SRT line 2: invalid timestamp `00:00:01,x`",
             ),
             (
                 "1\n00:00:01,000 -->\nx\n",
@@ -298,7 +341,7 @@ mod tests {
             ("1\n00:00:1,000 --> 00:00:02,000\nx\n", "invalid timestamp"),
             (
                 "1\n-00:00:01,000 --> 00:00:02,000\nx\n",
-                "invalid timestamp",
+                "SRT line 2: expected a timing line",
             ),
             ("1\n0:0:0:1,000 --> 00:00:02,000\nx\n", "invalid timestamp"),
             (
@@ -306,8 +349,8 @@ mod tests {
                 "SRT line 2: cue ends before it starts",
             ),
             (
-                "1\n00:00:01,000 --> 00:00:02,000\nOne\n\nstray text after a blank line\n",
-                "SRT line 5: expected a cue number or a timing line, found `stray text after a blank line`",
+                "1\n00:00:01,000 --> 00:00:02,000\nOne\n\n00:00:03,000 --> 4\nx\n",
+                "SRT line 5: invalid timestamp `4`",
             ),
         ] {
             let message = error_message(document);
@@ -320,6 +363,7 @@ mod tests {
         assert!(looks_like_srt("\n\n1\n00:00:01,000 --> 00:00:02,000\nx"));
         assert!(looks_like_srt("00:00:01,000 --> 00:00:02,000\nx"));
         assert!(!looks_like_srt("Hello\n00:00:01,000 --> 00:00:02,000"));
+        assert!(!looks_like_srt("--> not a timing line"));
         assert!(!looks_like_srt(""));
     }
 }
