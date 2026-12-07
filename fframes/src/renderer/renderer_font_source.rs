@@ -262,6 +262,29 @@ mod tests {
     }
 
     #[test]
+    fn media_fonts_are_borrowed_from_the_provider_not_copied() {
+        // What a media provider hands to `add_font`: bytes it owns for as long as it lives.
+        let media_font: Arc<dyn AsRef<[u8]> + Sync + Send> =
+            Arc::new(std::fs::read(DM_SANS_PATH).expect("DM Sans test font exists"));
+        let media_bytes = media_font.as_ref().as_ref().as_ptr_range();
+
+        let mut source = RendererFontSource::new();
+        source.add_font("DMSans-Medium.ttf".into(), Arc::clone(&media_font));
+        let font_id = source.fontdb.faces().next().expect("face is registered").id;
+
+        let first = source.load_face(font_id).expect("face loads");
+        let second = source
+            .load_face(font_id)
+            .expect("face loads from the cache");
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(first.data.as_ref().as_ref().as_ptr_range(), media_bytes);
+
+        // The cache holds the provider's allocation and goes away with the font source.
+        drop((first, second, source));
+        assert_eq!(Arc::strong_count(&media_font), 1);
+    }
+
+    #[test]
     fn resolve_font_caches_loaded_faces_across_calls_and_threads() {
         let temp_dir =
             std::env::temp_dir().join(format!("fframes-font-cache-test-{}", std::process::id()));
