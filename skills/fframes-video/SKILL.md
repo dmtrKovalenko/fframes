@@ -78,7 +78,7 @@ live in VTT/JSON loaded through the same media provider. Put source files into `
 as the user gave them.
 
 - Do not write Python, shell or ffmpeg scripts that cut, join, retime or grade media, that
-  generate Rust code or data tables, or that change the file after `$R render` (remux, retag,
+  generate Rust code or data tables, or that change the file after `F render` (remux, retag,
   replace the audio). Reading files to measure them (`ffprobe`, a sync offset) is fine.
 - Footage: make one scene for each spoken segment. `Clip::new("IMG_0926.mov", 19.2..24.7)`
   plays seconds 19.2 to 24.7 of the file. The scene's `fn audio` places the voice recorded
