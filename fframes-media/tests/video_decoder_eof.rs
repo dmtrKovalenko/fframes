@@ -580,3 +580,63 @@ fn playback_speed_scales_the_source_time() {
     assert_speed(1.4, 7, 5);
     assert_speed(0.5, 1, 2);
 }
+
+#[test]
+fn offsets_count_from_the_first_timestamp_of_the_file() {
+    // Files cut with `-copyts` or remuxed from a stream keep the first timestamp of the
+    // source, here 1.4 s like MPEG-TS.
+    let fixture = VideoFixture::with_rate(0, FPS, 8);
+    let file = fixture.path().with_extension("mkv");
+    let frames = 90;
+    let output = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=32x32:rate=30",
+            "-frames:v",
+            &frames.to_string(),
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-output_ts_offset",
+            "1.4",
+        ])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let mut decoder = unsafe { FFmpegDecoder::new(&file, FPS, 1) }.unwrap();
+    assert!(unsafe { decoder.decode_up_to(0) }.unwrap());
+    let start = unsafe { decoder.get_raw_frame().timestamp_seconds() };
+    assert!(start > 1.0, "the fixture starts at {start}s");
+    let shows = |decoder: &FFmpegDecoder| {
+        let seconds = unsafe { decoder.get_raw_frame().timestamp_seconds() } - start;
+        (seconds * FPS as f32).round() as i64
+    };
+
+    for index in 0..frames {
+        assert!(
+            unsafe { decoder.decode_up_to(index) }.unwrap(),
+            "missing frame {index}"
+        );
+        assert_eq!(shows(&decoder), index, "offset {index}");
+    }
+    assert!(!unsafe { decoder.decode_up_to(frames) }.unwrap());
+
+    assert!(unsafe { decoder.decode_looping(frames + 75) }.unwrap());
+    assert_eq!(shows(&decoder), 75, "looping offset {}", frames + 75);
+
+    let mut clip = unsafe { FFmpegDecoder::new(&file, FPS, 1) }.unwrap();
+    assert!(unsafe { clip.decode_at_seconds(2.5) }.unwrap());
+    assert_eq!(shows(&clip), 75, "2.5 seconds into the file");
+}

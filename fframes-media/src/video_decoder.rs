@@ -12,23 +12,41 @@ use std::ptr;
 use std::sync::{Arc, Mutex};
 use usvgr::PreloadedImageData;
 
-/// The video stream's duration in its own time base. Matroska and `WebM` leave the stream
-/// duration unset (`AV_NOPTS_VALUE`); their muxers write each track's length as a `DURATION`
-/// tag instead, so use that. Only when the tag is missing too fall back to the container's
-/// duration, which also covers any longer audio track. Any of these can be missing or 0; the
-/// caller treats a non-positive duration as unknown.
-unsafe fn stream_duration(fmt_ctx: *mut AVFormatContext, stream: *mut AVStream) -> i64 {
+/// The video stream's duration in its own time base, from `start` ([`stream_start`]).
+/// Matroska and `WebM` leave the stream duration unset (`AV_NOPTS_VALUE`); their muxers write
+/// the time each track ends at as a `DURATION` tag instead, so use that. Only when the tag is
+/// missing too fall back to the container's duration, which also covers any longer audio
+/// track. Any of these can be missing or 0; the caller treats a non-positive duration as
+/// unknown.
+unsafe fn stream_duration(fmt_ctx: *mut AVFormatContext, stream: *mut AVStream, start: i64) -> i64 {
     unsafe {
         if (*stream).duration > 0 {
             return (*stream).duration;
         }
         if let Some(micros) = duration_tag(stream) {
-            return av_rescale_q(micros, AV_TIME_BASE_Q, (*stream).time_base);
+            return av_rescale_q(micros, AV_TIME_BASE_Q, (*stream).time_base) - start;
         }
         if (*fmt_ctx).duration <= 0 {
             return (*stream).duration;
         }
         av_rescale_q((*fmt_ctx).duration, AV_TIME_BASE_Q, (*stream).time_base)
+    }
+}
+
+/// The time the file starts at, in the stream's time base. Offset 0 shows the frame at this
+/// time. MPEG-TS starts at 1.4 s, a file cut with `-copyts` at the cut. The container's start
+/// is the earliest of its streams, so the video keeps its place next to the embedded audio,
+/// which plays from its first sample. `ffmpeg -ss` counts from the same time. The stream's
+/// own start is used when the container has none.
+unsafe fn stream_start(fmt_ctx: *mut AVFormatContext, stream: *mut AVStream) -> i64 {
+    unsafe {
+        if (*fmt_ctx).start_time != AV_NOPTS_VALUE {
+            return av_rescale_q((*fmt_ctx).start_time, AV_TIME_BASE_Q, (*stream).time_base);
+        }
+        if (*stream).start_time != AV_NOPTS_VALUE {
+            return (*stream).start_time;
+        }
+        0
     }
 }
 
@@ -100,6 +118,8 @@ struct VideoStreamInfo {
     color_range: AVColorRange,
     time_base: AVRational,
     frame_rate: AVRational,
+    /// See [`stream_start`].
+    start: i64,
     duration: i64,
 }
 
@@ -650,13 +670,14 @@ impl FFmpegDecoder {
 
     /// The stream position of the offset, in the stream's time base.
     fn offset_pts(&self, offset: i64) -> i64 {
-        unsafe {
-            av_rescale_q(
-                offset,
-                self.custom_time_base,
-                self.video_stream_info.time_base,
-            )
-        }
+        self.video_stream_info.start
+            + unsafe {
+                av_rescale_q(
+                    offset,
+                    self.custom_time_base,
+                    self.video_stream_info.time_base,
+                )
+            }
     }
 
     /// The exact stream duration, in the stream's time base. `None` if it is unknown.
@@ -860,6 +881,7 @@ impl FFmpegDecoder {
                 }
                 None => (width, height),
             };
+            let start = stream_start(fmt_ctx, stream);
             Ok((
                 video_dec_ctx,
                 VideoStreamInfo {
@@ -872,7 +894,8 @@ impl FFmpegDecoder {
                     color_space: (*video_dec_ctx).colorspace,
                     color_range: (*video_dec_ctx).color_range,
                     time_base: (*stream).time_base,
-                    duration: stream_duration(fmt_ctx, stream),
+                    start,
+                    duration: stream_duration(fmt_ctx, stream, start),
                     frame_rate: (*stream).r_frame_rate,
                 },
             ))
@@ -972,8 +995,9 @@ impl FFmpegDecoder {
                 return self.decode_up_to_pts(pts);
             };
 
-            let loop_index = pts.div_euclid(duration);
-            let pts = pts.rem_euclid(duration);
+            let start = self.video_stream_info.start;
+            let loop_index = (pts - start).div_euclid(duration);
+            let pts = start + (pts - start).rem_euclid(duration);
             if loop_index != self.current_loop {
                 self.current_loop = loop_index;
                 self.seek_to_pts(pts)?;
@@ -985,8 +1009,8 @@ impl FFmpegDecoder {
 
             // The frames end before the stream's duration: start the next loop.
             self.current_loop += 1;
-            self.seek_to_pts(0)?;
-            self.decode_up_to_pts(0)
+            self.seek_to_pts(start)?;
+            self.decode_up_to_pts(start)
         }
     }
 
@@ -1085,7 +1109,7 @@ impl FFmpegDecoder {
                 },
                 self.video_stream_info.time_base,
             );
-            self.decode_up_to_pts(pts)
+            self.decode_up_to_pts(self.video_stream_info.start + pts)
         }
     }
 
@@ -1145,7 +1169,7 @@ impl FFmpegDecoder {
                 AVRational { num: 1, den: 1 },
                 self.video_stream_info.time_base,
             );
-            let last_pts = self.last_pts.unwrap_or(0);
+            let last_pts = self.last_pts.unwrap_or(self.video_stream_info.start);
             if target_pts < last_pts || target_pts - last_pts > seek_ahead {
                 self.seek_to_pts(target_pts)?;
             }
@@ -1186,9 +1210,9 @@ impl FFmpegDecoder {
                         // the stream (e.g. a 24 fps clip sampled at 30 fps): the last frame is
                         // still the one on screen, so return it instead of reporting the end.
                         let shows_last_frame = self.has_decoded_frame
-                            && self
-                                .stream_duration()
-                                .is_some_and(|duration| target_pts < duration);
+                            && self.stream_duration().is_some_and(|duration| {
+                                target_pts < self.video_stream_info.start + duration
+                            });
                         if shows_last_frame {
                             self.transfer_hardware_surface_data(target_frame)?;
                         }
@@ -1463,6 +1487,7 @@ mod color_tests {
             color_range: range,
             time_base: AVRational { num: 1, den: 30 },
             frame_rate: AVRational { num: 30, den: 1 },
+            start: 0,
             duration: 1,
         })
     }
