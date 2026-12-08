@@ -641,13 +641,12 @@ fn offsets_count_from_the_first_timestamp_of_the_file() {
     assert_eq!(shows(&clip), 75, "2.5 seconds into the file");
 }
 
-#[test]
-fn a_duration_tag_from_mkvmerge_is_a_length() {
-    // FFmpeg's DURATION tag is the time the track ends at, mkvmerge's is the track's length
-    // (marked by `_STATISTICS_TAGS`). Write the FFmpeg file, then put mkvmerge's value in.
-    let fixture = VideoFixture::with_rate(0, FPS, 8);
+/// A 3 s Matroska file starting at 1.4 s whose video track lists `DURATION` in mkvmerge's
+/// `_STATISTICS_TAGS`. As `FFmpeg` writes it, the tag holds the end time (4.4 s), as left by
+/// `ffmpeg -copyts -c copy` of an mkvmerge file. With `mkvmerge`, the file is changed to what
+/// mkvmerge writes: the length (3 s) in the tag and a muxing app other than `Lavf`.
+fn matroska_with_statistics_tags(fixture: &VideoFixture, mkvmerge: bool) -> std::path::PathBuf {
     let file = fixture.path().with_extension("mkv");
-    let frames = 90;
     let output = Command::new("ffmpeg")
         .args([
             "-v",
@@ -658,7 +657,7 @@ fn a_duration_tag_from_mkvmerge_is_a_length() {
             "-i",
             "testsrc2=size=32x32:rate=30",
             "-frames:v",
-            &frames.to_string(),
+            "90",
             "-c:v",
             "libx264",
             "-pix_fmt",
@@ -676,22 +675,37 @@ fn a_duration_tag_from_mkvmerge_is_a_length() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let mut bytes = std::fs::read(&file).unwrap();
-    let (end, length) = (b"00:00:04.400000000", b"00:00:03.000000000");
-    let at = bytes
-        .windows(end.len())
-        .position(|window| window == end)
-        .expect("FFmpeg's DURATION tag");
-    bytes[at..at + end.len()].copy_from_slice(length);
-    std::fs::write(&file, bytes).unwrap();
+    if mkvmerge {
+        let mut bytes = std::fs::read(&file).unwrap();
+        let replace = |bytes: &mut Vec<u8>, from: &[u8], to: &[u8]| {
+            let mut found = false;
+            while let Some(at) = bytes.windows(from.len()).position(|window| window == from) {
+                bytes[at..at + from.len()].copy_from_slice(to);
+                found = true;
+            }
+            assert!(found, "{}", String::from_utf8_lossy(from));
+        };
+        replace(&mut bytes, b"00:00:04.400000000", b"00:00:03.000000000");
+        replace(&mut bytes, b"Lavf", b"mkvm");
+        std::fs::write(&file, bytes).unwrap();
+    }
+    file
+}
 
-    let mut decoder = unsafe { FFmpegDecoder::new(&file, FPS, 1) }.unwrap();
-    assert!(unsafe { decoder.decode_up_to(0) }.unwrap());
-    let start = unsafe { decoder.get_raw_frame().timestamp_seconds() };
-    let shows = |decoder: &FFmpegDecoder| {
+#[test]
+fn a_duration_tag_is_an_end_time_from_ffmpeg_and_a_length_from_mkvmerge() {
+    for mkvmerge in [false, true] {
+        let fixture = VideoFixture::with_rate(0, FPS, 8);
+        let file = matroska_with_statistics_tags(&fixture, mkvmerge);
+        let mut decoder = unsafe { FFmpegDecoder::new(&file, FPS, 1) }.unwrap();
+        assert!(unsafe { decoder.decode_up_to(0) }.unwrap());
+        let start = unsafe { decoder.get_raw_frame().timestamp_seconds() };
+        assert!(unsafe { decoder.decode_looping(90 + 75) }.unwrap());
         let seconds = unsafe { decoder.get_raw_frame().timestamp_seconds() } - start;
-        (seconds * FPS as f32).round() as i64
-    };
-    assert!(unsafe { decoder.decode_looping(frames + 75) }.unwrap());
-    assert_eq!(shows(&decoder), 75, "looping offset {}", frames + 75);
+        assert_eq!(
+            (seconds * FPS as f32).round() as i64,
+            75,
+            "looping offset 165, mkvmerge: {mkvmerge}"
+        );
+    }
 }

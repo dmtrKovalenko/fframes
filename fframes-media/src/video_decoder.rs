@@ -14,8 +14,8 @@ use usvgr::PreloadedImageData;
 
 /// The video stream's duration in its own time base, from `start` ([`stream_start`]).
 /// Matroska and `WebM` leave the stream duration unset (`AV_NOPTS_VALUE`) and carry a
-/// `DURATION` tag instead, so use that. `FFmpeg` writes the time the track ends at; mkvmerge
-/// writes the track's length and lists the tag in `_STATISTICS_TAGS`. Only when the tag is
+/// `DURATION` tag instead, so use that ([`duration_tag_is_length`] tells which kind it is).
+/// Only when the tag is
 /// missing too fall back to the container's duration, which also covers any longer audio
 /// track. Any of these can be missing or 0; the caller treats a non-positive duration as
 /// unknown.
@@ -26,7 +26,7 @@ unsafe fn stream_duration(fmt_ctx: *mut AVFormatContext, stream: *mut AVStream, 
         }
         if let Some(micros) = duration_tag(stream) {
             let tagged = av_rescale_q(micros, AV_TIME_BASE_Q, (*stream).time_base);
-            return if is_statistics_tag(stream, "DURATION") {
+            return if duration_tag_is_length(fmt_ctx, stream) {
                 tagged
             } else {
                 tagged - start
@@ -56,20 +56,22 @@ unsafe fn stream_start(fmt_ctx: *mut AVFormatContext, stream: *mut AVStream) -> 
     }
 }
 
-/// Whether mkvmerge's `_STATISTICS_TAGS` lists `name` among the tags it computed.
-unsafe fn is_statistics_tag(stream: *mut AVStream, name: &str) -> bool {
-    let entry = unsafe {
-        av_dict_get(
-            (*stream).metadata,
-            c"_STATISTICS_TAGS".as_ptr(),
-            ptr::null(),
-            0,
-        )
+/// Whether the `DURATION` tag is the track's length rather than the time it ends at.
+/// `FFmpeg` writes the end time every time it muxes (the muxing app reads `Lavf…`) and drops
+/// the input's tag. mkvmerge writes the length and lists the tag in `_STATISTICS_TAGS`, which
+/// an `FFmpeg` remux keeps, so the muxer is checked first.
+unsafe fn duration_tag_is_length(fmt_ctx: *mut AVFormatContext, stream: *mut AVStream) -> bool {
+    let tag = |dict: *mut AVDictionary, key: &CStr| {
+        let entry = unsafe { av_dict_get(dict, key.as_ptr(), ptr::null(), 0) };
+        (!entry.is_null())
+            .then(|| unsafe { CStr::from_ptr((*entry).value) }.to_str().ok())
+            .flatten()
     };
-    !entry.is_null()
-        && unsafe { CStr::from_ptr((*entry).value) }
-            .to_str()
-            .is_ok_and(|names| names.split_whitespace().any(|tag| tag == name))
+    let muxed_by_ffmpeg =
+        tag(unsafe { (*fmt_ctx).metadata }, c"encoder").is_some_and(|app| app.starts_with("Lavf"));
+    !muxed_by_ffmpeg
+        && tag(unsafe { (*stream).metadata }, c"_STATISTICS_TAGS")
+            .is_some_and(|names| names.split_whitespace().any(|name| name == "DURATION"))
 }
 
 /// The stream's `DURATION` tag (`HH:MM:SS.nnnnnnnnn`) in `AV_TIME_BASE` units.
