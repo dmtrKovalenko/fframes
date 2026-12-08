@@ -106,7 +106,7 @@ sudo pacman -S ninja yasm nasm ffmpeg x264 x265 opus clang
 ```
 
 Windows links a prebuilt FFmpeg 9 shared build instead (set `FFMPEG_DIR` to the unzipped
-`ffmpeg-n9.0-latest-win64-gpl-shared` build from BtbN/FFmpeg-Builds, add its `bin` to `PATH`,
+`ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0` build from BtbN/FFmpeg-Builds, add its `bin` to `PATH`,
 install LLVM with `winget install LLVM.LLVM` and set `LIBCLANG_PATH`). Details are in the
 fframes README.
 
