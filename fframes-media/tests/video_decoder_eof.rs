@@ -640,3 +640,58 @@ fn offsets_count_from_the_first_timestamp_of_the_file() {
     assert!(unsafe { clip.decode_at_seconds(2.5) }.unwrap());
     assert_eq!(shows(&clip), 75, "2.5 seconds into the file");
 }
+
+#[test]
+fn a_duration_tag_from_mkvmerge_is_a_length() {
+    // FFmpeg's DURATION tag is the time the track ends at, mkvmerge's is the track's length
+    // (marked by `_STATISTICS_TAGS`). Write the FFmpeg file, then put mkvmerge's value in.
+    let fixture = VideoFixture::with_rate(0, FPS, 8);
+    let file = fixture.path().with_extension("mkv");
+    let frames = 90;
+    let output = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=32x32:rate=30",
+            "-frames:v",
+            &frames.to_string(),
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-output_ts_offset",
+            "1.4",
+            "-metadata:s:v:0",
+            "_STATISTICS_TAGS=BPS DURATION NUMBER_OF_FRAMES NUMBER_OF_BYTES",
+        ])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut bytes = std::fs::read(&file).unwrap();
+    let (end, length) = (b"00:00:04.400000000", b"00:00:03.000000000");
+    let at = bytes
+        .windows(end.len())
+        .position(|window| window == end)
+        .expect("FFmpeg's DURATION tag");
+    bytes[at..at + end.len()].copy_from_slice(length);
+    std::fs::write(&file, bytes).unwrap();
+
+    let mut decoder = unsafe { FFmpegDecoder::new(&file, FPS, 1) }.unwrap();
+    assert!(unsafe { decoder.decode_up_to(0) }.unwrap());
+    let start = unsafe { decoder.get_raw_frame().timestamp_seconds() };
+    let shows = |decoder: &FFmpegDecoder| {
+        let seconds = unsafe { decoder.get_raw_frame().timestamp_seconds() } - start;
+        (seconds * FPS as f32).round() as i64
+    };
+    assert!(unsafe { decoder.decode_looping(frames + 75) }.unwrap());
+    assert_eq!(shows(&decoder), 75, "looping offset {}", frames + 75);
+}

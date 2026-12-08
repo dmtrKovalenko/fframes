@@ -13,8 +13,9 @@ use std::sync::{Arc, Mutex};
 use usvgr::PreloadedImageData;
 
 /// The video stream's duration in its own time base, from `start` ([`stream_start`]).
-/// Matroska and `WebM` leave the stream duration unset (`AV_NOPTS_VALUE`); their muxers write
-/// the time each track ends at as a `DURATION` tag instead, so use that. Only when the tag is
+/// Matroska and `WebM` leave the stream duration unset (`AV_NOPTS_VALUE`) and carry a
+/// `DURATION` tag instead, so use that. `FFmpeg` writes the time the track ends at; mkvmerge
+/// writes the track's length and lists the tag in `_STATISTICS_TAGS`. Only when the tag is
 /// missing too fall back to the container's duration, which also covers any longer audio
 /// track. Any of these can be missing or 0; the caller treats a non-positive duration as
 /// unknown.
@@ -24,7 +25,12 @@ unsafe fn stream_duration(fmt_ctx: *mut AVFormatContext, stream: *mut AVStream, 
             return (*stream).duration;
         }
         if let Some(micros) = duration_tag(stream) {
-            return av_rescale_q(micros, AV_TIME_BASE_Q, (*stream).time_base) - start;
+            let tagged = av_rescale_q(micros, AV_TIME_BASE_Q, (*stream).time_base);
+            return if is_statistics_tag(stream, "DURATION") {
+                tagged
+            } else {
+                tagged - start
+            };
         }
         if (*fmt_ctx).duration <= 0 {
             return (*stream).duration;
@@ -48,6 +54,22 @@ unsafe fn stream_start(fmt_ctx: *mut AVFormatContext, stream: *mut AVStream) -> 
         }
         0
     }
+}
+
+/// Whether mkvmerge's `_STATISTICS_TAGS` lists `name` among the tags it computed.
+unsafe fn is_statistics_tag(stream: *mut AVStream, name: &str) -> bool {
+    let entry = unsafe {
+        av_dict_get(
+            (*stream).metadata,
+            c"_STATISTICS_TAGS".as_ptr(),
+            ptr::null(),
+            0,
+        )
+    };
+    !entry.is_null()
+        && unsafe { CStr::from_ptr((*entry).value) }
+            .to_str()
+            .is_ok_and(|names| names.split_whitespace().any(|tag| tag == name))
 }
 
 /// The stream's `DURATION` tag (`HH:MM:SS.nnnnnnnnn`) in `AV_TIME_BASE` units.
@@ -1143,7 +1165,9 @@ impl FFmpegDecoder {
 
     unsafe fn decode_up_to_pts(&mut self, target_pts: i64) -> Result<bool> {
         unsafe {
-            if (*self.frame_buf.latest_av_frame).pts == target_pts {
+            // After a seek the frame holds the -1 placeholder until something is decoded, and
+            // with a start before 0 a target can be just as low.
+            if self.has_decoded_frame && (*self.frame_buf.latest_av_frame).pts == target_pts {
                 return Ok(true);
             }
             // A recent frame leaves the stream position alone, so the worker that
@@ -1175,7 +1199,7 @@ impl FFmpegDecoder {
             }
             self.last_pts = Some(target_pts);
 
-            if (*self.frame_buf.latest_av_frame).pts >= target_pts {
+            if self.has_decoded_frame && (*self.frame_buf.latest_av_frame).pts >= target_pts {
                 return Ok(true);
             }
 
