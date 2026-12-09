@@ -76,3 +76,50 @@ Targets for the report:
 The waveform image shows cue ticks (yellow) under the scene lines (purple): each sound should
 sit where its visual event is. For a precise check use `audio at` on the event time and a
 `frame` of the same time.
+
+## Preserving the original soundtrack in a fractional-rate export
+
+This is the soundtrack half of the one post-render step the skill permits (see
+"Matching a fractional-rate reference" in `api.md`). Use it only when the final file must
+match a fractional-rate source, for example 30000/1001 fps, and keep that source's
+soundtrack. Render at the integer fps as usual; do not place the original soundtrack in the
+audio map expecting it to survive, because this step discards the rendered audio and copies
+the soundtrack from the source file instead:
+
+```bash
+ffmpeg -i rendered.mp4 -i source.mp4 \
+  -map 0:v:0 -map 1:a:0 \
+  -vf 'settb=1/30000,setpts=N*1001' -r 30000/1001 -fps_mode cfr \
+  -video_track_timescale 30000 \
+  -c:v libx264 -pix_fmt yuv420p -c:a copy \
+  final.mp4
+```
+
+`-c:a copy` keeps the original soundtrack bit for bit, at its original timing, while the
+video frames are restamped to 1001-tick intervals. The command assumes the soundtrack and
+the rendered video start at the same moment; if you measured a start offset between them,
+shift the source input by that offset with `-itsoffset <seconds>` before `-i source.mp4`
+(positive delays the soundtrack) and write the measured value and its direction next to the
+command, as with any measured constant.
+
+Check the result before delivering it:
+
+```bash
+ffprobe -v error -select_streams v:0 \
+  -show_entries stream=avg_frame_rate,nb_frames,duration,start_time final.mp4
+ffprobe -v error -select_streams a:0 \
+  -show_entries stream=codec_name,duration,start_time final.mp4
+```
+
+The frame rate reads `30000/1001`, `nb_frames` equals the rendered file's frame count (no
+frame dropped or duplicated), the video duration is `nb_frames * 1001 / 30000` seconds, and
+the audio duration and start time match the source soundtrack. If the durations disagree by
+more than one frame interval, the soundtrack and the picture do not cover the same span:
+stop and tell the user instead of trimming or stretching either stream to fit.
+
+Limits: this procedure replaces the rendered audio, so music, voice or effects added in the
+audio map would be lost. Mixing added sound with the preserved soundtrack in the fractional
+export is not supported; tell the user and offer the closest result that works (the integer
+export with the full mix, or the fractional export with the original soundtrack only). If
+the output container cannot hold the source audio codec, `-c:a copy` fails; re-encoding the
+soundtrack is no longer preservation, so say so before doing it.
