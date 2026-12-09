@@ -289,6 +289,31 @@ fn runtime_and_embedded_subtitles_use_the_same_provider_contract() {
     ));
 }
 
+#[test]
+fn prepare_resolves_font_once_for_entire_track() {
+    let fonts = Fonts::default();
+    let track = CaptionTrack::new([
+        CaptionCue::words(
+            0.0,
+            1.0,
+            [
+                CaptionWord::new("First", 0.0, 0.3),
+                CaptionWord::new("cue", 0.3, 0.6),
+                CaptionWord::new("words", 0.6, 1.0),
+            ],
+        ),
+        CaptionCue::text(1.0, 2.0, "Second cue with multiple words"),
+    ])
+    .unwrap();
+    let component = Captions::new(track, CaptionRect::new(0.0, 0.0, 400.0, 200.0)).font("Test", 10);
+    let mut frame = Frame::new(0, 0, 10);
+    let words = component
+        .words_at(0.1, &mut frame, &context(Some(&fonts), None))
+        .unwrap();
+    assert_eq!(words.len(), 3);
+    assert_eq!(fonts.0.load(Ordering::Relaxed), 1);
+}
+
 // `include_media_dir!` defines module-level helpers, so a second media folder needs its own module.
 #[cfg(feature = "srt")]
 mod srt_media {

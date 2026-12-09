@@ -322,32 +322,50 @@ impl TextOverflow<'_> {
     }
 }
 
-fn char_width(
-    char: char,
-    font_face: &dyn FontFace,
-    font_size: usize,
-    font_variant: FontVariant,
-) -> usize {
-    match font_variant {
-        FontVariant::Monospaced(mono_width) => mono_width,
-        FontVariant::Variable => font_face
-            .resolve_char_width(font_size, char)
-            .unwrap_or_default(),
-    }
+/// A font face resolved once for a [`FontQuery`] so callers can measure many
+/// words or characters without repeating [`FontSource::resolve_font`] and
+/// [`FontFace::font_variant`] calls.
+pub(crate) struct ResolvedFont<'a> {
+    face: Box<dyn FontFace<'a> + 'a>,
+    size: usize,
+    variant: FontVariant,
 }
 
-fn calc_text_width(
-    text: &str,
-    font_face: &dyn FontFace,
-    font_size: usize,
-    font_variant: FontVariant,
-) -> usize {
-    match text {
-        "" | "\n" | "\r" => 0,
-        text => text
-            .chars()
-            .map(|char| char_width(char, font_face, font_size, font_variant))
-            .sum(),
+impl<'a> ResolvedFont<'a> {
+    pub(crate) fn resolve(
+        query: FontQuery<'_>,
+        font_source: &'a (dyn FontSource<'a> + 'a),
+    ) -> Option<Self> {
+        let face =
+            font_source.resolve_font(query.family, query.weight, query.style, query.stretch)?;
+        Self::from_face(face, query.size)
+    }
+
+    fn from_face(face: Box<dyn FontFace<'a> + 'a>, size: usize) -> Option<Self> {
+        let variant = face.font_variant(size)?;
+        Some(Self {
+            face,
+            size,
+            variant,
+        })
+    }
+
+    fn try_char_width(&self, ch: char) -> Option<usize> {
+        match self.variant {
+            FontVariant::Monospaced(mono_width) => Some(mono_width),
+            FontVariant::Variable => self.face.resolve_char_width(self.size, ch),
+        }
+    }
+
+    pub(crate) fn char_width(&self, ch: char) -> usize {
+        self.try_char_width(ch).unwrap_or_default()
+    }
+
+    pub(crate) fn text_width(&self, text: &str) -> usize {
+        match text {
+            "" | "\n" | "\r" => 0,
+            text => text.chars().map(|ch| self.char_width(ch)).sum(),
+        }
     }
 }
 
@@ -360,25 +378,17 @@ pub(crate) fn text_fit_impl<'a>(
     overflow: TextOverflow,
     font_source: &'a (dyn FontSource<'a> + 'a),
 ) -> Option<Cow<'a, str>> {
-    let font_face = font_source.resolve_font(
-        font_query.family,
-        font_query.weight,
-        font_query.style,
-        font_query.stretch,
-    )?;
-    let font_variant = font_face.font_variant(font_query.size)?;
-    let width =
-        |text: &str| calc_text_width(text, font_face.as_ref(), font_query.size, font_variant);
+    let font = ResolvedFont::resolve(font_query, font_source)?;
 
     let marker = overflow.marker();
-    let marker_width = width(marker);
+    let marker_width = font.text_width(marker);
 
     // One pass over the glyphs: `fits_end` is the end of the longest prefix
     // that leaves room for the marker, `total` the width of the whole text.
     let mut total = 0;
     let mut fits_end = 0;
     for (index, char) in value.char_indices() {
-        total += char_width(char, font_face.as_ref(), font_query.size, font_variant);
+        total += font.char_width(char);
         if total + marker_width <= max_width {
             fits_end = index + char.len_utf8();
         }
@@ -407,20 +417,7 @@ pub(crate) fn text_get_width_impl<'a>(
     text: &str,
     font_source: &'a (dyn FontSource<'a> + 'a),
 ) -> Option<usize> {
-    let font_face = font_source.resolve_font(
-        font_query.family,
-        font_query.weight,
-        font_query.style,
-        font_query.stretch,
-    )?;
-
-    let font_variant = font_face.font_variant(font_query.size)?;
-    Some(calc_text_width(
-        text,
-        font_face.as_ref(),
-        font_query.size,
-        font_variant,
-    ))
+    Some(ResolvedFont::resolve(font_query, font_source)?.text_width(text))
 }
 
 pub(crate) fn text_wrap_impl<
@@ -442,20 +439,17 @@ pub(crate) fn text_wrap_impl<
         ..
     } = options;
 
-    let Some(font_face) =
-        font_source.resolve_font(font.family, font.weight, font.style, font.stretch)
+    let Some(face) = font_source.resolve_font(font.family, font.weight, font.style, font.stretch)
     else {
-        crate::log!(
-            "ERROR breaking lines: font is not resolved. Make sure that system fonts are not available for break_lines feature in editor."
+        crate::log::warn!(
+            "can not break lines: the font \"{}\" is not resolved (system fonts are not available in the editor)",
+            font.family
         );
         return None;
     };
 
-    let font_variant = font_face.font_variant(font.size)?;
-    let space_width = match font_variant {
-        crate::FontVariant::Monospaced(mono_width) => mono_width,
-        crate::FontVariant::Variable => font_face.resolve_char_width(font.size, ' ')?,
-    };
+    let resolved = ResolvedFont::from_face(face, font.size)?;
+    let space_width = resolved.try_char_width(' ')?;
 
     let mut structure: Vec<(Vec<String>, usize)> = vec![(vec![], 0usize)];
     let line_height_in_px = line_height * font.size as f32;
@@ -464,7 +458,7 @@ pub(crate) fn text_wrap_impl<
         let mut is_first_word_in_line = true;
 
         for word in line.split_whitespace() {
-            let word_width = calc_text_width(word, font_face.as_ref(), font.size, font_variant);
+            let word_width = resolved.text_width(word);
             let (last_line, last_line_width) = structure.last_mut()?;
 
             // The first word of a line is never preceded by a space.
@@ -539,25 +533,15 @@ pub fn estimate_text_width<'a>(
     text: &'a str,
     options: EstimateTextWidthOptions<'a>,
 ) -> Option<usize> {
-    let EstimateTextWidthOptions {
-        font_family,
-        font_size,
-        font_weight,
-        font_style,
-        font_stretch,
-    } = options;
+    let font_query = FontQuery {
+        family: options.font_family,
+        size: options.font_size,
+        weight: options.font_weight,
+        style: options.font_style,
+        stretch: options.font_stretch,
+    };
 
-    let font_face =
-        ctx.font_source?
-            .resolve_font(font_family, font_weight, font_style, font_stretch)?;
-
-    let font_variant = font_face.font_variant(font_size)?;
-    Some(calc_text_width(
-        text,
-        font_face.as_ref(),
-        font_size,
-        font_variant,
-    ))
+    text_get_width_impl(font_query, text, ctx.font_source?)
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 [package]
 name = "fframes-media"
-version = "1.4.2"
+version = "1.4.4"
 description = "Media loaders used by different fframes packages. This crate is not meant to be used directly."
 authors = ["Dmitriy Kovalenko <dmtr.kovalenko@outlook.com>"]
 edition = "2024"
@@ -33,6 +33,8 @@ image = { version = "0.25.6", default-features = false, features = [
 usvgr.workspace = true
 libc = "0.2.159"
 log = "0.4"
+# The `tracing` feature only: `fframes::log` sends its records to tracing.
+tracing = { version = "0.1", optional = true, default-features = false, features = ["std"] }
 # The `wgpu` feature only: the editor never shares a GPU.
 wgpu = { version = "30", optional = true, default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan", "metal", "dx12"] }
 
@@ -81,6 +83,9 @@ exif = ["kamadak-exif"]
 # `wgpu_layer`: textures rendered with wgpu on the GPU of the rendering backend go into
 # frames without leaving the GPU (fframes re-exports it, fframes_three_d uses it)
 wgpu = ["dep:wgpu"]
+# `fframes::log` (the log of fframes and of libav) goes to the `tracing` crate, not to `log`.
+# With a subscriber fframes prints nothing: the subscriber gets the events.
+tracing = ["dep:tracing"]
 
 # licensing stuff
 libav-agree-gpl = ["ffmpeg-sys-fframes/build-license-gpl"]

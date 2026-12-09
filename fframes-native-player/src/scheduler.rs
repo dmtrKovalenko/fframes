@@ -332,10 +332,7 @@ impl Scheduler {
                     }
                 }
                 (Err(err), kind) => {
-                    eprintln!(
-                        "fframes player: failed to render frame {}: {err}",
-                        job.frame
-                    );
+                    fframes::log::error!("failed to render frame {}: {err}", job.frame);
                     if let JobKind::Playback { position, epoch } = kind {
                         self.complete(position, epoch, None);
                         on_frame_ready(FrameReady::Failed { position, epoch });

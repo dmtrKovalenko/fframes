@@ -82,7 +82,7 @@ dependencies = [
 
 [[package]]
 name = "anamorphic-video"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes",
  "fframes_native_player",
@@ -213,7 +213,7 @@ dependencies = [
 
 [[package]]
 name = "arm-example"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes",
  "fframes_native_player",
@@ -255,7 +255,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "audio-announce-editor-bridge-example"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "audio-announce-example",
  "fframes-editor-controller",
@@ -264,7 +264,7 @@ dependencies = [
 
 [[package]]
 name = "audio-announce-example"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "clap",
  "fframes",
@@ -315,7 +315,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "beta-editor-bridge"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "beta-example",
  "fframes-editor-controller",
@@ -328,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "beta-example"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes",
  "fframes_native_player",
@@ -510,7 +510,7 @@ dependencies = [
 
 [[package]]
 name = "captions-example"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes",
  "fframes_native_player",
@@ -520,7 +520,7 @@ dependencies = [
 
 [[package]]
 name = "cargo-fframes"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "clap",
  "dialoguer",
@@ -711,7 +711,7 @@ dependencies = [
 
 [[package]]
 name = "conference-splash-screen-bridge-example"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "conference-splash-screen-example",
  "fframes-editor-controller",
@@ -720,7 +720,7 @@ dependencies = [
 
 [[package]]
 name = "conference-splash-screen-example"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "clap",
  "fframes",
@@ -985,12 +985,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
 
 [[package]]
-name = "data-url"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c297a1c74b71ae29df00c3e22dd9534821d60eb9af5a0192823fa2acea70c2a"
-
-[[package]]
 name = "dialoguer"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1095,7 +1089,7 @@ checksum = "edf234dd1594d6dd434a8fb8cada51ddbbc593e40e4a01556a0b31c62da2775b"
 
 [[package]]
 name = "e2e-tests"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes",
  "lazy_static",
@@ -1104,7 +1098,7 @@ dependencies = [
 
 [[package]]
 name = "editor-bridge"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes-editor-controller",
  "marketing-example",
@@ -1200,7 +1194,7 @@ dependencies = [
 
 [[package]]
 name = "fframes"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "approx",
  "clap",
@@ -1219,7 +1213,7 @@ dependencies = [
  "libm",
  "log",
  "lru",
- "memmap",
+ "memmap2",
  "microfft",
  "num",
  "once_cell",
@@ -1241,14 +1235,14 @@ dependencies = [
 
 [[package]]
 name = "fframes-dylib"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes",
 ]
 
 [[package]]
 name = "fframes-editor-controller"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "console_error_panic_hook",
  "fframes",
@@ -1263,7 +1257,7 @@ dependencies = [
 
 [[package]]
 name = "fframes-intro"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes",
  "fframes_native_player",
@@ -1272,7 +1266,7 @@ dependencies = [
 
 [[package]]
 name = "fframes-media"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "base64 0.22.1",
  "bytemuck",
@@ -1285,6 +1279,7 @@ dependencies = [
  "quote",
  "serde",
  "serde_json",
+ "tracing",
  "ttf-parser",
  "usvgr",
  "wasm-bindgen",
@@ -1294,7 +1289,7 @@ dependencies = [
 
 [[package]]
 name = "fframes-media-dir-macro"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "base64 0.22.1",
  "bytemuck",
@@ -1307,7 +1302,7 @@ dependencies = [
 
 [[package]]
 name = "fframes_native_player"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "core-graphics-types 0.2.0",
  "cpal",
@@ -1322,7 +1317,7 @@ dependencies = [
 
 [[package]]
 name = "fframes_skia_renderer"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "ash",
  "core-foundation 0.10.0",
@@ -1340,7 +1335,7 @@ dependencies = [
 
 [[package]]
 name = "fframes_test_utils"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes",
  "futures",
@@ -1348,7 +1343,7 @@ dependencies = [
 
 [[package]]
 name = "fframes_three_d"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "base64 0.22.1",
  "bytemuck",
@@ -1690,7 +1685,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hello-word-bridge-example"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes-editor-controller",
  "hello-world-example",
@@ -1700,7 +1695,7 @@ dependencies = [
 
 [[package]]
 name = "hello-world-example"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "clap",
  "fframes",
@@ -2083,7 +2078,7 @@ dependencies = [
 
 [[package]]
 name = "lottie"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes",
  "fframes_native_player",
@@ -2092,7 +2087,7 @@ dependencies = [
 
 [[package]]
 name = "low-poly-art-bridge"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes-editor-controller",
  "low-poly-art-example",
@@ -2101,7 +2096,7 @@ dependencies = [
 
 [[package]]
 name = "low-poly-art-example"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes",
  "fframes_native_player",
@@ -2128,7 +2123,7 @@ checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 
 [[package]]
 name = "made-of-motion"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes",
  "fframes_native_player",
@@ -2147,7 +2142,7 @@ dependencies = [
 
 [[package]]
 name = "marketing-example"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes",
  "fframes_native_player",
@@ -2171,16 +2166,6 @@ name = "memchr"
 version = "2.7.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "78ca9ab1a0babb1e7d5695e3530886289c18cf2f87ec19a575a0abdce112e3a3"
-
-[[package]]
-name = "memmap"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6585fd95e7bb50d6cc31e20d4cf9afb4e2ba16c5846fc76793f11218da9c475b"
-dependencies = [
- "libc",
- "winapi",
-]
 
 [[package]]
 name = "memmap2"
@@ -2309,7 +2294,7 @@ dependencies = [
 
 [[package]]
 name = "neon-triangle-bridge-example"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes-editor-controller",
  "neon-triangle-example",
@@ -2319,7 +2304,7 @@ dependencies = [
 
 [[package]]
 name = "neon-triangle-example"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "clap",
  "fframes",
@@ -2951,7 +2936,7 @@ checksum = "8b870d8c151b6f2fb93e84a13146138f05d02ed11c7e7c54f8826aaaf7c9f184"
 
 [[package]]
 name = "pixel-bridge-example"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes-editor-controller",
  "pixel-example",
@@ -2960,7 +2945,7 @@ dependencies = [
 
 [[package]]
 name = "pixel-example"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "clap",
  "fframes",
@@ -3033,7 +3018,7 @@ dependencies = [
 
 [[package]]
 name = "podcast-editor-bridge"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes",
  "fframes-editor-controller",
@@ -3043,7 +3028,7 @@ dependencies = [
 
 [[package]]
 name = "podcast-example"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes",
  "fframes_native_player",
@@ -3403,7 +3388,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "render-bench"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "audio-announce-example",
  "beta-example",
@@ -3675,7 +3660,7 @@ dependencies = [
 
 [[package]]
 name = "shader-mode"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes",
  "fframes_native_player",
@@ -3684,7 +3669,7 @@ dependencies = [
 
 [[package]]
 name = "shaders-bridge-example"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes-editor-controller",
  "once_cell",
@@ -3694,7 +3679,7 @@ dependencies = [
 
 [[package]]
 name = "shaders-example"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "clap",
  "fframes",
@@ -3723,7 +3708,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "signal-lab"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes",
  "fframes_native_player",
@@ -3940,7 +3925,7 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "svg-in-3d-example"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes",
  "fframes_native_player",
@@ -3949,9 +3934,9 @@ dependencies = [
 
 [[package]]
 name = "svgr"
-version = "0.50.3"
+version = "0.51.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c4ca5d70fab22333f7ea7de99b5a7e273cf4b29bd9d8b28e3977b3daac7fc8f"
+checksum = "cc62121defc5d874eb9e47acb1462b837160f64b9b68e78d8638013a0ed9f014"
 dependencies = [
  "bytemuck",
  "gif",
@@ -3966,7 +3951,7 @@ dependencies = [
 
 [[package]]
 name = "svgr-macro"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "lazy_static",
  "proc-macro-crate",
@@ -3980,9 +3965,9 @@ dependencies = [
 
 [[package]]
 name = "svgrtypes"
-version = "0.50.3"
+version = "0.51.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d01e129db840881357043393e2b2ec41ed2f0f012409d27c324e25346091f070"
+checksum = "ab91e91f6c217d2fcfdda844740239d4fed8eb0ebef51cbb3fe057e716690b33"
 dependencies = [
  "kurbo",
  "proc-macro2",
@@ -4056,7 +4041,7 @@ checksum = "61c41af27dd6d1e27b1b16b489db798443478cef1f06a660c96db617ba5de3b1"
 
 [[package]]
 name = "teej-podcast-example-bridge"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes-editor-controller",
  "teej_podcast_example",
@@ -4065,7 +4050,7 @@ dependencies = [
 
 [[package]]
 name = "teej_podcast_example"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "clap",
  "fframes",
@@ -4136,7 +4121,7 @@ dependencies = [
 
 [[package]]
 name = "tiktok-editor-bridge"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes-editor-controller",
  "tiktok-example",
@@ -4145,7 +4130,7 @@ dependencies = [
 
 [[package]]
 name = "tiktok-example"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes",
  "fframes_native_player",
@@ -4156,7 +4141,7 @@ dependencies = [
 
 [[package]]
 name = "tiktok-media"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "fframes",
 ]
@@ -4347,6 +4332,9 @@ name = "tracing-core"
 version = "0.1.36"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
+dependencies = [
+ "once_cell",
+]
 
 [[package]]
 name = "ttf-parser"
@@ -4434,19 +4422,17 @@ checksum = "81e544489bf3d8ef66c953931f56617f423cd4b5494be343d9b9d3dda037b9a3"
 
 [[package]]
 name = "usvgr"
-version = "0.50.3"
+version = "0.51.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "157a8545c1764f266393e38b1b87450db31aac1edbe82ef32411c20a9c50731a"
+checksum = "572b0eb8cc9799cdb28f7e2d4d5c560ffab1304567ab589d8b81b3041b134de1"
 dependencies = [
  "ahash",
  "base64 0.22.1",
- "data-url",
  "flate2",
  "fontdb",
  "kurbo",
  "log",
  "lru",
- "pico-args",
  "png 0.17.16",
  "quote",
  "roxmltree",
@@ -4524,7 +4510,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vs-remotion-bench"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "ash",
  "fframes",
@@ -4746,7 +4732,7 @@ dependencies = [
 
 [[package]]
 name = "webvtt-parser"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "nom",
  "nom_locate",
@@ -4912,22 +4898,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "winapi"
-version = "0.3.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c839a674fcd7a98952e593242ea400abe93992746761e38641405d28b00f419"
-dependencies = [
- "winapi-i686-pc-windows-gnu",
- "winapi-x86_64-pc-windows-gnu",
-]
-
-[[package]]
-name = "winapi-i686-pc-windows-gnu"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac3b87c63620426dd9b991e5ce0329eff545bccbbb34f3be09ff6fb6ab51b7b6"
-
-[[package]]
 name = "winapi-util"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4935,12 +4905,6 @@ checksum = "cf221c93e13a30d793f7645a0e7762c55d169dbb0a49671918a2319d289b10bb"
 dependencies = [
  "windows-sys 0.59.0",
 ]
-
-[[package]]
-name = "winapi-x86_64-pc-windows-gnu"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 
 [[package]]
 name = "windows"

@@ -254,38 +254,12 @@ plugs it into the web editor for live preview. `examples/hello-world` is the min
 `examples/teej-podcast` shows video sources, dynamic media and the Skia GPU backend;
 `examples/beta` shows scenes.
 
-### 1. Scaffold the crate
+### 1. Start from an example
 
-```bash
-just new my-video                      # = cargo run -p cargo-fframes -- fframes new my-video --dir examples/my-video --yes
-cargo fframes new my-video --template multi-scene --fps 60 --backend skia-metal --yes   # anywhere
-curl -fsSL https://raw.githubusercontent.com/dmtrKovalenko/fframes/main/scripts/new-video.sh | bash -s -- my-video
-```
-
-`cargo-fframes new` asks for anything not passed when run in a terminal; `--yes` (or no
-terminal) never asks. Flags: `--template single-scene|multi-scene` (one scene in any format, or
-two scenes on a 16:9 grid), `--title`, `--format landscape|portrait|square|uhd`, `--fps`,
-`--backend cpu|skia-metal|skia-vulkan`, `--dir`, `--fframes-path <checkout>`. Inside this
-repository it uses workspace dependencies and registers the crate in the workspace members;
-elsewhere it pins the crates.io release matching its own version (`--git` for `main`,
-`--fframes-path` for a checkout) and makes the crate its own workspace. Every push to main
-publishes a nightly of all crates and `@fframes/editor` (`scripts/publish.sh`, version from
-`scripts/release-version.sh`); `./scripts/release.sh 1.2.3` cuts a release: it sets the
-versions, commits, pushes the `v1.2.3` tag, and CI publishes it and creates the GitHub release.
-
-The generated crate compiles and renders as is:
-
-```
-my-video/
-  Cargo.toml          # fframes with the `cli` and `compile-time-svgtree` features
-  media/              # embedded by include_media_dir! (a DM Sans font to start with)
-  src/lib.rs          # the Video from the template
-  src/main.rs         # fframes::cli (render, frame, strip, onion, svg, timeline, inspect, audio)
-```
-
-For the web editor copy `examples/hello-world/editor` next to it and adapt step 9; gate the
-`cli` and `compile-time-svgtree` features behind a `renderer` feature like hello-world does,
-the editor bridge builds the library with `default-features = false`.
+Copy `examples/hello-world` to `examples/my-video`, rename the crate and add it to the
+workspace members. Keep the `cli` and `compile-time-svgtree` features behind a `renderer`
+feature like hello-world does: the editor bridge builds the library with
+`default-features = false`.
 
 ### 2. Media
 
@@ -300,8 +274,8 @@ Images and audio are decoded once and kept in the build directory (`fframes-medi
 `OUT_DIR`, or next to the crate's build output when it has no build script). A rebuild
 decodes only the files that changed; an update of fframes or of its dependencies decodes
 all of them again. A changed, renamed or deleted file compiles the crate again. A file added to the
-folder does so only with the `build.rs` of `cargo fframes new` (it watches `media/`);
-without it, edit a source file of the crate.
+folder does so only with a `build.rs` that prints `cargo:rerun-if-changed=media`; without
+it, edit a source file of the crate.
 
 ```rust
 use fframes::include_media_dir;
@@ -800,7 +774,7 @@ let video = MyVideo { media: &media, title: &args.app.title.clone() };
 cli::new(&video, options).args(args).run()
 ```
 
-See `examples/teej-podcast/src/main.rs`; `cargo fframes new` generates the same setup.
+See `examples/teej-podcast/src/main.rs`.
 
 | command | what |
 | --- | --- |
@@ -815,7 +789,25 @@ See `examples/teej-podcast/src/main.rs`; `cargo fframes new` generates the same 
 | `preview [TIME] [--paused] [--mute]` | real-time GPU window (`fframes_native_player`), blocks until closed |
 
 Global flags: `--json` (one JSON document on stdout, JSON progress events on stderr),
-`--scale 0.5`, `--renderer cpu|skia-cpu|gpu` (another backend for this run, see below).
+`--scale 0.5`, `--renderer cpu|skia-cpu|gpu` (another backend for this run, see below),
+`-v` (the debug log of fframes on stderr: encoder options, fallbacks), `-vv` (also the info
+log of libav), `-vvv` (traces).
+
+Log:
+
+- Warnings and errors of fframes and its dependencies, and errors of libav, go to stderr as
+  `WARN  fframes::frame: message`. A repeated one is printed once. With `--json` a record is
+  `{"event":"log","level":..,"target":..,"message":..}`.
+- `RUST_LOG` sets levels per target in the form of `env_logger`
+  (`RUST_LOG=fframes=debug,libav=info,wgpu_core=info`). `FFRAMES_LOG=debug` is `-v`.
+- In code use `fframes::log::{error!, warn!, info!, debug!, trace!}`, not `println!`: stdout is
+  the result of the command. `fframes::log!` is `info!`, shown with `-v`. In the editor the
+  records go to the browser console.
+- A failed encoder names the error line of libav. The encoder warns about each option it does
+  not have (`crf` for `hevc_videotoolbox`): give an encoder its own options.
+- `fframes = { features = ["tracing"] }` sends the records to the `tracing` crate. fframes
+  prints nothing, and the subscriber of the application filters. The flags and variables
+  still set what libav and the crates that use `log` produce.
 Times: frames `120`, `3.2s`, `1:05`, `50%`, `start`/`end`, scenes `Intro` (`IntroScene` also
 matches), `#3`, `Intro[1]`, `Intro@1.5s`/`@50%`/`@end`; ranges `a..b`, `a..`, `..b`, `all` or
 a scene name.

@@ -6,7 +6,6 @@ use crate::Scenes;
 use crate::Video;
 use crate::VideoDecodersWorker;
 use crate::VideoSize;
-use crate::usvgr::fontdb;
 use crate::{AudioData, FFramesContext, ScenesWithAudio, TimeBase};
 use std::collections::HashMap;
 use std::path::Path;
@@ -146,9 +145,7 @@ impl<'a, 'media: 'a> FFramesRendererRuntime<'a> {
         }
         let timeline = Self::resolve_audio_timeline(time_base, video, &scenes, &audio, media)?;
 
-        let mut font_source = RendererFontSource {
-            fontdb: fontdb::Database::new(),
-        };
+        let mut font_source = RendererFontSource::new();
 
         if let Some(media) = media {
             media.populate_font_source(&mut font_source);
@@ -236,6 +233,8 @@ pub fn render<
     render_backend: TBackend,
     options: &'a RenderOptions<'a, 'media>,
 ) -> FFramesRendererResult<()> {
+    // Warnings on stderr, unless `fframes::log::init` or the application set the log up.
+    crate::log::ensure_init();
     let logger = fframes_logger::make_logger(options.logger.clone());
 
     let output = PathBuf::from(output.as_ref());
@@ -268,7 +267,7 @@ pub fn render<
     };
 
     if options.load_system_fonts {
-        font_source.fontdb.load_system_fonts();
+        font_source.load_system_fonts();
     }
 
     let frame_range = options.output_frame_range(timeline.duration_in_frames);
@@ -361,7 +360,7 @@ pub fn render_frame<
     }
 
     if options.load_system_fonts {
-        font_source.fontdb.load_system_fonts();
+        font_source.load_system_fonts();
     }
 
     let ctx = FFramesContext {

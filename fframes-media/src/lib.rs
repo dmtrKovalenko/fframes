@@ -3,6 +3,7 @@ mod audio;
 mod error;
 mod font;
 mod images;
+pub mod log;
 mod raw_file;
 // Detection is always compiled so that SRT input without the feature gets a clear error.
 #[cfg_attr(not(feature = "srt"), allow(dead_code))]
@@ -27,6 +28,8 @@ thread_local! {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod audio_decoder;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod libav_log;
 #[cfg(not(target_arch = "wasm32"))]
 mod video_decoder;
 #[cfg(not(target_arch = "wasm32"))]

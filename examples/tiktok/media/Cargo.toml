@@ -1,6 +1,6 @@
 [package]
 name = "tiktok-media"
-version = "1.4.2"
+version = "1.4.4"
 authors = ["Dmitriy Kovalenko <dmtr.kovalenko@outlook.com>"]
 edition = "2024"
 

@@ -6,13 +6,16 @@ on:
     tags: [ "v*" ]
   pull_request:
     branches: [ main ]
-  # GitHub evicts caches that were not used for 7 days, rebuild them before that
-  # happens so the first PR after a quiet week does not rebuild Skia and FFmpeg.
+  # The nightly release of main, see the publish job. The run also rebuilds the caches
+  # before GitHub evicts them (7 days unused), so the first PR after a quiet week does not
+  # rebuild Skia and FFmpeg.
   schedule:
-    - cron: "0 5 * * 1,4"
+    - cron: "0 0 * * *"
+  # A nightly on demand
+  workflow_dispatch:
 
 # A new push to a PR supersedes its running build. Other runs get a unique group:
-# a shared one would drop queued main runs (and their nightly release).
+# a shared one would drop queued main and tag runs (and their release).
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
@@ -280,9 +283,11 @@ jobs:
         run: cargo doc --no-deps -p fframes-media -p fframes --features fframes/cli,fframes/captions,fframes/srt,fframes/compile-time-svgtree,fframes/exif,fframes/3d
 
   release:
-    # A push to main publishes a nightly, a v* tag publishes that version (scripts/release-version.sh)
+    # A v* tag publishes that version, the nightly schedule publishes main as a prerelease
+    # (scripts/release-version.sh). Not every push to main: crates.io allows only a few
+    # dozen new versions of existing crates in a short time and a release has eleven crates.
     name: Publish release
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     # npm trusted publishing: the job proves its identity to npm with an OIDC token instead of a secret
     permissions:
@@ -319,7 +324,15 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
           git fetch --tags --force
-          scripts/publish.sh "$(scripts/release-version.sh)"
+          VERSION="$(scripts/release-version.sh)"
+          # A night without new commits on main has nothing new to publish
+          if [[ "$GITHUB_REF" != refs/tags/* ]] &&
+            curl -sf -A "fframes-release (github.com/dmtrKovalenko/fframes)" \
+              "https://crates.io/api/v1/crates/fframes/$VERSION" >/dev/null; then
+            echo "fframes $VERSION is already published"
+            exit 0
+          fi
+          scripts/publish.sh "$VERSION"
 
       - name: GitHub release
         if: startsWith(github.ref, 'refs/tags/v')
