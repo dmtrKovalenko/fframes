@@ -119,7 +119,7 @@ libav-agree-version3 = ["fframes-media/libav-agree-version3"]
 # The codec and hardware features compile FFmpeg from source, which docs.rs cannot do (no
 # network), so only the pure Rust features are documented. `--cfg fframes_docsrs` makes
 # fframes-media link the FFmpeg headers of the docs.rs image instead of building FFmpeg.
-features = ["cli", "captions", "compile-time-svgtree", "exif", "3d"]
+features = ["cli", "captions", "srt", "compile-time-svgtree", "exif", "3d"]
 rustc-args = ["--cfg", "fframes_docsrs"]
 
 [lints]
