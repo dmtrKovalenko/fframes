@@ -347,20 +347,6 @@ impl TextOverflow<'_> {
     }
 }
 
-fn char_width(
-    char: char,
-    font_face: &dyn FontFace,
-    font_size: usize,
-    font_variant: FontVariant,
-) -> usize {
-    match font_variant {
-        FontVariant::Monospaced(mono_width) => mono_width,
-        FontVariant::Variable => font_face
-            .resolve_char_width(font_size, char)
-            .unwrap_or_default(),
-    }
-}
-
 /// Width of `text` in pixels as usvgr lays it out when rendering: shaped per bidi run, with
 /// fallback fonts and the variation axes the renderer applies. Only shaping runs, and the
 /// shaped glyphs go into `shapes`, where the renderer finds them when it lays the text out.
@@ -409,26 +395,66 @@ pub(crate) fn shaped_text_width(
     )
 }
 
-/// The renderer's width when the font source has a font database, per-character advances
-/// otherwise.
-fn text_width_px(
-    text: &str,
-    font: &FontQuery,
-    font_source: &dyn FontSource,
-    font_face: &dyn FontFace,
-    font_variant: FontVariant,
-    shapes: Option<&usvgr::UsvgrTextShapeCache>,
-) -> f32 {
-    match text {
-        "" | "\n" | "\r" => 0.0,
-        text => font_source
-            .fontdb()
-            .and_then(|fontdb| shaped_text_width(fontdb, font, text, shapes))
-            .unwrap_or_else(|| {
-                text.chars()
-                    .map(|char| char_width(char, font_face, font.size, font_variant))
-                    .sum::<usize>() as f32
-            }),
+/// A font face resolved once for a [`FontQuery`] so callers can measure many
+/// words or characters without repeating [`FontSource::resolve_font`] and
+/// [`FontFace::font_variant`] calls.
+pub(crate) struct ResolvedFont<'a, 'q> {
+    face: Box<dyn FontFace<'a> + 'a>,
+    query: FontQuery<'q>,
+    variant: FontVariant,
+    fontdb: Option<&'a usvgr::fontdb::Database>,
+    shapes: Option<&'q usvgr::UsvgrTextShapeCache>,
+}
+
+impl<'a, 'q> ResolvedFont<'a, 'q> {
+    pub(crate) fn resolve(
+        query: FontQuery<'q>,
+        font_source: &'a (dyn FontSource<'a> + 'a),
+        shapes: Option<&'q usvgr::UsvgrTextShapeCache>,
+    ) -> Option<Self> {
+        let face =
+            font_source.resolve_font(query.family, query.weight, query.style, query.stretch)?;
+        Self::from_face(face, query, font_source, shapes)
+    }
+
+    fn from_face(
+        face: Box<dyn FontFace<'a> + 'a>,
+        query: FontQuery<'q>,
+        font_source: &'a (dyn FontSource<'a> + 'a),
+        shapes: Option<&'q usvgr::UsvgrTextShapeCache>,
+    ) -> Option<Self> {
+        let variant = face.font_variant(query.size)?;
+        Some(Self {
+            face,
+            query,
+            variant,
+            fontdb: font_source.fontdb(),
+            shapes,
+        })
+    }
+
+    fn char_width(&self, ch: char) -> usize {
+        match self.variant {
+            FontVariant::Monospaced(mono_width) => mono_width,
+            FontVariant::Variable => self
+                .face
+                .resolve_char_width(self.query.size, ch)
+                .unwrap_or_default(),
+        }
+    }
+
+    /// The renderer's width when the font source has a font database, per-character advances
+    /// otherwise.
+    pub(crate) fn text_width(&self, text: &str) -> f32 {
+        match text {
+            "" | "\n" | "\r" => 0.0,
+            text => self
+                .fontdb
+                .and_then(|fontdb| shaped_text_width(fontdb, &self.query, text, self.shapes))
+                .unwrap_or_else(|| {
+                    text.chars().map(|ch| self.char_width(ch)).sum::<usize>() as f32
+                }),
+        }
     }
 }
 
@@ -442,24 +468,9 @@ pub(crate) fn text_fit_impl<'a>(
     font_source: &'a (dyn FontSource<'a> + 'a),
     shapes: Option<&usvgr::UsvgrTextShapeCache>,
 ) -> Option<Cow<'a, str>> {
-    let font_face = font_source.resolve_font(
-        font_query.family,
-        font_query.weight,
-        font_query.style,
-        font_query.stretch,
-    )?;
-    let font_variant = font_face.font_variant(font_query.size)?;
+    let font = ResolvedFont::resolve(font_query, font_source, shapes)?;
     let max_width = max_width as f32;
-    let width = |text: &str| {
-        text_width_px(
-            text,
-            &font_query,
-            font_source,
-            font_face.as_ref(),
-            font_variant,
-            shapes,
-        )
-    };
+    let width = |text: &str| font.text_width(text);
 
     if width(value) <= max_width {
         return Some(Cow::Borrowed(value));
@@ -510,24 +521,10 @@ pub(crate) fn text_get_width_impl<'a>(
     font_source: &'a (dyn FontSource<'a> + 'a),
     shapes: Option<&usvgr::UsvgrTextShapeCache>,
 ) -> Option<usize> {
-    let font_face = font_source.resolve_font(
-        font_query.family,
-        font_query.weight,
-        font_query.style,
-        font_query.stretch,
-    )?;
-
-    let font_variant = font_face.font_variant(font_query.size)?;
     Some(
-        text_width_px(
-            text,
-            &font_query,
-            font_source,
-            font_face.as_ref(),
-            font_variant,
-            shapes,
-        )
-        .round() as usize,
+        ResolvedFont::resolve(font_query, font_source, shapes)?
+            .text_width(text)
+            .round() as usize,
     )
 }
 
@@ -551,27 +548,18 @@ pub(crate) fn text_wrap_impl<
         ..
     } = options;
 
-    let Some(font_face) =
-        font_source.resolve_font(font.family, font.weight, font.style, font.stretch)
+    let Some(face) = font_source.resolve_font(font.family, font.weight, font.style, font.stretch)
     else {
-        crate::log!(
-            "ERROR breaking lines: font is not resolved. Make sure that system fonts are not available for break_lines feature in editor."
+        crate::log::warn!(
+            "can not break lines: the font \"{}\" is not resolved (system fonts are not available in the editor)",
+            font.family
         );
         return None;
     };
 
-    let font_variant = font_face.font_variant(font.size)?;
+    let resolved = ResolvedFont::from_face(face, font, font_source, shapes)?;
     let max_width = width as f32;
-    let measure = |text: &str| {
-        text_width_px(
-            text,
-            &font,
-            font_source,
-            font_face.as_ref(),
-            font_variant,
-            shapes,
-        )
-    };
+    let measure = |text: &str| resolved.text_width(text);
 
     // Lines are measured joined, as they render, so spaces and kerning across words count.
     let mut structure: Vec<(Vec<String>, f32)> = vec![(vec![], 0.0)];
@@ -652,26 +640,15 @@ pub fn estimate_text_width<'a>(
     text: &'a str,
     options: EstimateTextWidthOptions<'a>,
 ) -> Option<usize> {
-    let EstimateTextWidthOptions {
-        font_family,
-        font_size,
-        font_weight,
-        font_style,
-        font_stretch,
-    } = options;
+    let font_query = FontQuery {
+        family: options.font_family,
+        size: options.font_size,
+        weight: options.font_weight,
+        style: options.font_style,
+        stretch: options.font_stretch,
+    };
 
-    text_get_width_impl(
-        FontQuery {
-            family: font_family,
-            size: font_size,
-            weight: font_weight,
-            style: font_style,
-            stretch: font_stretch,
-        },
-        text,
-        ctx.font_source?,
-        None,
-    )
+    text_get_width_impl(font_query, text, ctx.font_source?, None)
 }
 
 #[cfg(test)]

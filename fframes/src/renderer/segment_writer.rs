@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use super::FFramesLogger;
 use super::concatenator::AvPacketAutoFree;
@@ -21,7 +23,82 @@ struct Segment {
     converter: Option<RgbaFrameConverter>,
 }
 
+impl Segment {
+    fn new(encoder: Encoder, first_frame: usize) -> Self {
+        Self {
+            encoder,
+            packet: AvPacketAutoFree::new(),
+            next_frame: first_frame,
+            end: None,
+            pending: BTreeMap::new(),
+            converter: None,
+        }
+    }
+}
+
 type SegmentSlot = Arc<Mutex<Option<Segment>>>;
+
+/// The hardware encoders of a render that are open at once.
+///
+/// A hardware encoder is a session on a device the whole system shares, and the device
+/// refuses a session above its limit: `VideoToolbox` on Apple silicon has 32 for all
+/// programs together, consumer NVIDIA cards have a handful, depending on the driver. No
+/// API tells the limit or how many sessions other programs hold, so the writer finds it
+/// out. A hardware encoder that does not open while the same encoder is open for other
+/// segments hit the limit: the thread that asked for it in
+/// [`SegmentWriter::ensure_encoder`] waits for one of them to finish, and no more encoders
+/// are opened at once than were open at that moment. The limit goes up by one again after
+/// as many segments finished as it allows at once, because other programs release their
+/// sessions too.
+/// What a segment does with its session of the device.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Session {
+    /// A thread opens the encoder of the segment.
+    Opening,
+    /// The segment has its encoder.
+    Open,
+}
+
+#[derive(Default)]
+struct Encoders {
+    /// The segments that take a session of the device, by their first frame.
+    sessions: HashMap<usize, Session>,
+    /// An encoder of this render opened, so its options are valid.
+    opened_once: bool,
+    /// How many may be open at once, `None` until an encoder did not open.
+    limit: Option<usize>,
+    /// Segments finished since the limit last changed.
+    finished_within_limit: usize,
+}
+
+impl Encoders {
+    fn has_room(&self) -> bool {
+        self.limit.is_none_or(|limit| self.sessions.len() < limit)
+    }
+
+    /// The device refused an encoder while `others` were open or opening.
+    fn refused(&mut self, others: usize) {
+        self.limit = Some(self.limit.map_or(others, |limit| limit.min(others)));
+        self.finished_within_limit = 0;
+    }
+
+    fn finished(&mut self) {
+        if let Some(limit) = &mut self.limit {
+            self.finished_within_limit += 1;
+            if self.finished_within_limit >= *limit {
+                *limit += 1;
+                self.finished_within_limit = 0;
+            }
+        }
+    }
+}
+
+/// The pauses before a hardware encoder that did not open is tried again. The device may
+/// release a session some time after its encoder is closed (`VideoToolbox` took up to
+/// 30 ms when measured), and until then refuses the next one at its limit.
+const ENCODER_RETRY_PAUSES_MS: [u64; 8] = [10, 20, 40, 80, 160, 320, 640, 1280];
+/// The tries of a segment that can wait for another segment to finish instead.
+const ENCODER_RETRIES_BEFORE_WAITING: usize = 3;
 
 /// Encodes the frames handed out by a [`super::FrameScheduler`] into one intermediate
 /// file per segment. Frames of a segment may arrive out of order from several threads;
@@ -36,8 +113,12 @@ pub struct SegmentWriter<'a, 'o, 'm> {
     render_options: &'a RenderOptions<'o, 'm>,
     logger: &'a Arc<dyn FFramesLogger>,
     input: EncoderInput,
+    /// The encoder is a session on a shared device, see [`Encoders`].
+    is_hardware_encoder: bool,
     open: Mutex<HashMap<usize, SegmentSlot>>,
     finished: Mutex<Vec<(usize, PathBuf)>>,
+    encoders: Mutex<Encoders>,
+    encoder_released: Condvar,
 }
 
 impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
@@ -49,7 +130,7 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
         render_options: &'a RenderOptions<'o, 'm>,
         logger: &'a Arc<dyn FFramesLogger>,
     ) -> Self {
-        Self {
+        let mut writer = Self {
             directory,
             extension: extension.to_owned(),
             width,
@@ -58,9 +139,16 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
             render_options,
             logger,
             input: EncoderInput::for_options(&render_options.video_encoder_options),
+            is_hardware_encoder: false,
             open: Mutex::new(HashMap::new()),
             finished: Mutex::new(Vec::new()),
-        }
+            encoders: Mutex::new(Encoders::default()),
+            encoder_released: Condvar::new(),
+        };
+        writer.is_hardware_encoder = writer
+            .encoder_info()
+            .is_ok_and(|encoder| encoder.is_hardware());
+        writer
     }
 
     /// Opens the encoders for the frames a backend negotiated, see [`Self::encoder_info`].
@@ -77,6 +165,11 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
             (self.width, self.height, self.fps),
             &self.render_options.video_encoder_options,
         )
+    }
+
+    /// The encoder is a session on a hardware device (`VideoEncoderInfo::is_hardware`).
+    pub fn is_hardware_encoder(&self) -> bool {
+        self.is_hardware_encoder
     }
 
     /// What every frame given to [`Self::submit_frame`] has to be.
@@ -126,41 +219,132 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
             .convert(rgba)
     }
 
+    /// Opens the hardware encoder of the segment of `claim` before its first frame is
+    /// produced. The threads that produce frames call it for every claim, before they
+    /// render the frame.
+    ///
+    /// While the device has no session left (see [`Encoders`]) it blocks until another
+    /// segment finished or `stopped` is set, so a segment without an encoder has no frames
+    /// that wait in memory. It returns the error of an encoder that was refused with
+    /// nothing to wait for. Software encoders open with their first frame, and so do the
+    /// encoders of a backend that does not call this.
+    pub fn ensure_encoder(
+        &self,
+        claim: FrameClaim,
+        stopped: &AtomicBool,
+    ) -> RenderEncodingResult<()> {
+        if !self.is_hardware_encoder {
+            return Ok(());
+        }
+
+        let id = claim.segment;
+        let mut encoders = self.encoders.lock().unwrap();
+        'room: loop {
+            loop {
+                if stopped.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                match encoders.sessions.get(&id) {
+                    Some(Session::Open) => return Ok(()),
+                    None if encoders.has_room() => break,
+                    // no room, or another thread opens the encoder of this segment
+                    _ => {}
+                }
+                // `stopped` is set without a notification
+                encoders = self
+                    .encoder_released
+                    .wait_timeout(encoders, Duration::from_millis(20))
+                    .unwrap()
+                    .0;
+            }
+            encoders.sessions.insert(id, Session::Opening);
+
+            let mut retries = 0;
+            loop {
+                let alone = encoders.sessions.len() == 1;
+                drop(encoders);
+                let opened = self.new_encoder(id);
+                let err = match opened {
+                    Ok(encoder) => {
+                        self.slot(id)
+                            .lock()
+                            .unwrap()
+                            .get_or_insert_with(|| Segment::new(encoder, id));
+
+                        let mut encoders = self.encoders.lock().unwrap();
+                        encoders.sessions.insert(id, Session::Open);
+                        encoders.opened_once = true;
+                        self.encoder_released.notify_all();
+                        return Ok(());
+                    }
+                    Err(err) => err,
+                };
+
+                encoders = self.encoders.lock().unwrap();
+                let others = encoders.sessions.len() - 1;
+                // only the encoder itself can be refused a session
+                let refused = matches!(err, RenderEncodingError::FFmpegError(..));
+                if refused && others > 0 && retries >= ENCODER_RETRIES_BEFORE_WAITING {
+                    encoders.sessions.remove(&id);
+                    encoders.refused(others);
+                    continue 'room;
+                }
+                // With no other encoder of this render there is nothing to wait for but the
+                // device. Before any encoder opened, the options may be what it refuses: an
+                // encoder that did not open while no other one was opening tells. One that
+                // started together with others may have lost the last sessions to them.
+                let pause = if !refused {
+                    None
+                } else if others > 0 || encoders.opened_once {
+                    ENCODER_RETRY_PAUSES_MS.get(retries).copied()
+                } else {
+                    (!alone).then_some(0)
+                };
+                let Some(pause) = pause else {
+                    encoders.sessions.remove(&id);
+                    self.encoder_released.notify_all();
+                    return Err(err);
+                };
+                drop(encoders);
+
+                std::thread::sleep(Duration::from_millis(pause));
+                retries += 1;
+                encoders = self.encoders.lock().unwrap();
+            }
+        }
+    }
+
+    fn slot(&self, id: usize) -> SegmentSlot {
+        self.open.lock().unwrap().entry(id).or_default().clone()
+    }
+
+    fn new_encoder(&self, id: usize) -> RenderEncodingResult<Encoder> {
+        unsafe {
+            Encoder::new_with_input(
+                EncoderOutput::IntermediateChunk,
+                self.width,
+                self.height,
+                self.fps,
+                &self.segment_path(id),
+                self.render_options,
+                &self.input,
+                self.logger,
+            )
+        }
+    }
+
     fn submit_with(
         &self,
         claim: FrameClaim,
         frame: impl FnOnce(&mut Segment) -> RenderEncodingResult<VideoFrame>,
     ) -> RenderEncodingResult<()> {
-        let slot = self
-            .open
-            .lock()
-            .unwrap()
-            .entry(claim.segment)
-            .or_default()
-            .clone();
+        let slot = self.slot(claim.segment);
 
         let mut guard = slot.lock().unwrap();
         if guard.is_none() {
-            let encoder = unsafe {
-                Encoder::new_with_input(
-                    EncoderOutput::IntermediateChunk,
-                    self.width,
-                    self.height,
-                    self.fps,
-                    &self.segment_path(claim.segment),
-                    self.render_options,
-                    &self.input,
-                    self.logger,
-                )?
-            };
-            *guard = Some(Segment {
-                encoder,
-                packet: AvPacketAutoFree::new(),
-                next_frame: claim.segment,
-                end: None,
-                pending: BTreeMap::new(),
-                converter: None,
-            });
+            // a hardware encoder is open by now, see `ensure_encoder`
+            let encoder = self.new_encoder(claim.segment)?;
+            *guard = Some(Segment::new(encoder, claim.segment));
         }
 
         let segment = guard.as_mut().unwrap();
@@ -195,6 +379,12 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
                 .lock()
                 .unwrap()
                 .push((claim.segment, self.segment_path(claim.segment)));
+
+            let mut encoders = self.encoders.lock().unwrap();
+            if encoders.sessions.remove(&claim.segment).is_some() {
+                encoders.finished();
+                self.encoder_released.notify_all();
+            }
         }
 
         Ok(())

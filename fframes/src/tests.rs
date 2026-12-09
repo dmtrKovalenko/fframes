@@ -114,6 +114,21 @@ fn test_audio_map_resolve() {
     );
 }
 
+#[test]
+fn audio_map_collects_the_files_its_timestamps_measure() {
+    use AudioTimestamp::{DurationOfAudio, Eof, Second};
+
+    let map = AudioMap::from([(
+        "music.wav",
+        DurationOfAudio("intro.wav")..Eof + DurationOfAudio("voice.wav") + Second(1.),
+    )]);
+
+    assert_eq!(
+        map.used_audio_files::<Vec<_>>().unwrap(),
+        ["intro.wav", "music.wav", "voice.wav"]
+    );
+}
+
 /// `include_media_dir!` mixes audio down to mono unless it gets the `stereo` option.
 mod embedded_audio_channels {
     use crate::StaticMediaProvider;
@@ -153,4 +168,60 @@ mod embedded_audio_channels {
         assert!(right.is_none());
         assert!(mixed.iter().any(|s| s.abs() > 0.05));
     }
+
+    #[test]
+    fn new_and_prepare_share_embedded_static_data() {
+        let from_new = mono::Media::new().unwrap();
+        let from_prepare = mono::Media::prepare().unwrap();
+        let (crate::AudioData::Preloaded(a), crate::AudioData::Preloaded(b)) =
+            (&from_new.tone_wav, &from_prepare.tone_wav)
+        else {
+            panic!("embedded audio is preloaded");
+        };
+        assert!(std::ptr::eq(a.samples.as_ptr(), b.samples.as_ptr()));
+    }
+}
+
+/// Durations, overlaps, clips and frames resolve seconds with the same rule
+/// (`time_base::seconds_to_frames`), so the same seconds are the same frames in each.
+#[test]
+fn seconds_are_the_same_frames_everywhere() {
+    let no_media = |_: &str| -> crate::error::Result<f64> { Ok(0.) };
+    let frames = |seconds: f32, fps: usize| {
+        crate::Duration::Seconds(seconds)
+            .to_frames_async(fps, &AudioMap::none(), &no_media)
+            .unwrap()
+    };
+
+    for (seconds, fps, expected) in [
+        (2.1_f32, 30, 63),
+        (4.2, 30, 126),
+        (8.4, 30, 252),
+        (2.1, 60, 126),
+        (1.02, 30, 30),
+    ] {
+        assert_eq!(frames(seconds, fps), expected, "duration of {seconds} s");
+        assert_eq!(
+            Frame::new(0, 0, fps).second_to_frame(seconds),
+            expected,
+            "frame at {seconds} s"
+        );
+        assert_eq!(
+            crate::Overlap::Next(seconds).to_frames(fps),
+            (0, expected),
+            "overlap of {seconds} s"
+        );
+        assert_eq!(
+            crate::seconds_to_frames(&seconds, fps),
+            expected,
+            "seconds_to_frames({seconds})"
+        );
+    }
+
+    let clip = crate::Clip::new("clip.mp4", 19.2..24.7);
+    assert_eq!(clip.frames(30), 165);
+    let crate::Duration::Seconds(clip_seconds) = clip.duration() else {
+        panic!("a clip with an end has a duration in seconds");
+    };
+    assert_eq!(frames(clip_seconds, 30), 165);
 }

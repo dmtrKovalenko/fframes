@@ -112,7 +112,7 @@ impl<'a, B: SkiaBackend> SkiaSvgrRasterizer<'a, B> {
                 cache: RenderCache::with_config(self.cache_config).for_backend(self.backend),
             }),
             Err(e) => {
-                eprintln!("fframes: render_svgr can not create a Skia context: {e}");
+                fframes::log::warn!("render_svgr can not create a Skia context: {e}");
                 lock(&self.pool).created -= 1;
                 self.available.notify_one();
                 None

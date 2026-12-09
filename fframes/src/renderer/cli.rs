@@ -26,6 +26,7 @@ use crate::diagnostics::Severity;
 use crate::{AudioMixer, AudioTimelineSamples, AudioTimelineUnit, RenderOptions, Video};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -65,6 +66,13 @@ pub struct Cli<A: Args = NoArgs> {
     #[arg(long, global = true)]
     pub scale: Option<f64>,
 
+    /// More log on stderr: `-v` the debug log of fframes (encoder options, fallbacks),
+    /// `-vv` also the info log of libav, `-vvv` traces. Warnings and errors are always
+    /// printed, a repeated one once. `RUST_LOG` and `FFRAMES_LOG` set levels per target
+    /// (`FFRAMES_LOG=debug`, `RUST_LOG=fframes=debug,libav=info,wgpu_core=info`).
+    #[arg(short, long, global = true, action = clap::ArgAction::Count)]
+    pub verbose: u8,
+
     /// Render with this backend instead of the video's own. The Skia ones need
     /// `Runner::renderers`.
     #[arg(long, global = true, value_enum)]
@@ -83,8 +91,19 @@ pub enum Renderer {
 }
 
 impl<A: Args> Cli<A> {
+    /// Parses the command line and sets the log up from `-v` and `--json`, so what the
+    /// application does before `run` (reading media, creating a GPU context) logs with them.
     pub fn parse() -> Self {
-        <Self as Parser>::parse()
+        let cli = <Self as Parser>::parse();
+        cli.init_log();
+        cli
+    }
+
+    fn init_log(&self) {
+        crate::log::init(crate::log::Options {
+            verbosity: self.verbose,
+            json: self.json,
+        });
     }
 }
 
@@ -301,11 +320,13 @@ fn file_name(spec: &str) -> String {
 
 fn crop_frame<V: Video>(frame: &RgbaFrame, region: Region) -> RgbaFrame {
     let scale = f64::from(frame.width) / V::WIDTH as f64;
+    let width = region.width + region.x.min(0.);
+    let height = region.height + region.y.min(0.);
     frame.crop(
         (region.x * scale).round().max(0.) as u32,
         (region.y * scale).round().max(0.) as u32,
-        (region.width * scale).round().max(1.) as u32,
-        (region.height * scale).round().max(1.) as u32,
+        (width * scale).round().max(1.) as u32,
+        (height * scale).round().max(1.) as u32,
     )
 }
 
@@ -545,6 +566,7 @@ impl<'r, 'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend, A: Arg
         } else if !std::io::stderr().is_terminal() {
             options.logger = FFramesLoggerVariant::Lines;
         }
+        cli.init_log();
         crate::diagnostics::install_log_capture();
 
         let command = cli
@@ -894,6 +916,7 @@ fn frame<'a, 'm: 'a, V: Video>(
 
     let mut results = Vec::new();
     let mut images = Vec::new();
+    let mut used_names = HashSet::new();
     for ((spec, frame), (mut pixels, report)) in specs.into_iter().zip(rendered) {
         let elements = if args.ids {
             let tree = previewer.svg_tree(frame).map_err(err)?;
@@ -923,7 +946,11 @@ fn frame<'a, 'm: 'a, V: Video>(
         {
             pixels = crop_frame::<V>(&pixels, crop);
         }
-        let name = file_name(&spec);
+        let mut name = file_name(&spec);
+        if !used_names.insert(name.clone()) {
+            // file_name never emits '~', so a suffixed name cannot match another spec's base name.
+            name = format!("{name}~{}", results.len() + 1);
+        }
         let path = args.output.join(format!("{name}.png"));
         let svg = if args.svg {
             let svg_path = args.output.join(format!("{name}.svg"));
@@ -1503,7 +1530,7 @@ fn mixer_for<'a, 'm: 'a, V: Video>(
 ) -> (AudioMixer<'m>, std::ops::Range<usize>) {
     let options = previewer.options();
     let time_base = crate::TimeBase {
-        fps: V::FPS,
+        fps: previewer.timeline().fps,
         sample_rate: options.audio_encoder_options.sample_rate,
     };
     let samples = AudioTimelineSamples::from_frames(range.start, &time_base).as_usize()
@@ -1578,7 +1605,7 @@ fn audio<'a, 'm: 'a, V: Video>(
             let (mut mixer, samples) = mixer_for(previewer, frames.clone());
             let (left, right) = mixer.render_all();
             let to_samples = |frame: usize| {
-                ((frame as f64 / V::FPS as f64 * sample_rate as f64).round() as usize)
+                ((frame as f64 / timeline.fps as f64 * sample_rate as f64).round() as usize)
                     .clamp(samples.start, samples.end)
                     - samples.start
             };
@@ -1639,11 +1666,12 @@ fn audio<'a, 'm: 'a, V: Video>(
             let (mixer, _) = mixer_for(previewer, timeline.full_range());
             let mut results = Vec::new();
             for (spec, frame) in resolve_frames(previewer, &at)? {
-                let sample = (frame as f64 / V::FPS as f64 * sample_rate as f64).round() as usize;
+                let sample =
+                    (frame as f64 / timeline.fps as f64 * sample_rate as f64).round() as usize;
                 results.push(AudioAt {
                     spec,
                     frame,
-                    seconds: frame as f64 / V::FPS as f64,
+                    seconds: frame as f64 / timeline.fps as f64,
                     tracks: mixer.active_tracks_at(sample),
                 });
             }

@@ -19,7 +19,7 @@ pub struct Frame {
     /// The frame index without current scene offset. If rendering within a scene will show the frame index within a whole video. Can be used to get the current video timestamp inside a scene.
     /// If passed as an argument to the `Video` always equals to the `index` value.
     pub global_index: usize,
-    /// FPS of the video. Always equals to the FPS constant.
+    /// FPS of the video: `Video::FPS`, or `RenderOptions::override_fps` when it is set.
     pub fps: usize,
     text_cache: Option<TextCache>,
     worker_local_video_decoders: VideoDecodersWorker,
@@ -102,9 +102,10 @@ impl Frame {
         frame as f32 / self.fps as f32
     }
 
-    /// Converts a second value to a frame index within current scene.
+    /// Converts a second value to a frame index within current scene: the frame that
+    /// shows this second. `frame.second_to_frame(frame.frame_to_second(i))` is `i`.
     pub fn second_to_frame(&self, second: f32) -> usize {
-        (second * self.fps as f32) as usize
+        crate::time_base::seconds_to_frames(f64::from(second), self.fps)
     }
 
     /// Calculates animation in runtime.
@@ -474,7 +475,7 @@ impl Frame {
         self.worker_local_video_decoders
             .get_synced_frame(video, offset as i64, ctx, input)
             .map_err(|e| {
-                crate::log!("Error while decoding video frame: {:?}", e);
+                crate::log::warn!("can not decode a video frame: {e:?}");
             })
             .ok()
             .flatten()
@@ -513,7 +514,7 @@ impl Frame {
         self.worker_local_video_decoders
             .get_frame_at_source(video, seconds, loop_start, key, ctx, editor_fallback_image)
             .map_err(|e| {
-                crate::log!("Error while decoding video frame: {:?}", e);
+                crate::log::warn!("can not decode a video frame: {e:?}");
             })
             .ok()
             .flatten()
@@ -530,5 +531,53 @@ mod scene_offset_tests {
         let scene = Frame::clone_with_scene_offset(&global, 40);
         assert_eq!(scene.index, 60);
         assert_eq!(scene.global_index, 100);
+    }
+}
+
+#[cfg(test)]
+mod second_to_frame_tests {
+    use super::Frame;
+
+    #[test]
+    fn second_to_frame_round_trips_frame_timestamps() {
+        for fps in [24, 25, 30, 60] {
+            let probe = Frame::new(0, 0, fps);
+            for i in 0..10_000 {
+                let sec = probe.frame_to_second(i);
+                assert_eq!(
+                    probe.second_to_frame(sec),
+                    i,
+                    "round-trip failed at fps={fps}, frame={i}, sec={sec}"
+                );
+            }
+
+            // Offset playback timestamps such as `source_start + frame.seconds()`
+            // previously truncated `N - 1e-6` down to `N - 1`, causing periodic
+            // duplicated frames and 2x jumps.
+            for offset in [2.0_f32, 10.0, 120.0] {
+                let offset_frames = offset as usize * fps;
+                for i in 0..600 {
+                    let frame = Frame::new(i, i, fps);
+                    assert_eq!(
+                        frame.second_to_frame(offset + frame.seconds()),
+                        offset_frames + i,
+                        "offset round-trip failed at fps={fps}, offset={offset}, frame={i}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn second_to_frame_handles_decimal_timestamps_and_clamps_negative() {
+        let frame_30 = Frame::new(0, 0, 30);
+        assert_eq!(frame_30.second_to_frame(2.1), 63);
+        assert_eq!(frame_30.second_to_frame(4.2), 126);
+        assert_eq!(frame_30.second_to_frame(8.4), 252);
+        assert_eq!(frame_30.second_to_frame(-0.5), 0);
+        assert_eq!(frame_30.second_to_frame(f32::NAN), 0);
+
+        let frame_60 = Frame::new(0, 0, 60);
+        assert_eq!(frame_60.second_to_frame(2.1), 126);
     }
 }

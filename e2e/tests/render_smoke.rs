@@ -7,8 +7,8 @@ use fframes::media::FFmpegDecoder;
 use fframes::{AudioMap, Color, Duration, FFramesContext, Frame, RenderOptions, Svgr, Video};
 
 const FPS: usize = 10;
-const FRAMES: usize = 20;
-const SWITCH_AT: usize = FRAMES / 2;
+const SECONDS: f32 = 2.0;
+const SWITCH_AT_SECONDS: f32 = SECONDS / 2.0;
 
 #[derive(Debug)]
 struct SmokeVideo;
@@ -20,7 +20,7 @@ impl Video for SmokeVideo {
     const BACKGROUND_COLOR: Color = Color::BLACK;
 
     fn duration(&self) -> Duration<'_> {
-        Duration::Frames(FRAMES)
+        Duration::Seconds(SECONDS)
     }
 
     fn audio(&self) -> AudioMap<'_> {
@@ -28,7 +28,7 @@ impl Video for SmokeVideo {
     }
 
     fn render_frame<'a>(&'a self, frame: Frame, _ctx: &FFramesContext<'a, '_>) -> Svgr<'a> {
-        let fill = if frame.index < SWITCH_AT {
+        let fill = if frame.seconds() < SWITCH_AT_SECONDS {
             "#ff0000"
         } else {
             "#0000ff"
@@ -76,9 +76,11 @@ fn assert_color_close(actual: [u8; 4], expected: [u8; 3], frame: usize) {
     );
 }
 
-#[test]
-fn renders_and_decodes_video() {
-    let dir = std::env::temp_dir().join(format!("fframes-smoke-{}", std::process::id()));
+/// Renders `SmokeVideo` and checks the encoded frame rate and that the color switches
+/// at `SWITCH_AT_SECONDS` when counted in that frame rate.
+fn render_and_check(name: &str, override_fps: Option<usize>) {
+    let expected_fps = override_fps.unwrap_or(FPS);
+    let dir = std::env::temp_dir().join(format!("fframes-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let output = dir.join("smoke.mp4");
 
@@ -92,6 +94,7 @@ fn renders_and_decodes_video() {
         &RenderOptions {
             logger: fframes::fframes_logger::FFramesLoggerVariant::Silent,
             tmp_files_directory: Some(&dir.join("chunks")),
+            override_fps,
             ..Default::default()
         },
     )
@@ -99,14 +102,41 @@ fn renders_and_decodes_video() {
 
     assert!(std::fs::metadata(&output).unwrap().len() > 0);
 
-    let mut decoder = unsafe { FFmpegDecoder::new(&output, FPS, 1) }.unwrap();
+    let mut decoder = unsafe { FFmpegDecoder::new(&output, expected_fps, 1) }.unwrap();
+    assert_eq!(
+        decoder.get_raw_frame().get_stream_fps(),
+        expected_fps as f32
+    );
+
+    let after_switch = (SWITCH_AT_SECONDS * expected_fps as f32) as usize + 2;
     assert_color_close(center_pixel(&mut decoder, 0), [255, 0, 0], 0);
     assert_color_close(
-        center_pixel(&mut decoder, SWITCH_AT + 2),
+        center_pixel(&mut decoder, after_switch),
         [0, 0, 255],
-        SWITCH_AT + 2,
+        after_switch,
+    );
+
+    let frames = (SECONDS * expected_fps as f32) as usize;
+    assert_color_close(
+        center_pixel(&mut decoder, frames - 1),
+        [0, 0, 255],
+        frames - 1,
+    );
+    assert!(
+        !unsafe { decoder.decode_up_to(frames as i64) }.unwrap(),
+        "the video has more than {frames} frames"
     );
     drop(decoder);
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn renders_and_decodes_video() {
+    render_and_check("smoke", None);
+}
+
+#[test]
+fn override_fps_sets_the_rendered_frame_rate() {
+    render_and_check("override-fps", Some(FPS / 2));
 }

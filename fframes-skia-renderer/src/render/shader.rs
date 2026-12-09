@@ -36,7 +36,7 @@ impl ShaderCache {
             .or_insert_with(|| {
                 compile_shader(shader)
                     .map_err(|err| {
-                        eprintln!("fframes: failed to compile shader #{}:\n{err}", shader.id());
+                        fframes::log::error!("failed to compile shader #{}:\n{err}", shader.id());
                     })
                     .ok()
             })
@@ -45,7 +45,7 @@ impl ShaderCache {
 
     fn warn_once(&mut self, shader: &fframes::Shader, message: String) {
         if self.warned.insert((shader.id(), message.clone())) {
-            eprintln!("fframes: shader #{}: {message}", shader.id());
+            fframes::log::warn!("shader #{}: {message}", shader.id());
         }
     }
 }
