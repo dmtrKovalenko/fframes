@@ -12,6 +12,9 @@ use std::{
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
+#[cfg(feature = "srt")]
+use fframes_srt_parser::looks_like_srt;
+
 /// Application-defined JSON data retained by subtitle loaders and callbacks.
 ///
 /// The document is parsed once. [`typed`](Self::typed) lazily decodes the retained
@@ -558,6 +561,25 @@ const UNKNOWN_FORMAT: &str =
 #[cfg(not(feature = "srt"))]
 const UNKNOWN_FORMAT: &str = "expected a WEBVTT document or a JSON object with a cues array";
 
+/// Same logic as `fframes_srt_parser::looks_like_srt`, kept so that SRT input without the
+/// `srt` feature gets a clear error.
+#[cfg(not(feature = "srt"))]
+fn looks_like_srt(content: &str) -> bool {
+    fn clean(line: &str) -> &str {
+        line.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+    }
+    content
+        .split(['\r', '\n'])
+        .map(clean)
+        .find(|line| !line.is_empty())
+        .is_some_and(|line| {
+            line.bytes().all(|byte| byte.is_ascii_digit())
+                || line.split_once("-->").is_some_and(|(start, _)| {
+                    clean(start).starts_with(|c: char| c.is_ascii_digit())
+                })
+        })
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TrackInput {
@@ -653,7 +675,7 @@ impl CaptionTrack {
         if normalized.starts_with('{') {
             return Self::from_json(normalized);
         }
-        if crate::srt::looks_like_srt(normalized) {
+        if looks_like_srt(normalized) {
             // The original text keeps SRT error line numbers accurate.
             #[cfg(feature = "srt")]
             return Self::from_srt(content);
@@ -765,7 +787,10 @@ impl CaptionTrack {
     /// ```
     #[cfg(feature = "srt")]
     pub fn from_srt(srt: &str) -> Result<Self, CaptionError> {
-        let mut cues = crate::srt::parse(srt)?
+        let mut cues = fframes_srt_parser::parse(srt)
+            .map_err(|error| {
+                CaptionError::invalid(format!("SRT line {}", error.line), error.message)
+            })?
             .into_iter()
             .map(|cue| {
                 let mut imported = CaptionCue::text(cue.start, cue.end, cue.text);

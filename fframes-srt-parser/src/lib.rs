@@ -1,23 +1,43 @@
-//! `SubRip` (`.srt`) cue parsing for [`CaptionTrack::from_srt`](crate::CaptionTrack::from_srt).
+//! `SubRip` (`.srt`) subtitle parsing, used by `fframes` for `CaptionTrack::from_srt`.
 //!
 //! A cue is an optional number line, a `00:00:01,000 --> 00:00:02,500` timing line and its
 //! text lines. Text is kept raw, like `WebVTT` payloads: inline tags such as `<i>` are left
 //! for a renderer to interpret.
 
-use crate::CaptionError;
+use std::fmt;
 
+/// A malformed line in a `SubRip` document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SrtError {
+    /// The 1-based line the error occurs on.
+    pub line: usize,
+    pub message: String,
+}
+
+impl fmt::Display for SrtError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "SRT line {}: {}", self.line, self.message)
+    }
+}
+
+impl std::error::Error for SrtError {}
+
+/// One cue of a `SubRip` document.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct SrtCue {
+pub struct SrtCue {
     /// The cue number as written. `SubRip` numbers are not guaranteed to be unique.
     pub number: Option<String>,
+    /// Start time in seconds.
     pub start: f64,
+    /// End time in seconds.
     pub end: f64,
+    /// The cue's text lines joined with `\n`, markup kept as written.
     pub text: String,
 }
 
 /// Whether a document without a `WEBVTT` header or JSON object looks like `SubRip`:
 /// its first line is a cue number or a timing line.
-pub(crate) fn looks_like_srt(content: &str) -> bool {
+pub fn looks_like_srt(content: &str) -> bool {
     lines(content)
         .into_iter()
         .map(clean)
@@ -28,7 +48,7 @@ pub(crate) fn looks_like_srt(content: &str) -> bool {
 /// Parse every cue in document order. Errors name the 1-based line they occur on.
 /// Cues without text are dropped, as `WebVTT` spacer cues are. Blank lines inside the text
 /// of a cue are dropped too: real files have them, and players read on to the next cue.
-pub(crate) fn parse(content: &str) -> Result<Vec<SrtCue>, CaptionError> {
+pub fn parse(content: &str) -> Result<Vec<SrtCue>, SrtError> {
     let lines = lines(content);
     let mut cues = Vec::new();
     let mut index = 0;
@@ -113,7 +133,7 @@ fn is_timing(line: &str) -> bool {
         .is_some_and(|(start, _)| clean(start).starts_with(|c: char| c.is_ascii_digit()))
 }
 
-fn parse_timing(line: &str, line_number: usize) -> Result<(f64, f64), CaptionError> {
+fn parse_timing(line: &str, line_number: usize) -> Result<(f64, f64), SrtError> {
     let (start, rest) = line
         .split_once("-->")
         .expect("timing lines contain an arrow");
@@ -129,7 +149,7 @@ fn parse_timing(line: &str, line_number: usize) -> Result<(f64, f64), CaptionErr
 
 /// `HH:MM:SS,mmm`. Also accepts `.` before the fraction, one to three fraction digits or no
 /// fraction at all, any number of hour digits, and `MM:SS,mmm` without hours.
-fn parse_timestamp(value: &str, line_number: usize) -> Result<f64, CaptionError> {
+fn parse_timestamp(value: &str, line_number: usize) -> Result<f64, SrtError> {
     let invalid = || {
         error(
             line_number,
@@ -152,7 +172,7 @@ fn parse_timestamp(value: &str, line_number: usize) -> Result<f64, CaptionError>
         [minutes, seconds] => ("0", *minutes, *seconds),
         _ => return Err(invalid()),
     };
-    let number = |part: &str, two_digits: bool| -> Result<u64, CaptionError> {
+    let number = |part: &str, two_digits: bool| -> Result<u64, SrtError> {
         if part.is_empty()
             || (two_digits && part.len() != 2)
             || !part.bytes().all(|byte| byte.is_ascii_digit())
@@ -176,8 +196,11 @@ fn parse_timestamp(value: &str, line_number: usize) -> Result<f64, CaptionError>
     Ok(milliseconds as f64 / 1000.0)
 }
 
-fn error(line: usize, message: impl Into<String>) -> CaptionError {
-    CaptionError::invalid(format!("SRT line {line}"), message)
+fn error(line: usize, message: impl Into<String>) -> SrtError {
+    SrtError {
+        line,
+        message: message.into(),
+    }
 }
 
 #[cfg(test)]

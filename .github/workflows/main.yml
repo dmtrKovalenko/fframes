@@ -357,7 +357,7 @@ jobs:
       # while month-end releases are kept. 9.1 headers do not generate bindings yet.
       FFMPEG_RELEASE: autobuild-2026-10-31-12-59
       FFMPEG_BUILD: ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0
-      PACKAGES: -p fframes -p fframes-media -p webvtt-parser -p fframes-media-dir-macro -p svgr-macro -p e2e-tests
+      PACKAGES: -p fframes -p fframes-media -p webvtt-parser -p fframes-srt-parser -p fframes-media-dir-macro -p svgr-macro -p e2e-tests
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -386,7 +386,7 @@ jobs:
           cargo clippy $PACKAGES --tests -- -D warnings
 
       - name: Unit tests
-        run: cargo test -p fframes -p fframes-media -p webvtt-parser -p fframes-media-dir-macro --features fframes/captions,fframes/srt
+        run: cargo test -p fframes -p fframes-media -p webvtt-parser -p fframes-srt-parser -p fframes-media-dir-macro --features fframes/captions,fframes/srt
 
       - name: Render a video
         run: cargo test -p e2e-tests --test render_smoke -- --nocapture
