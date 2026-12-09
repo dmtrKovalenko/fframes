@@ -412,7 +412,7 @@ impl Captions {
                         ),
                     )
                 })?;
-        let space = f64::from(font.text_width(" ").round());
+        let space = f64::from(font.text_width(" "));
         let line_height = self.font_size as f64 * self.line_height;
         let mut cues = Vec::with_capacity(track.cues().len());
         for (cue_index, cue) in track.cues().iter().enumerate() {
@@ -450,7 +450,7 @@ impl Captions {
             };
             let mut lines: Vec<(Vec<PreparedWord>, f64)> = vec![(Vec::new(), 0.0)];
             for (text, token, space_before, break_before) in tokens {
-                let width = f64::from(font.text_width(text).round());
+                let width = f64::from(font.text_width(text));
                 if width > inner.width {
                     return Err(CaptionError::invalid(
                         format!("cues[{cue_index}].layout"),

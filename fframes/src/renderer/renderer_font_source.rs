@@ -575,6 +575,27 @@ mod tests {
     }
 
     #[test]
+    fn wrapping_caches_only_the_finished_lines() {
+        let fonts = fonts(&[INTER]);
+        let text_cache = crate::TextCache::new(10).unwrap();
+        let shapes = text_cache.shapes();
+        let wrapped = text_wrap_impl(
+            0,
+            "one two three four five six seven eight nine ten",
+            &fonts,
+            BreakLinesOpts::<usize, usize> {
+                font: font("Inter 18pt", 16, 800),
+                width: 117,
+                ..Default::default()
+            },
+            Some(&shapes),
+        )
+        .unwrap();
+        assert!(wrapped.lines.len() > 1);
+        assert_eq!(shapes.len(), wrapped.lines.len());
+    }
+
+    #[test]
     fn measuring_follows_the_weight_axis() {
         let fonts = fonts(&[SOFIA]);
         let family = "Sofia Sans Semi Condensed";

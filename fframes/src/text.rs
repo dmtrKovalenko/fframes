@@ -446,11 +446,21 @@ impl<'a, 'q> ResolvedFont<'a, 'q> {
     /// The renderer's width when the font source has a font database, per-character advances
     /// otherwise.
     pub(crate) fn text_width(&self, text: &str) -> f32 {
+        self.width(text, self.shapes)
+    }
+
+    /// [`Self::text_width`] for text that is not rendered as it is, so its glyphs stay out of
+    /// the shape cache.
+    fn probe_width(&self, text: &str) -> f32 {
+        self.width(text, None)
+    }
+
+    fn width(&self, text: &str, shapes: Option<&usvgr::UsvgrTextShapeCache>) -> f32 {
         match text {
             "" | "\n" | "\r" => 0.0,
             text => self
                 .fontdb
-                .and_then(|fontdb| shaped_text_width(fontdb, &self.query, text, self.shapes))
+                .and_then(|fontdb| shaped_text_width(fontdb, &self.query, text, shapes))
                 .unwrap_or_else(|| {
                     text.chars().map(|ch| self.char_width(ch)).sum::<usize>() as f32
                 }),
@@ -559,47 +569,41 @@ pub(crate) fn text_wrap_impl<
 
     let resolved = ResolvedFont::from_face(face, font, font_source, shapes)?;
     let max_width = width as f32;
-    let measure = |text: &str| resolved.text_width(text);
 
     // Lines are measured joined, as they render, so spaces and kerning across words count.
-    let mut structure: Vec<(Vec<String>, f32)> = vec![(vec![], 0.0)];
+    // Only the finished lines go into the shape cache, not every candidate tried on the way.
+    let mut structure: Vec<Vec<String>> = vec![vec![]];
     let line_height_in_px = line_height * font.size as f32;
 
     for line in value.split('\n') {
         let mut is_first_word_in_line = true;
 
         for word in line.split_whitespace() {
-            let (last_line, last_line_width) = structure.last_mut()?;
-            let joined = if last_line.is_empty() {
-                word.to_owned()
+            let last_line = structure.last_mut()?;
+            if !last_line.is_empty()
+                && resolved.probe_width(&format!("{} {word}", last_line.join(" "))) > max_width
+            {
+                structure.push(vec![word.to_owned()]);
             } else {
-                format!("{} {word}", last_line.join(" "))
-            };
-            let joined_width = measure(&joined);
-
-            if joined_width > max_width && !last_line.is_empty() {
-                structure.push((vec![word.to_owned()], measure(word)));
-            } else {
-                *last_line_width = joined_width;
                 last_line.push(word.to_owned());
             }
             is_first_word_in_line = false;
         }
 
         if !is_first_word_in_line {
-            structure.push((vec![], 0.0));
+            structure.push(vec![]);
         }
     }
 
-    if structure.last().is_some_and(|(words, _)| words.is_empty()) {
+    if structure.last().is_some_and(Vec::is_empty) {
         structure.pop();
     }
 
     let lines = structure
         .into_iter()
         .enumerate()
-        .map(|(index, (words, line_width))| {
-            let line_width = line_width.round() as usize;
+        .map(|(index, words)| {
+            let line_width = resolved.text_width(&words.join(" ")).round() as usize;
             let dx = match align {
                 TextAlign::Left => 0,
                 TextAlign::Center => width.saturating_sub(line_width) / 2,
