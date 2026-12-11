@@ -113,14 +113,13 @@ fn align(frame: usize, step: usize) -> usize {
 /// the same frames encode to the same bytes, whatever the number of workers and however
 /// fast each one goes.
 ///
-/// Every worker starts with an equal, contiguous run of segments and renders it in order,
-/// which keeps per-worker caches and video decoders sequential. A worker that runs out of
-/// frames:
+/// Workers start with contiguous runs of segments and render them in order, keeping their
+/// caches and video decoders sequential. A worker that runs out of frames:
 ///
 /// 1. takes the second half of the segments another worker has not started yet, from the
 ///    worker with the most frames left;
 /// 2. otherwise helps with the frames right after the ones another worker is rendering,
-///    in that worker's segment, so nobody idles while the last frames render. The
+///    in that worker's segment, unless [`Self::keep_segments_together`] is set. The
 ///    segment writer puts such frames back in order.
 ///
 /// Segments start on multiples of `min_segment_frames` (the GOP). Every segment opens with
@@ -129,6 +128,7 @@ fn align(frame: usize, step: usize) -> usize {
 pub struct FrameScheduler {
     slots: Vec<Mutex<Slot>>,
     segments: Segments,
+    steal_frames: bool,
 }
 
 impl FrameScheduler {
@@ -155,14 +155,32 @@ impl FrameScheduler {
             })
             .collect();
 
-        Self { slots, segments }
+        Self {
+            slots,
+            segments,
+            steal_frames: true,
+        }
+    }
+
+    /// Let workers take over whole unstarted segments only. This avoids repeatedly
+    /// seeking a source video to help with one frame at a time. Segment cuts stay fixed.
+    #[must_use]
+    pub fn keep_segments_together(mut self) -> Self {
+        self.steal_frames = false;
+        self.slots.truncate(self.initial_runs());
+        self
     }
 
     pub fn workers(&self) -> usize {
         self.slots.len()
     }
 
-    /// The next frame `worker` should render, `None` once every frame was handed out.
+    /// Number of workers with a run of segments of their own.
+    pub(super) fn initial_runs(&self) -> usize {
+        self.workers().min(self.segments.count)
+    }
+
+    /// The next frame `worker` should render, or `None` when it has no more work.
     pub fn claim(&self, worker: usize) -> Option<FrameClaim> {
         if let Some(claim) = self.slots[worker].lock().unwrap().claim(&self.segments) {
             return Some(claim);
@@ -207,6 +225,9 @@ impl FrameScheduler {
                 return claim;
             }
 
+            if !self.steal_frames {
+                return None;
+            }
             return victim_slot.claim(&self.segments);
         }
     }
@@ -243,6 +264,43 @@ mod tests {
         assert_eq!(
             frames.iter().filter(|claim| claim.last_in_segment).count(),
             1
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "cpu_renderer")]
+    fn extra_workers_can_share_a_run_then_help_with_the_rest() {
+        let scheduler = FrameScheduler::new(8, 3, 4);
+        assert_eq!(scheduler.initial_runs(), 2);
+        let helper = 2 % scheduler.initial_runs();
+        assert_eq!(scheduler.claim(0).unwrap().frame, 0);
+        assert_eq!(scheduler.claim(helper).unwrap().frame, 1);
+        assert_eq!(scheduler.claim(0).unwrap().frame, 2);
+        assert_eq!(scheduler.claim(helper).unwrap().frame, 3);
+        assert_eq!(scheduler.claim(helper).unwrap().frame, 4);
+    }
+
+    #[test]
+    fn keeping_segments_together_skips_idle_workers_and_steals_only_whole_segments() {
+        let short = FrameScheduler::new(3, 8, 24).keep_segments_together();
+        assert_eq!(short.workers(), 1);
+
+        // Worker 1 keeps its first segment even when worker 0 finishes early.
+        // The final partial GOP belongs to the last segment, as in a normal render.
+        let scheduler = FrameScheduler::new(98, 2, 24).keep_segments_together();
+        let first = scheduler.claim(1).unwrap();
+        assert_eq!(first.frame, 48);
+        let mut claims: Vec<_> = std::iter::from_fn(|| scheduler.claim(0)).collect();
+        assert!(claims.iter().map(|c| c.frame).eq((0..48).chain(72..98)));
+        claims.push(first);
+        claims.extend(std::iter::from_fn(|| scheduler.claim(1)));
+        claims.sort_unstable_by_key(|c| c.frame);
+
+        let reference = FrameScheduler::new(98, 1, 24);
+        assert!(
+            claims
+                .into_iter()
+                .eq(std::iter::from_fn(|| reference.claim(0)))
         );
     }
 
