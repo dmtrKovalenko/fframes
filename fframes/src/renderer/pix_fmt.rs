@@ -73,9 +73,8 @@ pub fn get_rgb(pixmap: &[u8], i: usize) -> (i32, i32, i32) {
     (r, g, b)
 }
 
-/// ! Publicly exported only for benchmarking.
-/// We support only yuv420 format as for now so we can pretty efficiently convert the bitmap buffer.
-/// yuv420 represented by y per each pixel and uv (cb and cr) per each 2x2 pixel block.
+/// Portable YUV420 conversion. Each pixel contributes luma. The top left pixel of
+/// each 2x2 block contributes chroma, including at the edge of an odd-sized frame.
 pub fn fill_yuv420_from_rgba_pixmap_base(
     matrix: YuvMatrix,
     width: i32,
@@ -89,12 +88,11 @@ pub fn fill_yuv420_from_rgba_pixmap_base(
     cr_pixels_destination: *mut u8,
 ) {
     unsafe {
-        // an important note that linesize here can be different from the width of an image so it is required to fill the buffer correctly.
-        let width = width as usize;
-        let height = height as usize;
-        if width == 0 || height == 0 {
+        if width <= 0 || height <= 0 {
             return;
         }
+        let width = width as usize;
+        let height = height as usize;
 
         // the last line of a plane ends with its last pixel, not with the line padding
         let plane_len =
@@ -115,21 +113,29 @@ pub fn fill_yuv420_from_rgba_pixmap_base(
         );
 
         let weights = matrix.weights();
-        for y in 0..height {
-            for x in 0..width {
-                // use a linesize to get the correct index for the pixel as it can differ for different dimensions.
-                let rgb = get_rgb(rgba_pixels, y * width + x);
-                y_pixels[y * y_linesize as usize + x] = luma(&weights, rgb);
-
-                if y % 2 == 0 && x % 2 == 0 {
-                    // the bounds are 1/4 of the image size
-                    let x = x / 2;
-                    let y = y / 2;
-
-                    let (cb, cr) = chroma(&weights, rgb);
-                    cb_pixels[y * cb_linesize as usize + x] = cb;
-                    cr_pixels[y * cr_linesize as usize + x] = cr;
+        for row in 0..height {
+            let pixels = &rgba_pixels.as_chunks::<4>().0[row * width..][..width];
+            let y = &mut y_pixels[row * y_linesize as usize..][..width];
+            if row % 2 != 0 {
+                for (out, pixel) in y.iter_mut().zip(pixels) {
+                    *out = luma(&weights, get_rgb(pixel, 0));
                 }
+                continue;
+            }
+            let cb = &mut cb_pixels[row / 2 * cb_linesize as usize..][..chroma_width];
+            let cr = &mut cr_pixels[row / 2 * cr_linesize as usize..][..chroma_width];
+            // Keeping the chroma decision outside the pixel loop lets LLVM vectorize
+            // both types of row without a branch or a bounds check for every pixel.
+            for x in 0..width / 2 {
+                let rgb = get_rgb(&pixels[2 * x], 0);
+                y[2 * x] = luma(&weights, rgb);
+                y[2 * x + 1] = luma(&weights, get_rgb(&pixels[2 * x + 1], 0));
+                (cb[x], cr[x]) = chroma(&weights, rgb);
+            }
+            if !width.is_multiple_of(2) {
+                let rgb = get_rgb(&pixels[width - 1], 0);
+                y[width - 1] = luma(&weights, rgb);
+                (cb[width / 2], cr[width / 2]) = chroma(&weights, rgb);
             }
         }
     }
