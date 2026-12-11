@@ -55,6 +55,8 @@ members = [
     "examples/lottie",
     "examples/svg-in-3d",
     "examples/anamorphic-video",
+    "examples/ripple",
+    "examples/ripple/editor/editor-bridge",
 ]
 
 [workspace.lints.rust]
