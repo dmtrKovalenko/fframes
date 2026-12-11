@@ -160,8 +160,7 @@ fn yuv_base_implementation() {
 }
 
 #[test]
-#[cfg(target_feature = "neon")]
-fn yuv_neon_implementation() {
+fn yuv_accelerated_implementation() {
     use crate::pix_fmt::fill_yuv420_from_rgba_pixmap_accelerated;
     for test_image in TestImage::create_test_patterns() {
         let TestImage {
@@ -203,8 +202,7 @@ fn yuv_neon_implementation() {
 }
 
 #[test]
-#[cfg(target_feature = "neon")]
-fn yuv_neon_matches_base() {
+fn yuv_accelerated_matches_base() {
     use crate::pix_fmt::fill_yuv420_from_rgba_pixmap_accelerated;
     for (matrix, test_image) in MATRICES.into_iter().flat_map(|matrix| {
         TestImage::create_test_patterns()
@@ -222,9 +220,9 @@ fn yuv_neon_matches_base() {
         let mut cb_pixels_base = vec![0u8; (width * height / 4) as usize];
         let mut cr_pixels_base = vec![0u8; (width * height / 4) as usize];
 
-        let mut y_pixels_neon = y_pixels_base.clone();
-        let mut cb_pixels_neon = cb_pixels_base.clone();
-        let mut cr_pixels_neon = cr_pixels_base.clone();
+        let mut y_pixels_accelerated = y_pixels_base.clone();
+        let mut cb_pixels_accelerated = cb_pixels_base.clone();
+        let mut cr_pixels_accelerated = cr_pixels_base.clone();
 
         unsafe {
             // Run base implementation
@@ -241,7 +239,7 @@ fn yuv_neon_matches_base() {
                 cr_pixels_base.as_mut_ptr(),
             );
 
-            // Run NEON implementation
+            // Run the accelerated implementation
             fill_yuv420_from_rgba_pixmap_accelerated(
                 matrix,
                 width,
@@ -250,28 +248,30 @@ fn yuv_neon_matches_base() {
                 width / 2,
                 width / 2,
                 &rgba_pixels,
-                y_pixels_neon.as_mut_ptr(),
-                cb_pixels_neon.as_mut_ptr(),
-                cr_pixels_neon.as_mut_ptr(),
+                y_pixels_accelerated.as_mut_ptr(),
+                cb_pixels_accelerated.as_mut_ptr(),
+                cr_pixels_accelerated.as_mut_ptr(),
             );
         }
 
         // Compare results
-        assert_eq!(y_pixels_base, y_pixels_neon, "Y planes differ ({matrix:?})");
         assert_eq!(
-            cb_pixels_base, cb_pixels_neon,
+            y_pixels_base, y_pixels_accelerated,
+            "Y planes differ ({matrix:?})"
+        );
+        assert_eq!(
+            cb_pixels_base, cb_pixels_accelerated,
             "Cb planes differ ({matrix:?})"
         );
         assert_eq!(
-            cr_pixels_base, cr_pixels_neon,
+            cr_pixels_base, cr_pixels_accelerated,
             "Cr planes differ ({matrix:?})"
         );
     }
 }
 
 #[test]
-#[cfg(target_feature = "neon")]
-fn yuv_neon_matches_base_with_padded_linesize() {
+fn yuv_accelerated_matches_base_with_padded_linesize() {
     use crate::pix_fmt::fill_yuv420_from_rgba_pixmap_accelerated;
     for test_image in TestImage::create_test_patterns() {
         let TestImage {
@@ -292,9 +292,9 @@ fn yuv_neon_matches_base_with_padded_linesize() {
         let mut cb_pixels_base = vec![0u8; uv_buffer_size];
         let mut cr_pixels_base = vec![0u8; uv_buffer_size];
 
-        let mut y_pixels_neon = vec![0u8; y_buffer_size];
-        let mut cb_pixels_neon = vec![0u8; uv_buffer_size];
-        let mut cr_pixels_neon = vec![0u8; uv_buffer_size];
+        let mut y_pixels_accelerated = vec![0u8; y_buffer_size];
+        let mut cb_pixels_accelerated = vec![0u8; uv_buffer_size];
+        let mut cr_pixels_accelerated = vec![0u8; uv_buffer_size];
 
         unsafe {
             // Run base implementation
@@ -311,7 +311,7 @@ fn yuv_neon_matches_base_with_padded_linesize() {
                 cr_pixels_base.as_mut_ptr(),
             );
 
-            // Run NEON implementation
+            // Run the accelerated implementation
             fill_yuv420_from_rgba_pixmap_accelerated(
                 YuvMatrix::Bt601,
                 width,
@@ -320,16 +320,69 @@ fn yuv_neon_matches_base_with_padded_linesize() {
                 uv_linesize,
                 uv_linesize,
                 &rgba_pixels,
-                y_pixels_neon.as_mut_ptr(),
-                cb_pixels_neon.as_mut_ptr(),
-                cr_pixels_neon.as_mut_ptr(),
+                y_pixels_accelerated.as_mut_ptr(),
+                cb_pixels_accelerated.as_mut_ptr(),
+                cr_pixels_accelerated.as_mut_ptr(),
             );
         }
 
         // Compare results
-        assert_eq!(y_pixels_base, y_pixels_neon, "Y planes differ");
-        assert_eq!(cb_pixels_base, cb_pixels_neon, "Cb planes differ");
-        assert_eq!(cr_pixels_base, cr_pixels_neon, "Cr planes differ");
+        assert_eq!(y_pixels_base, y_pixels_accelerated, "Y planes differ");
+        assert_eq!(cb_pixels_base, cb_pixels_accelerated, "Cb planes differ");
+        assert_eq!(cr_pixels_base, cr_pixels_accelerated, "Cr planes differ");
+    }
+}
+
+/// Line sizes narrower than a row make the rows overlap: the accelerated converter must not
+/// hold overlapping rows, it hands them to the scalar converter and gives the same bytes.
+#[test]
+#[cfg(not(target_feature = "neon"))]
+fn yuv_accelerated_falls_back_on_narrow_linesize() {
+    use crate::pix_fmt::fill_yuv420_from_rgba_pixmap_accelerated;
+    let (width, height) = (64, 16);
+    let rgba_pixels: Vec<u8> = (0..width * height * 4)
+        .map(|i| (i * 7 % 251) as u8)
+        .collect();
+    for (y_linesize, uv_linesize) in [
+        (width - 8, width / 2),
+        (width, width / 2 - 4),
+        (width / 2, width / 4),
+    ] {
+        let plane =
+            |linesize: i32, columns: i32, rows: i32| ((rows - 1) * linesize + columns) as usize;
+        let mut base = [
+            vec![0u8; plane(y_linesize, width, height)],
+            vec![0u8; plane(uv_linesize, width / 2, height / 2)],
+            vec![0u8; plane(uv_linesize, width / 2, height / 2)],
+        ];
+        let mut accelerated = base.clone();
+        unsafe {
+            fill_yuv420_from_rgba_pixmap_base(
+                YuvMatrix::Bt709,
+                width,
+                height,
+                y_linesize,
+                uv_linesize,
+                uv_linesize,
+                &rgba_pixels,
+                base[0].as_mut_ptr(),
+                base[1].as_mut_ptr(),
+                base[2].as_mut_ptr(),
+            );
+            fill_yuv420_from_rgba_pixmap_accelerated(
+                YuvMatrix::Bt709,
+                width,
+                height,
+                y_linesize,
+                uv_linesize,
+                uv_linesize,
+                &rgba_pixels,
+                accelerated[0].as_mut_ptr(),
+                accelerated[1].as_mut_ptr(),
+                accelerated[2].as_mut_ptr(),
+            );
+        }
+        assert_eq!(base, accelerated, "linesizes {y_linesize}/{uv_linesize}");
     }
 }
 
@@ -442,6 +495,61 @@ fn yuv_follows_the_matrix_definition() {
                     );
                 }
             }
+        }
+    }
+}
+
+/// The accelerated converter equals the scalar one on every size, odd ones included (they
+/// take the scalar path for their edges), with padded line sizes and both matrices.
+#[test]
+fn yuv_accelerated_matches_base_on_any_size() {
+    use crate::renderer::pix_fmt::fill_yuv420_from_rgba_pixmap_accelerated;
+    for (width, height) in [
+        (1, 1),
+        (2, 2),
+        (3, 5),
+        (7, 4),
+        (10, 6),
+        (17, 9),
+        (30, 2),
+        (66, 34),
+        (1918, 1080),
+        (1920, 1080),
+    ] {
+        for matrix in MATRICES {
+            let rgba_pixels: Vec<u8> = (0..width * height * 4).map(|_| rand::random()).collect();
+            let y_linesize = width + 32;
+            let uv_linesize = (width + 1) / 2 + 16;
+            let y_size = (y_linesize * height) as usize;
+            let uv_size = (uv_linesize * ((height + 1) / 2)) as usize;
+            let convert = |accelerated: bool| {
+                let (mut y, mut cb, mut cr) =
+                    (vec![7u8; y_size], vec![7u8; uv_size], vec![7u8; uv_size]);
+                let convert: ConvertFn = if accelerated {
+                    fill_yuv420_from_rgba_pixmap_accelerated
+                } else {
+                    fill_yuv420_from_rgba_pixmap_base
+                };
+                unsafe {
+                    convert(
+                        matrix,
+                        width,
+                        height,
+                        y_linesize,
+                        uv_linesize,
+                        uv_linesize,
+                        &rgba_pixels,
+                        y.as_mut_ptr(),
+                        cb.as_mut_ptr(),
+                        cr.as_mut_ptr(),
+                    );
+                }
+                (y, cb, cr)
+            };
+            assert!(
+                convert(false) == convert(true),
+                "planes differ at {width}x{height} ({matrix:?})"
+            );
         }
     }
 }
