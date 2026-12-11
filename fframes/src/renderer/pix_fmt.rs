@@ -311,7 +311,8 @@ pub unsafe fn fill_yuv420_from_rgba_pixmap_accelerated(
 /// for even coordinates, the rows are sliced up front so the loops carry no bounds checks, and
 /// Y is summed in 16 bit lanes (see `LUMA_FITS_U16`), twice as many per vector as `i32`.
 /// LLVM vectorizes the loops; on `x86_64` they are also compiled for AVX2, picked at runtime.
-/// Odd widths and heights go to the scalar converter, which handles the edge pixels.
+/// Odd widths and heights go to the scalar converter, which handles the edge pixels, and so do
+/// line sizes narrower than a row.
 #[cfg(not(target_feature = "neon"))]
 pub unsafe fn fill_yuv420_from_rgba_pixmap_accelerated(
     matrix: YuvMatrix,
@@ -325,7 +326,17 @@ pub unsafe fn fill_yuv420_from_rgba_pixmap_accelerated(
     cb_pixels_destination: *mut u8,
     cr_pixels_destination: *mut u8,
 ) {
-    if width <= 0 || height <= 0 || width % 2 != 0 || height % 2 != 0 {
+    // The row-pair path holds two Y rows as `&mut` slices at once, so it needs line sizes that
+    // keep the rows apart; anything else (odd sizes, negative or narrow line sizes) takes the
+    // scalar converter.
+    if width <= 0
+        || height <= 0
+        || width % 2 != 0
+        || height % 2 != 0
+        || y_linesize < width
+        || cb_linesize < width / 2
+        || cr_linesize < width / 2
+    {
         return fill_yuv420_from_rgba_pixmap_base(
             matrix,
             width,

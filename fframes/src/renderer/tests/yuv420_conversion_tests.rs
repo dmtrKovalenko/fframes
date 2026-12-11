@@ -333,6 +333,59 @@ fn yuv_accelerated_matches_base_with_padded_linesize() {
     }
 }
 
+/// Line sizes narrower than a row make the rows overlap: the accelerated converter must not
+/// hold overlapping rows, it hands them to the scalar converter and gives the same bytes.
+#[test]
+#[cfg(not(target_feature = "neon"))]
+fn yuv_accelerated_falls_back_on_narrow_linesize() {
+    use crate::pix_fmt::fill_yuv420_from_rgba_pixmap_accelerated;
+    let (width, height) = (64, 16);
+    let rgba_pixels: Vec<u8> = (0..width * height * 4)
+        .map(|i| (i * 7 % 251) as u8)
+        .collect();
+    for (y_linesize, uv_linesize) in [
+        (width - 8, width / 2),
+        (width, width / 2 - 4),
+        (width / 2, width / 4),
+    ] {
+        let plane =
+            |linesize: i32, columns: i32, rows: i32| ((rows - 1) * linesize + columns) as usize;
+        let mut base = [
+            vec![0u8; plane(y_linesize, width, height)],
+            vec![0u8; plane(uv_linesize, width / 2, height / 2)],
+            vec![0u8; plane(uv_linesize, width / 2, height / 2)],
+        ];
+        let mut accelerated = base.clone();
+        unsafe {
+            fill_yuv420_from_rgba_pixmap_base(
+                YuvMatrix::Bt709,
+                width,
+                height,
+                y_linesize,
+                uv_linesize,
+                uv_linesize,
+                &rgba_pixels,
+                base[0].as_mut_ptr(),
+                base[1].as_mut_ptr(),
+                base[2].as_mut_ptr(),
+            );
+            fill_yuv420_from_rgba_pixmap_accelerated(
+                YuvMatrix::Bt709,
+                width,
+                height,
+                y_linesize,
+                uv_linesize,
+                uv_linesize,
+                &rgba_pixels,
+                accelerated[0].as_mut_ptr(),
+                accelerated[1].as_mut_ptr(),
+                accelerated[2].as_mut_ptr(),
+            );
+        }
+        assert_eq!(base, accelerated, "linesizes {y_linesize}/{uv_linesize}");
+    }
+}
+
 type ConvertFn = unsafe fn(YuvMatrix, i32, i32, i32, i32, i32, &[u8], *mut u8, *mut u8, *mut u8);
 
 /// BT.601 limited range: players map Y 16 to black and 235 to white. Writing
