@@ -1,0 +1,17 @@
+[package]
+name = "ripple-bridge"
+version = "1.4.4"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "lib.rs"
+
+[dependencies]
+fframes-editor-controller = { path = "../../../../fframes-editor-controller" }
+ripple = { path = "../..", default-features = false }
+wasm-bindgen.workspace = true
+
+[lints]
+workspace = true
