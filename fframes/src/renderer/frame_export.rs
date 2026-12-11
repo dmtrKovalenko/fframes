@@ -719,17 +719,7 @@ impl RgbaFrameConverter {
         // swscale reads RGBA as straight colors. Only undo premultiplication when the
         // destination retains alpha, using scratch storage so the caller's pixels survive.
         let rgba = if premultiplied && let Some(straight) = &mut self.straight_rgba {
-            straight.clear();
-            straight.extend_from_slice(&rgba[..byte_len]);
-            for pixel in straight.as_chunks_mut::<4>().0 {
-                let alpha = u32::from(pixel[3]);
-                if alpha != 0 && alpha != 255 {
-                    for channel in &mut pixel[..3] {
-                        *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
-                    }
-                }
-            }
-            straight.as_slice()
+            super::pix_fmt::straight_rgba(&rgba[..byte_len], straight)
         } else {
             rgba
         };

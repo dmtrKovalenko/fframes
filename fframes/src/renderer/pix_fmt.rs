@@ -1,6 +1,55 @@
 #![allow(clippy::too_many_arguments)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+// Most frames are opaque, and even overlays often have large stretches of fully
+// transparent or opaque pixels. Test whole blocks before touching their colors.
+const ALPHA_BLOCK: usize = 32;
+
+fn has_partial_alpha(block: &[[u8; 4]; ALPHA_BLOCK]) -> bool {
+    // Add one to the high byte of each packed pixel. Alpha 255 wraps to 0,
+    // 0 becomes 1, and only partial alpha sets any of the upper seven bits.
+    // Reducing whole words lets the compiler use wide loads and vector adds.
+    let bits = block.iter().fold(0, |bits, pixel| {
+        bits | u32::from_le_bytes(*pixel).wrapping_add(1 << 24)
+    });
+    bits >> 24 > 1
+}
+
+fn unpremultiply(pixels: &mut [[u8; 4]]) {
+    for [r, g, b, a] in pixels {
+        // Preserve RGB at zero alpha. Division in f32 vectorizes and rounds
+        // identically to integer division for every pair of 8-bit inputs.
+        let alpha = f32::from(if *a == 0 { 255 } else { *a });
+        for channel in [r, g, b] {
+            *channel = (f32::from(*channel) * 255.0 / alpha + 0.5) as u8;
+        }
+    }
+}
+
+pub(super) fn unpremultiply_rgba(rgba: &mut [u8]) {
+    let (blocks, tail) = rgba.as_chunks_mut::<4>().0.as_chunks_mut::<ALPHA_BLOCK>();
+    for block in blocks {
+        if has_partial_alpha(block) {
+            unpremultiply(block);
+        }
+    }
+    unpremultiply(tail);
+}
+
+/// Borrows the input whenever every pixel already has its straight color.
+pub(super) fn straight_rgba<'a>(rgba: &'a [u8], scratch: &'a mut Vec<u8>) -> &'a [u8] {
+    let (blocks, tail) = rgba.as_chunks::<4>().0.as_chunks::<ALPHA_BLOCK>();
+    let first = match blocks.iter().position(has_partial_alpha) {
+        Some(i) => i,
+        None if tail.iter().any(|p| p[3] != 0 && p[3] != 255) => blocks.len(),
+        None => return rgba,
+    };
+    scratch.clear();
+    scratch.extend_from_slice(rgba);
+    unpremultiply_rgba(&mut scratch[first * ALPHA_BLOCK * 4..]);
+    scratch
+}
+
 /// The matrix every RGB to `YCbCr` conversion of the encoder input uses, limited range
 /// either way. The encoder tags the stream with it, so players decode the colors that were
 /// rendered.
@@ -335,4 +384,51 @@ pub unsafe fn fill_yuv420_from_rgba_pixmap_accelerated(
         cb_pixels_destination,
         cr_pixels_destination,
     );
+}
+
+#[cfg(test)]
+mod alpha_tests {
+    use super::*;
+
+    #[test]
+    fn straight_colors_match_integer_rounding_and_saturation() {
+        let mut rgba = Vec::new();
+        for c in 0..=255_u8 {
+            for a in 0..=255_u8 {
+                rgba.extend_from_slice(&[c, 255 - c, c.rotate_left(1), a]);
+            }
+        }
+        let mut expected = rgba.clone();
+        for pixel in expected.as_chunks_mut::<4>().0 {
+            let alpha = u32::from(pixel[3]);
+            if alpha != 0 && alpha != 255 {
+                for channel in &mut pixel[..3] {
+                    *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+                }
+            }
+        }
+        let mut scratch = Vec::new();
+        assert_eq!(straight_rgba(&rgba, &mut scratch), expected);
+        unpremultiply_rgba(&mut rgba);
+        assert_eq!(rgba, expected);
+    }
+
+    #[test]
+    fn straight_colors_borrow_binary_alpha_and_convert_partial_blocks() {
+        let mut rgba = [32, 13, 0, 255, 0, 0, 0, 0].repeat(ALPHA_BLOCK);
+        rgba.extend_from_slice(&[0, 0, 0, 0]);
+        let mut scratch = Vec::new();
+        assert_eq!(straight_rgba(&rgba, &mut scratch).as_ptr(), rgba.as_ptr());
+        assert_eq!(scratch.capacity(), 0);
+        for position in [0, ALPHA_BLOCK - 1, ALPHA_BLOCK, 2 * ALPHA_BLOCK] {
+            let mut input = rgba.clone();
+            let range = position * 4..(position + 1) * 4;
+            input[range.clone()].copy_from_slice(&[64, 32, 1, 128]);
+            let mut expected = rgba.clone();
+            expected[range].copy_from_slice(&[128, 64, 2, 128]);
+            assert_eq!(straight_rgba(&input, &mut scratch), expected);
+            unpremultiply_rgba(&mut input);
+            assert_eq!(input, expected);
+        }
+    }
 }

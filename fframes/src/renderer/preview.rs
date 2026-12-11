@@ -30,14 +30,7 @@ impl std::fmt::Debug for RgbaFrame {
 impl RgbaFrame {
     /// Wraps premultiplied RGBA pixels (what tiny-skia and Skia produce).
     pub fn from_premultiplied(width: u32, height: u32, mut pixels: Vec<u8>) -> Self {
-        for px in pixels.as_chunks_mut::<4>().0 {
-            let a = px[3];
-            if a != 255 && a != 0 {
-                for c in &mut px[..3] {
-                    *c = ((u32::from(*c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8;
-                }
-            }
-        }
+        super::pix_fmt::unpremultiply_rgba(&mut pixels);
 
         Self {
             width,
@@ -136,7 +129,6 @@ pub fn fit_transform(tree: &usvgr::Tree, width: u32, height: u32) -> usvgr::Tran
 /// The built-in tiny-skia rasterizer as a `FrameRenderer`.
 #[cfg(feature = "cpu_renderer")]
 pub struct CpuFrameRenderer {
-    pixmap: Option<svgr::tiny_skia::Pixmap>,
     cache: svgr::SvgrCache,
     pixmap_pool: svgr::PixmapPool,
 }
@@ -146,7 +138,6 @@ impl CpuFrameRenderer {
     /// `cache_capacity` is the number of static subtrees kept rasterized between frames.
     pub fn new(cache_capacity: usize) -> Self {
         Self {
-            pixmap: None,
             cache: svgr::SvgrCache::new(cache_capacity),
             pixmap_pool: svgr::PixmapPool::new(),
         }
@@ -171,22 +162,18 @@ impl FrameRenderer for CpuFrameRenderer {
     ) -> FFramesRendererResult<RgbaFrame> {
         use svgr::tiny_skia;
 
-        let pixmap = match self.pixmap.take() {
-            Some(pixmap) if pixmap.width() == width && pixmap.height() == height => pixmap,
-            _ => tiny_skia::Pixmap::new(width, height).ok_or_else(|| {
-                FFramesRendererError::Internal(format!(
-                    "can not allocate a {width}x{height} pixmap"
-                ))
-            })?,
-        };
-        let mut pixmap = pixmap;
-
-        pixmap.fill(tiny_skia::Color::from_rgba8(
-            background.r,
-            background.g,
-            background.b,
-            background.a,
-        ));
+        // Draw into the allocation returned to the caller. A new pixmap is transparent.
+        let mut pixmap = tiny_skia::Pixmap::new(width, height).ok_or_else(|| {
+            FFramesRendererError::Internal(format!("can not allocate a {width}x{height} pixmap"))
+        })?;
+        if background.a != 0 {
+            pixmap.fill(tiny_skia::Color::from_rgba8(
+                background.r,
+                background.g,
+                background.b,
+                background.a,
+            ));
+        }
 
         let ctx = svgr::Context::new_from_pixmap_unsafe(&pixmap);
         svgr::render(
@@ -198,9 +185,7 @@ impl FrameRenderer for CpuFrameRenderer {
             &ctx,
         );
 
-        let frame = RgbaFrame::from_premultiplied(width, height, pixmap.data().to_vec());
-        self.pixmap = Some(pixmap);
-        Ok(frame)
+        Ok(RgbaFrame::from_premultiplied(width, height, pixmap.take()))
     }
 }
 
