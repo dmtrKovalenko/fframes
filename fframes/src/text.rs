@@ -192,6 +192,9 @@ where
     }
 }
 
+/// Widths are tiny and a frame often measures every word.
+const TEXT_WIDTH_CACHE_MIN: usize = 1024;
+
 /// This is only fframes cache for text related processing, the actual
 /// glyph aliasing, text outlining happens in the rendering backend and
 /// can have its own cache
@@ -200,22 +203,44 @@ where
 pub struct TextCache {
     pub(crate) breaks_cache: Rc<RefCell<LruCache<u64, WrappedTextStructure>>>,
     pub(crate) text_width_cache: Rc<RefCell<LruCache<u64, usize>>>,
+    pub(crate) shapes: usvgr::UsvgrTextShapeCache,
 }
 
 impl TextCache {
     pub fn new(size: usize) -> Option<Self> {
         if size > 0 {
             Some(Self {
+                shapes: usvgr::UsvgrTextShapeCache::new(size.max(TEXT_WIDTH_CACHE_MIN))?,
                 breaks_cache: Rc::new(RefCell::new(LruCache::new(
                     NonZeroUsize::new(size).unwrap(),
                 ))),
                 text_width_cache: Rc::new(RefCell::new(LruCache::new(
-                    NonZeroUsize::new(size).unwrap(),
+                    NonZeroUsize::new(size.max(TEXT_WIDTH_CACHE_MIN)).unwrap(),
                 ))),
             })
         } else {
             None
         }
+    }
+
+    /// Forgets every measured width and wrapped text, for when a font changes.
+    pub fn clear(&self) {
+        self.breaks_cache.borrow_mut().clear();
+        self.text_width_cache.borrow_mut().clear();
+        self.shapes.clear();
+    }
+
+    /// The shaped glyphs of measured text. A converter cache that holds them lays that text
+    /// out without shaping it again, see [`TextCache::converter_cache`].
+    pub fn shapes(&self) -> usvgr::UsvgrTextShapeCache {
+        self.shapes.clone()
+    }
+
+    /// A converter cache for the frames that measure text through `text_cache`.
+    pub fn converter_cache(text_cache: Option<&Self>, text_cache_capacity: usize) -> usvgr::Cache {
+        let mut cache = usvgr::Cache::new_with_text_cache(text_cache_capacity);
+        cache.usvgr_shape_cache = text_cache.map(Self::shapes);
+        cache
     }
 }
 
@@ -322,49 +347,123 @@ impl TextOverflow<'_> {
     }
 }
 
+/// Width of `text` in pixels as usvgr lays it out when rendering: shaped per bidi run, with
+/// fallback fonts and the variation axes the renderer applies. Only shaping runs, and the
+/// shaped glyphs go into `shapes`, where the renderer finds them when it lays the text out.
+pub(crate) fn shaped_text_width(
+    fontdb: &usvgr::fontdb::Database,
+    font: &FontQuery,
+    text: &str,
+    shapes: Option<&usvgr::UsvgrTextShapeCache>,
+) -> Option<f32> {
+    let style = match font.style {
+        FontStyle::Normal => usvgr::FontStyle::Normal,
+        FontStyle::Italic => usvgr::FontStyle::Italic,
+        FontStyle::Oblique => usvgr::FontStyle::Oblique,
+    };
+    let stretch = match font.stretch {
+        FontStretch::UltraCondensed => usvgr::FontStretch::UltraCondensed,
+        FontStretch::ExtraCondensed => usvgr::FontStretch::ExtraCondensed,
+        FontStretch::Condensed => usvgr::FontStretch::Condensed,
+        FontStretch::SemiCondensed => usvgr::FontStretch::SemiCondensed,
+        FontStretch::Normal => usvgr::FontStretch::Normal,
+        FontStretch::SemiExpanded => usvgr::FontStretch::SemiExpanded,
+        FontStretch::Expanded => usvgr::FontStretch::Expanded,
+        FontStretch::ExtraExpanded => usvgr::FontStretch::ExtraExpanded,
+        FontStretch::UltraExpanded => usvgr::FontStretch::UltraExpanded,
+    };
+    let usvgr_font = usvgr::Font::new(
+        vec![usvgr::FontFamily::Named(font.family.to_owned())],
+        style,
+        stretch,
+        font.weight,
+        Vec::new(),
+    );
+    // The SVG parser turns tabs and line breaks into spaces before the renderer shapes the text.
+    let text = if text.contains(['\t', '\n', '\r']) {
+        Cow::Owned(text.replace("\r\n", " ").replace(['\t', '\n', '\r'], " "))
+    } else {
+        Cow::Borrowed(text)
+    };
+    usvgr::text_advance(
+        &text,
+        &usvgr_font,
+        font.size as f32,
+        &usvgr::FontResolver::default(),
+        fontdb,
+        shapes,
+    )
+}
+
 /// A font face resolved once for a [`FontQuery`] so callers can measure many
 /// words or characters without repeating [`FontSource::resolve_font`] and
 /// [`FontFace::font_variant`] calls.
-pub(crate) struct ResolvedFont<'a> {
+pub(crate) struct ResolvedFont<'a, 'q> {
     face: Box<dyn FontFace<'a> + 'a>,
-    size: usize,
+    query: FontQuery<'q>,
     variant: FontVariant,
+    fontdb: Option<&'a usvgr::fontdb::Database>,
+    shapes: Option<&'q usvgr::UsvgrTextShapeCache>,
 }
 
-impl<'a> ResolvedFont<'a> {
+impl<'a, 'q> ResolvedFont<'a, 'q> {
     pub(crate) fn resolve(
-        query: FontQuery<'_>,
+        query: FontQuery<'q>,
         font_source: &'a (dyn FontSource<'a> + 'a),
+        shapes: Option<&'q usvgr::UsvgrTextShapeCache>,
     ) -> Option<Self> {
         let face =
             font_source.resolve_font(query.family, query.weight, query.style, query.stretch)?;
-        Self::from_face(face, query.size)
+        Self::from_face(face, query, font_source, shapes)
     }
 
-    fn from_face(face: Box<dyn FontFace<'a> + 'a>, size: usize) -> Option<Self> {
-        let variant = face.font_variant(size)?;
+    fn from_face(
+        face: Box<dyn FontFace<'a> + 'a>,
+        query: FontQuery<'q>,
+        font_source: &'a (dyn FontSource<'a> + 'a),
+        shapes: Option<&'q usvgr::UsvgrTextShapeCache>,
+    ) -> Option<Self> {
+        let variant = face.font_variant(query.size)?;
         Some(Self {
             face,
-            size,
+            query,
             variant,
+            fontdb: font_source.fontdb(),
+            shapes,
         })
     }
 
-    fn try_char_width(&self, ch: char) -> Option<usize> {
+    fn char_width(&self, ch: char) -> usize {
         match self.variant {
-            FontVariant::Monospaced(mono_width) => Some(mono_width),
-            FontVariant::Variable => self.face.resolve_char_width(self.size, ch),
+            FontVariant::Monospaced(mono_width) => mono_width,
+            FontVariant::Variable => self
+                .face
+                .resolve_char_width(self.query.size, ch)
+                .unwrap_or_default(),
         }
     }
 
-    pub(crate) fn char_width(&self, ch: char) -> usize {
-        self.try_char_width(ch).unwrap_or_default()
+    /// The renderer's width when the font source has a font database, per-character advances
+    /// otherwise.
+    pub(crate) fn text_width(&self, text: &str) -> f32 {
+        self.width(text, self.shapes)
     }
 
-    pub(crate) fn text_width(&self, text: &str) -> usize {
+    /// [`Self::text_width`] for text that is not rendered as it is, so its glyphs stay out of
+    /// the shape cache.
+    fn probe_width(&self, text: &str) -> f32 {
+        self.width(text, None)
+    }
+
+    fn width(&self, text: &str, shapes: Option<&usvgr::UsvgrTextShapeCache>) -> f32 {
         match text {
-            "" | "\n" | "\r" => 0,
-            text => text.chars().map(|ch| self.char_width(ch)).sum(),
+            "" | "\n" | "\r" => 0.0,
+            text => self
+                .fontdb
+                .and_then(|fontdb| shaped_text_width(fontdb, &self.query, text, shapes))
+                .unwrap_or_else(|| {
+                    text.chars().map(|ch| self.char_width(ch)).sum::<usize>() as f32
+                }),
         }
     }
 }
@@ -377,32 +476,46 @@ pub(crate) fn text_fit_impl<'a>(
     max_width: usize,
     overflow: TextOverflow,
     font_source: &'a (dyn FontSource<'a> + 'a),
+    shapes: Option<&usvgr::UsvgrTextShapeCache>,
 ) -> Option<Cow<'a, str>> {
-    let font = ResolvedFont::resolve(font_query, font_source)?;
+    let font = ResolvedFont::resolve(font_query, font_source, shapes)?;
+    let max_width = max_width as f32;
+    let width = |text: &str| font.text_width(text);
 
-    let marker = overflow.marker();
-    let marker_width = font.text_width(marker);
-
-    // One pass over the glyphs: `fits_end` is the end of the longest prefix
-    // that leaves room for the marker, `total` the width of the whole text.
-    let mut total = 0;
-    let mut fits_end = 0;
-    for (index, char) in value.char_indices() {
-        total += font.char_width(char);
-        if total + marker_width <= max_width {
-            fits_end = index + char.len_utf8();
-        }
-    }
-
-    if total <= max_width {
+    if width(value) <= max_width {
         return Some(Cow::Borrowed(value));
     }
-    if marker_width > max_width {
+    let marker = overflow.marker();
+    if width(marker) > max_width {
         // Not even the marker fits.
         return Some(Cow::Borrowed(""));
     }
 
-    let kept = &value[..fits_end];
+    // The kept prefix and the marker are measured together, as they render. Binary search over
+    // the number of kept characters: measuring is a layout, so each probe counts.
+    let ends: Vec<usize> = value
+        .char_indices()
+        .map(|(i, c)| i + c.len_utf8())
+        .collect();
+    let fits = |end: usize| {
+        let kept = &value[..end];
+        if marker.is_empty() {
+            width(kept) <= max_width
+        } else {
+            width(&format!("{}{marker}", kept.trim_end())) <= max_width
+        }
+    };
+    let (mut low, mut high) = (0, ends.len());
+    while low < high {
+        let mid = (low + high).div_ceil(2);
+        if fits(ends[mid - 1]) {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+
+    let kept = &value[..low.checked_sub(1).map_or(0, |i| ends[i])];
     if marker.is_empty() {
         return Some(Cow::Borrowed(kept));
     }
@@ -416,8 +529,13 @@ pub(crate) fn text_get_width_impl<'a>(
     font_query: FontQuery,
     text: &str,
     font_source: &'a (dyn FontSource<'a> + 'a),
+    shapes: Option<&usvgr::UsvgrTextShapeCache>,
 ) -> Option<usize> {
-    Some(ResolvedFont::resolve(font_query, font_source)?.text_width(text))
+    Some(
+        ResolvedFont::resolve(font_query, font_source, shapes)?
+            .text_width(text)
+            .round() as usize,
+    )
 }
 
 pub(crate) fn text_wrap_impl<
@@ -430,6 +548,7 @@ pub(crate) fn text_wrap_impl<
     value: &'b str,
     font_source: &'a (dyn FontSource<'a> + 'a),
     options: BreakLinesOpts<'a, TX, TY>,
+    shapes: Option<&usvgr::UsvgrTextShapeCache>,
 ) -> Option<WrappedTextStructure> {
     let BreakLinesOpts {
         width,
@@ -448,51 +567,43 @@ pub(crate) fn text_wrap_impl<
         return None;
     };
 
-    let resolved = ResolvedFont::from_face(face, font.size)?;
-    let space_width = resolved.try_char_width(' ')?;
+    let resolved = ResolvedFont::from_face(face, font, font_source, shapes)?;
+    let max_width = width as f32;
 
-    let mut structure: Vec<(Vec<String>, usize)> = vec![(vec![], 0usize)];
+    // Lines are measured joined, as they render, so spaces and kerning across words count.
+    // Only the finished lines go into the shape cache, not every candidate tried on the way.
+    let mut structure: Vec<Vec<String>> = vec![vec![]];
     let line_height_in_px = line_height * font.size as f32;
 
     for line in value.split('\n') {
         let mut is_first_word_in_line = true;
 
         for word in line.split_whitespace() {
-            let word_width = resolved.text_width(word);
-            let (last_line, last_line_width) = structure.last_mut()?;
-
-            // The first word of a line is never preceded by a space.
-            let separator_width = if *last_line_width == 0 {
-                0
+            let last_line = structure.last_mut()?;
+            if !last_line.is_empty()
+                && resolved.probe_width(&format!("{} {word}", last_line.join(" "))) > max_width
+            {
+                structure.push(vec![word.to_owned()]);
             } else {
-                space_width
-            };
-
-            if *last_line_width + separator_width + word_width > width && !last_line.is_empty() {
-                structure.push((vec![word.to_owned()], word_width));
-            } else {
-                *last_line_width += separator_width + word_width;
                 last_line.push(word.to_owned());
             }
             is_first_word_in_line = false;
         }
 
         if !is_first_word_in_line {
-            structure.push((vec![], 0usize));
+            structure.push(vec![]);
         }
     }
 
-    if let Some((last_words, last_width)) = structure.last()
-        && last_words.is_empty()
-        && *last_width == 0
-    {
+    if structure.last().is_some_and(Vec::is_empty) {
         structure.pop();
     }
 
     let lines = structure
         .into_iter()
         .enumerate()
-        .map(|(index, (words, line_width))| {
+        .map(|(index, words)| {
+            let line_width = resolved.text_width(&words.join(" ")).round() as usize;
             let dx = match align {
                 TextAlign::Left => 0,
                 TextAlign::Center => width.saturating_sub(line_width) / 2,
@@ -541,7 +652,7 @@ pub fn estimate_text_width<'a>(
         stretch: options.font_stretch,
     };
 
-    text_get_width_impl(font_query, text, ctx.font_source?)
+    text_get_width_impl(font_query, text, ctx.font_source?, None)
 }
 
 #[cfg(test)]
@@ -598,8 +709,15 @@ mod tests {
         max_width: usize,
         overflow: TextOverflow,
     ) -> Cow<'a, str> {
-        text_fit_impl(FontQuery::default(), value, max_width, overflow, fonts)
-            .expect("the fixed width font always resolves")
+        text_fit_impl(
+            FontQuery::default(),
+            value,
+            max_width,
+            overflow,
+            fonts,
+            None,
+        )
+        .expect("the fixed width font always resolves")
     }
 
     #[test]
@@ -695,7 +813,7 @@ mod tests {
             "Ünïcö…"
         );
         assert_eq!(
-            text_get_width_impl(FontQuery::default(), "Ünïcödé", &MONOSPACED),
+            text_get_width_impl(FontQuery::default(), "Ünïcödé", &MONOSPACED, None),
             Some(7 * CHAR_WIDTH)
         );
     }

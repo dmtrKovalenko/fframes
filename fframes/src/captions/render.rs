@@ -355,7 +355,7 @@ impl Captions {
     fn prepare(
         &self,
         track: &CaptionTrack,
-        _frame: &mut Frame,
+        frame: &mut Frame,
         ctx: &FFramesContext<'_, '_>,
     ) -> Result<PreparedTrack, CaptionError> {
         if self.font_size == 0 || !self.line_height.is_finite() || self.line_height < 1.0 {
@@ -401,18 +401,18 @@ impl Captions {
         let font_source = ctx.font_source.ok_or_else(|| {
             CaptionError::invalid("layout.font", "caption layout needs a font source")
         })?;
-        let font = crate::text::ResolvedFont::resolve(self.font_query(), font_source).ok_or_else(
-            || {
-                CaptionError::invalid(
-                    "layout.font",
-                    format!(
-                        "cannot measure font {:?}; load this font in the media provider",
-                        self.font
-                    ),
-                )
-            },
-        )?;
-        let space = font.text_width(" ") as f64;
+        let font =
+            crate::text::ResolvedFont::resolve(self.font_query(), font_source, frame.text_shapes())
+                .ok_or_else(|| {
+                    CaptionError::invalid(
+                        "layout.font",
+                        format!(
+                            "cannot measure font {:?}; load this font in the media provider",
+                            self.font
+                        ),
+                    )
+                })?;
+        let space = f64::from(font.text_width(" "));
         let line_height = self.font_size as f64 * self.line_height;
         let mut cues = Vec::with_capacity(track.cues().len());
         for (cue_index, cue) in track.cues().iter().enumerate() {
@@ -450,7 +450,7 @@ impl Captions {
             };
             let mut lines: Vec<(Vec<PreparedWord>, f64)> = vec![(Vec::new(), 0.0)];
             for (text, token, space_before, break_before) in tokens {
-                let width = font.text_width(text) as f64;
+                let width = f64::from(font.text_width(text));
                 if width > inner.width {
                     return Err(CaptionError::invalid(
                         format!("cues[{cue_index}].layout"),

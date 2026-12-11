@@ -164,6 +164,12 @@ impl<TBackend: SkiaBackend> SkiaFFramesRenderer<'_, TBackend> {
             fframes_ctx.video_decoders.clone(),
         );
 
+        // The native context outlives a video, and another video's fonts may share face ids.
+        native_ctx.converter_cache.usvgr_shape_cache = fframes_ctx
+            .break_lines_cache
+            .as_ref()
+            .map(TextCache::shapes);
+
         let tree = fframes::render_frame_guarded(video, fframe, &ctx)?.into_svg_tree(
             &fframes_ctx.usvg_options,
             &mut native_ctx.converter_cache,
