@@ -3427,6 +3427,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "ripple"
+version = "1.4.4"
+dependencies = [
+ "fframes",
+ "fframes_native_player",
+ "fframes_skia_renderer",
+ "kurbo",
+]
+
+[[package]]
+name = "ripple-bridge"
+version = "1.4.4"
+dependencies = [
+ "fframes-editor-controller",
+ "ripple",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "roxmltree"
 version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

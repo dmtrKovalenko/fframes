@@ -254,6 +254,14 @@ A renderer stress test: animal art with a lot of polygons.
   <img alt="Watch low-poly-art" src="examples/_previews/low-poly-art.jpg" width="640" />
 </a>
 
+#### [ripple](examples/ripple)
+
+Two butterfly koi circle a pond. A falling petal reveals the Bézier handles that shape the fish, and a second petal brings the color back.
+
+<a href="examples/ripple">
+  <img alt="Red and gold koi swimming among water lilies" src="e2e/snapshots/ripple/0.png" width="320" />
+</a>
+
 #### [pixel-memory](examples/pixel-memory)
 
 My dog's memorial video generator (totally randomized).
