@@ -252,6 +252,8 @@ struct DecoderPool {
     sources: HashMap<PathBuf, Vec<(DecoderKey, DecoderEntry)>>,
     generation: u64,
     accesses: u64,
+    /// Most decoders of all files together; see `VideoDecodersWorker::with_max_decoders`.
+    max_decoders: Option<usize>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -259,6 +261,13 @@ impl DecoderPool {
     fn slot(&mut self, path: &Path, key: impl Into<DecoderKey>) -> DecoderSlot {
         let key = key.into();
         self.accesses += 1;
+        let known = self
+            .sources
+            .get(path)
+            .is_some_and(|decoders| decoders.iter().any(|(k, _)| *k == key));
+        if !known && let Some(max) = self.max_decoders {
+            self.close_least_recent(max.saturating_sub(1));
+        }
         let decoders = if let Some(decoders) = self.sources.get_mut(path) {
             decoders
         } else {
@@ -284,6 +293,33 @@ impl DecoderPool {
         entry.last_used = self.generation;
         entry.last_access = self.accesses;
         Arc::clone(&entry.slot)
+    }
+
+    /// Closes the idle decoders used least recently until at most `keep` are open.
+    fn close_least_recent(&mut self, keep: usize) {
+        let open: usize = self.sources.values().map(Vec::len).sum();
+        if open <= keep {
+            return;
+        }
+        let mut idle: Vec<(u64, PathBuf, DecoderKey)> = self
+            .sources
+            .iter()
+            .flat_map(|(path, decoders)| {
+                decoders
+                    .iter()
+                    .filter(|(_, entry)| Arc::strong_count(&entry.slot) == 1)
+                    .map(|(key, entry)| (entry.last_access, path.clone(), *key))
+            })
+            .collect();
+        idle.sort_unstable_by_key(|(last_access, ..)| *last_access);
+        for (_, path, key) in idle.into_iter().take(open - keep) {
+            if let Some(decoders) = self.sources.get_mut(&path) {
+                decoders.retain(|(k, _)| *k != key);
+                if decoders.is_empty() {
+                    self.sources.remove(&path);
+                }
+            }
+        }
     }
 
     /// The decoders of `path` at every speed and of every clip. A bare file name finds an unambiguous source.
@@ -357,6 +393,19 @@ impl VideoDecodersWorker {
             #[cfg(not(target_arch = "wasm32"))]
             mode: fframes_media::DecodeMode::Configured,
         }
+    }
+
+    /// Keeps at most `max` decoders open, of all files together, closing the idle one used
+    /// least recently before opening another. A long-running server that visits many files
+    /// would otherwise keep a decoder, and its frames, for every file it ever drew.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[must_use]
+    pub fn with_max_decoders(self, max: usize) -> Self {
+        self.pool
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .max_decoders = Some(max.max(1));
+        self
     }
 
     /// The native studio keeps only recently used source decoders between frames.
@@ -642,6 +691,30 @@ mod decoder_pool_tests {
             [2.0, 0.5, 1.5, 3.0].map(|speed| DecoderKey::Speed(PlaybackSpeed::new(speed)))
         );
         assert_eq!(pool.slots_of(Path::new("clip.mp4")).len(), 4);
+        drop(held);
+    }
+    #[test]
+    fn a_capped_pool_closes_the_idle_decoders_of_other_files_used_least_recently() {
+        let mut pool = DecoderPool {
+            max_decoders: Some(3),
+            ..DecoderPool::default()
+        };
+        let normal = PlaybackSpeed::NORMAL;
+        let held = pool.slot(Path::new("held.mp4"), normal);
+        for i in 0..10 {
+            pool.slot(Path::new(&format!("clip-{i}.mp4")), normal);
+        }
+        let mut open: Vec<_> = pool
+            .sources
+            .keys()
+            .map(|path| path.display().to_string())
+            .collect();
+        open.sort();
+        // The decoder in use stays; the others are the two used last.
+        assert_eq!(open, ["clip-8.mp4", "clip-9.mp4", "held.mp4"]);
+        // Asking again for an open decoder closes nothing.
+        pool.slot(Path::new("clip-8.mp4"), normal);
+        assert_eq!(pool.sources.len(), 3);
         drop(held);
     }
 }

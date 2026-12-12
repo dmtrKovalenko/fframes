@@ -685,6 +685,10 @@ fn report(index: &TimelineIndex, frame: usize, found: Vec<Diagnostic>) -> FrameR
 }
 
 /// The caches of a thread that converts frames.
+/// How many video decoders a preview worker keeps open, of all files together: enough for
+/// the layers of a frame and the clips around the playhead.
+const MAX_DECODERS_PER_WORKER: usize = 8;
+
 struct Worker {
     text_cache: Option<TextCache>,
     decoders: VideoDecodersWorker,
@@ -695,7 +699,7 @@ impl Worker {
     fn new(converter_text_cache_capacity: usize) -> Self {
         Self {
             text_cache: TextCache::new(10),
-            decoders: VideoDecodersWorker::new(2),
+            decoders: VideoDecodersWorker::new(2).with_max_decoders(MAX_DECODERS_PER_WORKER),
             converter_cache: usvgr::Cache::new_with_text_cache(converter_text_cache_capacity),
         }
     }
