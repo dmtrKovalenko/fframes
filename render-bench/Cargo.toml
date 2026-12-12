@@ -8,7 +8,6 @@ publish = false
 [dependencies]
 clap = { version = "4.3.4", features = ["derive"] }
 fframes = { workspace = true, features = ["compile-time-svgtree", "h264", "libav-agree-gpl"] }
-fframes_skia_renderer = { workspace = true, features = ["vulkan"] }
 skia-safe = "0.153.3"
 svgr.workspace = true
 rand = "0.8.5"
@@ -26,6 +25,12 @@ pixel-example = { path = "../examples/pixel-memory" }
 podcast-example = { path = "../examples/podcast" }
 teej_podcast_example = { path = "../examples/teej-podcast" }
 tiktok-example = { path = "../examples/tiktok" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+fframes_skia_renderer = { workspace = true, features = ["metal"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+fframes_skia_renderer = { workspace = true, features = ["vulkan"] }
 
 [lints]
 workspace = true

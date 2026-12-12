@@ -52,10 +52,9 @@ pub trait MediaProvider<'a>: Send + Sync + Debug {
         Vec::new()
     }
 
-    /// Whether the provider lists video files that need a decoder during playback.
-    /// A provider that can return `Some` from `resolve_video` must override this method
-    /// or `get_all_video_data`. Otherwise the native preview uses its no-video defaults:
-    /// more workers, and decoders that are not shared between them.
+    /// Whether the provider lists video files. Native preview and export use this
+    /// hint to keep adjacent frames on the same decoder. Providers that resolve
+    /// videos lazily can override this without enumerating their files.
     fn has_video_sources(&self) -> bool {
         !self.get_all_video_data().is_empty()
     }
@@ -347,5 +346,26 @@ impl<'a, const N: usize> MediaProvider<'a> for CombinedMediaProvider<'a, N> {
         for provider in &self.0 {
             provider.populate_image_source(image_data);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combined_providers_report_video_sources() {
+        let empty = DynamicMediaProvider::default();
+        assert!(!CombinedMediaProvider::from(&empty).has_video_sources());
+        let clips = DynamicMediaProvider::default().with_video(
+            "clip",
+            VideoMedia {
+                metadata: None,
+                path: "clip.mp4".into(),
+            },
+        );
+        let providers: [&dyn MediaProvider; 2] = [&empty, &clips];
+        let combined = CombinedMediaProvider::from(providers);
+        assert!(CombinedMediaProvider::from(&combined).has_video_sources());
     }
 }

@@ -160,6 +160,47 @@ fn yuv_base_implementation() {
 }
 
 #[test]
+fn odd_sized_yuv_planes_use_independent_strides() {
+    let height = 5_usize;
+    for width in [1_usize, 7, 19, 67] {
+        let rgba = TestImage::random(width as i32, height as i32).rgba_pixels;
+        let columns = width.div_ceil(2);
+        let (ys, us, vs) = (width + 1, columns + 2, columns + 3);
+        let mut y = vec![0; ys * height];
+        let mut cb = vec![0; us * height.div_ceil(2)];
+        let mut cr = vec![0; vs * height.div_ceil(2)];
+        fill_yuv420_from_rgba_pixmap_base(
+            YuvMatrix::Bt601,
+            width as i32,
+            height as i32,
+            ys as i32,
+            us as i32,
+            vs as i32,
+            &rgba,
+            y.as_mut_ptr(),
+            cb.as_mut_ptr(),
+            cr.as_mut_ptr(),
+        );
+        verify_yuv_values(YuvVerifyInput {
+            rgba: &rgba,
+            y: &y,
+            cb: &cb,
+            cr: &cr,
+            width,
+            height,
+            y_linesize: ys,
+            cb_linesize: us,
+            cr_linesize: vs,
+        });
+        for (plane, stride, used) in [(&y, ys, width), (&cb, us, columns), (&cr, vs, columns)] {
+            for row in plane.chunks_exact(stride) {
+                assert!(row[used..].iter().all(|&v| v == 0));
+            }
+        }
+    }
+}
+
+#[test]
 #[cfg(target_feature = "neon")]
 fn yuv_neon_implementation() {
     use crate::pix_fmt::fill_yuv420_from_rgba_pixmap_accelerated;
