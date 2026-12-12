@@ -2,6 +2,8 @@ use crate::FFramesMediaError;
 use crate::error::Result;
 use ffmpeg_sys_fframes::*;
 use std::ffi::CString;
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr;
 
@@ -36,9 +38,14 @@ impl AudioDecoder {
         channel_mode: ChannelMode,
     ) -> Result<Self> {
         crate::libav_log::install();
-        unsafe {
-            let filename = std::ffi::CString::new(filename.as_ref().to_string_lossy().as_ref())?;
+        let filename = filename.as_ref();
+        // FFmpeg passes the original path bytes to the OS on Unix and takes UTF-8 on Windows.
+        #[cfg(unix)]
+        let filename = CString::new(filename.as_os_str().as_bytes())?;
+        #[cfg(not(unix))]
+        let filename = CString::new(filename.to_string_lossy().as_ref())?;
 
+        unsafe {
             let mut fmt_context = avformat_alloc_context();
             if fmt_context.is_null() {
                 return Err(FFramesMediaError::AudioDecodingError(
@@ -423,6 +430,33 @@ mod tests {
         let mut decoder = AudioDecoder::new(PathBuf::from("test_audio/audio.wav"), None).unwrap();
         let result = decoder.decode_all_samples();
         assert_eq!(result.unwrap().1.len(), 926_100);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn decodes_audio_from_non_utf8_filename() {
+        use std::{ffi::OsStr, fs, os::unix::ffi::OsStrExt};
+
+        // A mono, 8 kHz, 16-bit PCM WAV containing four samples.
+        let wav = b"RIFF\x2c\0\0\0WAVE\
+            fmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0\
+            data\x08\0\0\0\0\x10\0\xf0\0\x20\0\0";
+        let dir = std::env::temp_dir().join(format!("fframes-audio-path-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let control = dir.join("audio.wav");
+        let non_utf8 = dir.join(OsStr::from_bytes(b"audio\xff.wav"));
+        fs::write(&control, wav).unwrap();
+        fs::write(&non_utf8, wav).unwrap();
+
+        let expected = crate::PreloadedAudioData::decode_raw_file_stereo(None, &control);
+        let actual = crate::PreloadedAudioData::decode_raw_file_stereo(None, &non_utf8);
+        fs::remove_dir_all(&dir).unwrap();
+
+        let expected = expected.expect("the UTF-8 control must decode");
+        assert_eq!(expected.samples.as_ref(), &[0.125, -0.125, 0.25, 0.0]);
+        let actual = actual.expect("the same WAV must decode through its original path");
+        assert_eq!(actual.sample_rate, expected.sample_rate);
+        assert_eq!(actual.samples, expected.samples);
     }
 
     #[test]
