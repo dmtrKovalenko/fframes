@@ -151,6 +151,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
     if !directory.exists() {
         std::fs::create_dir(directory)?;
     }
+    let _scratch = Scratch(render_options.tmp_files_directory.is_none().then_some(tmp_path.as_path()));
 
     let writer = SegmentWriter::new(
         directory,
@@ -343,6 +344,18 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
 
     logger.success(output, Some(directory));
     Ok(())
+}
+
+/// Removes the folder of chunks a render made for itself, however the render ends. A folder
+/// the caller named is left alone.
+struct Scratch<'p>(Option<&'p std::path::Path>);
+
+impl Drop for Scratch<'_> {
+    fn drop(&mut self) {
+        if let Some(folder) = self.0 {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
