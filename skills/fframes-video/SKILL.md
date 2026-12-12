@@ -80,6 +80,13 @@ as the user gave them.
 - Do not write Python, shell or ffmpeg scripts that cut, join, retime or grade media, that
   generate Rust code or data tables, or that change the file after `F render` (remux, retag,
   replace the audio). Reading files to measure them (`ffprobe`, a sync offset) is fine.
+  The one exception is the documented fractional-rate export: when the final file must match
+  a fractional-rate source (for example 30000/1001 fps) that the integer `Video::FPS` cannot
+  express, retime the rendered export and mux the source soundtrack in the single ffmpeg step
+  described in `references/api.md` ("Matching a fractional-rate reference") and
+  `references/audio.md` ("Preserving the original soundtrack in a fractional-rate export").
+  That step only restamps the rendered frames and copies the original soundtrack; it must not
+  cut, grade, remix or otherwise change the content, and it does not apply to ordinary exports.
 - Footage: make one scene for each spoken segment. `Clip::new("IMG_0926.mov", 19.2..24.7)`
   plays seconds 19.2 to 24.7 of the file. The scene's `fn audio` places the voice recorded
   with it, so picture and voice move together when an earlier scene changes. Inserts and
@@ -90,7 +97,9 @@ as the user gave them.
   constants with a comment that says what was measured and in which direction.
 - If fframes cannot express something the user asked for, stop and tell the user what was
   asked, which part fframes cannot do, and the closest result that works. Do not work around
-  it with an external tool.
+  it with an external tool. The fractional-rate export above is the only exception, and only
+  within the limits stated in the two references; anything beyond it (for example mixing the
+  original soundtrack with added music or voice in that step) is still a stop-and-tell case.
 
 ## 1. Install
 
