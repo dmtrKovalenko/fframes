@@ -400,7 +400,7 @@ impl VideoDecodersWorker {
     /// would otherwise keep a decoder, and its frames, for every file it ever drew.
     #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
-    pub fn with_max_decoders(self, max: usize) -> Self {
+    pub(crate) fn with_max_decoders(self, max: usize) -> Self {
         self.pool
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
