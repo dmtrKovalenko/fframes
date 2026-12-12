@@ -90,7 +90,7 @@ pub fn decode_video_resource(s: &str) -> Option<(&str, i64)> {
 
 /// The libswscale coefficients (`SWS_CS_*`) for a source tagged with `space`. A source with
 /// no matrix tag is taken as BT.709 from 720 lines up and BT.601 below, as players do.
-pub fn yuv_coefficients(space: AVColorSpace, height: i32) -> libc::c_int {
+fn yuv_coefficients(space: AVColorSpace, height: i32) -> libc::c_int {
     match space {
         AVColorSpace::AVCOL_SPC_BT709 => SWS_CS_ITU709,
         AVColorSpace::AVCOL_SPC_UNSPECIFIED if height >= 720 => SWS_CS_ITU709,
