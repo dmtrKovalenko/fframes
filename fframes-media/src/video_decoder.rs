@@ -88,6 +88,22 @@ pub fn decode_video_resource(s: &str) -> Option<(&str, i64)> {
     Some((resource, pts_str.parse().ok()?))
 }
 
+/// The libswscale coefficients (`SWS_CS_*`) for a source tagged with `space`. A source with
+/// no matrix tag is taken as BT.709 from 720 lines up and BT.601 below, as players do.
+fn yuv_coefficients(space: AVColorSpace, height: i32) -> libc::c_int {
+    match space {
+        AVColorSpace::AVCOL_SPC_BT709 => SWS_CS_ITU709,
+        AVColorSpace::AVCOL_SPC_UNSPECIFIED if height >= 720 => SWS_CS_ITU709,
+        AVColorSpace::AVCOL_SPC_BT470BG
+        | AVColorSpace::AVCOL_SPC_SMPTE170M
+        | AVColorSpace::AVCOL_SPC_UNSPECIFIED => SWS_CS_ITU601,
+        AVColorSpace::AVCOL_SPC_FCC => SWS_CS_FCC,
+        AVColorSpace::AVCOL_SPC_SMPTE240M => SWS_CS_SMPTE240M,
+        AVColorSpace::AVCOL_SPC_BT2020_NCL => SWS_CS_BT2020,
+        _ => SWS_CS_DEFAULT,
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct VideoStreamInfo {
     hw_pix_fmt: Option<AVPixelFormat>,
@@ -203,16 +219,7 @@ impl SwsScaler {
                 )));
             }
 
-            let coefficients = match source_color.0 {
-                AVColorSpace::AVCOL_SPC_BT709 => SWS_CS_ITU709,
-                AVColorSpace::AVCOL_SPC_FCC => SWS_CS_FCC,
-                AVColorSpace::AVCOL_SPC_BT470BG | AVColorSpace::AVCOL_SPC_SMPTE170M => {
-                    SWS_CS_ITU601
-                }
-                AVColorSpace::AVCOL_SPC_SMPTE240M => SWS_CS_SMPTE240M,
-                AVColorSpace::AVCOL_SPC_BT2020_NCL => SWS_CS_BT2020,
-                _ => SWS_CS_DEFAULT,
-            };
+            let coefficients = yuv_coefficients(source_color.0, video_stream_info.height);
             match source_color.1 {
                 AVColorRange::AVCOL_RANGE_JPEG => input_range = 1,
                 AVColorRange::AVCOL_RANGE_MPEG => input_range = 0,
@@ -1416,11 +1423,15 @@ mod color_tests {
 
     impl TestFrame {
         fn new(format: AVPixelFormat) -> Self {
+            Self::sized(format, WIDTH, HEIGHT)
+        }
+
+        fn sized(format: AVPixelFormat, width: i32, height: i32) -> Self {
             unsafe {
                 let frame = av_frame_alloc();
                 assert!(!frame.is_null());
-                (*frame).width = WIDTH;
-                (*frame).height = HEIGHT;
+                (*frame).width = width;
+                (*frame).height = height;
                 (*frame).format = format as i32;
                 assert_eq!(av_frame_get_buffer(frame, 32), 0);
                 Self(frame)
@@ -1432,12 +1443,12 @@ mod color_tests {
                 (*self.0).colorspace = space;
                 (*self.0).color_range = range;
                 for (plane, value) in yuv.into_iter().enumerate() {
-                    for row in 0..HEIGHT {
+                    for row in 0..(*self.0).height {
                         ptr::write_bytes(
                             (*self.0).data[plane]
                                 .offset((row * (*self.0).linesize[plane]) as isize),
                             value,
-                            WIDTH as usize,
+                            (*self.0).width as usize,
                         );
                     }
                 }
@@ -1452,13 +1463,22 @@ mod color_tests {
     }
 
     fn scaler(space: AVColorSpace, range: AVColorRange) -> SwsScaler {
+        sized_scaler(space, range, WIDTH, HEIGHT)
+    }
+
+    fn sized_scaler(
+        space: AVColorSpace,
+        range: AVColorRange,
+        width: i32,
+        height: i32,
+    ) -> SwsScaler {
         SwsScaler::new(VideoStreamInfo {
             hw_pix_fmt: None,
             stream_index: 0,
-            width: WIDTH,
-            height: HEIGHT,
-            display_width: WIDTH,
-            display_height: HEIGHT,
+            width,
+            height,
+            display_width: width,
+            display_height: height,
             color_space: space,
             color_range: range,
             time_base: AVRational { num: 1, den: 30 },
@@ -1507,8 +1527,9 @@ mod color_tests {
         options: Option<FrameConvertOptions>,
         expected: [u8; 4],
     ) {
-        let width = options.map_or(WIDTH as usize, |o| o.resize.width as usize);
-        let height = options.map_or(HEIGHT as usize, |o| o.resize.height as usize);
+        let (frame_width, frame_height) = unsafe { ((*frame.0).width, (*frame.0).height) };
+        let width = options.map_or(frame_width as usize, |o| o.resize.width as usize);
+        let height = options.map_or(frame_height as usize, |o| o.resize.height as usize);
         let mut rgba = vec![0; width * height * 4];
         unsafe { scaler.convert(options, frame.0, &mut rgba).unwrap() };
         for pixel in rgba.as_chunks::<4>().0 {
@@ -1553,6 +1574,24 @@ mod color_tests {
                         ),
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn untagged_sources_use_bt709_from_720_lines_and_bt601_below() {
+        for (space, height, bt709) in [
+            (AVColorSpace::AVCOL_SPC_UNSPECIFIED, 1080, true),
+            (AVColorSpace::AVCOL_SPC_UNSPECIFIED, 720, true),
+            (AVColorSpace::AVCOL_SPC_UNSPECIFIED, 480, false),
+            (AVColorSpace::AVCOL_SPC_SMPTE170M, 1080, false),
+            (AVColorSpace::AVCOL_SPC_BT709, 480, true),
+        ] {
+            let mut scaler = sized_scaler(space, AVColorRange::AVCOL_RANGE_MPEG, WIDTH, height);
+            let mut frame = TestFrame::sized(AVPixelFormat::AV_PIX_FMT_YUV444P, WIDTH, height);
+            for yuv in [[81, 90, 240], [145, 54, 34], [41, 240, 110]] {
+                frame.fill(yuv, space, AVColorRange::AVCOL_RANGE_MPEG);
+                assert_conversion(&mut scaler, &frame, None, expected_rgb(yuv, bt709, false));
             }
         }
     }
