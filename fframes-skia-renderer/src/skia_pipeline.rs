@@ -151,6 +151,12 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
     if !directory.exists() {
         std::fs::create_dir(directory)?;
     }
+    let _scratch = Scratch(
+        render_options
+            .tmp_files_directory
+            .is_none()
+            .then_some(tmp_path.as_path()),
+    );
 
     let writer = SegmentWriter::new(
         directory,
@@ -341,8 +347,25 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
         .map_err(FFramesRendererError::ConcatChunkError)?;
     }
 
-    logger.success(output, Some(directory));
+    logger.success(output, render_options.tmp_files_directory);
     Ok(())
+}
+
+/// Removes the folder of chunks a render made for itself, however the render ends. A folder
+/// the caller named is left alone.
+struct Scratch<'p>(Option<&'p std::path::Path>);
+
+impl Drop for Scratch<'_> {
+    fn drop(&mut self) {
+        if let Some(folder) = self.0
+            && let Err(error) = std::fs::remove_dir_all(folder)
+        {
+            fframes::log::warn!(
+                "failed to remove temporary chunk directory {}: {error}",
+                folder.display()
+            );
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -545,4 +568,48 @@ fn encode_frames(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Scratch;
+
+    #[test]
+    fn scratch_removes_auto_created_dir_and_keeps_caller_dir() {
+        let auto_dir =
+            std::env::temp_dir().join(format!("fframes-scratch-auto-{}", uuid::Uuid::new_v4()));
+        let caller_dir =
+            std::env::temp_dir().join(format!("fframes-scratch-caller-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&auto_dir).unwrap();
+        std::fs::write(auto_dir.join("chunk_0.mp4"), b"chunk").unwrap();
+        std::fs::create_dir_all(&caller_dir).unwrap();
+        std::fs::write(caller_dir.join("chunk_0.mp4"), b"chunk").unwrap();
+
+        {
+            let _auto = Scratch(Some(auto_dir.as_path()));
+            let _caller = Scratch(None);
+            assert!(auto_dir.exists());
+            assert!(caller_dir.exists());
+        }
+
+        assert!(!auto_dir.exists());
+        assert!(caller_dir.exists());
+        let _ = std::fs::remove_dir_all(&caller_dir);
+    }
+
+    #[test]
+    fn scratch_removes_auto_created_dir_on_early_error() {
+        let auto_dir =
+            std::env::temp_dir().join(format!("fframes-scratch-err-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&auto_dir).unwrap();
+        std::fs::write(auto_dir.join("chunk_0.mp4"), b"chunk").unwrap();
+
+        let outcome: Result<(), &'static str> = (|| {
+            let _guard = Scratch(Some(auto_dir.as_path()));
+            Err("render failed")
+        })();
+
+        assert!(outcome.is_err());
+        assert!(!auto_dir.exists());
+    }
 }
