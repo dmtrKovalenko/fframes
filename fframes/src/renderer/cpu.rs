@@ -10,7 +10,7 @@ use crate::{
 use std::{
     path::Path,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -212,9 +212,27 @@ impl FFramesRenderBackend for CpuRenderingBackend {
         let writer = writer.with_encoder_input(encoder_input);
         let failed = AtomicBool::new(false);
         let svgr_images = SvgrImages::new(self.svgr_rasterizer());
+        // When there are more workers than segments, let helpers share a segment's
+        // decoders. Otherwise each worker can decode its own run sequentially.
+        let shared_decoders = if scheduler.initial_runs() < scheduler.workers()
+            && ctx
+                .media_source
+                .is_some_and(crate::MediaProvider::has_video_sources)
+        {
+            (0..scheduler.initial_runs())
+                .map(|_| Mutex::new(VideoDecodersWorker::default()))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
 
         let render_worker = |worker: usize| -> FFramesRendererResult<()> {
-            let worker_local_decoders = VideoDecodersWorker::new(1);
+            let slot = if shared_decoders.is_empty() {
+                worker
+            } else {
+                worker % shared_decoders.len()
+            };
+            let worker_local_decoders = VideoDecodersWorker::default();
             let break_lines_cache = TextCache::new(self.text_cache_capacity);
             let mut converter_cache = usvgr::Cache::new_with_text_cache(self.text_cache_capacity);
             let mut renderer = self.encoder_frame_renderer(
@@ -224,7 +242,13 @@ impl FFramesRenderBackend for CpuRenderingBackend {
             )?;
 
             let mut rendered_frames = 0;
-            while let Some(claim) = scheduler.claim(worker) {
+            loop {
+                // Claim under the same lock as generation so a helper cannot advance
+                // the decoder before the preceding frame has captured its pixels.
+                let shared = shared_decoders.get(slot).map(|d| d.lock().unwrap());
+                let Some(claim) = scheduler.claim(slot) else {
+                    break;
+                };
                 // blocks while the device has no session for the encoder of the segment
                 writer
                     .ensure_encoder(claim, &failed)
@@ -244,11 +268,13 @@ impl FFramesRenderBackend for CpuRenderingBackend {
                         video_frame,
                         ctx.time_base.fps,
                         break_lines_cache.clone(),
-                        worker_local_decoders.clone(),
+                        shared.as_deref().unwrap_or(&worker_local_decoders).clone(),
                     ),
                     ctx,
                 )?;
 
+                // The SVG owns its images. Drawing and encoding can run in parallel.
+                drop(shared);
                 let rtree = svg.into_svg_tree(usvg_options, &mut converter_cache, font_db)?;
 
                 let frame = renderer.render_tree(&rtree, TVideo::BACKGROUND_COLOR)?;
