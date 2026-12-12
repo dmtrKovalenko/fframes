@@ -151,7 +151,12 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
     if !directory.exists() {
         std::fs::create_dir(directory)?;
     }
-    let _scratch = Scratch(render_options.tmp_files_directory.is_none().then_some(tmp_path.as_path()));
+    let _scratch = Scratch(
+        render_options
+            .tmp_files_directory
+            .is_none()
+            .then_some(tmp_path.as_path()),
+    );
 
     let writer = SegmentWriter::new(
         directory,
