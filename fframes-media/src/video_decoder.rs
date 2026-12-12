@@ -1007,22 +1007,11 @@ impl FFmpegDecoder {
                     av_frame_unref(output);
                     self.map_videotoolbox = false;
                 }
-                // copy_props appends side data and merges dictionaries. Retire those
-                // along with the pixels if this destination already has frame metadata.
-                if (!(*output).buf[0].is_null() && av_frame_is_writable(output) == 0)
-                    || (*output).nb_side_data != 0
-                    || !(*output).metadata.is_null()
-                {
-                    av_frame_unref(output);
-                }
-                if (*self.frame_buf.latest_av_frame).format
-                    == (AVPixelFormat::AV_PIX_FMT_NONE as i32)
-                {
-                    // if the target pix fmt is not initialized we are negotiating the format
-                    // to get the fastest conversion into the target fframes format (RGBA)
-                    if let Some(best_hw_out_format) = find_hw_out_source_format(target_frame) {
-                        (*self.frame_buf.latest_av_frame).format = best_hw_out_format as i32;
-                    }
+                // Every transfer gets fresh planes: the previous ones may be retained, and
+                // copy_props would append to the previous frame's side data.
+                av_frame_unref(output);
+                if let Some(best_hw_out_format) = find_hw_out_source_format(target_frame) {
+                    (*output).format = best_hw_out_format as i32;
                 }
 
                 let ret =
@@ -1041,6 +1030,13 @@ impl FFmpegDecoder {
                         ret,
                         "Error copying hardware frame properties".to_string(),
                     )));
+                }
+                // Hardware decoders return the same samples as the software decoder, but
+                // swscale rounds NV12 differently from planar 4:2:0. In planar form the
+                // pixels match software decode exactly, so it does not matter which
+                // decoder a frame came from.
+                if (*output).format == AVPixelFormat::AV_PIX_FMT_NV12 as i32 {
+                    planarize_nv12(output)?;
                 }
             }
             // The decoder fell back to software decoding: the frame it returned already
@@ -1349,6 +1345,58 @@ unsafe extern "C" fn get_hw_format(
         }
 
         AVPixelFormat::AV_PIX_FMT_NONE
+    }
+}
+
+/// Rewrites an NV12 frame as YUV420P with the same samples and properties.
+unsafe fn planarize_nv12(frame: *mut AVFrame) -> Result<()> {
+    unsafe {
+        let mut planar = av_frame_alloc();
+        if planar.is_null() {
+            return Err(FFramesMediaError::LibAVAllocationError("av_frame"));
+        }
+        (*planar).format = AVPixelFormat::AV_PIX_FMT_YUV420P as i32;
+        (*planar).width = (*frame).width;
+        (*planar).height = (*frame).height;
+        let ret = av_frame_get_buffer(planar, 0);
+        if ret < 0 {
+            av_frame_free(&raw mut planar);
+            return Err(FFramesMediaError::LibAVVideoDecodingError((
+                ret,
+                "Error allocating a planar frame".to_string(),
+            )));
+        }
+        let width = usize::try_from((*frame).width).unwrap_or(0);
+        let height = usize::try_from((*frame).height).unwrap_or(0);
+        let line = |frame: *const AVFrame, plane: usize, row: usize| {
+            (*frame).data[plane].add(row * (*frame).linesize[plane] as usize)
+        };
+        for row in 0..height {
+            ptr::copy_nonoverlapping(line(frame, 0, row), line(planar, 0, row), width);
+        }
+        let chroma_width = width.div_ceil(2);
+        for row in 0..height.div_ceil(2) {
+            let interleaved = std::slice::from_raw_parts(line(frame, 1, row), chroma_width * 2);
+            let u = std::slice::from_raw_parts_mut(line(planar, 1, row), chroma_width);
+            let v = std::slice::from_raw_parts_mut(line(planar, 2, row), chroma_width);
+            let (pairs, _) = interleaved.as_chunks::<2>();
+            for ((u, v), [cb, cr]) in u.iter_mut().zip(v.iter_mut()).zip(pairs) {
+                *u = *cb;
+                *v = *cr;
+            }
+        }
+        let ret = av_frame_copy_props(planar, frame);
+        if ret < 0 {
+            av_frame_free(&raw mut planar);
+            return Err(FFramesMediaError::LibAVVideoDecodingError((
+                ret,
+                "Error copying frame properties".to_string(),
+            )));
+        }
+        av_frame_unref(frame);
+        av_frame_move_ref(frame, planar);
+        av_frame_free(&raw mut planar);
+        Ok(())
     }
 }
 
