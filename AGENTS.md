@@ -240,6 +240,7 @@ cargo test -- --nocapture
 /svgr-macro                # The svgr! procedural macro (SVG DSL + static-subtree hashing)
 /media-dir-macro           # include_media_dir! (embeds a media folder into the binary)
 /webvtt-parser             # Subtitle format parser
+/fframes-srt-parser        # SubRip (.srt) subtitle parser (`srt` feature)
 /cargo-fframes             # `cargo fframes new`: project scaffolding (templates/)
 /scripts/new-video.sh      # curl | bash bootstrap for cargo-fframes
 /e2e                       # End-to-end visual regression test

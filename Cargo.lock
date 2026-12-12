@@ -1271,6 +1271,7 @@ dependencies = [
  "base64 0.22.1",
  "bytemuck",
  "ffmpeg-sys-fframes",
+ "fframes-srt-parser",
  "image",
  "itoa",
  "kamadak-exif",
@@ -1299,6 +1300,10 @@ dependencies = [
  "quote",
  "syn 2.0.100",
 ]
+
+[[package]]
+name = "fframes-srt-parser"
+version = "1.4.4"
 
 [[package]]
 name = "fframes_native_player"

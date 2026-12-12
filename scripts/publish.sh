@@ -22,6 +22,7 @@ fi
 # release. `cargo publish` waits until each crate is in the index before the next one.
 for crate in \
   webvtt-parser \
+  fframes-srt-parser \
   svgr-macro \
   fframes-media \
   media-dir-macro \

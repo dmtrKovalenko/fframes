@@ -22,6 +22,8 @@ enum DirectoryMedia {
     Font,
     Image(Vec<u8>),
     Vtt(Vec<u8>),
+    #[cfg(feature = "srt")]
+    Srt(Vec<u8>),
     // Keep subtitle errors until preparation, matching the other media decoders.
     // These become user errors with the file path, as with ordinary subtitle loading.
     Subtitles(Result<Subtitles, String>),
@@ -157,6 +159,15 @@ fn import_entry(path: PathBuf) -> io::Result<Result<(PathBuf, DirectoryMedia), S
         Some("ttf" | "ttc" | "otf" | "otc") => DirectoryMedia::Font,
         Some("jpg" | "jpeg" | "png") => DirectoryMedia::Image(fs::read(&path)?),
         Some("vtt") => DirectoryMedia::Vtt(fs::read(&path)?),
+        #[cfg(feature = "srt")]
+        Some("srt") => DirectoryMedia::Srt(fs::read(&path)?),
+        #[cfg(not(feature = "srt"))]
+        Some("srt") => {
+            return Ok(Err(SkippedMediaFile {
+                path,
+                reason: "SubRip subtitles require the srt feature".to_owned(),
+            }));
+        }
         Some("json") => {
             let bytes = fs::read(&path)?;
             match parse_subtitle_json_document(&path, &bytes) {
@@ -214,7 +225,13 @@ fn decode_into<'a>(
                 .insert(filename.to_owned(), crate::AudioData::Preloaded(audio_data));
         }
         DirectoryMedia::Vtt(bytes) => {
-            let subtitles = parse_subtitles(path, bytes)?;
+            let subtitles = parse_subtitles(path, bytes, Subtitles::parse)?;
+            provider.subtitles.insert(filename.to_owned(), subtitles);
+        }
+        // By extension: content detection cannot tell the format of an empty `.srt`.
+        #[cfg(feature = "srt")]
+        DirectoryMedia::Srt(bytes) => {
+            let subtitles = parse_subtitles(path, bytes, Subtitles::from_srt)?;
             provider.subtitles.insert(filename.to_owned(), subtitles);
         }
         #[cfg(feature = "lottie")]
@@ -294,11 +311,15 @@ fn parse_subtitle_json_document(path: &Path, bytes: &[u8]) -> Option<Result<Subt
     }
 }
 
-fn parse_subtitles(path: &Path, bytes: &[u8]) -> FFramesRendererResult<Subtitles> {
+fn parse_subtitles(
+    path: &Path,
+    bytes: &[u8],
+    parse: fn(&str) -> Result<Subtitles, CaptionError>,
+) -> FFramesRendererResult<Subtitles> {
     let text = std::str::from_utf8(bytes).map_err(|error| {
         crate::error::FFramesError::UserError(format!("{}: {error}", path.display()))
     })?;
-    Subtitles::parse(text).map_err(|error| {
+    parse(text).map_err(|error| {
         crate::error::FFramesError::UserError(format!("{}: {error}", path.display())).into()
     })
 }
