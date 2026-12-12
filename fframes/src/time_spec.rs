@@ -265,12 +265,12 @@ impl TimelineIndex {
                     Side::Start => length.saturating_sub(1),
                     Side::End => length,
                 },
-                offset => self.parse_offset(offset, length)?,
+                offset => self.parse_offset(offset, length, side)?,
             };
             return Ok(scene.frames.start + offset);
         }
 
-        if let Some(offset) = self.try_parse_offset(spec, self.duration_in_frames) {
+        if let Some(offset) = self.try_parse_offset(spec, self.duration_in_frames, side) {
             return Ok(offset);
         }
 
@@ -288,20 +288,24 @@ impl TimelineIndex {
         })
     }
 
-    fn parse_offset(&self, spec: &str, length: usize) -> Result<usize, TimeSpecError> {
-        self.try_parse_offset(spec, length)
+    fn parse_offset(&self, spec: &str, length: usize, side: Side) -> Result<usize, TimeSpecError> {
+        self.try_parse_offset(spec, length, side)
             .ok_or_else(|| TimeSpecError::Invalid(spec.to_owned()))
     }
 
     /// Frames, seconds, clock time or a percentage of `length` frames.
-    fn try_parse_offset(&self, spec: &str, length: usize) -> Option<usize> {
+    fn try_parse_offset(&self, spec: &str, length: usize, side: Side) -> Option<usize> {
         let to_frames = |seconds: f64| crate::time_base::seconds_to_frames(seconds, self.fps);
 
         if let Some(percent) = spec.strip_suffix('%') {
             let percent: f64 = percent.trim().parse().ok()?;
             let frame = (length as f64 * percent / 100.).floor() as usize;
-            // 100% is the last frame, not one past it.
-            return Some(frame.min(length.saturating_sub(1)));
+            return Some(match side {
+                // 100% is the last frame, not one past it.
+                Side::Start => frame.min(length.saturating_sub(1)),
+                // The end of a range is exclusive: 100% is the end of the video, like `end`.
+                Side::End => frame.min(length),
+            });
         }
 
         if let Some(seconds) = spec.strip_suffix("ms") {
@@ -420,6 +424,13 @@ mod tests {
         assert_eq!(t.resolve_range("..1s"), Ok(0..30));
         assert_eq!(t.resolve_range("0..1000"), Ok(0..300));
         assert_eq!(t.resolve_range("all"), Ok(0..300));
+        assert_eq!(t.resolve_range("0%..100%"), Ok(0..300));
+        assert_eq!(t.resolve_range("50%..100%"), Ok(150..300));
+        assert_eq!(
+            t.resolve_range("Speaker[1]@0%..Speaker[1]@100%"),
+            Ok(200..300)
+        );
+        assert_eq!(t.resolve_range("100%"), Ok(299..300));
         assert_eq!(t.resolve_range("42"), Ok(42..43));
         assert!(matches!(
             t.resolve_range("2s..1s"),
