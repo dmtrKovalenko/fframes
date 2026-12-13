@@ -188,7 +188,7 @@ impl SkiaVulkanCtx {
                     extensions,
                     physical_device,
                 )
-                .inspect_err(|e| eprintln!("fframes: wgpu can not share the GPU ({e})"))
+                .inspect_err(|e| fframes::log::warn!("wgpu can not share the GPU ({e})"))
                 .ok()
             });
             #[cfg(feature = "wgpu")]
@@ -241,7 +241,7 @@ impl SkiaVulkanCtx {
                         Some(gpu)
                     }
                     Err(e) => {
-                        eprintln!("fframes: wgpu can not share the GPU ({e})");
+                        fframes::log::warn!("wgpu can not share the GPU ({e})");
                         None
                     }
                 }

@@ -64,6 +64,8 @@ pub fn play<'a, 'media: 'a, TVideo: Video + Sync>(
     video: &'a TVideo,
     options: &PlayerOptions<'a, 'media>,
 ) -> PlayerResult<()> {
+    // Warnings on stderr, unless `fframes::log::init` or the application set the log up.
+    fframes::log::ensure_init();
     let event_loop = EventLoop::<FrameReady>::with_user_event().build()?;
 
     #[cfg(feature = "audio")]
@@ -72,7 +74,7 @@ pub fn play<'a, 'media: 'a, TVideo: Video + Sync>(
         #[cfg(feature = "audio")]
         if options.audio {
             audio = crate::audio::AudioOutput::new()
-                .inspect_err(|err| eprintln!("fframes player: audio disabled ({err})"))
+                .inspect_err(|err| fframes::log::warn!("audio disabled ({err})"))
                 .ok();
             if let Some(output) = &audio {
                 return output.sample_rate;

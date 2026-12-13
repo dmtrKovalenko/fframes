@@ -54,9 +54,14 @@ fn dynamic_inherited_attributes_poison_descendants() {
                     <rect x="10" y="10" width="50" height="50" />
                 </g>
             </g>
-            // transform and opacity are not inherited: children stay static
+            // a runtime transform moves the children: they are not static, see
+            // `content_placed_by_a_runtime_value_is_not_static`
             <g transform={transform}>
                 <rect id="under_transform" x="10" y="10" width="50" height="50" fill="red" />
+            </g>
+            // opacity is not inherited, the group applies it to what its children drew
+            <g transform="translate(10, 10)">
+                <rect id="under_static_transform" x="10" y="10" width="50" height="50" fill="red" />
             </g>
             <g opacity={0.5}>
                 <rect id="under_opacity" x="10" y="10" width="50" height="50" fill="red" />
@@ -66,8 +71,145 @@ fn dynamic_inherited_attributes_poison_descendants() {
 
     assert!(hashes["inherits_fill"].is_none());
     assert!(hashes["nested"].is_none());
-    assert!(hashes["under_transform"].is_some());
+    assert!(hashes["under_transform"].is_none());
+    assert!(hashes["under_static_transform"].is_some());
     assert!(hashes["under_opacity"].is_some());
+}
+
+fn static_card<'a>() -> Svgr<'a> {
+    fframes::svgr!(
+        <g id="card">
+            <rect id="card_rect" x="0" y="0" width="50" height="50" fill="red" />
+        </g>
+    )
+}
+
+#[test]
+fn content_placed_by_a_runtime_value_is_not_static() {
+    let slide = fframes::Transform::translate(10, 10);
+    let x = 12;
+    let view_box = "0 0 100 100";
+    let hashes = hashes_by_id(fframes::svgr!(
+        <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+            <g transform={slide}>
+                <g id="inline_group">
+                    <rect id="inline_rect" x="10" y="10" width="50" height="50" fill="red" />
+                </g>
+                // built by another invocation, which could not see the transform
+                {static_card()}
+            </g>
+            <svg x={x} y="0" width="100" height="100">
+                <g id="in_moving_viewport"><rect x="0" y="0" width="5" height="5" /></g>
+            </svg>
+            <svg x="0" y="0" width="100" height="100" viewBox={view_box}>
+                <g id="in_dynamic_view_box"><rect x="0" y="0" width="5" height="5" /></g>
+            </svg>
+            <svg x="0" y="0" width="100" height="100" viewBox="0 0 50 50">
+                <g id="in_static_viewport"><rect x="0" y="0" width="5" height="5" /></g>
+            </svg>
+        </svg>
+    ));
+
+    assert!(hashes["inline_group"].is_none());
+    assert!(hashes["inline_rect"].is_none());
+    assert!(hashes["card"].is_none());
+    assert!(hashes["card_rect"].is_none());
+    assert!(hashes["in_moving_viewport"].is_none());
+    assert!(hashes["in_dynamic_view_box"].is_none());
+    assert!(hashes["in_static_viewport"].is_some());
+}
+
+#[test]
+fn a_child_keeps_its_hashes_where_nothing_moves_it() {
+    let label = "dynamic sibling";
+    let hashes = hashes_by_id(fframes::svgr!(
+        <svg xmlns="http://www.w3.org/2000/svg" width={200} height="200">
+            <g transform="translate(10, 10)" opacity={0.5}>
+                <text>{label}</text>
+                {static_card()}
+            </g>
+        </svg>
+    ));
+
+    assert!(hashes["card"].is_some());
+    assert!(hashes["card_rect"].is_some());
+}
+
+/// The first group a `<use>` with the given id instantiates.
+fn used_group<'a>(group: &'a usvgr::Group, use_id: &str) -> Option<&'a usvgr::Group> {
+    for node in group.children() {
+        let usvgr::Node::Group(g) = node else {
+            continue;
+        };
+        if g.id() == use_id {
+            return g.children().iter().find_map(|child| match child {
+                usvgr::Node::Group(used) => Some(&**used),
+                _ => None,
+            });
+        }
+        if let Some(found) = used_group(g, use_id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+#[test]
+fn what_a_moving_use_draws_is_not_static() {
+    let x = 12;
+    let spin = fframes::Transform::rotate(30.0);
+    let tree = fframes::svgr!(
+        <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+            <defs>
+                <g id="moved"><rect x="0" y="0" width="5" height="5" /></g>
+                <g id="spun"><rect x="0" y="0" width="5" height="5" /></g>
+                <g id="still"><rect x="0" y="0" width="5" height="5" /></g>
+            </defs>
+            <use id="moved_use" href="#moved" x={x} y="0" />
+            <g transform={spin}>
+                <use id="spun_use" href="#spun" x="0" y="0" />
+            </g>
+            <g opacity={0.5}>
+                <use id="still_use" href="#still" x="40" y="0" />
+            </g>
+        </svg>
+    )
+    .into_svg_tree(
+        &usvgr::Options::default(),
+        &mut usvgr::Cache::default(),
+        &usvgr::fontdb::Database::default(),
+    )
+    .unwrap();
+
+    let hash = |use_id| {
+        used_group(tree.root(), use_id)
+            .expect("the group the use draws")
+            .static_hash()
+    };
+    assert!(hash("moved_use").is_none());
+    assert!(hash("spun_use").is_none());
+    assert!(hash("still_use").is_some());
+}
+
+#[test]
+fn the_same_content_under_different_static_transforms_hashes_differently() {
+    let label = "dynamic sibling";
+    let hashes = hashes_by_id(fframes::svgr!(
+        <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+            <g transform="scale(2)">
+                <text>{label}</text>
+                <g id="doubled"><rect x="0" y="0" width="5" height="5" /></g>
+            </g>
+            <g transform="scale(0.5)">
+                <text>{label}</text>
+                <g id="halved"><rect x="0" y="0" width="5" height="5" /></g>
+            </g>
+        </svg>
+    ));
+
+    assert!(hashes["doubled"].is_some());
+    assert!(hashes["halved"].is_some());
+    assert_ne!(hashes["doubled"], hashes["halved"]);
 }
 
 #[test]

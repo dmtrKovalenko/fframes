@@ -142,7 +142,6 @@ impl<TBackend: SkiaBackend> FrameRenderer for SkiaFrameRenderer<'_, TBackend> {
         }
         let SkiaContext {
             surface,
-            gpu: gpu_context,
             queue_lock,
             ..
         } = self.surface.as_mut().expect("surface was just created");
@@ -159,31 +158,18 @@ impl<TBackend: SkiaBackend> FrameRenderer for SkiaFrameRenderer<'_, TBackend> {
         crate::render::render_tree(tree, canvas, &mut self.render_cache);
         canvas.restore();
 
-        // the flush and the readback submit to the queue of the context
-        let _queue = lock_queue(queue_lock.as_ref());
-        if let Some(gpu_context) = gpu_context.as_mut() {
-            gpu_context.flush_submit_and_sync_cpu();
-        }
-
         // Always read back as RGBA regardless of the surface's native (often BGRA) order.
         let info = ImageInfo::new((w, h), ColorType::RGBA8888, AlphaType::Premul, None);
         let row_bytes = info.min_row_bytes();
         let mut pixels = vec![0; row_bytes * height as usize];
-        let image = surface.image_snapshot();
-        let pixmap = skia_safe::Pixmap::new(&info, &mut pixels, row_bytes)
-            .ok_or_else(|| FFramesRendererError::Skia("can not create a pixmap".to_owned()))?;
-
-        if !image.read_pixels_to_pixmap_with_context(
-            gpu_context.as_mut(),
-            &pixmap,
-            (0, 0),
-            skia_safe::image::CachingHint::Allow,
-        ) {
+        // Reading the surface submits the draw and waits for the pixels in one call.
+        let queue = lock_queue(queue_lock.as_ref());
+        if !surface.read_pixels(&info, &mut pixels, row_bytes, (0, 0)) {
             return Err(FFramesRendererError::Skia(
                 "failed to read pixels from the Skia surface".to_owned(),
             ));
         }
-        drop(pixmap);
+        drop(queue);
 
         Ok(RgbaFrame::from_premultiplied(width, height, pixels))
     }

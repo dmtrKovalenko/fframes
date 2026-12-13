@@ -61,6 +61,38 @@ impl Video for TwoScenes {
     }
 }
 
+#[cfg(feature = "cli")]
+#[test]
+fn frame_command_keeps_outputs_for_colliding_time_specs() {
+    use crate::cli::{self, Cli, NoArgs};
+    use clap::Parser;
+
+    let output = std::env::temp_dir().join(format!("fframes-frames-{}", uuid::Uuid::new_v4()));
+    let args = Cli::<NoArgs>::try_parse_from([
+        "video",
+        "frame",
+        "1,#1,1",
+        "--svg",
+        "-o",
+        output.to_str().unwrap(),
+    ])
+    .unwrap();
+    let status = cli::new(&TwoScenes, RenderOptions::default())
+        .args(args)
+        .run();
+    assert_eq!(status, std::process::ExitCode::SUCCESS);
+    for extension in ["png", "svg"] {
+        let first = std::fs::read(output.join(format!("1.{extension}"))).unwrap();
+        let second = std::fs::read(output.join(format!("1~2.{extension}"))).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(
+            first,
+            std::fs::read(output.join(format!("1~3.{extension}"))).unwrap()
+        );
+    }
+    std::fs::remove_dir_all(output).unwrap();
+}
+
 #[test]
 fn previews_paint_the_background_and_fit_the_output_size() {
     let video = TwoScenes;

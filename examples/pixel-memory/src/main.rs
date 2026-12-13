@@ -60,8 +60,8 @@ fn main() -> ExitCode {
             codec_params: Some(&[
                 ("crf", "23"),
                 ("preset", "slower"),
-                ("profile:v", "high"),
-                ("level:v", "5.1"),
+                ("profile", "high"),
+                ("level", "5.1"),
                 ("g", "24"),
                 ("sc_threshold", "0"), // Disable scene cut detection
             ]),

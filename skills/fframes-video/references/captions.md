@@ -179,8 +179,8 @@ reads the raw JSON value.
 
 ## Check it
 
-`$R inspect` reports caption layout errors (font not loaded, word wider than the box, too
-many lines, stacked cues taller than the box). Then look: `$R frame 1.4s,2.3s` at word
-boundaries, a gap between cues, and a frame where two cues overlap, and `$R strip <cue
+`F inspect` reports caption layout errors (font not loaded, word wider than the box, too
+many lines, stacked cues taller than the box). Then look: `F frame 1.4s,2.3s` at word
+boundaries, a gap between cues, and a frame where two cues overlap, and `F strip <cue
 range> -n 8` to see the highlight move. Check that the lowest line clears the safe area
 and that the active colour reads against the real background.

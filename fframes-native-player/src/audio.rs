@@ -143,7 +143,7 @@ impl AudioOutput {
             mix_options,
         );
         for file in mixer.missing_files() {
-            eprintln!("fframes player: audio \"{file}\" is not in the media provider");
+            fframes::log::warn!("audio \"{file}\" is not in the media provider");
         }
         let mut left = vec![0.; CHUNK];
         let mut right = vec![0.; CHUNK];
@@ -256,7 +256,7 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
                     shared.feeder_wakeup.notify_one();
                 }
             },
-            |err| eprintln!("fframes player: audio stream error: {err}"),
+            |err| fframes::log::error!("audio stream error: {err}"),
             None,
         )
         .map_err(|e| e.to_string())

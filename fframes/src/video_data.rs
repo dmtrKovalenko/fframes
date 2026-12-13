@@ -58,7 +58,9 @@ pub trait FFramesSyncedVideoFrame<'media> {
     /// Native renderers share the pixels between consecutive requests at the same size.
     #[allow(clippy::wrong_self_convention)]
     fn into_image(&self) -> ImageData<'media>;
-    /// Converts the frame to RGBA at the requested size.
+    /// Converts and scales the frame to RGBA in one pass on native backends.
+    /// Use the destination size to avoid allocating and uploading a larger image.
+    /// The editor returns the original image and the SVG element controls its size.
     #[allow(clippy::wrong_self_convention)]
     fn into_resized_image(&self, options: &FrameConvertOptions) -> Option<ImageData<'media>>;
     /// Get the height of the frame with non-square pixels stretched to square ones
@@ -176,7 +178,7 @@ impl<'media> FFramesSyncedVideoFrame<'media> for crate::media::FFmpegFrameBuf {
     fn into_resized_image(&self, options: &FrameConvertOptions) -> Option<ImageData<'media>> {
         let image_data = unsafe { self.convert_last_decoded_frame_into_svg_image(Some(options)) }
             .map_err(|e| {
-                eprintln!("Error converting frame to image: {e:?}");
+                crate::log::warn!("can not convert a video frame to an image: {e:?}");
             })
             .ok()?;
 

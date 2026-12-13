@@ -45,7 +45,7 @@ fn main() -> ExitCode {
                     ("crf", "25"),
                     ("preset", "slower"),
                     ("tune", "film"),
-                    ("bframes", "3"),
+                    ("bf", "3"),
                 ]),
                 ..Default::default()
             },

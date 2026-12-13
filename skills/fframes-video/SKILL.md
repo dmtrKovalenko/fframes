@@ -78,7 +78,7 @@ live in VTT/JSON loaded through the same media provider. Put source files into `
 as the user gave them.
 
 - Do not write Python, shell or ffmpeg scripts that cut, join, retime or grade media, that
-  generate Rust code or data tables, or that change the file after `$R render` (remux, retag,
+  generate Rust code or data tables, or that change the file after `F render` (remux, retag,
   replace the audio). Reading files to measure them (`ffprobe`, a sync offset) is fine.
 - Footage: make one scene for each spoken segment. `Clip::new("IMG_0926.mov", 19.2..24.7)`
   plays seconds 19.2 to 24.7 of the file. The scene's `fn audio` places the voice recorded
@@ -106,7 +106,7 @@ sudo pacman -S ninja yasm nasm ffmpeg x264 x265 opus clang
 ```
 
 Windows links a prebuilt FFmpeg 9 shared build instead (set `FFMPEG_DIR` to the unzipped
-`ffmpeg-n9.0-latest-win64-gpl-shared` build from BtbN/FFmpeg-Builds, add its `bin` to `PATH`,
+`ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0` build from BtbN/FFmpeg-Builds, add its `bin` to `PATH`,
 install LLVM with `winget install LLVM.LLVM` and set `LIBCLANG_PATH`). Details are in the
 fframes README.
 
@@ -240,6 +240,14 @@ Rules:
   default; `--scale` does not change a strip). Add `--scale 0.5` to `frame` when composition
   is all you need.
 - Add `--json` when parsing output: the result goes to stdout, progress to stderr.
+- Read stderr after every command. `WARN` and `ERROR` lines (`WARN  fframes::frame: can not
+  decode a video frame ..`) are problems `inspect` does not report: a shader that did not
+  compile, a video frame that did not decode, a GPU or encoder fallback. Each is printed once.
+- When a render or an encoder fails without a reason, rerun with `-v` (the debug log of
+  fframes: the encoder and its options, fallbacks) or `-vv` (also the info log of libav).
+  `FFRAMES_LOG=debug` is `-v`; `RUST_LOG=wgpu_core=info,libav=debug` sets one target.
+- Log from the video with `fframes::log::warn!(..)` or `fframes::log!(..)` (shown with `-v`),
+  not `println!`: stdout is the result of the command.
 - Keep `--release`: debug builds render many times slower.
 
 ### Addressing time
@@ -302,8 +310,9 @@ impl Video for MyVideo<'_> {
   `AnimationRuntime` values for starts that change after construction or custom/subframe
   clocks. Camera parameters and shader uniforms can use these APIs too; do not duplicate
   springs or tween interpolation. See `references/design.md` and `references/api.md`.
-- Markup without `{}` is cached across frames. Keep decoration literal and put animated values
-  on a wrapping `<g transform={..} opacity={..}>`.
+- Markup without `{}` is cached across frames. Keep decoration literal and put an animated
+  opacity on a wrapping `<g opacity={..}>`. Everything under a `transform={..}` is drawn again
+  in every frame; write a transform that never changes as a literal to keep the cache.
 - `render_frame` runs for every frame on several threads: no panics, file reads or heavy work
   in it. Prepare data in the constructor or a `OnceLock`. Media lookups return `Option`; fall
   back to `Svgr::empty()` instead of `expect`.

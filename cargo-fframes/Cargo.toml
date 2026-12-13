@@ -1,6 +1,6 @@
 [package]
 name = "cargo-fframes"
-version = "1.4.2"
+version = "1.4.4"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/dmtrKovalenko/fframes"
