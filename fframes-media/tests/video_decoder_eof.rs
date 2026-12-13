@@ -250,6 +250,9 @@ fn released_frames_lend_their_pixel_buffers_to_later_conversions() {
     assert_eq!(third.data.as_ptr(), first_pixels);
     assert_ne!(third.data.as_ref(), second.data.as_ref());
     assert_eq!(third.data.len(), 32 * 32 * 4);
+    // An image released before the next decode can be reused immediately.
+    drop(third);
+    assert_eq!(convert(61).data.as_ptr(), first_pixels);
 }
 
 #[test]
@@ -282,7 +285,7 @@ fn a_frame_requested_again_at_another_size_is_converted_to_that_size() {
         },
     };
     let thumbnail_len = 16 * 16 * 4;
-    // The CPU renderer decodes into a single reused buffer, the Skia pipeline into a ring.
+    // Check both a single buffer and a ring of previously converted frames.
     for buffer_size in [1, 3] {
         unsafe {
             let mut decoder = FFmpegDecoder::new(&video.path(), FPS, buffer_size).unwrap();
@@ -402,7 +405,7 @@ fn frames_can_be_requested_at_a_larger_size_than_before() {
     let video = VideoFixture::new(0);
     // The 32x32 stream at its own size, grown and shrunk, four frames each.
     let sizes = [None, Some((256, 256)), Some((16, 16))];
-    // The CPU renderer decodes into a single reused buffer, the Skia pipeline into a ring.
+    // Check both a single buffer and a ring of previously converted frames.
     for buffer_size in [1, 3] {
         let mut decoder = unsafe { FFmpegDecoder::new(&video.path(), FPS, buffer_size) }.unwrap();
         // Decoders that are only ever asked for one size

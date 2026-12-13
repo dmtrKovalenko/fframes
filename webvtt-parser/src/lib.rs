@@ -608,6 +608,50 @@ mod tests {
     }
 
     #[test]
+    fn cue_timing_whitespace() {
+        let expected =
+            Vtt::parse("WEBVTT\n\nintro\n00:00.000 --> 00:01.000 align:end\nHello\n").unwrap();
+        for timing in [
+            "   00:00.000   -->   00:01.000",
+            "\t00:00.000\t-->\x0c00:01.000",
+            "\x0c00:00.000\x0c-->\t00:01.000",
+            "00:00.000-->00:01.000",
+        ] {
+            let input = format!("WEBVTT\n\nintro\n{timing} align:end\nHello\n");
+            assert_eq!(Vtt::parse(&input).unwrap(), expected);
+        }
+        for separator in ['\n', '\x0b'] {
+            let input = format!("WEBVTT\n\nintro\n00:00.000{separator}--> 00:01.000\nHello\n");
+            assert!(Vtt::parse(&input).is_err());
+        }
+    }
+
+    #[test]
+    fn optional_leading_byte_order_mark() {
+        let plain = "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello\n";
+        let prefixed = format!("\u{feff}{plain}");
+        let expected = Vtt::parse(plain).unwrap();
+        assert_eq!(expected.cues.len(), 1);
+        assert_eq!(Vtt::parse(&prefixed).unwrap(), expected);
+
+        for invalid in ["\u{feff}\u{feff}WEBVTT\n", "\u{feff}NOTVTT\n"] {
+            assert!(Vtt::parse(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn byte_order_mark_preserves_error_offsets() {
+        let plain = include_str!("../tests/invalid.vtt");
+        let bom = "\u{feff}";
+        let prefixed = format!("{bom}{plain}");
+        let plain_error = Vtt::parse(plain).unwrap_err();
+        let prefixed_error = Vtt::parse(&prefixed).unwrap_err();
+        assert_eq!(prefixed_error.offset, plain_error.offset + bom.len());
+        assert_eq!(prefixed_error.line, plain_error.line);
+        assert_eq!(prefixed_error.fragment, plain_error.fragment);
+    }
+
+    #[test]
     fn timing_line_terminates_header_without_blank_separator() {
         for ending in ["\n", "\r\n"] {
             let input =

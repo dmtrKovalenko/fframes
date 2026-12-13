@@ -1,17 +1,21 @@
-//! Platform smoke test: renders a short video with the CPU backend and decodes it back
-//! with the fframes decoder. Unlike the visual regression test it needs no reference
-//! frames or external tools (ffmpeg CLI, odiff), so it runs on every OS in CI, Windows
-//! included.
+//! Render a short video on the CPU, then reuse it as a source with more workers
+//! than encoded segments. The test checks timestamps and colors on every frame
+//! without external tools or reference images.
 
-use fframes::media::FFmpegDecoder;
-use fframes::{AudioMap, Color, Duration, FFramesContext, Frame, RenderOptions, Svgr, Video};
+use fframes::media::{FFmpegDecoder, VideoMedia};
+use fframes::{
+    AudioMap, Color, Duration, DynamicMediaProvider, FFramesContext, FFramesSyncedVideoFrame,
+    Frame, RenderOptions, Svgr, SyncVideoFrameInput, Video,
+};
 
 const FPS: usize = 10;
-const FRAMES: usize = 20;
-const SWITCH_AT: usize = FRAMES / 2;
+const SECONDS: f32 = 2.0;
+const SWITCH_AT_SECONDS: f32 = SECONDS / 2.0;
 
 #[derive(Debug)]
-struct SmokeVideo;
+struct SmokeVideo {
+    source: Option<&'static str>,
+}
 
 impl Video for SmokeVideo {
     const FPS: usize = FPS;
@@ -20,18 +24,26 @@ impl Video for SmokeVideo {
     const BACKGROUND_COLOR: Color = Color::BLACK;
 
     fn duration(&self) -> Duration<'_> {
-        Duration::Frames(FRAMES)
+        Duration::Seconds(SECONDS)
     }
 
     fn audio(&self) -> AudioMap<'_> {
         AudioMap::none()
     }
 
-    fn render_frame<'a>(&'a self, frame: Frame, _ctx: &FFramesContext<'a, '_>) -> Svgr<'a> {
-        let fill = if frame.index < SWITCH_AT {
-            "#ff0000"
+    fn render_frame<'a>(&'a self, frame: Frame, ctx: &FFramesContext<'a, '_>) -> Svgr<'a> {
+        let fill = if let Some(name) = self.source {
+            let source = frame
+                .get_synced_video_frame(ctx, name, &SyncVideoFrameInput::default())
+                .expect("missing source frame");
+            assert!((source.timestamp_seconds() - frame.seconds()).abs() < 0.001);
+            let image = source.into_image();
+            let pixel = &image.image.data[..4];
+            Color::rgb(pixel[0], pixel[1], pixel[2])
+        } else if frame.seconds() < SWITCH_AT_SECONDS {
+            Color::rgb(255, 0, 0)
         } else {
-            "#0000ff"
+            Color::rgb(0, 0, 255)
         };
 
         fframes::svgr!(
@@ -76,37 +88,71 @@ fn assert_color_close(actual: [u8; 4], expected: [u8; 3], frame: usize) {
     );
 }
 
-#[test]
-fn renders_and_decodes_video() {
-    let dir = std::env::temp_dir().join(format!("fframes-smoke-{}", std::process::id()));
+/// Renders `SmokeVideo` and checks the encoded frame rate and that the color switches
+/// at `SWITCH_AT_SECONDS` when counted in that frame rate.
+fn render_and_check(name: &str, override_fps: Option<usize>) {
+    let expected_fps = override_fps.unwrap_or(FPS);
+    let dir = std::env::temp_dir().join(format!("fframes-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let output = dir.join("smoke.mp4");
-
-    fframes::render(
-        &output,
-        &SmokeVideo,
-        fframes::cpu::CpuRenderingBackend {
-            concurrency: 2,
-            ..Default::default()
+    let media = DynamicMediaProvider::default().with_video(
+        "smoke.mp4",
+        VideoMedia {
+            path: dir.join("smoke.mp4"),
+            metadata: None,
         },
-        &RenderOptions {
-            logger: fframes::fframes_logger::FFramesLoggerVariant::Silent,
-            tmp_files_directory: Some(&dir.join("chunks")),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-
-    assert!(std::fs::metadata(&output).unwrap().len() > 0);
-
-    let mut decoder = unsafe { FFmpegDecoder::new(&output, FPS, 1) }.unwrap();
-    assert_color_close(center_pixel(&mut decoder, 0), [255, 0, 0], 0);
-    assert_color_close(
-        center_pixel(&mut decoder, SWITCH_AT + 2),
-        [0, 0, 255],
-        SWITCH_AT + 2,
     );
-    drop(decoder);
+
+    // The second pass reads the first render. With two segments and six workers,
+    // several workers must claim frames in order from the same source decoder.
+    for (name, source, concurrency) in [("smoke", None, 2), ("copy", Some("smoke.mp4"), 6)] {
+        let output = dir.join(format!("{name}.mp4"));
+        fframes::render(
+            &output,
+            &SmokeVideo { source },
+            fframes::cpu::CpuRenderingBackend {
+                concurrency,
+                ..Default::default()
+            },
+            &RenderOptions {
+                media: source.is_some().then_some(&media),
+                override_fps,
+                logger: fframes::fframes_logger::FFramesLoggerVariant::Silent,
+                tmp_files_directory: Some(&dir.join(name)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let mut decoder = unsafe { FFmpegDecoder::new(&output, expected_fps, 1) }.unwrap();
+        assert_eq!(
+            decoder.get_raw_frame().get_stream_fps(),
+            expected_fps as f32
+        );
+        let frames = (SECONDS * expected_fps as f32) as usize;
+        let switch_at = (SWITCH_AT_SECONDS * expected_fps as f32) as usize;
+        for frame in 0..frames {
+            let expected = if frame < switch_at {
+                [255, 0, 0]
+            } else {
+                [0, 0, 255]
+            };
+            assert_color_close(center_pixel(&mut decoder, frame), expected, frame);
+        }
+        assert!(
+            !unsafe { decoder.decode_up_to(frames as i64) }.unwrap(),
+            "the video has more than {frames} frames"
+        );
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn renders_and_decodes_video() {
+    render_and_check("smoke", None);
+}
+
+#[test]
+fn override_fps_sets_the_rendered_frame_rate() {
+    render_and_check("override-fps", Some(FPS / 2));
 }

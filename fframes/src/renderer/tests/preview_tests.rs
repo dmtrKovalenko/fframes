@@ -61,6 +61,38 @@ impl Video for TwoScenes {
     }
 }
 
+#[cfg(feature = "cli")]
+#[test]
+fn frame_command_keeps_outputs_for_colliding_time_specs() {
+    use crate::cli::{self, Cli, NoArgs};
+    use clap::Parser;
+
+    let output = std::env::temp_dir().join(format!("fframes-frames-{}", uuid::Uuid::new_v4()));
+    let args = Cli::<NoArgs>::try_parse_from([
+        "video",
+        "frame",
+        "1,#1,1",
+        "--svg",
+        "-o",
+        output.to_str().unwrap(),
+    ])
+    .unwrap();
+    let status = cli::new(&TwoScenes, RenderOptions::default())
+        .args(args)
+        .run();
+    assert_eq!(status, std::process::ExitCode::SUCCESS);
+    for extension in ["png", "svg"] {
+        let first = std::fs::read(output.join(format!("1.{extension}"))).unwrap();
+        let second = std::fs::read(output.join(format!("1~2.{extension}"))).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(
+            first,
+            std::fs::read(output.join(format!("1~3.{extension}"))).unwrap()
+        );
+    }
+    std::fs::remove_dir_all(output).unwrap();
+}
+
 #[test]
 fn previews_paint_the_background_and_fit_the_output_size() {
     let video = TwoScenes;
@@ -200,6 +232,42 @@ fn frames_crop_to_a_clamped_rectangle() {
 
     let corner = frame.crop(190, 90, 50, 50);
     assert_eq!((corner.width, corner.height), (10, 10));
+}
+
+#[cfg(feature = "cli")]
+#[test]
+fn frame_command_clips_scaled_crops_at_each_edge() {
+    use crate::cli::{self, Cli, NoArgs};
+    use clap::Parser;
+
+    let output = std::env::temp_dir().join(format!("fframes-crop-{}", uuid::Uuid::new_v4()));
+    for (crop, expected) in [
+        ("35,14,10,8", (10, 12)),
+        ("-5,-2,10,8", (10, 12)),
+        ("-15,-10,5,4", (1, 1)),
+    ] {
+        let args = Cli::<NoArgs>::try_parse_from([
+            "video",
+            "frame",
+            "0",
+            "--zoom",
+            "2",
+            &format!("--crop={crop}"),
+            "-o",
+            output.to_str().unwrap(),
+        ])
+        .unwrap();
+        let status = cli::new(&TwoScenes, RenderOptions::default())
+            .args(args)
+            .run();
+        assert_eq!(status, std::process::ExitCode::SUCCESS);
+        assert_eq!(
+            image::image_dimensions(output.join("0.png")).unwrap(),
+            expected,
+            "{crop}"
+        );
+    }
+    std::fs::remove_dir_all(output).unwrap();
 }
 
 #[test]

@@ -242,7 +242,7 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
         #[cfg(feature = "lottie")]
         {
             let lottie = fframes::Lottie::parse(content)
-                .map_err(|error| fframes::log!("{file} is not a Lottie file: {error}"))
+                .map_err(|error| fframes::log::warn!("{file} is not a Lottie file: {error}"))
                 .ok()?;
             let seconds = lottie.seconds();
             self.media_provider
@@ -256,7 +256,7 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
         #[cfg(not(feature = "lottie"))]
         {
             let _ = content;
-            fframes::log!(
+            fframes::log::warn!(
                 "{file}: enable the `lottie` feature of fframes-editor-controller to load Lottie files"
             );
             None

@@ -30,17 +30,24 @@ fn main() -> ExitCode {
     let options = RenderOptions {
         media: Some(&dynamic_media),
         load_system_fonts: true,
+        // VideoToolbox has no `crf` and no `preset`: the bitrate sets its quality.
+        #[cfg(target_os = "macos")]
         video_encoder_options: EncoderOptions {
-            #[cfg(target_os = "macos")]
             preferred_encoder: Some("hevc_videotoolbox"),
-            #[cfg(not(target_os = "macos"))]
+            bitrate: Some(8_000_000),
+            qmin: 0,
+            gop_size: 24,
+            ..Default::default()
+        },
+        #[cfg(not(target_os = "macos"))]
+        video_encoder_options: EncoderOptions {
             preferred_encoder: Some("libx265"),
             qmin: 0,
             qmax: 69,
             qcompress: 0.6,
             max_qdiff: 4,
             gop_size: 24,
-            codec_params: Some(&[("crf", "23"), ("preset", "slow"), ("bframes", "3")]),
+            codec_params: Some(&[("crf", "23"), ("preset", "slow"), ("bf", "3")]),
             ..Default::default()
         },
         ..Default::default()

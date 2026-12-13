@@ -39,6 +39,10 @@ run example:
   just start-example {{example}} &
   just watch-editor
 
+# Open the native preview window (extra arguments go to the preview CLI)
+preview example *ARGS:
+  cd examples/{{quote(example)}} && cargo run --release -- preview {{ARGS}}
+
 render example *ARGS:
   cd examples/{{example}} && cargo run --release {{ARGS}} && just play {{example}}
 
@@ -86,6 +90,7 @@ check-wasm example:
 
 check-examples:
   just check-wasm hello-world && just check-wasm podcast && just check-wasm tiktok && just check-wasm beta && just check-wasm low-poly-art && just check-wasm teej-podcast && just check-wasm shaders && just check-wasm neon-triangle
+  just check-wasm ripple
 
 install-ffmpeg version: 
   git clone https://git.ffmpeg.org/ffmpeg.git ffmpeg

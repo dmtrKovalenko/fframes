@@ -11,10 +11,6 @@ use crate::{
     Rect, ResizeVideoFrame,
 };
 
-/// Added to the length of a clip before it is cut to whole frames, so a length like
-/// `24.7 - 19.2` that float math makes a bit shorter than 5.5 s does not lose a frame.
-const FRAME_EPSILON_SECONDS: f64 = 1e-4;
-
 /// A part of a video file: the seconds `source` of `video`, played at `speed` from the
 /// second `at` of the scene that shows it.
 ///
@@ -209,7 +205,7 @@ impl<'a> Clip<'a> {
     /// speed: give it an end to play it at another speed.
     pub fn duration(&self) -> Duration<'a> {
         if self.source.end.is_finite() {
-            Duration::Seconds((self.seconds() + FRAME_EPSILON_SECONDS) as f32)
+            Duration::Seconds(self.seconds() as f32)
         } else if self.source.start > 0.0 {
             Duration::FromVideo(self.video) - Duration::Seconds(self.source.start as f32)
         } else {
@@ -220,7 +216,7 @@ impl<'a> Clip<'a> {
     /// The number of frames the clip plays at `fps`, the same as [`Clip::duration`].
     /// `usize::MAX` for a clip to the end of the file.
     pub fn frames(&self, fps: usize) -> usize {
-        ((self.seconds() + FRAME_EPSILON_SECONDS) * fps as f64) as usize
+        crate::time_base::seconds_to_frames(self.seconds(), fps)
     }
 
     /// The second of the file shown on frame `index` of the clip (0 is the first frame of
@@ -248,7 +244,8 @@ impl<'a> Clip<'a> {
         frame: &Frame,
         ctx: &FFramesContext<'_, '_>,
     ) -> Option<Arc<impl FFramesSyncedVideoFrame<'a> + use<'a>>> {
-        let index = frame.index.checked_sub(self.start_frame(frame.fps))?;
+        let start_frame = frame.second_to_frame(self.at);
+        let index = frame.index.checked_sub(start_frame)?;
         let seconds = self.source_seconds(index, frame.fps)?;
         // The end of an open clip is known to the decoder only, so it wraps the time there.
         let loop_start =
@@ -311,7 +308,7 @@ impl<'a> Clip<'a> {
     /// How far the clip has played on `frame` of the scene, from 0 on its first frame to 1
     /// on its last. 0 for a clip to the end of a file of unknown length.
     fn progress(&self, frame: &Frame, ctx: &FFramesContext<'_, '_>) -> f32 {
-        let index = frame.index.saturating_sub(self.start_frame(frame.fps));
+        let index = frame.index.saturating_sub(frame.second_to_frame(self.at));
         let frames = if self.source.end.is_finite() {
             self.frames(frame.fps)
         } else {
@@ -319,7 +316,7 @@ impl<'a> Clip<'a> {
                 return 0.0;
             };
             let seconds = (f64::from(metadata.duration) - self.source.start).max(0.0);
-            (seconds / self.speed_value() * frame.fps as f64) as usize
+            crate::time_base::seconds_to_frames(seconds / self.speed_value(), frame.fps)
         };
         let index = if self.looping {
             index.checked_rem(frames).unwrap_or(0)
@@ -327,10 +324,6 @@ impl<'a> Clip<'a> {
             index
         };
         index as f32 / frames.saturating_sub(1).max(1) as f32
-    }
-
-    fn start_frame(&self, fps: usize) -> usize {
-        (f64::from(self.at) * fps as f64).round() as usize
     }
 
     /// Clips that show the same source second on every frame share a decoder, other clips

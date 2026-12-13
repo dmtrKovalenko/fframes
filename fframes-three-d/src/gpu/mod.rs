@@ -520,7 +520,7 @@ fn own_gpu() -> Option<Arc<Gpu>> {
         .get_or_init(|| match pollster::block_on(Gpu::new()) {
             Ok(gpu) => Some(Arc::new(gpu)),
             Err(e) => {
-                eprintln!("fframes_three_d: no GPU available ({e}), rendering on the CPU");
+                fframes_media::log::warn!("no GPU available ({e}), rendering on the CPU");
                 None
             }
         })

@@ -1,12 +1,17 @@
+mod cache;
 mod parser;
+use crate::cache::{IncludePath, MediaCache};
 use crate::parser::IncludeMediaDirInput;
-use fframes_media::PreloadedImageData;
 use proc_macro::TokenStream;
 use proc_macro2::{Literal, Span};
 use quote::{ToTokens, quote};
 use std::{
     error::Error,
     path::{Path, PathBuf},
+    sync::{
+        OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 use syn::{Ident, parse_macro_input};
 
@@ -20,6 +25,9 @@ use syn::{Ident, parse_macro_input};
 ///
 /// Every file becomes a field of the struct. Fonts are embedded as they are; images,
 /// and audio are decoded at compile time. Subtitles are parsed once when preparing media.
+/// A file is decoded once: the pixels and samples are kept in the build directory
+/// (`OUT_DIR`, or the directory rustc writes the crate to) and embedded with
+/// `include_bytes!`, so a rebuild decodes only the files that changed.
 /// Audio is mixed down to mono unless the
 /// `stereo` option is given; mono files stay mono either way.
 /// Subtitles can be `WebVTT` or JSON cues; both use the same owned subtitle type.
@@ -39,9 +47,20 @@ pub fn include_media_dir(input: TokenStream) -> TokenStream {
         .iter()
         .map(|field| MediaFile::to_type_tokens(field, &fframes_crate_ident));
 
+    let ident_name = ident.to_string();
+    let cache = MediaCache::locate(
+        &to_valid_rust_identifier(&ident_name),
+        &(&path, &ident_name, stereo),
+    );
+    let prepared = prepare_media_files(&media_files, cache.as_ref());
+    if let Some(cache) = &cache {
+        cache.prune();
+    }
+
     let instantiate_fields = media_files
         .iter()
-        .map(|field| MediaFile::to_instantiate_tokens(field, &fframes_crate_ident))
+        .zip(&prepared)
+        .map(|(field, prepared)| field.to_instantiate_tokens(prepared, &fframes_crate_ident))
         .collect::<Vec<_>>();
 
     let audio_handle_tokens = media_files
@@ -174,11 +193,9 @@ pub fn include_media_dir(input: TokenStream) -> TokenStream {
     );
 
     quote! {
-        // This is a workaround to force include_bytes which is the way we inline bytes to force
-        // the alignment of the plain &'static [u8] to match alignment of f32 which we need for audio
-        //
-        // More info here https://jack.wrenn.fyi/blog/include-transmute/
         #rebuild_triggers
+
+        // Forces the alignment of embedded bytes, see `Embedded::aligned_bytes_tokens`.
 
         #[repr(C)]
         struct FFramesForceAlignTo<Align, Bytes: ?Sized> {
@@ -203,9 +220,7 @@ pub fn include_media_dir(input: TokenStream) -> TokenStream {
 
         impl #fframes_crate_ident::StaticMediaProvider<'_> for #ident {
             fn prepare() -> #fframes_crate_ident::error::Result<Self> {
-                Ok(Self {
-                    #(#instantiate_fields)*
-                })
+                Self::new()
             }
         }
 
@@ -330,21 +345,303 @@ struct MediaFile {
     stereo: bool,
 }
 
-/// A `&'static [f32]` expression for samples embedded as an aligned byte literal.
-fn samples_tokens(samples: &[f32], fframes_crate_ident: &syn::Ident) -> proc_macro2::TokenStream {
-    let literal = Literal::byte_string(bytemuck::cast_slice::<f32, u8>(samples));
-    quote! {
-        {
-            static ALIGNED_LITERAL: &FFramesForceAlignTo<f32, [u8]> = &FFramesForceAlignTo {
-                _align: [],
-                bytes: *#literal
-            };
+/// Decoded bytes for the generated code.
+#[derive(Debug)]
+enum Embedded {
+    /// A file of the cache, embedded with `include_bytes!`.
+    File(IncludePath),
+    /// Without a cache the bytes go into the token stream.
+    Inline(Vec<u8>),
+}
 
-            std::borrow::Cow::Borrowed(
-                #fframes_crate_ident::bytemuck::cast_slice::<u8, f32>(&ALIGNED_LITERAL.bytes)
-            )
+impl Embedded {
+    fn file(cache: &MediaCache, name: &str) -> Self {
+        Embedded::File(cache.include_path(name))
+    }
+
+    fn include_path_tokens(path: &IncludePath) -> proc_macro2::TokenStream {
+        match path {
+            IncludePath::OutDir(suffix) => quote! { concat!(env!("OUT_DIR"), #suffix) },
+            IncludePath::Absolute(path) => quote! { #path },
         }
     }
+
+    /// A `&'static [u8]` expression for the bytes, aligned like `align`.
+    ///
+    /// `include_bytes!` and byte literals have the alignment of `u8`. The wrapper forces
+    /// the alignment of pixels (`u32`) and samples (`f32`), see
+    /// <https://jack.wrenn.fyi/blog/include-transmute/>.
+    fn aligned_bytes_tokens(&self, align: &proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+        let bytes = match self {
+            Embedded::File(path) => {
+                let path = Self::include_path_tokens(path);
+                quote! { include_bytes!(#path) }
+            }
+            Embedded::Inline(bytes) => Literal::byte_string(bytes).to_token_stream(),
+        };
+        quote! {
+            {
+                static ALIGNED: &FFramesForceAlignTo<#align, [u8]> = &FFramesForceAlignTo {
+                    _align: [],
+                    bytes: *#bytes
+                };
+                let bytes: &'static [u8] = &ALIGNED.bytes;
+                bytes
+            }
+        }
+    }
+
+    /// A `&'static str` expression. The bytes are UTF-8.
+    fn str_tokens(&self) -> proc_macro2::TokenStream {
+        match self {
+            Embedded::File(path) => {
+                let path = Self::include_path_tokens(path);
+                quote! { include_str!(#path) }
+            }
+            Embedded::Inline(bytes) => {
+                Literal::string(std::str::from_utf8(bytes).expect("UTF-8")).to_token_stream()
+            }
+        }
+    }
+}
+
+/// What the generated code needs of a media file. It is made on worker threads, so it
+/// holds no tokens.
+#[derive(Debug)]
+enum Prepared {
+    Image {
+        width: u32,
+        height: u32,
+        /// RGBA with premultiplied alpha.
+        pixels: Embedded,
+        /// The file as a `data:` URL, for the editor.
+        data_url: Embedded,
+    },
+    Audio {
+        sample_rate: u32,
+        /// Planar samples: the entire left channel followed by the right, if present.
+        samples: Embedded,
+        stereo: bool,
+    },
+    /// Fonts, subtitles and Lottie files are embedded as they are.
+    Source,
+}
+
+/// Decodes the files that are not in the cache. Decoders run on several threads.
+fn prepare_media_files(media_files: &[MediaFile], cache: Option<&MediaCache>) -> Vec<Prepared> {
+    // Identifiers belong to the thread of the macro, the workers get the rest.
+    let jobs = media_files
+        .iter()
+        .map(|file| (&file.variant, file.path.as_path(), file.stereo))
+        .collect::<Vec<_>>();
+    let results = jobs.iter().map(|_| OnceLock::new()).collect::<Vec<_>>();
+    let next = AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(jobs.len());
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some((variant, path, stereo)) = jobs.get(index) else {
+                        break;
+                    };
+                    let prepared = match variant {
+                        MediaVariant::Image => prepare_image(path, cache),
+                        MediaVariant::Audio => prepare_audio(path, *stereo, cache),
+                        MediaVariant::Font | MediaVariant::Subtitles | MediaVariant::Lottie => {
+                            Ok(Prepared::Source)
+                        }
+                    };
+                    let _ = results[index].set(prepared);
+                }
+            });
+        }
+    });
+
+    results
+        .into_iter()
+        .map(|prepared| {
+            prepared
+                .into_inner()
+                .expect("a worker took every file")
+                // A panic of this thread is the compile error the user sees.
+                .unwrap_or_else(|message: String| panic!("{message}"))
+        })
+        .collect()
+}
+
+/// The cache and the key of a source file in it.
+fn cache_entry<'a>(
+    cache: Option<&'a MediaCache>,
+    path: &Path,
+    kind: &str,
+    options: &impl std::hash::Hash,
+    source: &[u8],
+) -> Option<(&'a MediaCache, String)> {
+    let stem = to_valid_rust_identifier(&path.file_name()?.to_string_lossy());
+    cache.map(|cache| (cache, cache.key(&stem, kind, options, source)))
+}
+
+fn read_source(path: &Path) -> Result<Vec<u8>, String> {
+    std::fs::read(path).map_err(|err| format!("Unable to read \"{}\": {err}", path.display()))
+}
+
+/// Files of an image: `<key>.<width>x<height>.rgba` and `<key>.dataurl`.
+fn prepare_image(path: &Path, cache: Option<&MediaCache>) -> Result<Prepared, String> {
+    let file_name = path
+        .file_name()
+        .and_then(|f| f.to_str())
+        .unwrap_or_default();
+    let file_bytes = read_source(path)?;
+    let entry = cache_entry(cache, path, "image", &(), &file_bytes);
+    let image = |cache: &MediaCache, key: &str, width: u32, height: u32| Prepared::Image {
+        width,
+        height,
+        pixels: Embedded::file(cache, &format!("{key}.{width}x{height}.rgba")),
+        data_url: Embedded::file(cache, &format!("{key}.dataurl")),
+    };
+
+    if let Some((cache, key)) = &entry
+        && let Some((size, bytes)) = cache.find(key, ".rgba")
+        && let Some((width, height)) = size.split_once('x')
+        && let (Ok(width), Ok(height)) = (width.parse::<u32>(), height.parse::<u32>())
+        && bytes == u64::from(width) * u64::from(height) * 4
+        && cache.has(&format!("{key}.dataurl"))
+    {
+        return Ok(image(cache, key, width, height));
+    }
+
+    let decoded = fframes_media::decode_image(file_name, &file_bytes)
+        .map_err(|err| format!("Unable to decode the image {}: {err:?}", path.display()))?;
+    let data_url = image_data_url(file_name, &file_bytes).into_bytes();
+    let (width, height) = (decoded.width, decoded.height);
+
+    if let Some((cache, key)) = &entry {
+        let modified = cache::modified(path);
+        // The entry counts once its pixels are there, so they are written last.
+        let stored = cache
+            .write(&format!("{key}.dataurl"), &data_url, modified)
+            .and_then(|()| {
+                let pixels = format!("{key}.{width}x{height}.rgba");
+                cache.write(&pixels, &decoded.data, modified)
+            });
+        if stored.is_ok() {
+            return Ok(image(cache, key, width, height));
+        }
+    }
+
+    Ok(Prepared::Image {
+        width,
+        height,
+        pixels: Embedded::Inline(decoded.data.into_owned()),
+        data_url: Embedded::Inline(data_url),
+    })
+}
+
+/// One atomic file per source: `<key>.<rate>x<frames>x<channels>.f32`.
+fn cached_audio(cache: &MediaCache, key: &str, keep_stereo: bool) -> Option<Prepared> {
+    let (layout, bytes) = cache.find(key, ".f32")?;
+    let (rate, dimensions) = layout.split_once('x')?;
+    let (frames, channels) = dimensions.split_once('x')?;
+    let sample_rate = rate.parse::<u32>().ok()?;
+    let frames = frames.parse::<u64>().ok()?;
+    let channels = channels.parse::<u64>().ok()?;
+    let stereo = match channels {
+        1 => false,
+        2 if keep_stereo => true,
+        _ => return None,
+    };
+    let frame_bytes = channels * size_of::<f32>() as u64;
+    if sample_rate == 0 || frames.checked_mul(frame_bytes)? != bytes {
+        return None;
+    }
+    Some(Prepared::Audio {
+        sample_rate,
+        samples: Embedded::file(cache, &format!("{key}.{layout}.f32")),
+        stereo,
+    })
+}
+
+fn prepare_audio(
+    path: &Path,
+    stereo: bool,
+    cache: Option<&MediaCache>,
+) -> Result<Prepared, String> {
+    // The decoder reads the file itself. Only the cache needs the content.
+    let entry = match cache {
+        Some(_) => cache_entry(cache, path, "audio-planar", &stereo, &read_source(path)?),
+        None => None,
+    };
+    if let Some((cache, key)) = &entry
+        && let Some(audio) = cached_audio(cache, key, stereo)
+    {
+        return Ok(audio);
+    }
+
+    let path_buf = path.to_path_buf();
+    let decoded = if stereo {
+        fframes_media::PreloadedAudioData::decode_raw_file_stereo(None, &path_buf)
+    } else {
+        fframes_media::PreloadedAudioData::decode_raw_file(None, &path_buf)
+    };
+    let fframes_media::PreloadedAudioData {
+        samples,
+        sample_rate,
+        right,
+    } = decoded.map_err(|err| {
+        format!(
+            "Unable to decode the audio file {}: {err:?}",
+            path.display()
+        )
+    })?;
+    if right.as_ref().is_some_and(|r| r.len() != samples.len()) {
+        return Err(format!(
+            "Unequal audio channel lengths in {}",
+            path.display()
+        ));
+    }
+    // Write both planes sequentially without allocating another copy of the audio.
+    let stereo = right.is_some();
+    let left = bytemuck::cast_slice::<f32, u8>(&samples);
+    let right = bytemuck::cast_slice::<f32, u8>(right.as_deref().unwrap_or_default());
+    let planes = [left, right];
+    if let Some((cache, key)) = &entry {
+        let channels = if stereo { 2 } else { 1 };
+        let name = format!("{key}.{sample_rate}x{}x{channels}.f32", samples.len());
+        if cache
+            .write_parts(&name, &planes, cache::modified(path))
+            .is_ok()
+        {
+            return Ok(Prepared::Audio {
+                sample_rate,
+                samples: Embedded::file(cache, &name),
+                stereo,
+            });
+        }
+    }
+    Ok(Prepared::Audio {
+        sample_rate,
+        samples: Embedded::Inline(planes.concat()),
+        stereo,
+    })
+}
+
+fn image_data_url(file_name: &str, file_bytes: &[u8]) -> String {
+    use base64::Engine;
+    let extension = file_name
+        .split('.')
+        .next_back()
+        .map(str::to_ascii_lowercase);
+    let mime_type = match extension.as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        _ => panic!("File {file_name} is not a valid image file"),
+    };
+    let encoded = base64::engine::general_purpose::STANDARD_NO_PAD.encode(file_bytes);
+    format!("data:{mime_type};base64,{encoded}")
 }
 
 impl MediaFile {
@@ -365,51 +662,85 @@ impl MediaFile {
         }
     }
 
-    fn to_instantiate_tokens(&self, fframes_crate_ident: &syn::Ident) -> proc_macro2::TokenStream {
+    fn to_instantiate_tokens(
+        &self,
+        prepared: &Prepared,
+        fframes_crate_ident: &syn::Ident,
+    ) -> proc_macro2::TokenStream {
         let ident = &self.ident;
-        let bytes_tokens = &self.inline_file(fframes_crate_ident);
+        let bytes_tokens = &self.inline_file(prepared, fframes_crate_ident);
 
         quote! {
             #ident: #bytes_tokens,
         }
     }
 
-    fn inline_file(&self, fframes_crate_ident: &syn::Ident) -> proc_macro2::TokenStream {
-        match self.variant {
-            MediaVariant::Audio => {
-                let decoded = if self.stereo {
-                    fframes_media::PreloadedAudioData::decode_raw_file_stereo(None, &self.path)
-                } else {
-                    fframes_media::PreloadedAudioData::decode_raw_file(None, &self.path)
-                };
-                let fframes_media::PreloadedAudioData {
-                    samples,
-                    sample_rate,
-                    right,
-                } = decoded.unwrap_or_else(|err| {
-                    panic!(
-                        "Unable to decode the audio file {}: {err:?}",
-                        self.path.display()
-                    )
-                });
-
-                let samples = samples_tokens(&samples, fframes_crate_ident);
-                let right = if let Some(right) = right {
-                    let right = samples_tokens(&right, fframes_crate_ident);
-                    quote! { Some(#right) }
-                } else {
-                    quote! { None }
-                };
-
-                quote! {
+    fn inline_file(
+        &self,
+        prepared: &Prepared,
+        fframes_crate_ident: &syn::Ident,
+    ) -> proc_macro2::TokenStream {
+        match prepared {
+            Prepared::Audio {
+                sample_rate,
+                samples,
+                stereo,
+            } => {
+                let bytes = samples.aligned_bytes_tokens(&quote! { f32 });
+                return quote! {{
+                    let samples = #fframes_crate_ident::bytemuck::cast_slice::<u8, f32>(#bytes);
+                    let (samples, right) = if #stereo {
+                        let (left, right) = samples.split_at(samples.len() / 2);
+                        (left, Some(std::borrow::Cow::Borrowed(right)))
+                    } else {
+                        (samples, None)
+                    };
                     #fframes_crate_ident::AudioData::Preloaded(
                         #fframes_crate_ident::media::PreloadedAudioData {
-                            samples: #samples,
+                            samples: std::borrow::Cow::Borrowed(samples),
                             sample_rate: #sample_rate,
-                            right: #right,
+                            right,
                         }
                     )
-                }
+                }};
+            }
+            Prepared::Image {
+                width,
+                height,
+                pixels,
+                data_url,
+            } => {
+                let native = create_image_identifier_for_platform(
+                    fframes_crate_ident,
+                    &self.filename,
+                    *width,
+                    *height,
+                    pixels,
+                );
+                let wasm = create_image_identifier_for_platform_wasm(
+                    fframes_crate_ident,
+                    &self.filename,
+                    &self.path,
+                    *width,
+                    *height,
+                    data_url,
+                );
+
+                return quote! {
+                    {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        #native
+                        #[cfg(target_arch = "wasm32")]
+                        #wasm
+                    }
+                };
+            }
+            Prepared::Source => {}
+        }
+
+        match self.variant {
+            MediaVariant::Audio | MediaVariant::Image => {
+                unreachable!("{} is decoded before the tokens are made", self.filename)
             }
             // the font file is basically and adhoc byte stream that is parsed on read at runtime
             MediaVariant::Font => read_file_bytes_as_tokens(&self.path),
@@ -429,34 +760,6 @@ impl MediaFile {
             MediaVariant::Lottie => {
                 let json = Literal::string(&std::fs::read_to_string(&self.path).unwrap());
                 quote! { #fframes_crate_ident::Lottie::parse(#json)? }
-            }
-            MediaVariant::Image => {
-                let file_name = self.path.file_name().and_then(|f| f.to_str()).unwrap();
-                let file_bytes = std::fs::read(&self.path).unwrap();
-
-                let image_data = &fframes_media::decode_image(file_name, &file_bytes).unwrap();
-
-                let platform_specific_identifier = create_image_identifier_for_platform(
-                    fframes_crate_ident,
-                    image_data,
-                    file_name,
-                );
-                let platform_specific_identifier_wasm = create_image_identifier_for_platform_wasm(
-                    fframes_crate_ident,
-                    file_name,
-                    &self.path,
-                    image_data,
-                    &file_bytes,
-                );
-
-                quote! {
-                    {
-                        #[cfg(not(target_arch = "wasm32"))]
-                        #platform_specific_identifier
-                        #[cfg(target_arch = "wasm32")]
-                        #platform_specific_identifier_wasm
-                    }
-                }
             }
         }
     }
@@ -487,31 +790,21 @@ impl MediaFile {
 
 fn create_image_identifier_for_platform(
     fframes_crate_ident: &syn::Ident,
-    PreloadedImageData {
-        data,
-        width,
-        height,
-        id,
-    }: &PreloadedImageData,
     file_name: &str,
+    width: u32,
+    height: u32,
+    pixels: &Embedded,
 ) -> impl ToTokens {
-    let bytes_literal = Literal::byte_string(data);
+    // This is basically the u32 rgba images under the hood so we must align them correctly
+    // they will be again casted via bytemuch to the u32
+    let pixels = pixels.aligned_bytes_tokens(&quote! { u32 });
 
     quote! {
         {
-            // This is basically the u32 rgba images under the hood so we must align them correctly
-            // they will be again casted via bytemuch to the u32
-            static ALIGNED_LITERAL: &FFramesForceAlignTo<u32, [u8]> = &FFramesForceAlignTo {
-                _align: [],
-                bytes: *#bytes_literal
-            };
-
             let image_data = std::sync::Arc::new(
                 #fframes_crate_ident::usvgr::PreloadedImageData {
-                    id: String::from(#id),
-                    data: std::borrow::Cow::Borrowed(
-                        &ALIGNED_LITERAL.bytes
-                    ),
+                    id: String::from(#file_name),
+                    data: std::borrow::Cow::Borrowed(#pixels),
                     width: #width,
                     height: #height,
                 }
@@ -533,25 +826,11 @@ fn create_image_identifier_for_platform_wasm(
     fframes_crate_ident: &syn::Ident,
     file_name: &str,
     path: impl AsRef<Path>,
-    image_data: &PreloadedImageData,
-    file_bytes: &[u8],
+    width: u32,
+    height: u32,
+    data_url: &Embedded,
 ) -> impl ToTokens {
-    use base64::Engine;
-    let encoded: String = base64::engine::general_purpose::STANDARD_NO_PAD.encode(file_bytes);
-    let extension = file_name
-        .split('.')
-        .next_back()
-        .map(str::to_ascii_lowercase);
-
-    let mime_type = match extension.as_deref() {
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        _ => panic!("File {file_name} is not a valid image file"),
-    };
-
-    let width = image_data.width;
-    let height = image_data.height;
-    let base64_web_png = format!("data:{mime_type};base64,{encoded}");
+    let base64_web_png = data_url.str_tokens();
     let dev_server_url = format!(
         "/@fs/{}",
         path.as_ref()

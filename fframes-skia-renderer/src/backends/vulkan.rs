@@ -188,14 +188,13 @@ impl SkiaVulkanCtx {
                     extensions,
                     physical_device,
                 )
-                .inspect_err(|e| eprintln!("fframes: wgpu can not share the GPU ({e})"))
+                .inspect_err(|e| fframes::log::warn!("wgpu can not share the GPU ({e})"))
                 .ok()
             });
             #[cfg(feature = "wgpu")]
             let wgpu_extensions = interop
                 .as_ref()
-                .map(|interop| interop.extensions().to_vec())
-                .unwrap_or_default();
+                .map_or_default(|interop| interop.extensions().to_vec());
             #[cfg(not(feature = "wgpu"))]
             let wgpu_extensions: Vec<&'static std::ffi::CStr> = Vec::new();
 
@@ -242,7 +241,7 @@ impl SkiaVulkanCtx {
                         Some(gpu)
                     }
                     Err(e) => {
-                        eprintln!("fframes: wgpu can not share the GPU ({e})");
+                        fframes::log::warn!("wgpu can not share the GPU ({e})");
                         None
                     }
                 }

@@ -1,5 +1,5 @@
 use crate::media::{ImageData, Subtitles};
-use crate::{AudioData, FontSource, Frame, MediaProvider, ResolvedScenesTimeline, Svgr};
+use crate::{AudioData, FontSource, Frame, MediaProvider, ResolvedScenesTimeline, Svgr, TimeBase};
 use fframes_media::VideoMedia;
 use std::sync::atomic::AtomicBool;
 
@@ -8,12 +8,6 @@ pub enum FFramesMode {
     Editor,
     EditorTimelinePreview,
     Renderer,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct TimeBase {
-    pub fps: usize,
-    pub sample_rate: usize,
 }
 
 #[derive(Debug, Clone)]

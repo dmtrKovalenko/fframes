@@ -4,11 +4,11 @@
 //!
 //! * **stages** (single thread, the same frames for every engine): tree generation
 //!   (`Video::render_frame` + `into_svg_tree`), CPU rasterization (svgr / tiny-skia),
-//!   GPU rasterization (Skia over Vulkan, including flush and pixel readback) and the
+//!   GPU rasterization (Skia, including flush and pixel readback) and the
 //!   RGBA -> YUV420 conversion the encoder runs on every frame.
 //! * **e2e**: the real `fframes::render` pipeline (all threads, encoding with
 //!   libx264 ultrafast, no audio) over the first `--e2e-frames` frames, for the CPU
-//!   backend and the Skia/Vulkan backend.
+//!   backend and Skia (Metal on macOS, Vulkan elsewhere).
 //!
 //! ```sh
 //! DYLD_LIBRARY_PATH=/opt/homebrew/lib cargo run --release -p render-bench -- --json before.json
@@ -30,7 +30,10 @@ use fframes::{
     StaticMediaProvider, Svgr, TextCache, TimeBase, Video, VideoDecodersWorker, VideoSize,
     fframes_logger, usvgr,
 };
-use fframes_skia_renderer::vulkan::SkiaVulkanCtx;
+#[cfg(target_os = "macos")]
+use fframes_skia_renderer::metal::SkiaMetalCtx as GpuContext;
+#[cfg(not(target_os = "macos"))]
+use fframes_skia_renderer::vulkan::SkiaVulkanCtx as GpuContext;
 use fframes_skia_renderer::{
     SkiaBackend, SkiaFFramesRenderer, SkiaPipelineConcurrencyPolicy, SkiaPipelineConfig,
 };
@@ -174,9 +177,14 @@ fn save_png(path: &Path, width: usize, height: usize, rgba: &[u8]) {
         .expect("write png");
 }
 
-fn load_png(path: &Path) -> Option<Vec<u8>> {
+fn load_png(path: &Path, width: usize, height: usize) -> Option<Vec<u8>> {
     let decoder = png::Decoder::new(std::fs::File::open(path).ok()?);
     let mut reader = decoder.read_info().ok()?;
+    if reader.info().size() != (width as u32, height as u32)
+        || reader.output_color_type() != (png::ColorType::Rgba, png::BitDepth::Eight)
+    {
+        return None;
+    }
     let mut buf = vec![0; reader.output_buffer_size()];
     let info = reader.next_frame(&mut buf).ok()?;
     buf.truncate(info.buffer_size());
@@ -209,17 +217,17 @@ impl Bench<'_> {
             save_png(&dir.join(&file), w, h, px);
         }
         if let Some(dir) = &self.args.check {
-            match load_png(&dir.join(&file)) {
-                Some(expected) => {
-                    let (max, pct) = diff(&expected, px);
-                    if pct > 0.1 {
-                        let msg = format!("{file}: max diff {max}, {pct:.3}% pixels > 8");
-                        println!("  CHECK FAIL {msg}");
-                        self.check_failures.push(msg);
-                    }
+            let msg = if let Some(expected) = load_png(&dir.join(&file), w, h) {
+                let (max, pct) = diff(&expected, px);
+                if pct <= 0.1 {
+                    return;
                 }
-                None => println!("  CHECK: missing {file}"),
-            }
+                format!("{file}: max diff {max}, {pct:.3}% pixels > 8")
+            } else {
+                format!("expected a {w}x{h} RGBA snapshot at {file}")
+            };
+            println!("  CHECK FAIL {msg}");
+            self.check_failures.push(msg);
         }
     }
 
@@ -307,12 +315,11 @@ impl Bench<'_> {
                     &options,
                 ),
                 "gpu" | "gpu-max" => {
-                    let vk = SkiaVulkanCtx::new(V::WIDTH, V::HEIGHT).expect("vulkan");
+                    let gpu = GpuContext::new(V::WIDTH, V::HEIGHT).expect("GPU context");
                     fframes::render(
                         &output,
                         &truncated,
-                        SkiaFFramesRenderer::new_vulkan(
-                            &vk,
+                        SkiaFFramesRenderer::new(
                             SkiaPipelineConfig {
                                 buffer_queue_size: 20,
                                 concurrency_policy: if backend == "gpu-max" {
@@ -322,8 +329,8 @@ impl Bench<'_> {
                                 },
                                 ..Default::default()
                             },
-                        )
-                        .unwrap(),
+                            &gpu,
+                        ),
                         &options,
                     )
                 }
@@ -338,7 +345,7 @@ impl Bench<'_> {
                     );
                     report.e2e.insert(backend.clone(), fps);
                 }
-                Err(err) => println!("  e2e {backend:<8} FAILED: {err:?}"),
+                Err(err) => panic!("e2e {backend} failed: {err:?}"),
             }
         }
 
@@ -400,9 +407,9 @@ impl Bench<'_> {
         let cpu_bg = svgr::tiny_skia::Color::from_rgba8(bg.r, bg.g, bg.b, bg.a);
 
         // GPU engine state (mirrors the skia pipeline renderer thread)
-        let vk = run_gpu.then(|| SkiaVulkanCtx::new(w, h).expect("vulkan"));
-        let mut gpu = vk.as_ref().map(|vk| {
-            let (surface, direct) = vk.create_skia_surface().expect("surface");
+        let gpu_context = run_gpu.then(|| GpuContext::new(w, h).expect("GPU context"));
+        let mut gpu = gpu_context.as_ref().map(|context| {
+            let (surface, direct) = context.create_skia_surface().expect("surface");
             (
                 surface,
                 direct,
@@ -495,12 +502,14 @@ impl Bench<'_> {
                     let t = Instant::now();
                     surface.canvas().clear(gpu_bg);
                     fframes_skia_renderer::render::render_tree(&tree, surface.canvas(), cache);
-                    t_gpu_draw += t.elapsed().as_secs_f64();
                     let t_sync = Instant::now();
                     if let Some(direct) = direct.as_mut() {
                         direct.flush_submit_and_sync_cpu();
                     }
-                    t_gpu_sync += t_sync.elapsed().as_secs_f64();
+                    if warm {
+                        t_gpu_draw += t_sync.duration_since(t).as_secs_f64();
+                        t_gpu_sync += t_sync.elapsed().as_secs_f64();
+                    }
                     let info = surface.image_info();
                     let pm =
                         skia_safe::Pixmap::new(&info, &mut readback, info.min_row_bytes()).unwrap();

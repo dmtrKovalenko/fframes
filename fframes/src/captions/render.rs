@@ -401,20 +401,18 @@ impl Captions {
         let font_source = ctx.font_source.ok_or_else(|| {
             CaptionError::invalid("layout.font", "caption layout needs a font source")
         })?;
-        let measure = |text: &str| {
-            crate::text_get_width_impl(self.font_query(), text, font_source)
-                .map(|width| width as f64)
-                .ok_or_else(|| {
-                    CaptionError::invalid(
-                        "layout.font",
-                        format!(
-                            "cannot measure font {:?}; load this font in the media provider",
-                            self.font
-                        ),
-                    )
-                })
-        };
-        let space = measure(" ")?;
+        let font = crate::text::ResolvedFont::resolve(self.font_query(), font_source).ok_or_else(
+            || {
+                CaptionError::invalid(
+                    "layout.font",
+                    format!(
+                        "cannot measure font {:?}; load this font in the media provider",
+                        self.font
+                    ),
+                )
+            },
+        )?;
+        let space = font.text_width(" ") as f64;
         let line_height = self.font_size as f64 * self.line_height;
         let mut cues = Vec::with_capacity(track.cues().len());
         for (cue_index, cue) in track.cues().iter().enumerate() {
@@ -452,7 +450,7 @@ impl Captions {
             };
             let mut lines: Vec<(Vec<PreparedWord>, f64)> = vec![(Vec::new(), 0.0)];
             for (text, token, space_before, break_before) in tokens {
-                let width = measure(text)?;
+                let width = font.text_width(text) as f64;
                 if width > inner.width {
                     return Err(CaptionError::invalid(
                         format!("cues[{cue_index}].layout"),
