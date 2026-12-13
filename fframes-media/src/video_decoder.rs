@@ -89,11 +89,12 @@ pub fn decode_video_resource(s: &str) -> Option<(&str, i64)> {
 }
 
 /// The libswscale coefficients (`SWS_CS_*`) for a source tagged with `space`. A source with
-/// no matrix tag is taken as BT.709 from 720 lines up and BT.601 below, as players do.
-fn yuv_coefficients(space: AVColorSpace, height: i32) -> libc::c_int {
+/// no matrix tag is taken as BT.709 when it is HD (1280 wide, so cropped widescreen counts,
+/// or taller than PAL's 576 lines) and BT.601 otherwise, as players do.
+fn yuv_coefficients(space: AVColorSpace, width: i32, height: i32) -> libc::c_int {
     match space {
         AVColorSpace::AVCOL_SPC_BT709 => SWS_CS_ITU709,
-        AVColorSpace::AVCOL_SPC_UNSPECIFIED if height >= 720 => SWS_CS_ITU709,
+        AVColorSpace::AVCOL_SPC_UNSPECIFIED if width >= 1280 || height > 576 => SWS_CS_ITU709,
         AVColorSpace::AVCOL_SPC_BT470BG
         | AVColorSpace::AVCOL_SPC_SMPTE170M
         | AVColorSpace::AVCOL_SPC_UNSPECIFIED => SWS_CS_ITU601,
@@ -219,7 +220,11 @@ impl SwsScaler {
                 )));
             }
 
-            let coefficients = yuv_coefficients(source_color.0, video_stream_info.height);
+            let coefficients = yuv_coefficients(
+                source_color.0,
+                video_stream_info.width,
+                video_stream_info.height,
+            );
             match source_color.1 {
                 AVColorRange::AVCOL_RANGE_JPEG => input_range = 1,
                 AVColorRange::AVCOL_RANGE_MPEG => input_range = 0,
@@ -1579,16 +1584,22 @@ mod color_tests {
     }
 
     #[test]
-    fn untagged_sources_use_bt709_from_720_lines_and_bt601_below() {
-        for (space, height, bt709) in [
-            (AVColorSpace::AVCOL_SPC_UNSPECIFIED, 1080, true),
-            (AVColorSpace::AVCOL_SPC_UNSPECIFIED, 720, true),
-            (AVColorSpace::AVCOL_SPC_UNSPECIFIED, 480, false),
-            (AVColorSpace::AVCOL_SPC_SMPTE170M, 1080, false),
-            (AVColorSpace::AVCOL_SPC_BT709, 480, true),
+    fn untagged_sources_use_bt709_for_hd_and_bt601_for_sd() {
+        for (space, width, height, bt709) in [
+            (AVColorSpace::AVCOL_SPC_UNSPECIFIED, WIDTH, 1080, true),
+            (AVColorSpace::AVCOL_SPC_UNSPECIFIED, WIDTH, 720, true),
+            (AVColorSpace::AVCOL_SPC_UNSPECIFIED, WIDTH, 578, true),
+            (AVColorSpace::AVCOL_SPC_UNSPECIFIED, WIDTH, 576, false),
+            (AVColorSpace::AVCOL_SPC_UNSPECIFIED, WIDTH, 480, false),
+            // cropped 2.39:1 HD is under 576 lines but 1280 wide
+            (AVColorSpace::AVCOL_SPC_UNSPECIFIED, 1280, 544, true),
+            (AVColorSpace::AVCOL_SPC_UNSPECIFIED, 960, 540, false),
+            (AVColorSpace::AVCOL_SPC_SMPTE170M, WIDTH, 1080, false),
+            (AVColorSpace::AVCOL_SPC_SMPTE170M, 1920, 800, false),
+            (AVColorSpace::AVCOL_SPC_BT709, WIDTH, 480, true),
         ] {
-            let mut scaler = sized_scaler(space, AVColorRange::AVCOL_RANGE_MPEG, WIDTH, height);
-            let mut frame = TestFrame::sized(AVPixelFormat::AV_PIX_FMT_YUV444P, WIDTH, height);
+            let mut scaler = sized_scaler(space, AVColorRange::AVCOL_RANGE_MPEG, width, height);
+            let mut frame = TestFrame::sized(AVPixelFormat::AV_PIX_FMT_YUV444P, width, height);
             for yuv in [[81, 90, 240], [145, 54, 34], [41, 240, 110]] {
                 frame.fill(yuv, space, AVColorRange::AVCOL_RANGE_MPEG);
                 assert_conversion(&mut scaler, &frame, None, expected_rgb(yuv, bt709, false));
