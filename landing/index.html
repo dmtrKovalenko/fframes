@@ -1,599 +1,844 @@
 <!doctype html>
 <html lang="en">
+
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>fframes</title>
-<meta name="description" content="fframes is a video vibe coding framework that is actually fast. Write your video in Rust and SVG and render it on the GPU.">
-<meta name="color-scheme" content="light">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@1&display=swap" rel="stylesheet">
-<style>
-  :root {
-    --font: ui-sans-serif, -apple-system, system-ui, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
-    --font-accent: "Instrument Serif", Georgia, "Times New Roman", serif;
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>fframes</title>
+  <meta name="description" content="Write videos in Rust and SVG, and render them on the GPU.">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --font-sans: "Figtree", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
-    --surface: #ffffff;
-    --surface-secondary: #f9f9f9;
-    --text: #0d0d0d;
-    --text-secondary: #5d5d5d;
-    --text-tertiary: #8f8f8f;
-    --border: rgb(13 13 13 / .1);
-    --ghost-hover: rgb(13 13 13 / .08);
-    --primary-bg: #181818;
-    --primary-text: #fff;
-    --ring: #0169cc;
+      --bg: #ffffff;
+      --surface-1: #f2f2f0;
+      --surface-2: #e6e6e3;
+      --surface-3: #dadad6;
+      --text: #000000;
+      --text-alt: #5f5f5f;
+      --text-muted: #8a8a8a;
 
-    --blue: #0285ff;
-    --orange: #fb6a22;
+      --primary: #c95218;
+      --primary-hover: #b2430f;
+      --primary-foreground: #ffffff;
+      --accent-orange: #fb6a22;
+      --shadow-raised: 0 1px 1px 0 rgba(0, 0, 0, 0.04), 0 3px 6px -2px rgba(0, 0, 0, 0.03);
 
-    --r-sm: 8px;
-    --r-md: 12px;
-    --r-lg: 16px;
-    --r-full: 9999px;
-    --shadow: 0 8px 16px -4px rgb(0 0 0 / .12);
+      --code-bg: #141416;
+      --code-btn: #252529;
+      --code-text: #f3f3f1;
 
-    --gutter: 16px;
-    --max: 1280px;
-  }
-  @media (min-width: 640px) { :root { --gutter: 32px; } }
-  @media (min-width: 1024px) { :root { --gutter: 48px; } }
+      --banner-glow: rgba(251, 106, 34, 0.14);
+      --banner-glow-mid: rgba(251, 106, 34, 0.05);
+      --banner-glow-hover: rgba(251, 106, 34, 0.2);
+      --banner-cta: #c95218;
 
-  *, *::before, *::after { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; }
+      color-scheme: light;
 
-  body {
-    margin: 0;
-    font-family: var(--font);
-    font-size: 17px;
-    line-height: 1.55;
-    color: var(--text);
-    background-color: var(--surface);
-    -webkit-font-smoothing: antialiased;
-    overflow-x: hidden;
-  }
-
-  /* hairline column grid, like a layout sheet; fades out below the fold */
-  .grid-lines {
-    position: fixed;
-    inset: 0;
-    z-index: -1;
-    pointer-events: none;
-    display: flex;
-    justify-content: center;
-    padding: 0 var(--gutter);
-    -webkit-mask-image: linear-gradient(to bottom, #000 0%, rgb(0 0 0 / .35) 70%, transparent 100%);
-    mask-image: linear-gradient(to bottom, #000 0%, rgb(0 0 0 / .35) 70%, transparent 100%);
-  }
-  .grid-lines div {
-    width: 100%;
-    max-width: calc(var(--max) - 2 * var(--gutter));
-    height: 100%;
-    border-left: 1px solid rgb(13 13 13 / .05);
-    border-right: 1px solid rgb(13 13 13 / .05);
-    background-image: linear-gradient(to right, rgb(13 13 13 / .05) 1px, transparent 1px);
-    background-size: calc(100% / 4) 100%;
-  }
-  @media (min-width: 900px) {
-    .grid-lines div { background-size: calc(100% / 12) 100%; background-image: linear-gradient(to right, rgb(13 13 13 / .035) 1px, transparent 1px); }
-  }
-
-  /* registration crosshairs on the column lines, like crop marks on a frame */
-  .grid-lines svg {
-    display: block;
-    width: 100%;
-    height: 100%;
-  }
-  .grid-lines .marks-12 { display: none; }
-  @media (min-width: 900px) {
-    .grid-lines .marks-4 { display: none; }
-    .grid-lines .marks-12 { display: inline; }
-  }
-
-  /* a warm light leak across the top, the way film burns at the edge of a roll */
-  .light-leak {
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    height: 900px;
-    z-index: -1;
-    overflow: hidden;
-    pointer-events: none;
-  }
-  .light-leak::before,
-  .light-leak::after {
-    content: "";
-    position: absolute;
-    border-radius: 50%;
-    filter: blur(80px);
-    animation: leak-drift 18s ease-in-out infinite alternate;
-  }
-  .light-leak::before {
-    top: -340px;
-    right: -120px;
-    width: 780px;
-    height: 520px;
-    background: radial-gradient(closest-side, rgb(251 106 34 / .16), rgb(251 106 34 / 0));
-  }
-  .light-leak::after {
-    top: -300px;
-    right: 360px;
-    width: 560px;
-    height: 420px;
-    background: radial-gradient(closest-side, rgb(255 102 173 / .07), rgb(255 102 173 / 0));
-    animation-delay: -9s;
-  }
-  @keyframes leak-drift {
-    from { transform: translate3d(0, 0, 0) scale(1); }
-    to { transform: translate3d(-60px, 30px, 0) scale(1.08); }
-  }
-
-  /* film grain over the page background, flickering like a projected print */
-  .grain {
-    position: fixed;
-    inset: -50%;
-    z-index: -1;
-    pointer-events: none;
-    opacity: .07;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 2.6 -1.35'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-    animation: grain 900ms steps(6) infinite;
-  }
-  @keyframes grain {
-    0% { transform: translate(0, 0); }
-    20% { transform: translate(-3%, 2%); }
-    40% { transform: translate(2%, -4%); }
-    60% { transform: translate(-4%, -1%); }
-    80% { transform: translate(3%, 3%); }
-    100% { transform: translate(-1%, 4%); }
-  }
-
-  .wrap {
-    width: 100%;
-    max-width: var(--max);
-    margin: 0 auto;
-    padding: 0 var(--gutter);
-  }
-
-  /* ---------- top bar ---------- */
-  .topbar {
-    position: sticky;
-    top: 0;
-    z-index: 10;
-    background: rgb(255 255 255 / .82);
-    -webkit-backdrop-filter: saturate(1.4) blur(12px);
-    backdrop-filter: saturate(1.4) blur(12px);
-    border-bottom: 1px solid var(--border);
-  }
-  .topbar .wrap {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    height: 60px;
-  }
-  .wordmark {
-    display: inline-flex;
-    border-radius: var(--r-sm);
-    padding: 4px;
-    margin-left: -4px;
-  }
-  .wordmark img {
-    display: block;
-    height: 26px;
-    width: auto;
-  }
-  .links { display: flex; align-items: center; gap: 4px; }
-
-  .btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    height: 36px;
-    min-width: 36px;
-    padding: 0 14px;
-    border-radius: var(--r-full);
-    font: 500 14px/1 var(--font);
-    color: var(--text);
-    text-decoration: none;
-    border: 1px solid transparent;
-    background: transparent;
-    transition: background-color .15s ease, transform .15s ease;
-  }
-  .btn:hover { background: var(--ghost-hover); }
-  .btn:active { transform: scale(.98); }
-  .btn svg { width: 16px; height: 16px; flex: none; }
-  .btn--icon { padding: 0; width: 36px; }
-  .btn--primary {
-    background: var(--primary-bg);
-    color: var(--primary-text);
-    margin-left: 4px;
-  }
-  .btn--primary:hover { background: #2d2d2d; }
-
-  @media (max-width: 479px) {
-    .btn--ghost { padding: 0; width: 36px; }
-    .btn--ghost .label {
-      position: absolute; width: 1px; height: 1px; overflow: hidden;
-      clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap;
+      --radius-card: 14px;
+      --radius-inner: 10px;
+      --radius-pill: 9999px;
+      --max: 980px;
+      --gutter: clamp(20px, 4vw, 40px);
     }
-  }
 
-  a:focus-visible, video:focus-visible {
-    outline: 2px solid var(--ring);
-    outline-offset: 2px;
-  }
-
-  /* ---------- headline ---------- */
-  .masthead {
-    padding: clamp(56px, 11vw, 144px) 0 clamp(40px, 6vw, 72px);
-  }
-  h1 {
-    margin: 0;
-    max-width: 15ch;
-    font-size: clamp(42px, 8.2vw, 116px);
-    line-height: 0.98;
-    font-weight: 600;
-    letter-spacing: -0.045em;
-    text-wrap: balance;
-  }
-  h1 .name,
-  h1 .accent {
-    font-family: var(--font-accent);
-    font-style: italic;
-    font-weight: 400;
-    font-size: 1.16em;
-    letter-spacing: -0.015em;
-    line-height: 0.9;
-    white-space: nowrap;
-    padding-right: .04em;
-  }
-  h1 .accent {
-    background-image: linear-gradient(90deg, var(--orange), var(--orange));
-    background-repeat: no-repeat;
-    background-position: 0 92%;
-    background-size: 0% 0.06em;
-    animation: underline 1.1s cubic-bezier(.2, .7, .2, 1) .5s forwards;
-  }
-  @keyframes underline { to { background-size: 100% 0.06em; } }
-
-  .standfirst {
-    margin-top: clamp(28px, 4vw, 48px);
-    display: grid;
-    grid-template-columns: 1fr;
-    gap: 12px;
-  }
-  .standfirst p {
-    margin: 0;
-    max-width: 34em;
-    font-size: clamp(17px, 1.6vw, 20px);
-    line-height: 1.5;
-    color: var(--text-secondary);
-    text-wrap: pretty;
-  }
-  .rule {
-    width: 48px;
-    height: 1px;
-    background: var(--text);
-  }
-  @media (min-width: 900px) {
-    .standfirst {
-      grid-template-columns: repeat(12, 1fr);
-      gap: 0;
-      align-items: start;
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --bg: #000000;
+        --surface-1: #161618;
+        --surface-2: #202024;
+        --surface-3: #2a2a2f;
+        --text: #ffffff;
+        --text-alt: #a0a0a0;
+        --text-muted: #767676;
+        --code-bg: #09090b;
+        --code-btn: #1c1c20;
+        --banner-glow: rgba(251, 106, 34, 0.22);
+        --banner-glow-mid: rgba(251, 106, 34, 0.08);
+        --banner-glow-hover: rgba(251, 106, 34, 0.3);
+        --banner-cta: #ff985e;
+        color-scheme: dark;
+      }
     }
-    .rule { grid-column: 1 / span 1; margin-top: .8em; }
-    .standfirst p { grid-column: 7 / span 6; }
-  }
 
-  /* ---------- video ---------- */
-  figure { margin: 0; }
-  .video-frame {
-    border-radius: var(--r-lg);
-    border: 1px solid var(--border);
-    box-shadow: var(--shadow), 0 32px 64px -32px rgb(0 0 0 / .18);
-    overflow: hidden;
-    background: var(--surface-secondary);
-    aspect-ratio: 16 / 9;
-  }
-  video {
-    display: block;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    border-radius: var(--r-lg);
-    background: var(--surface-secondary);
-  }
-  /* intro B (landing-worker/) is 4:3: narrower, so it is as tall as the 16:9 intro */
-  @media (min-width: 720px) {
-    html[data-intro="b"] figure { max-width: 75%; margin-inline: auto; }
-  }
-  html[data-intro="b"] .video-frame { aspect-ratio: 4 / 3; }
-  figcaption a { color: inherit; }
-  figcaption {
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    margin-top: 10px;
-    padding-left: 12px;
-    font-size: 15px;
-    line-height: 1.4;
-    color: var(--text-secondary);
-  }
-  figcaption svg {
-    flex: none;
-    width: 34px;
-    height: 30px;
-    color: var(--orange);
-  }
-  figcaption span {
-    padding-top: 14px;
-  }
-  figcaption strong {
-    color: var(--text);
-    font-weight: 600;
-  }
+    :root[data-theme="dark"] {
+      --bg: #000000;
+      --surface-1: #161618;
+      --surface-2: #202024;
+      --surface-3: #2a2a2f;
+      --text: #ffffff;
+      --text-alt: #a0a0a0;
+      --text-muted: #767676;
+      --code-bg: #09090b;
+      --code-btn: #1c1c20;
+      --banner-glow: rgba(251, 106, 34, 0.22);
+      --banner-glow-mid: rgba(251, 106, 34, 0.08);
+      --banner-glow-hover: rgba(251, 106, 34, 0.3);
+      --banner-cta: #ff985e;
+      color-scheme: dark;
+    }
 
-  footer {
-    margin-top: clamp(96px, 14vw, 180px);
-    overflow: hidden;
-    text-align: center;
-  }
-  .start-title {
-    margin: 0;
-    font-size: clamp(1.5rem, 3vw, 2rem);
-    font-weight: 600;
-    letter-spacing: -0.03em;
-  }
-  .start-title em {
-    font-family: var(--font-accent);
-    font-weight: 400;
-    letter-spacing: 0;
-  }
-  .start {
-    display: grid;
-    gap: 16px;
-    max-width: 1000px;
-    margin: 28px auto 0;
-    text-align: left;
-  }
-  @media (min-width: 1100px) {
-    .start { grid-template-columns: 1fr 1fr; }
-  }
-  .start-card {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    padding: 20px;
-    border-radius: var(--r-lg);
-    background: var(--surface-secondary);
-    box-shadow: inset 0 0 0 1px var(--border);
-  }
-  .start-card h3 {
-    margin: 0;
-    font-size: 15px;
-    font-weight: 600;
-  }
-  .start-card p {
-    margin: 0;
-    color: var(--text-secondary);
-    font-size: 14px;
-    line-height: 1.5;
-  }
-  .start-card p a {
-    color: inherit;
-    text-underline-offset: 3px;
-  }
-  .command {
-    position: relative;
-    margin-top: auto;
-    border-radius: var(--r-md);
-    background: #181818;
-  }
-  .command pre {
-    margin: 0;
-    padding: 14px 52px 14px 16px;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    color: #ededed;
-    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-    font-size: 12.5px;
-    line-height: 1.7;
-  }
-  .command .prompt {
-    color: var(--orange);
-    user-select: none;
-  }
-  .copy {
-    position: absolute;
-    top: 8px;
-    right: 8px;
-    display: grid;
-    place-items: center;
-    width: 32px;
-    height: 32px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: #afafaf;
-    cursor: pointer;
-    transition: background-color 150ms ease, color 150ms ease;
-  }
-  .copy:hover {
-    background: rgb(255 255 255 / 0.12);
-    color: #fff;
-  }
-  .copy:focus-visible {
-    outline: 2px solid #0285ff;
-    outline-offset: 2px;
-  }
-  .copy svg {
-    width: 16px;
-    height: 16px;
-  }
-  .copy .done,
-  .copy.copied .idle {
-    display: none;
-  }
-  .copy.copied .done {
-    display: block;
-    color: #04b84c;
-  }
-  .btn--large {
-    height: 52px;
-    margin: clamp(28px, 4vw, 40px) 0 0;
-    padding: 0 26px;
-    font-size: 17px;
-  }
-  .footer-links {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: 12px clamp(32px, 6vw, 72px);
-    margin: clamp(64px, 9vw, 112px) 0 0;
-    padding: 0;
-    list-style: none;
-  }
-  .footer-links a {
-    border-radius: 4px;
-    color: var(--text);
-    font-size: 17px;
-    text-decoration: underline;
-    text-decoration-thickness: 1px;
-    text-underline-offset: 4px;
-    transition: color 150ms ease;
-  }
-  .footer-links a:hover {
-    color: var(--orange);
-  }
-  /* Giant wordmark bleeding off the bottom edge, like a signature */
-  .footer-mark {
-    display: block;
-    width: 100%;
-    height: auto;
-    margin: clamp(40px, 6vw, 72px) 0 -8vw;
-    pointer-events: none;
-    user-select: none;
-  }
-  .footer-mark .echo {
-    transition: transform 1100ms cubic-bezier(0.19, 1, 0.22, 1);
-  }
-  /* The echoes start stacked behind the word and slide out when the footer is in view */
-  .footer-mark:not(.is-visible) .echo {
-    transform: translateX(var(--from));
-  }
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
 
-  @media (prefers-reduced-motion: reduce) {
-    h1 .accent { animation: none; background-size: 100% 0.06em; }
-    .btn { transition: none; }
-    .footer-mark .echo { transition: none; transform: none; }
-    .grain, .light-leak::before, .light-leak::after { animation: none; }
-  }
-  .premiere-banner { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px 24px; padding: 15px 24px; background: #141210; color: #f5eee5; text-decoration: none; border-bottom: 1px solid #fb6a2240; font-size: 15px; line-height: 1.5; }
-  .premiere-banner strong { font-weight: 500; }
-  .premiere-banner .premiere-cta { display: inline-flex; align-items: center; gap: 9px; color: #ffb078; white-space: nowrap; }
-  .premiere-banner svg { width: 17px; height: 17px; transition: transform .2s; }
-  .premiere-banner:hover .premiere-cta svg { transform: translateX(4px); }
-  .premiere-banner:focus-visible { outline: 3px solid #fb6a22; outline-offset: -3px; }
-  @media(max-width:600px) { .premiere-banner { font-size: 13px; gap: 5px 16px; padding: 12px 18px; text-align: center; } }
-  @media(prefers-reduced-motion:reduce) { .premiere-banner svg { transition: none; } }
-</style>
-        <!-- fframes brand -->
-    <link rel="icon" href="brand/favicon.ico" sizes="48x48" />
-    <link rel="icon" href="brand/fframes-mark.svg" type="image/svg+xml" />
-    <link rel="apple-touch-icon" href="brand/apple-touch-icon.png" />
-    <link rel="manifest" href="site.webmanifest" />
-    <meta name="theme-color" content="#0d0d0d" />
-    <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="fframes" />
-    <meta property="og:title" content="fframes – video vibe coding framework that is actually fast" />
-    <meta property="og:description" content="Stop wasting hours waiting for video to be built from the web page in a browser. Vibe code your video on GPU using Rust &amp; SVG framework." />
-    <link rel="canonical" href="https://fframes.studio/" />
-    <meta property="og:url" content="https://fframes.studio/" />
-    <meta property="og:image" content="https://fframes.studio/brand/og-image.png" />
-    <meta property="og:image:width" content="1200" />
-    <meta property="og:image:height" content="630" />
-    <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:image" content="https://fframes.studio/brand/og-image.png" />
-    <!-- /fframes brand -->
-    <script defer data-domain="fframes.studio" event-intro="a" src="https://plausible.io/js/script.pageview-props.js"></script>
-    <script>window.plausible = window.plausible || function () { (window.plausible.q = window.plausible.q || []).push(arguments); };</script>
-  </head>
+    html,
+    body {
+      background: var(--bg);
+      color: var(--text);
+      margin: 0;
+      min-height: 100%;
+      overscroll-behavior: none;
+    }
+
+    html {
+      min-height: 100dvh;
+      -webkit-text-size-adjust: 100%;
+      scroll-behavior: smooth;
+    }
+
+    body {
+      min-height: 100dvh;
+      font-family: var(--font-sans);
+      font-size: 15.5px;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+      font-variant-numeric: tabular-nums;
+      overflow-x: hidden;
+    }
+
+    ::selection {
+      background: var(--primary);
+      color: var(--primary-foreground);
+    }
+
+    a {
+      color: inherit;
+    }
+
+    a:focus-visible,
+    button:focus-visible,
+    video:focus-visible {
+      outline: 2px solid var(--text);
+      outline-offset: 2px;
+    }
+
+    .wrap {
+      width: 100%;
+      max-width: var(--max);
+      margin-inline: auto;
+      padding-inline: var(--gutter);
+    }
+
+    /* ---------- premiere banner ---------- */
+    .premiere-banner {
+      display: block;
+      padding: 11px 20px;
+      background-color: var(--bg);
+      background-image: radial-gradient(64% 120% at 50% 0%, var(--banner-glow) 0%, var(--banner-glow-mid) 50%, transparent 82%);
+      color: var(--text-alt);
+      text-decoration: none;
+      font-size: 13.5px;
+      line-height: 1.45;
+      text-align: center;
+    }
+
+    .premiere-banner strong {
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    .premiere-cta {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      margin-left: 10px;
+      color: var(--banner-cta);
+      font-weight: 500;
+      white-space: nowrap;
+      vertical-align: baseline;
+    }
+
+    .premiere-cta svg {
+      width: 14px;
+      height: 14px;
+      flex: none;
+      transition: transform .15s ease;
+    }
+
+    .premiere-banner:hover {
+      background-image: radial-gradient(64% 120% at 50% 0%, var(--banner-glow-hover) 0%, var(--banner-glow-mid) 52%, transparent 84%);
+    }
+
+    .premiere-banner:hover .premiere-cta svg {
+      transform: translateX(3px);
+    }
+
+    @media (max-width: 639px) {
+      .premiere-banner {
+        padding: 10px 6px;
+        font-size: 12.5px;
+        background-image: radial-gradient(74% 108% at 50% 0%, var(--banner-glow) 0%, var(--banner-glow-mid) 48%, transparent 78%);
+      }
+
+      .premiere-banner:hover {
+        background-image: radial-gradient(74% 108% at 50% 0%, var(--banner-glow-hover) 0%, var(--banner-glow-mid) 50%, transparent 80%);
+      }
+
+      .premiere-cta {
+        margin-left: 6px;
+      }
+    }
+
+    /* ---------- header ---------- */
+    header {
+      background: var(--bg);
+    }
+
+    header .wrap {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      height: 64px;
+    }
+
+    .wordmark {
+      display: inline-flex;
+      align-items: center;
+      border-radius: var(--radius-inner);
+      padding: 4px;
+      margin-left: -4px;
+      flex: none;
+    }
+
+    .wordmark img {
+      display: block;
+      height: 22px;
+      width: auto;
+    }
+
+    .header-links {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 36px;
+      height: 36px;
+      border-radius: var(--radius-pill);
+      background: var(--surface-1);
+      color: var(--text);
+      text-decoration: none;
+      transition: background-color .2s ease, transform .15s ease;
+    }
+
+    .icon-btn:hover {
+      background: var(--surface-2);
+    }
+
+    .icon-btn:active {
+      transform: scale(0.97);
+    }
+
+    .icon-btn svg {
+      width: 16px;
+      height: 16px;
+      flex: none;
+    }
+
+    @media (max-width: 479px) {
+      header .wrap {
+        height: 56px;
+      }
+
+      .wordmark img {
+        height: 20px;
+      }
+
+      .icon-btn {
+        width: 32px;
+        height: 32px;
+      }
+
+      .icon-btn svg {
+        width: 15px;
+        height: 15px;
+      }
+
+      header .btn {
+        height: 32px;
+        padding: 0 12px;
+        font-size: 13px;
+      }
+    }
+
+    /* ---------- buttons ---------- */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      height: 36px;
+      padding: 0 16px;
+      border: 0;
+      border-radius: var(--radius-pill);
+      font: 500 13.5px/1 var(--font-sans);
+      text-decoration: none;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color .2s ease, opacity .2s ease, transform .15s ease;
+    }
+
+    .btn:active {
+      transform: scale(0.97);
+    }
+
+    .btn svg {
+      width: 14px;
+      height: 14px;
+      flex: none;
+    }
+
+    .btn-secondary {
+      background: var(--surface-1);
+      color: var(--text);
+    }
+
+    .btn-secondary:hover {
+      background: var(--surface-2);
+    }
+
+    /* Glowing Accent Button */
+    .accent-glow-btn {
+      position: relative;
+      overflow: hidden;
+      height: 44px;
+      padding: 0 22px;
+      border-radius: 9999px;
+      border: 0;
+      color: var(--primary-foreground);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      text-decoration: none;
+      cursor: pointer;
+      flex-shrink: 0;
+      background:
+        radial-gradient(88% 76% at 50% 54%, rgba(178, 67, 15, 0.82) 0%, rgba(201, 82, 24, 0.4) 54%, rgba(201, 82, 24, 0) 82%),
+        radial-gradient(64% 64% at 14% 8%, rgba(255, 186, 146, 0.42) 0%, rgba(201, 82, 24, 0) 72%),
+        radial-gradient(66% 66% at 92% 10%, rgba(255, 186, 146, 0.45) 0%, rgba(201, 82, 24, 0) 74%),
+        radial-gradient(70% 66% at 14% 94%, rgba(201, 82, 24, 0.72) 0%, rgba(201, 82, 24, 0) 74%),
+        radial-gradient(70% 66% at 92% 92%, rgba(201, 82, 24, 0.72) 0%, rgba(201, 82, 24, 0) 74%),
+        linear-gradient(180deg, #da6327 0%, var(--primary) 52%, var(--primary-hover) 100%);
+      box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.24), var(--shadow-raised);
+      transition: transform 0.15s ease, filter 0.16s ease, opacity 0.15s ease;
+    }
+
+    .accent-glow-sm {
+      height: 36px;
+      padding: 0 16px;
+      font-size: 13.5px;
+    }
+
+    .accent-glow-dots {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background-image: radial-gradient(rgba(255, 255, 255, 0.14) 0.75px, transparent 0.75px);
+      background-size: 10px 10px;
+      -webkit-mask-image: radial-gradient(circle at 88% 20%, rgba(0, 0, 0, 0.8) 0%, rgba(0, 0, 0, 0.22) 32%, transparent 62%);
+      mask-image: radial-gradient(circle at 88% 20%, rgba(0, 0, 0, 0.8) 0%, rgba(0, 0, 0, 0.22) 32%, transparent 62%);
+    }
+
+    .accent-glow-sheen {
+      position: absolute;
+      top: 0;
+      left: 16%;
+      right: 16%;
+      height: 1px;
+      pointer-events: none;
+      background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.42), transparent);
+    }
+
+    .accent-glow-content {
+      position: relative;
+      z-index: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      white-space: nowrap;
+    }
+
+    .accent-glow-sm .accent-glow-content {
+      gap: 6px;
+    }
+
+    .accent-glow-btn:hover:not(:disabled) {
+      filter: brightness(1.06);
+    }
+
+    .accent-glow-btn:active:not(:disabled) {
+      transform: scale(0.97);
+    }
+
+    .accent-glow-btn:disabled {
+      opacity: 0.52;
+      cursor: not-allowed;
+    }
+
+    /* ---------- hero ---------- */
+    .hero {
+      padding: clamp(28px, 5vw, 48px) 0 clamp(24px, 4vw, 36px);
+    }
+
+    h1 {
+      margin: 0;
+      max-width: 22ch;
+      font-size: clamp(1.75rem, 3.6vw, 2.5rem);
+      line-height: 1.1;
+      font-weight: 600;
+      letter-spacing: -0.025em;
+      color: var(--text);
+    }
+
+    h1 .alt {
+      color: var(--text-alt);
+    }
+
+    .hero-sub {
+      margin: 12px 0 0;
+      max-width: 54ch;
+      font-size: 15.5px;
+      line-height: 1.55;
+      color: var(--text-alt);
+    }
+
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin-top: 20px;
+    }
+
+    /* ---------- video ---------- */
+    figure {
+      margin: 0;
+    }
+
+    .video-card {
+      background: var(--surface-1);
+      border-radius: var(--radius-card);
+      padding: 4px;
+    }
+
+    .video-frame {
+      border-radius: var(--radius-inner);
+      overflow: hidden;
+      background: #000000;
+      aspect-ratio: 4 / 3;
+    }
+
+    video {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      background: #000000;
+    }
+
+    figcaption {
+      margin-top: 10px;
+      padding-left: 2px;
+      font-size: 13.5px;
+      color: var(--text-alt);
+    }
+
+    figcaption strong {
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    figcaption a {
+      color: var(--text);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      text-decoration-thickness: 1px;
+    }
+
+    /* ---------- get started ---------- */
+    .start-section {
+      margin-top: clamp(48px, 7vw, 72px);
+    }
+
+    .start-title {
+      margin: 0 0 18px;
+      font-size: 1.25rem;
+      line-height: 1.2;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      color: var(--text);
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 14px;
+    }
+
+    @media (min-width: 640px) {
+      .grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+    }
+
+    .start-card {
+      display: flex;
+      flex-direction: column;
+      padding: 7px;
+      border-radius: var(--radius-card);
+      background: var(--surface-1);
+    }
+
+    .start-body {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      text-align: center;
+      gap: 6px;
+      padding: 16px 14px;
+    }
+
+    .start-card h3 {
+      margin: 0;
+      font-size: 14.5px;
+      line-height: 1.3;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .start-card p {
+      margin: 0;
+      font-size: 13.5px;
+      line-height: 1.45;
+      color: var(--text-alt);
+      max-width: 40ch;
+    }
+
+    .start-card p a {
+      color: var(--text);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      text-decoration-thickness: 1px;
+    }
+
+    .command {
+      position: relative;
+      margin-top: auto;
+    }
+
+    .command-box {
+      position: relative;
+      border-radius: var(--radius-inner);
+      background: var(--code-bg);
+    }
+
+    .command pre {
+      margin: 0;
+      padding: 12px 44px 12px 14px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      color: var(--code-text);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.62;
+    }
+
+    .command .prompt {
+      color: var(--accent-orange);
+      user-select: none;
+    }
+
+    .command .cmd {
+      color: #ffb38a;
+    }
+
+    .command .sub {
+      color: #f3f3f1;
+    }
+
+    .command .flag {
+      color: #9ca3af;
+    }
+
+    .command .arg {
+      color: #7dd3fc;
+    }
+
+    .copy {
+      position: absolute;
+      top: 7px;
+      right: 7px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      border: 0;
+      border-radius: 7px;
+      background: var(--code-btn);
+      color: #b4b4b8;
+      cursor: pointer;
+      transition: background-color .22s ease, color .22s ease, transform .15s ease;
+    }
+
+    .copy:hover {
+      color: #ffffff;
+      background: #303036;
+    }
+
+    .copy:active {
+      transform: scale(0.94);
+    }
+
+    .copy:focus-visible {
+      outline: 2px solid var(--primary);
+      outline-offset: 2px;
+    }
+
+    .copy svg {
+      position: absolute;
+      width: 14px;
+      height: 14px;
+      pointer-events: none;
+      transition: opacity .22s cubic-bezier(.22, 1, .36, 1), transform .24s cubic-bezier(.22, 1, .36, 1), filter .22s ease;
+    }
+
+    .copy .idle {
+      opacity: 1;
+      transform: scale(1) rotate(0deg);
+      filter: blur(0);
+    }
+
+    .copy .done {
+      opacity: 0;
+      transform: scale(0.55) rotate(-12deg);
+      filter: blur(2px);
+    }
+
+    .copy .done path {
+      stroke-dasharray: 1;
+      stroke-dashoffset: 1;
+      transition: stroke-dashoffset .26s cubic-bezier(.22, 1, .36, 1) .06s;
+    }
+
+    .copy.copied {
+      color: #ffffff;
+    }
+
+    .copy.copied .idle {
+      opacity: 0;
+      transform: scale(0.55) rotate(12deg);
+      filter: blur(2px);
+    }
+
+    .copy.copied .done {
+      opacity: 1;
+      transform: scale(1) rotate(0deg);
+      filter: blur(0);
+    }
+
+    .copy.copied .done path {
+      stroke-dashoffset: 0;
+    }
+
+    /* ---------- footer ---------- */
+    footer {
+      background: var(--bg);
+      padding: clamp(56px, 9vw, 96px) 0 0;
+      overflow: hidden;
+      text-align: center;
+    }
+
+    .footer-meta {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      margin-bottom: clamp(20px, 3vw, 28px);
+    }
+
+    .footer-tagline {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--text-alt);
+    }
+
+    .footer-mark {
+      width: 100%;
+      max-width: 720px;
+      margin: 0 auto;
+      overflow: hidden;
+      pointer-events: none;
+      user-select: none;
+    }
+
+    .footer-mark img {
+      display: block;
+      width: 100%;
+      height: auto;
+      margin-bottom: -12.6%;
+      opacity: 0.5;
+      -webkit-mask-image: linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.4) 32%, transparent 52%);
+      mask-image: linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.4) 32%, transparent 52%);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+
+      *,
+      *::before,
+      *::after {
+        animation: none !important;
+        transition: none !important;
+      }
+
+      html {
+        scroll-behavior: auto;
+      }
+    }
+  </style>
+  <!-- fframes brand -->
+  <link rel="icon" href="brand/favicon.ico" sizes="48x48" />
+  <link rel="icon" href="brand/favicon-48.png" type="image/png" sizes="48x48" />
+  <link rel="icon" href="brand/favicon-32.png" type="image/png" sizes="32x32" />
+  <link rel="icon" href="brand/favicon-16.png" type="image/png" sizes="16x16" />
+  <link rel="icon" href="brand/fframes-mark.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="brand/apple-touch-icon.png" sizes="180x180" />
+  <link rel="manifest" href="site.webmanifest" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="fframes" />
+  <meta property="og:title" content="fframes - video vibe coding framework that is actually fast" />
+  <meta property="og:description"
+    content="Stop wasting hours waiting for video to be built from the web page in a browser. Vibe code your video on GPU using Rust &amp; SVG framework." />
+  <link rel="canonical" href="https://fframes.studio/" />
+  <meta property="og:url" content="https://fframes.studio/" />
+  <meta property="og:image" content="https://fframes.studio/brand/og-image.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://fframes.studio/brand/og-image.png" />
+  <!-- /fframes brand -->
+  <script defer data-domain="fframes.studio" event-intro="a"
+    src="https://plausible.io/js/script.pageview-props.js"></script>
+  <script>window.plausible = window.plausible || function () { (window.plausible.q = window.plausible.q || []).push(arguments); };</script>
+</head>
+
 <body>
-  <div class="light-leak" aria-hidden="true"></div>
-  <div class="grid-lines" aria-hidden="true"><div><svg aria-hidden="true">
-      <defs>
-        <pattern id="marks-4" x="-5" y="-5" width="25%" height="160" patternUnits="userSpaceOnUse">
-          <path d="M5 0v10M0 5h10" stroke="rgb(13 13 13 / .12)" stroke-width="1" />
-        </pattern>
-        <pattern id="marks-12" x="-5" y="-5" width="8.3333%" height="160" patternUnits="userSpaceOnUse">
-          <path d="M5 0v10M0 5h10" stroke="rgb(13 13 13 / .11)" stroke-width="1" />
-        </pattern>
-      </defs>
-      <rect class="marks-4" width="100%" height="100%" fill="url(#marks-4)" />
-      <rect class="marks-12" width="100%" height="100%" fill="url(#marks-12)" />
-    </svg></div></div>
-  <div class="grain" aria-hidden="true"></div>
+  <div class="wrap">
+    <a class="premiere-banner" href="/the-why" target="_blank" rel="noopener noreferrer">
+      <span><strong>The Why</strong> - our first short film made with code and AI</span><span class="premiere-cta">Watch now <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14m-7-7 7 7-7 7" /></svg></span>
+    </a>
+  </div>
 
-  <a class="premiere-banner" href="/the-why" target="_blank" rel="noopener noreferrer">
-    <strong>The Why — our first short film made with code and AI</strong>
-    <span class="premiere-cta">Watch now <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14m-7-7 7 7-7 7"/></svg></span>
-  </a>
-
-  <header class="topbar">
+  <header>
     <div class="wrap">
-      <a class="wordmark" href="#top" aria-label="fframes, back to top"><img src="brand/fframes-wordmark.svg" alt="" width="103" height="26" /></a>
-      <nav class="links" aria-label="Project links">
-        <a class="btn btn--ghost btn--icon" href="https://x.com/fframes_rust" aria-label="fframes on X" target="_blank" rel="noopener noreferrer">
-          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
+      <a class="wordmark" href="#top" aria-label="fframes, back to top">
+        <picture>
+          <source srcset="brand/fframes-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
+          <img src="brand/fframes-wordmark.svg" alt="" width="95" height="22" />
+        </picture>
+      </a>
+      <nav class="header-links" aria-label="Project links">
+        <a class="icon-btn" href="https://x.com/fframes_rust" aria-label="fframes on X" target="_blank"
+          rel="noopener noreferrer">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"
+              d="m18.667 4-5.527 6.316M4.667 20l5.895-6.737m2.578-2.947L9.304 4.9c-.233-.33-.35-.494-.5-.613a1.3 1.3 0 0 0-.45-.233C8.169 4 7.967 4 7.564 4H6.063c-.667 0-1 0-1.18.138a.67.67 0 0 0-.26.502c-.009.227.184.499.57 1.043l5.369 7.58m2.578-2.947 5.668 8c.385.545.578.817.569 1.044a.67.67 0 0 1-.26.502c-.18.138-.513.138-1.18.138h-1.5c-.404 0-.606 0-.79-.054a1.3 1.3 0 0 1-.45-.233c-.151-.119-.268-.284-.501-.613l-4.134-5.837" />
+          </svg>
         </a>
-        <a class="btn btn--ghost btn--icon" href="https://discord.gg/yKStdE3uZQ" aria-label="fframes on Discord" target="_blank" rel="noopener noreferrer">
-          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.03zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg>
+        <a class="icon-btn" href="https://discord.gg/yKStdE3uZQ" aria-label="fframes on Discord" target="_blank"
+          rel="noopener noreferrer">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"
+              d="M11 6h2.693a.5.5 0 0 0 .448-.278l.678-1.368a.476.476 0 0 1 .557-.253c.656.188 2.03.642 3.128 1.399 3.864 2.897 3.504 9.39 3.475 10.76a.5.5 0 0 1-.065.24C19.931 20 16.491 20 16.491 20l-1.166-2.426M13 6h-2.688a.5.5 0 0 1-.448-.277l-.683-1.37a.476.476 0 0 0-.556-.252c-.655.188-2.031.641-3.13 1.399-3.863 2.897-3.503 9.39-3.474 10.76a.5.5 0 0 0 .065.24C4.069 20 7.509 20 7.509 20l1.17-2.427M7 17c.6.225 1.155.416 1.678.573M17.004 17c-.6.225-1.156.416-1.68.574m-6.645 0c2.444.735 4.202.735 6.646 0M10.002 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0Zm6.002 0a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z" />
+          </svg>
         </a>
-        <a class="btn btn--ghost" href="https://github.com/sponsors/dmtrKovalenko" aria-label="Sponsor fframes" target="_blank" rel="noopener noreferrer">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
-          <span class="label">Sponsor</span>
-        </a>
-        <a class="btn btn--primary" href="https://github.com/dmtrKovalenko/fframes" target="_blank" rel="noopener noreferrer">
-          <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
-          GitHub
+        <a class="btn btn-secondary" href="https://github.com/sponsors/dmtrKovalenko" target="_blank"
+          rel="noopener noreferrer">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <g fill="currentColor">
+              <path fill-rule="evenodd" clip-rule="evenodd"
+                d="M15.583 1.41995C16.895 1.86149 17.7501 3.09602 17.7501 4.71455C17.7501 5.73209 17.1716 6.66866 16.527 7.41588C15.8644 8.184 15.0257 8.8733 14.2921 9.40806C14.2607 9.43097 14.2295 9.45375 14.1986 9.47635C13.4866 9.99659 12.8992 10.4258 12.0001 10.4258C11.1009 10.4258 10.5135 9.99659 9.80154 9.47634C9.77061 9.45374 9.73944 9.43097 9.708 9.40805C8.97441 8.87329 8.13575 8.18399 7.47311 7.41587C6.82851 6.66865 6.25006 5.73209 6.25006 4.71456C6.25006 3.09603 7.10508 1.8615 8.41713 1.41996C9.5362 1.04335 10.8388 1.29193 12.0001 2.13723C13.1613 1.29193 14.4639 1.04335 15.583 1.41995ZM15.1046 2.84161C14.4525 2.62218 13.4802 2.76414 12.5076 3.65812C12.2206 3.92189 11.7795 3.92189 11.4925 3.65812C10.5199 2.76414 9.5476 2.62218 8.89556 2.84161C8.27008 3.0521 7.75006 3.65592 7.75006 4.71456C7.75006 5.18213 8.03458 5.77033 8.60889 6.43607C9.16518 7.08091 9.90138 7.69278 10.5916 8.19592C11.4347 8.81053 11.6351 8.92578 12.0001 8.92578C12.365 8.92578 12.5654 8.81054 13.4085 8.19593C14.0987 7.69279 14.8349 7.08093 15.3912 6.43609C15.9655 5.77034 16.2501 5.18213 16.2501 4.71455C16.2501 3.65592 15.73 3.0521 15.1046 2.84161ZM8.68397 14.448C10.5498 14.0865 12.5471 14.1676 14.1633 15.1316C14.3903 15.267 14.6031 15.4357 14.7888 15.6442C15.1646 16.0664 15.3588 16.5911 15.3679 17.1172C15.5592 16.9938 15.7508 16.8568 15.9454 16.7098L17.7526 15.3446C18.6572 14.6613 19.9718 14.6612 20.8765 15.3443C21.7125 15.9755 22.0457 17.1083 21.4473 18.0675C21.022 18.7493 20.3815 19.6922 19.7296 20.296C19.0707 20.9063 18.1329 21.4194 17.4236 21.7618C16.5621 22.1776 15.6316 22.4075 14.7269 22.5539C12.8777 22.8532 10.9535 22.8074 9.12505 22.4308C8.19064 22.2382 7.21961 22.1382 6.25999 22.1382H4.00006C3.58585 22.1382 3.25006 21.8024 3.25006 21.3882C3.25006 20.974 3.58585 20.6382 4.00006 20.6382H6.25999C7.3221 20.6382 8.39454 20.7487 9.42772 20.9616C11.0798 21.302 12.8202 21.343 14.4872 21.0732C15.3161 20.939 16.0901 20.7398 16.7715 20.4109C17.4549 20.081 18.2233 19.6466 18.7104 19.1955C19.2029 18.7393 19.7541 17.9477 20.1747 17.2736C20.3016 17.0701 20.284 16.7765 19.9727 16.5414C19.6029 16.2622 19.0264 16.2623 18.6567 16.5415L16.8496 17.9067C16.1281 18.4516 15.2402 19.0347 14.1388 19.2103C14.0276 19.2281 13.9119 19.2443 13.7918 19.2586C13.7345 19.2689 13.6749 19.2758 13.6133 19.2781C13.051 19.334 12.3998 19.347 11.6813 19.2791C11.2689 19.2402 10.9662 18.8743 11.0051 18.4619C11.0441 18.0495 11.41 17.7468 11.8223 17.7858C12.4498 17.845 13.0127 17.8319 13.4903 17.7829C13.5 17.7819 13.5096 17.7809 13.5192 17.7799C13.5392 17.7683 13.5697 17.7472 13.6096 17.7122C13.9291 17.4334 13.9576 16.9665 13.6684 16.6416C13.5951 16.5593 13.5049 16.4854 13.3949 16.4198C12.2138 15.7153 10.6363 15.5976 8.96927 15.9206C7.31174 16.2417 5.66497 16.9815 4.43392 17.8545C4.09604 18.0941 3.6279 18.0144 3.38828 17.6766C3.14867 17.3387 3.22833 16.8706 3.5662 16.6309C4.96457 15.6393 6.80866 14.8113 8.68397 14.448Z">
+              </path>
+            </g>
+          </svg>
+          Sponsor
         </a>
       </nav>
     </div>
   </header>
 
   <main id="top" class="wrap">
-    <section class="masthead">
-      <h1><span class="name">fframes</span> – video vibe coding framework that is <span class="accent">actually fast</span></h1>
-      <div class="standfirst">
-        <span class="rule" aria-hidden="true"></span>
-        <p>Stop wasting hours waiting for video to be built from the web page in a browser. Vibe code your video on GPU using Rust &amp; SVG framework.</p>
+    <section class="hero">
+      <h1>Video vibe coding <span class="alt">that's actually fast.</span></h1>
+      <p class="hero-sub">Stop waiting hours for a browser to render a webpage. Vibe code your video in Rust and SVG,
+        rendered on the GPU.</p>
+      <div class="hero-actions">
+        <a class="accent-glow-btn accent-glow-sm" href="#get-started">
+          <span class="accent-glow-dots" aria-hidden="true"></span>
+          <span class="accent-glow-sheen" aria-hidden="true"></span>
+          <span class="accent-glow-content">Get started</span>
+        </a>
+        <a class="btn btn-secondary" href="https://github.com/dmtrKovalenko/fframes" target="_blank"
+          rel="noopener noreferrer">
+          <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <path
+              d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z" />
+          </svg>
+          Star on GitHub
+        </a>
       </div>
     </section>
 
     <figure>
-      <div class="video-frame">
-        <video poster="poster.jpg" autoplay muted loop playsinline controls aria-label="A video made with fframes" data-stream="hls/fframes-demo/master.m3u8" data-fallback="fframes-demo.mp4"></video>
+      <div class="video-card">
+        <div class="video-frame">
+          <video poster="made-of-motion-poster.jpg" autoplay muted loop playsinline controls
+            aria-label="Made of Motion rebuilt in Rust with fframes" data-stream="hls/made-of-motion/master.m3u8"
+            data-fallback="made-of-motion.mp4"></video>
+        </div>
       </div>
-      <figcaption>
-        <svg viewBox="0 0 34 30" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M31 25c-11 1.5-21-3.5-24-19" />
-          <path d="M2.5 10.5L7 5l4.5 5" />
-        </svg>
-        <span>Built by Codex with <strong>fframes</strong>: 36 minutes to build, 24 seconds to render</span>
-      </figcaption>
+      <figcaption>Jordan Watkins’ film, rebuilt in Rust with <strong>fframes</strong> and <a
+          href="https://github.com/dmtrKovalenko/fframes/tree/main/examples/made-of-motion" target="_blank"
+          rel="noopener noreferrer">open source</a></figcaption>
       <script>
-        // The intro streams over HLS: natively where the browser can (Safari, Chrome), through
-        // hls.js elsewhere, and as a single MP4 when neither works. landing-worker/ swaps
-        // data-stream and data-fallback for the other A/B variant.
+        // Streams over HLS natively where supported, through hls.js elsewhere, and falls back to MP4.
         (() => {
           const video = document.querySelector("figure video");
           const fallback = () => {
             video.src = video.dataset.fallback;
-            video.play().catch(() => {});
+            video.play().catch(() => { });
           };
           if (video.canPlayType("application/vnd.apple.mpegurl")) {
             video.addEventListener("error", fallback, { once: true });
@@ -614,71 +859,84 @@
             });
             hls.loadSource(video.dataset.stream);
             hls.attachMedia(video);
-            video.play().catch(() => {});
+            video.play().catch(() => { });
           };
           document.head.append(script);
         })();
       </script>
     </figure>
+
+    <section id="get-started" class="start-section" aria-labelledby="start-heading">
+      <h2 id="start-heading" class="start-title">Get started</h2>
+      <div class="grid">
+        <section class="start-card" aria-labelledby="start-skill">
+          <div class="start-body">
+            <h3 id="start-skill">With your coding agent</h3>
+            <p>Add the official fframes skill from <a
+                href="https://github.com/dmtrKovalenko/fframes/tree/main/skills/fframes-video" target="_blank"
+                rel="noopener noreferrer">the GitHub repo</a>, then ask your agent for a video.</p>
+          </div>
+          <div class="command">
+            <div class="command-box">
+              <pre><code><span class="prompt">$ </span><span class="cmd">npx</span> <span class="sub">skills add</span> <span class="arg">https://fframes.studio</span></code></pre>
+              <button class="copy" type="button" aria-label="Copy command">
+                <svg class="idle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                  stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="12" height="12" rx="2" />
+                  <path d="M5 15V5a2 2 0 0 1 2-2h10" />
+                </svg>
+                <svg class="done" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                  stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path pathLength="1" d="M5 12.5l4.5 4.5L19 7.5" />
+                </svg>
+              </button>
+            </div>
+          </div>
+        </section>
+        <section class="start-card" aria-labelledby="start-cargo">
+          <div class="start-body">
+            <h3 id="start-cargo">With cargo</h3>
+            <p>Install the project generator and create a video you can render and preview right away.</p>
+          </div>
+          <div class="command">
+            <div class="command-box">
+              <pre><code><span class="prompt">$ </span><span class="cmd">cargo</span> <span class="sub">install</span> <span class="flag">--locked</span> <span class="arg">cargo-fframes</span> <span class="flag">\</span>
+    <span class="flag">--git</span> <span class="arg">https://github.com/dmtrKovalenko/fframes</span>
+<span class="prompt">$ </span><span class="cmd">cargo</span> <span class="sub">fframes new</span> <span class="arg">my-video</span></code></pre>
+              <button class="copy" type="button" aria-label="Copy command">
+                <svg class="idle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                  stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="12" height="12" rx="2" />
+                  <path d="M5 15V5a2 2 0 0 1 2-2h10" />
+                </svg>
+                <svg class="done" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                  stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path pathLength="1" d="M5 12.5l4.5 4.5L19 7.5" />
+                </svg>
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </section>
   </main>
 
   <footer>
     <div class="wrap">
-      <h2 class="start-title">Get <em>started</em></h2>
-      <div class="start">
-        <section class="start-card" aria-labelledby="start-skill">
-          <h3 id="start-skill">With your coding agent</h3>
-          <p>Add the official fframes skill from <a href="https://github.com/dmtrKovalenko/fframes/tree/main/skills/fframes-video" target="_blank" rel="noopener noreferrer">the GitHub repo</a>, then ask your agent for a video.</p>
-          <div class="command">
-            <pre><code><span class="prompt">$ </span>npx skills add https://fframes.studio</code></pre>
-            <button class="copy" type="button" aria-label="Copy command">
-              <svg class="idle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
-              <svg class="done" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
-            </button>
-          </div>
-        </section>
-        <section class="start-card" aria-labelledby="start-cargo">
-          <h3 id="start-cargo">With cargo</h3>
-          <p>Install the project generator and create a video you can render and preview right away.</p>
-          <div class="command">
-            <pre><code><span class="prompt">$ </span>cargo install --locked cargo-fframes \
-    --git https://github.com/dmtrKovalenko/fframes
-<span class="prompt">$ </span>cargo fframes new my-video</code></pre>
-            <button class="copy" type="button" aria-label="Copy command">
-              <svg class="idle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
-              <svg class="done" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
-            </button>
-          </div>
-        </section>
+      <div class="footer-meta">
+        <p class="footer-tagline">Rust &amp; SVG video framework, rendered on the GPU.</p>
       </div>
-      <a class="btn btn--primary btn--large" href="https://github.com/dmtrKovalenko/fframes" target="_blank" rel="noopener noreferrer">Star on GitHub</a>
-      <ul class="footer-links">
-        <li><a href="https://github.com/dmtrKovalenko/fframes" target="_blank" rel="noopener noreferrer">GitHub</a></li>
-        <li><a href="https://x.com/fframes_rust" target="_blank" rel="noopener noreferrer">X</a></li>
-        <li><a href="https://discord.gg/yKStdE3uZQ" target="_blank" rel="noopener noreferrer">Discord</a></li>
-        <li><a href="https://github.com/sponsors/dmtrKovalenko" target="_blank" rel="noopener noreferrer">Sponsor</a></li>
-      </ul>
+      <div class="footer-mark" aria-hidden="true">
+        <picture>
+          <source srcset="brand/fframes-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
+          <img src="brand/fframes-wordmark.svg" alt="" width="392" height="99" />
+        </picture>
+      </div>
     </div>
-    <svg class="footer-mark" viewBox="0 0 392 99" role="img" aria-label="fframes">
-      <defs>
-        <linearGradient id="footer-fade" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0.1" stop-color="#e3e3e3" />
-          <stop offset="0.95" stop-color="#e3e3e3" stop-opacity="0" />
-        </linearGradient>
-        <linearGradient id="footer-fade-orange" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0.1" stop-color="#fb6a22" />
-          <stop offset="0.95" stop-color="#fb6a22" stop-opacity="0" />
-        </linearGradient>
-      </defs>
-      <path class="echo" style="--from: 52px" d="M5.267500000000002 93.75999999999999Q3.707500000000002 93.75999999999999 4.067500000000002 92.19999999999999L16.1875 40.35999999999999Q17.267500000000002 35.919999999999995 13.307500000000001 35.919999999999995H10.787500000000001Q8.867500000000001 35.919999999999995 8.867500000000001 34.239999999999995Q8.867500000000001 32.559999999999995 11.027500000000002 32.559999999999995Q14.747500000000002 32.559999999999995 16.6075 31.599999999999994Q18.4675 30.639999999999993 19.067500000000003 27.75999999999999Q20.6275 20.919999999999987 23.6875 15.579999999999991Q26.747500000000002 10.239999999999995 31.067500000000003 7.119999999999997Q35.3875 4.0 40.5475 4.0Q44.7475 4.0 47.3275 5.979999999999997Q49.9075 7.959999999999994 49.9075 11.439999999999998Q49.9075 14.079999999999998 48.5275 15.699999999999996Q47.1475 17.319999999999993 45.1075 17.319999999999993Q42.5875 17.319999999999993 41.807500000000005 15.879999999999995Q41.0275 14.439999999999998 40.847500000000004 12.519999999999996Q40.667500000000004 10.599999999999994 40.0675 9.159999999999997Q39.4675 7.719999999999999 37.3075 7.719999999999999Q34.5475 7.719999999999999 32.4475 10.419999999999995Q30.3475 13.11999999999999 28.6675 20.559999999999988L26.267500000000002 30.999999999999993Q25.907500000000002 32.559999999999995 27.587500000000002 32.559999999999995H37.1875Q39.4675 32.559999999999995 38.9875 34.239999999999995Q38.6275 35.919999999999995 36.8275 35.919999999999995H26.387500000000003Q25.1875 35.919999999999995 24.8275 37.11999999999999L11.9875 92.44Q11.627500000000001 93.75999999999999 10.307500000000001 93.75999999999999Z" fill="url(#footer-fade-orange)" fill-opacity="0.25" />
-      <path class="echo" style="--from: 26px" d="M31.187500000000004 93.75999999999999Q29.627500000000005 93.75999999999999 29.987500000000004 92.19999999999999L42.1075 40.35999999999999Q43.1875 35.919999999999995 39.227500000000006 35.919999999999995H36.7075Q34.7875 35.919999999999995 34.7875 34.239999999999995Q34.7875 32.559999999999995 36.947500000000005 32.559999999999995Q40.667500000000004 32.559999999999995 42.5275 31.599999999999994Q44.3875 30.639999999999993 44.987500000000004 27.75999999999999Q46.5475 20.919999999999987 49.6075 15.579999999999991Q52.667500000000004 10.239999999999995 56.987500000000004 7.119999999999997Q61.307500000000005 4.0 66.4675 4.0Q70.6675 4.0 73.2475 5.979999999999997Q75.8275 7.959999999999994 75.8275 11.439999999999998Q75.8275 14.079999999999998 74.44749999999999 15.699999999999996Q73.0675 17.319999999999993 71.0275 17.319999999999993Q68.5075 17.319999999999993 67.72749999999999 15.879999999999995Q66.9475 14.439999999999998 66.76750000000001 12.519999999999996Q66.5875 10.599999999999994 65.98750000000001 9.159999999999997Q65.3875 7.719999999999999 63.2275 7.719999999999999Q60.4675 7.719999999999999 58.3675 10.419999999999995Q56.2675 13.11999999999999 54.587500000000006 20.559999999999988L52.1875 30.999999999999993Q51.8275 32.559999999999995 53.50750000000001 32.559999999999995H63.1075Q65.3875 32.559999999999995 64.9075 34.239999999999995Q64.5475 35.919999999999995 62.7475 35.919999999999995H52.307500000000005Q51.1075 35.919999999999995 50.7475 37.11999999999999L37.9075 92.44Q37.5475 93.75999999999999 36.227500000000006 93.75999999999999Z" fill="url(#footer-fade-orange)" fill-opacity="0.55" />
-      <path d="M57.227500000000006 93.75999999999999Q55.667500000000004 93.75999999999999 56.0275 92.19999999999999L68.14750000000001 40.35999999999999Q69.2275 35.919999999999995 65.2675 35.919999999999995H62.7475Q60.8275 35.919999999999995 60.8275 34.239999999999995Q60.8275 32.559999999999995 62.987500000000004 32.559999999999995Q66.70750000000001 32.559999999999995 68.56750000000001 31.599999999999994Q70.42750000000001 30.639999999999993 71.0275 27.75999999999999Q72.5875 20.919999999999987 75.64750000000001 15.579999999999991Q78.70750000000001 10.239999999999995 83.0275 7.119999999999997Q87.3475 4.0 92.5075 4.0Q96.70750000000001 4.0 99.28750000000001 5.979999999999997Q101.8675 7.959999999999994 101.8675 11.439999999999998Q101.8675 14.079999999999998 100.48750000000001 15.699999999999996Q99.1075 17.319999999999993 97.0675 17.319999999999993Q94.5475 17.319999999999993 93.76750000000001 15.879999999999995Q92.98750000000001 14.439999999999998 92.8075 12.519999999999996Q92.6275 10.599999999999994 92.0275 9.159999999999997Q91.42750000000001 7.719999999999999 89.2675 7.719999999999999Q86.5075 7.719999999999999 84.4075 10.419999999999995Q82.3075 13.11999999999999 80.6275 20.559999999999988L78.2275 30.999999999999993Q77.8675 32.559999999999995 79.5475 32.559999999999995H89.14750000000001Q91.42750000000001 32.559999999999995 90.94749999999999 34.239999999999995Q90.5875 35.919999999999995 88.7875 35.919999999999995H78.3475Q77.14750000000001 35.919999999999995 76.7875 37.11999999999999L63.947500000000005 92.44Q63.587500000000006 93.75999999999999 62.2675 93.75999999999999ZM89.98750000000001 93.75999999999999Q88.42750000000001 93.75999999999999 88.78750000000001 92.19999999999999L100.90750000000001 40.35999999999999Q101.98750000000001 35.919999999999995 98.0275 35.919999999999995H95.50750000000001Q93.5875 35.919999999999995 93.5875 34.239999999999995Q93.5875 32.559999999999995 95.7475 32.559999999999995Q99.4675 32.559999999999995 101.3275 31.599999999999994Q103.1875 30.639999999999993 103.78750000000001 27.75999999999999Q105.34750000000001 20.919999999999987 108.4075 15.579999999999991Q111.4675 10.239999999999995 115.78750000000001 7.119999999999997Q120.10750000000002 4.0 125.26750000000001 4.0Q129.4675 4.0 132.0475 5.979999999999997Q134.6275 7.959999999999994 134.6275 11.439999999999998Q134.6275 14.079999999999998 133.2475 15.699999999999996Q131.8675 17.319999999999993 129.82750000000001 17.319999999999993Q127.3075 17.319999999999993 126.5275 15.879999999999995Q125.7475 14.439999999999998 125.56750000000001 12.519999999999996Q125.38750000000002 10.599999999999994 124.78750000000001 9.159999999999997Q124.1875 7.719999999999999 122.0275 7.719999999999999Q119.26750000000001 7.719999999999999 117.16750000000002 10.419999999999995Q115.06750000000001 13.11999999999999 113.3875 20.559999999999988L110.98750000000001 30.999999999999993Q110.62750000000001 32.559999999999995 112.3075 32.559999999999995H121.9075Q124.1875 32.559999999999995 123.70750000000001 34.239999999999995Q123.3475 35.919999999999995 121.54750000000001 35.919999999999995H111.10750000000002Q109.9075 35.919999999999995 109.54750000000001 37.11999999999999L96.70750000000001 92.44Q96.34750000000001 93.75999999999999 95.0275 93.75999999999999ZM126.5875 93.75999999999999Q124.9075 93.75999999999999 125.2675 92.19999999999999L136.6675 44.31999999999999Q137.26749999999998 41.67999999999999 136.8475 40.17999999999999Q136.4275 38.67999999999999 134.6275 38.67999999999999Q132.4675 38.67999999999999 129.8875 41.85999999999999Q127.3075 45.03999999999999 124.0675 53.919999999999995Q123.5875 55.47999999999999 122.3875 55.47999999999999Q120.5875 55.47999999999999 121.4275 53.31999999999999Q124.0675 45.03999999999999 127.0075 40.35999999999999Q129.9475 35.67999999999999 132.9475 33.75999999999999Q135.9475 31.839999999999996 138.4675 31.839999999999996Q142.4275 31.839999999999996 144.10750000000002 34.779999999999994Q145.7875 37.71999999999999 144.2275 44.43999999999999L142.9075 50.07999999999999Q142.7875 50.919999999999995 143.26749999999998 51.03999999999999Q143.7475 51.15999999999999 144.1075 50.43999999999999Q148.6675 39.99999999999999 152.3875 35.919999999999995Q156.1075 31.839999999999996 160.9075 31.839999999999996Q164.14749999999998 31.839999999999996 165.76749999999998 33.58Q167.3875 35.31999999999999 167.3875 38.31999999999999Q167.3875 41.31999999999999 165.9475 43.11999999999999Q164.5075 44.919999999999995 162.2275 44.919999999999995Q160.3075 44.919999999999995 159.4675 43.959999999999994Q158.6275 42.99999999999999 158.20749999999998 41.739999999999995Q157.7875 40.47999999999999 157.3075 39.519999999999996Q156.8275 38.559999999999995 155.7475 38.559999999999995Q153.9475 38.559999999999995 151.0675 43.11999999999999Q148.1875 47.67999999999999 144.8875 55.419999999999995Q141.5875 63.16 138.5275 72.75999999999999Q135.4675 82.35999999999999 133.1875 92.44Q132.8275 93.75999999999999 131.5075 93.75999999999999ZM173.7475 94.83999999999999Q169.4275 94.83999999999999 167.0275 91.11999999999999Q164.6275 87.39999999999999 164.6275 80.19999999999999Q164.6275 73.35999999999999 166.5475 66.46Q168.4675 59.559999999999995 171.8275 53.31999999999999Q175.1875 47.07999999999999 179.4475 42.27999999999999Q183.70749999999998 37.47999999999999 188.4475 34.66Q193.1875 31.839999999999996 197.8675 31.839999999999996Q200.14749999999998 31.839999999999996 202.1875 32.739999999999995Q204.2275 33.63999999999999 205.54749999999999 35.559999999999995Q206.26749999999998 36.63999999999999 206.9875 36.63999999999999Q207.70749999999998 36.63999999999999 208.4275 35.559999999999995Q209.7475 33.63999999999999 210.5875 33.099999999999994Q211.4275 32.559999999999995 212.14749999999998 32.559999999999995Q213.70749999999998 32.559999999999995 213.3475 34.239999999999995L202.6675 80.19999999999999Q200.8675 87.99999999999999 205.0675 87.99999999999999Q207.8275 87.99999999999999 210.04749999999999 84.27999999999999Q212.26749999999998 80.55999999999999 214.54749999999999 72.75999999999999Q214.9075 71.44 216.1075 71.44Q216.9475 71.44 217.1875 72.16Q217.4275 72.88 217.1875 73.83999999999999Q214.9075 85.11999999999999 211.0675 89.97999999999999Q207.2275 94.83999999999999 201.8275 94.83999999999999Q197.14749999999998 94.83999999999999 195.1675 90.88Q193.1875 86.91999999999999 194.7475 80.07999999999998L196.3075 73.47999999999999Q196.54749999999999 72.63999999999999 196.0075 72.51999999999998Q195.4675 72.39999999999999 195.1075 73.11999999999999Q188.5075 85.24 183.4075 90.03999999999999Q178.3075 94.83999999999999 173.7475 94.83999999999999ZM176.7475 88.71999999999998Q179.6275 88.71999999999998 183.10750000000002 85.23999999999998Q186.5875 81.75999999999999 190.0075 76.24Q193.4275 70.72 196.3075 64.36Q199.1875 57.99999999999999 200.9275 52.11999999999999Q202.6675 46.239999999999995 202.6675 42.15999999999999Q202.6675 34.839999999999996 197.5075 34.839999999999996Q194.3875 34.839999999999996 190.9075 37.66Q187.4275 40.47999999999999 184.2475 45.27999999999999Q181.0675 50.07999999999999 178.4875 56.139999999999986Q175.9075 62.19999999999999 174.3475 68.73999999999998Q172.7875 75.27999999999999 172.7875 81.52Q172.7875 85.72 173.8075 87.22Q174.8275 88.71999999999998 176.7475 88.71999999999998ZM290.8675 94.83999999999999Q286.5475 94.83999999999999 284.3875 91.23999999999998Q282.22749999999996 87.63999999999999 284.1475 80.07999999999998L293.3875 45.279999999999994Q294.7075 40.599999999999994 293.8075 38.8Q292.90749999999997 36.99999999999999 291.22749999999996 36.99999999999999Q288.8275 36.99999999999999 285.7075 40.3Q282.5875 43.599999999999994 279.1675 49.239999999999995Q275.7475 54.879999999999995 272.5075 62.07999999999999Q269.2675 69.27999999999999 266.5075 77.07999999999998Q263.7475 84.88 261.9475 92.44Q261.5875 93.75999999999999 260.2675 93.75999999999999H255.58749999999998Q253.9075 93.75999999999999 254.26749999999998 92.19999999999999L265.3075 45.279999999999994Q266.3875 40.599999999999994 265.60749999999996 38.8Q264.8275 36.99999999999999 263.1475 36.99999999999999Q260.8675 36.99999999999999 257.7475 40.3Q254.6275 43.599999999999994 251.26749999999998 49.239999999999995Q247.9075 54.879999999999995 244.6675 62.07999999999999Q241.42749999999998 69.27999999999999 238.6675 77.07999999999998Q235.9075 84.88 234.2275 92.44Q233.86749999999998 93.75999999999999 232.54749999999999 93.75999999999999H227.6275Q225.9475 93.75999999999999 226.3075 92.19999999999999L237.70749999999998 44.31999999999999Q238.3075 41.67999999999999 237.8875 40.17999999999999Q237.4675 38.67999999999999 235.6675 38.67999999999999Q233.5075 38.67999999999999 230.9275 41.85999999999999Q228.3475 45.03999999999999 225.1075 53.919999999999995Q224.6275 55.47999999999999 223.42749999999998 55.47999999999999Q221.6275 55.47999999999999 222.4675 53.31999999999999Q225.1075 45.03999999999999 228.04749999999999 40.35999999999999Q230.98749999999998 35.67999999999999 233.98749999999998 33.75999999999999Q236.98749999999998 31.839999999999996 239.5075 31.839999999999996Q243.4675 31.839999999999996 245.14749999999998 34.779999999999994Q246.8275 37.71999999999999 245.26749999999998 44.43999999999999L242.26749999999998 57.39999999999999Q242.14749999999998 58.239999999999995 242.6275 58.35999999999999Q243.1075 58.47999999999999 243.4675 57.75999999999999Q250.42749999999998 43.35999999999999 256.0675 37.599999999999994Q261.7075 31.839999999999996 266.3875 31.839999999999996Q270.8275 31.839999999999996 272.6875 35.44Q274.5475 39.03999999999999 272.8675 46.47999999999999L270.34749999999997 57.39999999999999Q270.22749999999996 58.239999999999995 270.7075 58.35999999999999Q271.1875 58.47999999999999 271.5475 57.75999999999999Q276.10749999999996 48.03999999999999 280.12749999999994 42.33999999999999Q284.1475 36.63999999999999 287.74749999999995 34.239999999999995Q291.34749999999997 31.839999999999996 294.4675 31.839999999999996Q298.90749999999997 31.839999999999996 300.9475 35.44Q302.98749999999995 39.03999999999999 300.9475 46.47999999999999L291.8275 81.27999999999999Q290.98749999999995 84.63999999999999 291.7075 86.32Q292.4275 87.99999999999999 294.34749999999997 87.99999999999999Q296.7475 87.99999999999999 299.0875 84.82Q301.4275 81.63999999999999 303.9475 72.75999999999999Q304.3075 71.44 305.5075 71.44Q306.4675 71.44 306.6475 72.16Q306.8275 72.88 306.5875 73.83999999999999Q304.3075 81.99999999999999 301.6675 86.61999999999999Q299.0275 91.24 296.3275 93.03999999999999Q293.6275 94.83999999999999 290.8675 94.83999999999999ZM324.8275 94.83999999999999Q318.4675 94.83999999999999 314.62749999999994 89.85999999999999Q310.78749999999997 84.88 310.78749999999997 75.75999999999999Q310.78749999999997 67.83999999999999 313.60749999999996 60.03999999999999Q316.42749999999995 52.239999999999995 320.98749999999995 45.879999999999995Q325.54749999999996 39.519999999999996 331.00749999999994 35.67999999999999Q336.4675 31.839999999999996 341.62749999999994 31.839999999999996Q347.2675 31.839999999999996 349.72749999999996 34.53999999999999Q352.18749999999994 37.239999999999995 352.18749999999994 41.79999999999999Q352.18749999999994 47.199999999999996 348.4074999999999 52.53999999999999Q344.62749999999994 57.879999999999995 337.84749999999997 62.07999999999999Q331.0675 66.27999999999999 321.9475 68.32Q319.30749999999995 68.91999999999999 319.18749999999994 71.32Q319.0675 72.16 319.0675 73.06Q319.0675 73.96 319.0675 74.79999999999998Q319.0675 81.63999999999999 321.40749999999997 85.11999999999999Q323.74749999999995 88.6 327.8275 88.6Q332.3875 88.6 336.6475 84.39999999999999Q340.90749999999997 80.19999999999999 343.78749999999997 72.52Q344.1475 71.44 345.22749999999996 71.44Q345.9475 71.44 346.12749999999994 72.03999999999999Q346.30749999999995 72.63999999999999 346.0675 73.47999999999999Q342.22749999999996 84.03999999999999 336.7674999999999 89.44Q331.30749999999995 94.83999999999999 324.8275 94.83999999999999ZM320.3875 63.75999999999999Q320.1475 64.6 320.6875 65.13999999999999Q321.22749999999996 65.67999999999999 322.0675 65.44Q329.5075 63.39999999999999 334.5475 59.25999999999999Q339.5875 55.11999999999999 342.16749999999996 49.959999999999994Q344.74749999999995 44.79999999999999 344.74749999999995 39.879999999999995Q344.74749999999995 34.839999999999996 340.78749999999997 34.839999999999996Q337.30749999999995 34.839999999999996 333.22749999999996 38.919999999999995Q329.1475 42.99999999999999 325.66749999999996 49.599999999999994Q322.18749999999994 56.199999999999996 320.3875 63.75999999999999ZM365.0275 94.83999999999999Q361.06749999999994 94.83999999999999 356.68749999999994 93.63999999999999Q352.30749999999995 92.44 350.0275 90.63999999999999Q349.18749999999994 89.91999999999999 349.30749999999995 88.47999999999999L351.94749999999993 72.75999999999999Q352.18749999999994 71.19999999999999 353.38749999999993 71.19999999999999Q354.7075 71.19999999999999 354.7075 72.88L354.94749999999993 78.63999999999999Q355.18749999999994 85.47999999999999 358.24749999999995 88.66Q361.30749999999995 91.83999999999999 365.74749999999995 91.83999999999999Q369.5875 91.83999999999999 372.34749999999997 89.38Q375.10749999999996 86.91999999999999 375.10749999999996 82.11999999999999Q375.10749999999996 79.35999999999999 374.2674999999999 77.01999999999998Q373.42749999999995 74.67999999999999 371.62749999999994 71.97999999999999Q369.8275 69.27999999999999 366.7075 65.44Q362.62749999999994 60.15999999999999 360.6474999999999 56.379999999999995Q358.66749999999996 52.599999999999994 358.66749999999996 48.519999999999996Q358.66749999999996 40.959999999999994 363.40749999999997 36.39999999999999Q368.1475 31.839999999999996 375.4675 31.839999999999996Q378.7075 31.839999999999996 381.7675 32.8Q384.8275 33.75999999999999 386.86749999999995 35.67999999999999Q387.94749999999993 36.519999999999996 387.5875 37.839999999999996L384.22749999999996 53.919999999999995Q383.86749999999995 55.47999999999999 382.78749999999997 55.47999999999999Q381.7075 55.47999999999999 381.4675 53.79999999999999L381.10749999999996 48.03999999999999Q380.62749999999994 40.839999999999996 379.24749999999995 37.72Q377.86749999999995 34.599999999999994 373.54749999999996 34.599999999999994Q369.7075 34.599999999999994 367.3075 37.239999999999995Q364.90749999999997 39.879999999999995 364.90749999999997 43.599999999999994Q364.90749999999997 47.559999999999995 367.0675 50.85999999999999Q369.22749999999996 54.15999999999999 372.94749999999993 59.19999999999999Q377.86749999999995 65.67999999999999 379.60749999999996 69.51999999999998Q381.34749999999997 73.35999999999999 381.34749999999997 77.32Q381.34749999999997 82.35999999999999 379.12749999999994 86.32Q376.90749999999997 90.27999999999999 373.1875 92.55999999999999Q369.4675 94.83999999999999 365.0275 94.83999999999999Z" fill="url(#footer-fade)" />
-    </svg>
   </footer>
   <script>
-    // Plausible goals, split by the intro variant that landing-worker/ picked
-    const intro = document.documentElement.dataset.intro ?? "a";
-    const track = (name) => window.plausible(name, { props: { intro } });
+    // Plausible goals, split by the active intro variant
+    const track = (name) => window.plausible(name, { props: { intro: document.documentElement.dataset.intro ?? "a" } });
 
     for (const link of document.querySelectorAll('a[href="https://github.com/dmtrKovalenko/fframes"]')) {
       link.addEventListener("click", () => track("GitHub click"));
@@ -687,6 +945,9 @@
     const introVideo = document.querySelector("figure video");
     let unmuted = false;
     let finished = false;
+    introVideo.addEventListener("loadstart", () => {
+      lastTime = 0;
+    });
     introVideo.addEventListener("volumechange", () => {
       if (!unmuted && !introVideo.muted) {
         unmuted = true;
@@ -703,37 +964,47 @@
       lastTime = introVideo.currentTime;
     });
 
-    // Copy the command without the prompt characters
-    for (const button of document.querySelectorAll(".copy")) {
-      button.addEventListener("click", async () => {
-        const text = button.previousElementSibling.textContent.replace(/^\$ /gm, "");
+    // Copy the command without the prompt characters (with fallback for non-HTTPS/webview)
+    const copyText = async (text) => {
+      if (navigator.clipboard && window.isSecureContext) {
         try {
           await navigator.clipboard.writeText(text);
-          track("Copy command");
-          button.classList.add("copied");
-          button.setAttribute("aria-label", "Copied");
-          setTimeout(() => {
-            button.classList.remove("copied");
-            button.setAttribute("aria-label", "Copy command");
-          }, 1600);
-        } catch {
-          button.setAttribute("aria-label", "Copy failed, select the command instead");
-        }
-      });
-    }
+          return true;
+        } catch { }
+      }
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.cssText = "position:fixed;top:-9999px;left:-9999px;opacity:0;";
+      document.body.appendChild(ta);
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      let ok = false;
+      try { ok = document.execCommand("copy"); } catch { }
+      ta.remove();
+      return ok;
+    };
 
-    // Slide the motion trail out once the footer wordmark scrolls into view
-    const footerMark = document.querySelector(".footer-mark");
-    if ("IntersectionObserver" in window) {
-      new IntersectionObserver((entries, observer) => {
-        if (entries[0].isIntersecting) {
-          footerMark.classList.add("is-visible");
-          observer.disconnect();
+    for (const button of document.querySelectorAll(".copy")) {
+      let timer;
+      button.addEventListener("click", async () => {
+        const text = button.previousElementSibling.textContent.replace(/^\$ /gm, "");
+        const ok = await copyText(text);
+        if (!ok) {
+          button.setAttribute("aria-label", "Copy failed, select the command instead");
+          return;
         }
-      }, { threshold: 0.3 }).observe(footerMark);
-    } else {
-      footerMark.classList.add("is-visible");
+        try { track("Copy command"); } catch { }
+        clearTimeout(timer);
+        button.classList.add("copied");
+        button.setAttribute("aria-label", "Copied command");
+        timer = setTimeout(() => {
+          button.classList.remove("copied");
+          button.setAttribute("aria-label", "Copy command");
+        }, 1600);
+      });
     }
   </script>
 </body>
+
 </html>
