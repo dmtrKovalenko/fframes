@@ -37,7 +37,7 @@
       --banner-glow: rgba(251, 106, 34, 0.14);
       --banner-glow-mid: rgba(251, 106, 34, 0.05);
       --banner-glow-hover: rgba(251, 106, 34, 0.2);
-      --banner-cta: #c95218;
+      --banner-cta: #b2430f;
 
       color-scheme: light;
 
@@ -935,8 +935,8 @@
     </div>
   </footer>
   <script>
-    // Plausible goals, split by the active intro variant
-    const track = (name) => window.plausible(name, { props: { intro: document.documentElement.dataset.intro ?? "a" } });
+    // Plausible goals for homepage interactions
+    const track = (name) => window.plausible(name);
 
     for (const link of document.querySelectorAll('a[href="https://github.com/dmtrKovalenko/fframes"]')) {
       link.addEventListener("click", () => track("GitHub click"));
