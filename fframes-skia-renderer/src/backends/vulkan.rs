@@ -343,13 +343,14 @@ impl SkiaVulkanCtx {
                     .min(2 << 30),
             );
 
+            let queue_locks = shared_queue_locks(device.handle(), &queues);
             Ok(SkiaVulkanCtx {
                 entry,
                 instance,
                 device,
                 physical_device,
                 queue_family_index,
-                queue_locks: queue_locks(&queues),
+                queue_locks,
                 queues,
                 next_queue: std::sync::atomic::AtomicUsize::new(0),
                 width,
@@ -684,6 +685,39 @@ unsafe fn extension_names(names: *const *const c_char, count: i32) -> Vec<String
 
 fn queue_locks(queues: &[vk::Queue]) -> Vec<super::QueueLock> {
     queues.iter().map(|_| super::QueueLock::default()).collect()
+}
+
+/// All backends borrowing the process-wide `FFmpeg` device can submit to the same
+/// queues. Keep one lock per queue for the lifetime of that device (at most 16).
+#[cfg(feature = "vulkan-video")]
+fn shared_queue_locks(device: vk::Device, queues: &[vk::Queue]) -> Vec<super::QueueLock> {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex, PoisonError};
+
+    type Locks = HashMap<(vk::Device, vk::Queue), super::QueueLock>;
+    static LOCKS: LazyLock<Mutex<Locks>> = LazyLock::new(Mutex::default);
+    let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    queues
+        .iter()
+        .map(|&queue| locks.entry((device, queue)).or_default().clone())
+        .collect()
+}
+
+#[cfg(all(test, feature = "vulkan-video"))]
+#[test]
+fn backends_on_the_same_device_serialize_only_matching_queues() {
+    let Ok(first) = SkiaVulkanCtx::new_shared_with_encoder(64, 64) else {
+        eprintln!("Skipping shared queue test without a Vulkan device");
+        return;
+    };
+    let second = SkiaVulkanCtx::new_shared_with_encoder(128, 128).unwrap();
+    assert_eq!(first.device.handle(), second.device.handle());
+    assert_eq!(first.queues, second.queues);
+    for (index, lock) in first.queue_locks.iter().enumerate() {
+        for (other, candidate) in second.queue_locks.iter().enumerate() {
+            assert_eq!(std::sync::Arc::ptr_eq(lock, candidate), index == other);
+        }
+    }
 }
 
 fn vulkan_version(entry: &Entry) -> FFramesRendererResult<Option<(usize, usize, usize)>> {
