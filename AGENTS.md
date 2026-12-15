@@ -829,6 +829,24 @@ a scene name.
   3. RGBA readback and conversion on the CPU for every other pixel format
      (`SkiaFrameExport::CpuConversion` forces it). The CPU backend always converts this way.
 
+  With `vulkan-video` and a hardware encoder, Vulkan decoders can share the device
+  Skia and the encoder use. The decoder keeps eligible NV12 frames in FFmpeg's pool.
+  Skia copies their planes into GPU textures and samples them as YUVA. This avoids a
+  download, conversion in swscale and upload for each source frame.
+
+  - The decoder retains single-image 8-bit NV12 with square pixels and concurrent
+    queue sharing. Other frames use CPU conversion. Shaders that need pixels can
+    download them with `GpuVideoFrame::pixels()`.
+  - Retained frames share a budget of 25% of device-local memory, capped at 2 GiB.
+    Each decoder reserves space for queued frames and frames being drawn. If the
+    budget or the pool fills up, new frames use CPU conversion until space is free.
+  - Skia uses centered bilinear chroma sampling. Sharp color edges can differ from
+    swscale's output. Use `SkiaFFramesRenderer::gpu_video_frames(false)` to select
+    CPU conversion while keeping hardware encoding.
+  - Run `cargo test -p fframes_skia_renderer --features vulkan-video --test frame_export_vulkan_decode -- --nocapture`
+    to compare both paths. The tests report a skip without Vulkan Video H.264
+    encoding and decoding.
+
   A backend of your own implements
   `FFramesRenderBackend::negotiate_encoder_input` (a software format or
   `EncoderInput::hardware_frames`) and `encoder_frame_renderer`, which returns libav frames

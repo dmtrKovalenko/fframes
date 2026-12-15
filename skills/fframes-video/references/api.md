@@ -319,6 +319,11 @@ frames (`*_videotoolbox` encoders with `new_metal`; `h264_vulkan`/`hevc_vulkan` 
 the encoder's YUV format on the GPU, else on the CPU. `.frame_export(SkiaFrameExport::CpuConversion)`
 on the renderer turns that off.
 
+With `h264_vulkan` or `hevc_vulkan` hardware frames, Skia can draw eligible 8-bit
+NV12 video frames without downloading them. Other input formats and frames that
+exceed the memory budget use CPU conversion. For precise chroma placement at sharp
+color edges, use `.gpu_video_frames(false)` to select CPU conversion.
+
 ## The project's command line
 
 `main.rs` builds it with `fframes::cli::new`; everything after it is optional:
