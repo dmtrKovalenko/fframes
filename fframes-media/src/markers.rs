@@ -1,7 +1,7 @@
 //! Markers: images in a frame that stand for something a rendering backend draws itself,
 //! for example a shader or a GPU texture. The backend resolves a marker to its value.
 //!
-//! A marker is a 1x1 transparent image with a unique id. A renderer that does not know
+//! A marker is a placeholder image with a unique id. A renderer that does not know
 //! the marker draws nothing. A cache keyed by the id never returns an old marker.
 
 use std::borrow::Cow;
@@ -32,7 +32,23 @@ impl<T> Markers<T> {
     /// A marker that resolves to `value`. `width` and `height` are what the frame reports
     /// for the image.
     pub fn create(&self, value: T, width: u32, height: u32) -> ImageData<'static> {
-        let image = self.image();
+        self.register(value, self.image(&PIXEL, 1, 1), width, height)
+    }
+
+    /// usvgr infers missing image dimensions from the href itself. Give it the
+    /// display size without allocating a full transparent RGBA image per frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn create_sized(&self, value: T, width: u32, height: u32) -> ImageData<'static> {
+        self.register(value, self.image(&[], width, height), width, height)
+    }
+
+    fn register(
+        &self,
+        value: T,
+        image: Arc<usvgr::PreloadedImageData>,
+        width: u32,
+        height: u32,
+    ) -> ImageData<'static> {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         // a value lives as long as its image: drop the ones whose frames are done
         entries.retain(|(image, _)| image.strong_count() > 0);
@@ -42,7 +58,7 @@ impl<T> Markers<T> {
 
     /// A marker that resolves to nothing: an image that draws nothing.
     pub fn empty(&self, width: u32, height: u32) -> ImageData<'static> {
-        Self::image_data(self.image(), width, height)
+        Self::image_data(self.image(&PIXEL, 1, 1), width, height)
     }
 
     /// The value of `image` if it is one of these markers.
@@ -72,11 +88,16 @@ impl<T> Markers<T> {
         entries.retain(|(_, value)| keep(value));
     }
 
-    fn image(&self) -> Arc<usvgr::PreloadedImageData> {
+    fn image(
+        &self,
+        data: &'static [u8],
+        width: u32,
+        height: u32,
+    ) -> Arc<usvgr::PreloadedImageData> {
         Arc::new(usvgr::PreloadedImageData {
-            data: Cow::Borrowed(&PIXEL),
-            width: 1,
-            height: 1,
+            data: Cow::Borrowed(data),
+            width,
+            height,
             id: format!(
                 "{}{}",
                 self.prefix,
@@ -98,6 +119,37 @@ impl<T> Markers<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn sized_marker_supplies_intrinsic_dimensions_to_svg_layout() {
+        let markers = Markers::new("test:");
+        let image = markers.create_sized(7, 320, 180).href();
+        assert!(image.data.is_empty());
+        let images = std::collections::HashMap::from([("frame".to_owned(), image)]);
+        let options = usvgr::Options {
+            image_data: Some(&images),
+            ..Default::default()
+        };
+        let tree = usvgr::Tree::from_str(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180">
+                <image id="w" href="frame" width="160"/>
+                <image id="h" href="frame" height="90"/>
+                <image id="both" href="frame"/>
+            </svg>"#,
+            &options,
+            &Default::default(),
+        )
+        .unwrap();
+        for (id, size) in [
+            ("w", (160., 90.)),
+            ("h", (160., 90.)),
+            ("both", (320., 180.)),
+        ] {
+            let rect = tree.node_by_id(id).unwrap().bounding_box();
+            assert_eq!((rect.width(), rect.height()), size);
+        }
+    }
 
     #[test]
     fn markers_resolve_while_their_image_lives() {

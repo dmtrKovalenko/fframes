@@ -116,7 +116,7 @@ impl Video for Player {
         }
         fframes::svgr!(
             <svg xmlns="http://www.w3.org/2000/svg" width={Self::WIDTH} height={Self::HEIGHT}>
-                <image href={image.href()} x="0" y="0" width={Self::WIDTH} height={Self::HEIGHT} preserveAspectRatio="none" />
+                <image href={image.href()} x="0" y="0" width={Self::WIDTH} preserveAspectRatio="none" />
             </svg>
         )
     }

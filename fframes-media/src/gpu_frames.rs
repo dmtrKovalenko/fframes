@@ -36,7 +36,7 @@ pub fn release_unused_gpu_frames() {
 /// [`resolve_gpu_video_frame`].
 pub fn gpu_video_image(frame: GpuVideoFrame) -> crate::ImageData<'static> {
     let (width, height) = frame.display_size();
-    FRAMES.create(frame, width, height)
+    FRAMES.create_sized(frame, width, height)
 }
 
 /// The frame behind `image`, if the decoder kept it on the GPU ([`gpu_video_image`]).
