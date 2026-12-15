@@ -190,25 +190,30 @@ impl Drop for CopyRing {
     }
 }
 
-#[test]
-fn failed_fence_wait_is_retried_before_slot_reuse() {
-    let mut slot = CopySlot {
-        commands: vk::CommandBuffer::null(),
-        fence: vk::Fence::null(),
-        in_flight: true,
-    };
-    assert_eq!(
-        slot.wait(|_| Err(vk::Result::TIMEOUT)),
-        Err(vk::Result::TIMEOUT)
-    );
-    assert!(slot.in_flight);
-    let mut retried = false;
-    slot.wait(|_| {
-        retried = true;
-        Ok(())
-    })
-    .unwrap();
-    assert!(retried);
-    assert!(!slot.in_flight);
-    slot.wait(|_| panic!("already completed")).unwrap();
+#[cfg(test)]
+mod tests {
+    use super::{CopySlot, vk};
+
+    #[test]
+    fn failed_fence_wait_is_retried_before_slot_reuse() {
+        let mut slot = CopySlot {
+            commands: vk::CommandBuffer::null(),
+            fence: vk::Fence::null(),
+            in_flight: true,
+        };
+        assert_eq!(
+            slot.wait(|_| Err(vk::Result::TIMEOUT)),
+            Err(vk::Result::TIMEOUT)
+        );
+        assert!(slot.in_flight);
+        let mut retried = false;
+        slot.wait(|_| {
+            retried = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(retried);
+        assert!(!slot.in_flight);
+        slot.wait(|_| panic!("already completed")).unwrap();
+    }
 }

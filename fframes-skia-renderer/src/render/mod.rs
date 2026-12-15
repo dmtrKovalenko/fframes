@@ -1416,22 +1416,27 @@ fn to_matrix(ts: usvgr::Transform) -> Matrix {
     Matrix::new_all(ts.sx, ts.kx, ts.tx, ts.ky, ts.sy, ts.ty, 0.0, 0.0, 1.0)
 }
 
-#[test]
-fn failed_video_conversion_fails_only_the_affected_frame() {
-    use fframes::media::FFramesMediaError::LibAVAllocationError;
-    let mut cache = RenderCache::new();
-    cache.begin_frame();
-    assert!(
-        cache
-            .video_pixels(Err(LibAVAllocationError("frame")))
-            .is_none()
-    );
-    assert!(matches!(
-        cache.finish_frame(),
-        Err(fframes::FFramesRendererError::MediaError(
-            LibAVAllocationError("frame")
-        ))
-    ));
-    cache.begin_frame();
-    cache.finish_frame().unwrap();
+#[cfg(test)]
+mod tests {
+    use super::RenderCache;
+
+    #[test]
+    fn failed_video_conversion_fails_only_the_affected_frame() {
+        use fframes::media::FFramesMediaError::LibAVAllocationError;
+        let mut cache = RenderCache::new();
+        cache.begin_frame();
+        assert!(
+            cache
+                .video_pixels(Err(LibAVAllocationError("frame")))
+                .is_none()
+        );
+        assert!(matches!(
+            cache.finish_frame(),
+            Err(fframes::FFramesRendererError::MediaError(
+                LibAVAllocationError("frame")
+            ))
+        ));
+        cache.begin_frame();
+        cache.finish_frame().unwrap();
+    }
 }

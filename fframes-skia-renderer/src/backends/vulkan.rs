@@ -691,23 +691,6 @@ fn queue_locks(queues: &[vk::Queue]) -> Vec<super::QueueLock> {
     queues.iter().map(|_| super::QueueLock::default()).collect()
 }
 
-#[cfg(all(test, feature = "vulkan-video"))]
-#[test]
-fn backends_on_the_same_device_serialize_only_matching_queues() {
-    let Ok(first) = SkiaVulkanCtx::new_shared_with_encoder(64, 64) else {
-        eprintln!("Skipping shared queue test without a Vulkan device");
-        return;
-    };
-    let second = SkiaVulkanCtx::new_shared_with_encoder(128, 128).unwrap();
-    assert_eq!(first.device.handle(), second.device.handle());
-    assert_eq!(first.queues, second.queues);
-    for (index, lock) in first.queue_locks.iter().enumerate() {
-        for (other, candidate) in second.queue_locks.iter().enumerate() {
-            assert_eq!(std::sync::Arc::ptr_eq(lock, candidate), index == other);
-        }
-    }
-}
-
 fn vulkan_version(entry: &Entry) -> FFramesRendererResult<Option<(usize, usize, usize)>> {
     let detected_version = unsafe {
         entry.try_enumerate_instance_version().map_err(|e| {
@@ -727,3 +710,24 @@ fn vulkan_version(entry: &Entry) -> FFramesRendererResult<Option<(usize, usize, 
 #[cfg(test)]
 #[path = "vulkan_lifetime_tests.rs"]
 mod lifetime_tests;
+
+#[cfg(all(test, feature = "vulkan-video"))]
+mod tests {
+    use super::SkiaVulkanCtx;
+
+    #[test]
+    fn backends_on_the_same_device_serialize_only_matching_queues() {
+        let Ok(first) = SkiaVulkanCtx::new_shared_with_encoder(64, 64) else {
+            eprintln!("Skipping shared queue test without a Vulkan device");
+            return;
+        };
+        let second = SkiaVulkanCtx::new_shared_with_encoder(128, 128).unwrap();
+        assert_eq!(first.device.handle(), second.device.handle());
+        assert_eq!(first.queues, second.queues);
+        for (index, lock) in first.queue_locks.iter().enumerate() {
+            for (other, candidate) in second.queue_locks.iter().enumerate() {
+                assert_eq!(std::sync::Arc::ptr_eq(lock, candidate), index == other);
+            }
+        }
+    }
+}
