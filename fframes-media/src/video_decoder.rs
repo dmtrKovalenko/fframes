@@ -929,15 +929,27 @@ impl FFmpegDecoder {
                 )));
             }
 
-            let hw_pix_fmt =
-                find_hw_acceleration_for_codec(&mut (*video_dec_ctx).hw_device_ctx, dec, mode);
+            // Prefer the shared device only for streams that can produce
+            // drawable NV12. The actual frame still has to pass the runtime checks.
+            let prefer_vulkan = matches!(mode, DecodeMode::GpuFrames { .. })
+                && gpu_frame_candidate(
+                    (*video_dec_ctx).pix_fmt,
+                    sample_aspect_ratio(
+                        (*stream).sample_aspect_ratio,
+                        (*video_dec_ctx).sample_aspect_ratio,
+                    ),
+                );
+            let hw_pix_fmt = find_hw_acceleration_for_codec(
+                &mut (*video_dec_ctx).hw_device_ctx,
+                dec,
+                mode,
+                prefer_vulkan,
+            );
             let mut gpu_frames = None;
             if let Some(hw_pix_fmt) = hw_pix_fmt {
                 (*video_dec_ctx).opaque = hw_pix_fmt as i32 as *mut c_void;
                 (*video_dec_ctx).get_format = Some(get_hw_format);
-                if matches!(mode, DecodeMode::GpuFrames { .. })
-                    && hw_pix_fmt == AVPixelFormat::AV_PIX_FMT_VULKAN
-                {
+                if prefer_vulkan && hw_pix_fmt == AVPixelFormat::AV_PIX_FMT_VULKAN {
                     // The frames of the render stay in the pool, so it needs room for them
                     // beside the decoder's own references.
                     let (width, height) =
@@ -974,18 +986,10 @@ impl FFmpegDecoder {
             }
 
             let (width, height) = ((*video_dec_ctx).width, (*video_dec_ctx).height);
-            let (display_width, display_height) = match [
+            let (display_width, display_height) = match sample_aspect_ratio(
                 (*stream).sample_aspect_ratio,
                 (*video_dec_ctx).sample_aspect_ratio,
-            ]
-            .into_iter()
-            .find(|ratio| {
-                let (num, den) = (i64::from(ratio.num), i64::from(ratio.den));
-                num > 0
-                    && den > 0
-                    && num <= MAX_PIXEL_STRETCH * den
-                    && den <= MAX_PIXEL_STRETCH * num
-            }) {
+            ) {
                 Some(AVRational { num, den }) => {
                     let ratio = f64::from(num) / f64::from(den);
                     (
@@ -1433,10 +1437,31 @@ impl Drop for FFmpegDecoder {
     }
 }
 
+fn sample_aspect_ratio(stream: AVRational, codec: AVRational) -> Option<AVRational> {
+    [stream, codec].into_iter().find(|ratio| {
+        let (num, den) = (i64::from(ratio.num), i64::from(ratio.den));
+        num > 0 && den > 0 && num <= MAX_PIXEL_STRETCH * den && den <= MAX_PIXEL_STRETCH * num
+    })
+}
+
+/// Probe results describe the source, not the Vulkan surface. An 8-bit 4:2:0
+/// stream is commonly reported as planar YUV even when the driver returns NV12.
+/// Keep the configured decoder order if the format is unknown or incompatible.
+fn gpu_frame_candidate(format: AVPixelFormat, aspect: Option<AVRational>) -> bool {
+    use AVPixelFormat::{
+        AV_PIX_FMT_NV12, AV_PIX_FMT_NV21, AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUVJ420P,
+    };
+    matches!(
+        format,
+        AV_PIX_FMT_YUV420P | AV_PIX_FMT_YUVJ420P | AV_PIX_FMT_NV12 | AV_PIX_FMT_NV21
+    ) && aspect.is_none_or(|ratio| ratio.num == ratio.den)
+}
+
 unsafe fn find_hw_acceleration_for_codec(
     hw_device_ctx: &mut *mut AVBufferRef,
     codec: *const AVCodec,
     mode: DecodeMode,
+    prefer_vulkan: bool,
 ) -> Option<AVPixelFormat> {
     if mode == DecodeMode::Software {
         return None;
@@ -1462,7 +1487,7 @@ unsafe fn find_hw_acceleration_for_codec(
         ];
 
         let mut hw_types = hw_types;
-        if matches!(mode, DecodeMode::GpuFrames { .. }) {
+        if prefer_vulkan {
             // the device the render draws on decodes the frames it draws
             hw_types.sort_by_key(|&hw_type| hw_type != AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN);
         }
@@ -2090,6 +2115,42 @@ mod color_tests {
                 expected_rgb(yuv, false, format == AVPixelFormat::AV_PIX_FMT_YUVJ444P),
             );
         }
+    }
+}
+
+#[test]
+fn only_likely_nv12_streams_prefer_the_shared_decoder() {
+    use AVPixelFormat::*;
+    let square = AVRational { num: 1, den: 1 };
+    let wide = AVRational { num: 4, den: 3 };
+    let unknown = AVRational { num: 0, den: 1 };
+    for format in [
+        AV_PIX_FMT_YUV420P,
+        AV_PIX_FMT_YUVJ420P,
+        AV_PIX_FMT_NV12,
+        AV_PIX_FMT_NV21,
+    ] {
+        assert!(gpu_frame_candidate(
+            format,
+            sample_aspect_ratio(square, wide)
+        ));
+        assert!(gpu_frame_candidate(
+            format,
+            sample_aspect_ratio(unknown, unknown)
+        ));
+        assert!(!gpu_frame_candidate(
+            format,
+            sample_aspect_ratio(unknown, wide)
+        ));
+    }
+    for format in [
+        AV_PIX_FMT_YUV420P10LE,
+        AV_PIX_FMT_P010LE,
+        AV_PIX_FMT_YUV422P,
+        AV_PIX_FMT_YUVA420P,
+        AV_PIX_FMT_NONE,
+    ] {
+        assert!(!gpu_frame_candidate(format, Some(square)));
     }
 }
 
