@@ -377,9 +377,18 @@ impl VulkanFrameTarget {
                             })
                     })
                     .collect();
+                // Skia transitions both source planes to TRANSFER_SRC_OPTIMAL. Queue
+                // order alone does not make those writes visible to the following copies.
+                let sources = [vk::MemoryBarrier2::default()
+                    .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                    .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
+                    .dst_stage_mask(vk::PipelineStageFlags2::COPY)
+                    .dst_access_mask(vk::AccessFlags2::TRANSFER_READ)];
                 device.cmd_pipeline_barrier2(
                     commands,
-                    &vk::DependencyInfo::default().image_memory_barriers(&barriers),
+                    &vk::DependencyInfo::default()
+                        .memory_barriers(&sources)
+                        .image_memory_barriers(&barriers),
                 );
 
                 for (plane, (target, aspect)) in
@@ -438,7 +447,9 @@ impl VulkanFrameTarget {
             for index in 0..images {
                 frame.sem_value[index] += 1;
                 frame.layout[index] = vk::ImageLayout::TRANSFER_DST_OPTIMAL.as_raw();
-                frame.access[index] = vk::AccessFlags2::TRANSFER_WRITE.as_raw();
+                // libav reuses this mask on the encoder queue, which may have no
+                // transfer stage. The timeline semaphore orders the cross-queue write.
+                frame.access[index] = vk::AccessFlags2::MEMORY_WRITE.as_raw();
             }
 
             Ok(())
