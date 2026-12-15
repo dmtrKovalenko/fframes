@@ -1,6 +1,6 @@
 //! Real-time native preview of an fframes [`Video`] in a desktop window, rendered by the
 //! Skia backend. The GPU backends draw into the swapchain of the window (a `CAMetalLayer`
-//! drawable or a Vulkan swapchain image) and no frame is read back.
+//! drawable or a Vulkan swapchain image). Only sending an annotated review reads pixels back.
 //!
 //! ```rust,ignore
 //! fn main() {
@@ -21,10 +21,22 @@
 //! - `j`/`k` or `↓`/`↑` (also `,`/`.`): step one frame back/forward, pauses
 //! - `g`/`G` or `Home`/`End`: first/last frame, `0`-`9`: jump to 0-90%
 //! - the studio under the video: playback controls, the time ruler, scenes, a film strip
-//!   and the audio lanes. The focus view (the viewfinder button, or `t`) shows the video
+//!   and the audio lanes. In windowed mode, `Shift+T` shows the video
 //!   alone with a floating dock while paused or on pointer activity; `b` hides the dock.
-//! - click a scene to jump to its start, or drag across the timeline to scrub
-//! - `[` / `]`: previous/next scene start, `t`: switch between the studio and the focus view
+//! - hover the ruler to inspect a frame, click a scene to jump to its start, or drag to scrub
+//! - drag the top edge of the bottom timeline to resize it, double-click to restore automatic sizing
+//! - the buttons beside play step by one frame in wide windows. The curved arrows seek one second
+//! - `[` / `]`: previous/next scene start, `t`: restore the timeline
+//! - Right-click to comment or right-drag to draw. Shift-drag selects a rectangle.
+//!   Left-drag to draw. Cmd/Ctrl+Z undoes text and marks, Cmd/Ctrl+Shift+Z redoes them.
+//!   Click away to discard a blank draft. Option+Delete and Ctrl+W delete a word.
+//! - Enter sends, Shift+Enter or Option+Enter adds a line, Esc closes and discards an unsent draft.
+//!   Each send flushes one `fframes.review` JSON line to stdout. Copy all above the
+//!   timeline or Cmd/Ctrl+Shift+C copies every sent line in submission order.
+//!   Drawings and selections include an `image_path` to the annotated PNG in the
+//!   temporary review directory. Comments and marks fade within five seconds of their
+//!   frame, limited to the scene. Click a card or timeline marker to read the full
+//!   comment and seek to its frame. Space resumes playback from a sent comment.
 //! - scroll the audio lanes to browse overlapping clips
 //! - `r`: toggle looping, `f`: full screen, `q`/`Esc`: quit
 //!
@@ -40,6 +52,7 @@ mod icons;
 mod motion;
 mod options;
 mod presenter;
+mod review;
 mod scheduler;
 mod studio;
 
@@ -160,8 +173,9 @@ pub fn play<'a, 'media: 'a, TVideo: Video + Sync>(
     let mut app = App::new(
         AppConfig {
             title: options.title,
+            video_size: (TVideo::WIDTH as u32, TVideo::HEIGHT as u32),
             window_size,
-            fit_portrait_to_screen: aspect < 1. && options.window_size.is_none(),
+            fit_to_screen: options.window_size.is_none(),
             backend: options.backend,
             vsync: options.vsync,
             studio: studio::Studio::new(

@@ -194,6 +194,14 @@ the video again after every change. Once the changes are ready to review:
 2. Explicitly offer to run that preview for the user. If they have already authorized
    opening or refreshing the preview, show the command and continue within that authorization.
 
+When running a native preview for review, keep stdout attached and check for JSON lines
+with `"event":"fframes.review"` while the window is open. The user can right-click the picture to comment,
+drag to draw and send with Enter. Treat the text as video feedback. Locate the requested
+change using the zero-based frame and scene-local frames. When a review includes
+`image_path`, inspect that local PNG to see the frame with the user's selection or
+drawing. Anchors and rectangles use source pixels measured from the top left. Check for additional comments before closing
+the review session. Older players may have no comment controls.
+
 After a requested change, set the command's start time to a specific second at or just before
 the changed section, with enough lead-in to see its entrance or transition. For example,
 `preview 8.5s` lets the user review a change around 9 seconds without replaying the beginning.
