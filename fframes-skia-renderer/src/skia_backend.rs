@@ -53,7 +53,7 @@ impl<'a, TSkiaBackend: SkiaBackend> SkiaFFramesRenderer<'a, TSkiaBackend> {
     }
 
     /// Whether video frames decoded on the GPU are drawn from there when the backend can
-    /// (the Vulkan backend of [`crate::vulkan::SkiaVulkanCtx::new_shared_with_encoder`] with a
+    /// (the Vulkan backend of `SkiaVulkanCtx::new_shared_with_encoder` with a
     /// hardware encoder), instead of being downloaded, converted and uploaded again. On by
     /// default; turn it off to take the CPU conversion, for example to compare the two.
     pub fn gpu_video_frames(mut self, gpu_video_frames: bool) -> Self {

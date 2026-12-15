@@ -398,7 +398,7 @@ pub enum DecodeMode {
     Software,
     /// Like `Configured`, for a render that draws the frames on the GPU of the Vulkan device
     /// it shares with its decoders and encoder (feature `vulkan`, see
-    /// [`shared_vulkan_device`](crate::shared_vulkan_device)): Vulkan decoders open that
+    /// `shared_vulkan_device`): Vulkan decoders open that
     /// device instead of one of their own. Without the feature this is `Configured`.
     GpuFrames {
         /// Maximum number of frames the render pipeline can hold at once.
