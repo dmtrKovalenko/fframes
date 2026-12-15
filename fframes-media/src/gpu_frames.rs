@@ -66,7 +66,7 @@ pub fn set_gpu_frame_budget(bytes: usize) {
 
 /// GPU memory returned when the decoder and its last retained frame are dropped.
 #[derive(Debug)]
-pub(crate) struct Reservation {
+struct Reservation {
     reserved: &'static AtomicUsize,
     bytes: usize,
 }
@@ -75,18 +75,6 @@ impl Drop for Reservation {
     fn drop(&mut self) {
         self.reserved.fetch_sub(self.bytes, Ordering::SeqCst);
     }
-}
-
-/// Reserves up to `wanted` frames of `frame_bytes` from the budget. Returns the reservation
-/// and the number of frames it covers, `None` when fewer than [`MIN_GPU_FRAMES`] are left.
-pub(crate) fn reserve(frame_bytes: usize, wanted: usize) -> Option<(Reservation, usize)> {
-    release_unused_gpu_frames();
-    reserve_from(
-        &RESERVED,
-        BUDGET.load(Ordering::SeqCst),
-        frame_bytes,
-        wanted,
-    )
 }
 
 fn reserve_from(
@@ -122,7 +110,24 @@ pub(crate) struct GpuFrames {
 }
 
 impl GpuFrames {
-    pub(crate) fn new(reservation: Reservation, limit: usize) -> Self {
+    /// Vulkan allocates decoder surfaces on demand. Bound the references
+    /// we retain, independently of libav's dynamic pool.
+    pub(crate) fn reserve_nv12(width: i32, height: i32, wanted: usize) -> Option<Self> {
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        let aligned = |size: i32| (size as usize).next_multiple_of(64);
+        let bytes = aligned(width)
+            .checked_mul(aligned(height))?
+            .checked_mul(3)?
+            / 2;
+        release_unused_gpu_frames();
+        let (reservation, limit) =
+            reserve_from(&RESERVED, BUDGET.load(Ordering::SeqCst), bytes, wanted)?;
+        Some(Self::new(reservation, limit))
+    }
+
+    fn new(reservation: Reservation, limit: usize) -> Self {
         Self {
             reservation: Arc::new(reservation),
             limit,
@@ -243,6 +248,12 @@ impl std::fmt::Debug for GpuVideoFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unknown_frame_size_cannot_reserve_gpu_memory() {
+        assert!(GpuFrames::reserve_nv12(0, 1080, 4).is_none());
+        assert!(GpuFrames::reserve_nv12(1920, -1, 4).is_none());
+    }
 
     #[test]
     fn pixel_conversion_retries_failures_and_caches_success() {

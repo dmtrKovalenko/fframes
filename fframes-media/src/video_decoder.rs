@@ -813,12 +813,8 @@ impl FFmpegDecoder {
                 )));
             }
 
-            let wanted_gpu_frames = match mode {
-                DecodeMode::GpuFrames { max_frames } => max_frames,
-                _ => 0,
-            };
             let (mut codec_ctx, video_stream_info, gpu_frames) =
-                Self::open_codec_context(fmt_ctx, mode, wanted_gpu_frames)
+                Self::open_codec_context(fmt_ctx, mode)
                     .inspect_err(|_| avformat_close_input(&raw mut fmt_ctx))?;
             let frame_buf = FFmpegFrameBuf::new(
                 filename.to_string_lossy().into_owned(),
@@ -886,7 +882,6 @@ impl FFmpegDecoder {
     unsafe fn open_codec_context(
         fmt_ctx: *mut AVFormatContext,
         mode: DecodeMode,
-        wanted_gpu_frames: usize,
     ) -> Result<(*mut AVCodecContext, VideoStreamInfo, Option<GpuFrames>)> {
         unsafe {
             let ret = av_find_best_stream(
@@ -931,52 +926,33 @@ impl FFmpegDecoder {
 
             // Prefer the shared device only for streams that can produce
             // drawable NV12. The actual frame still has to pass the runtime checks.
-            let prefer_vulkan = matches!(mode, DecodeMode::GpuFrames { .. })
-                && gpu_frame_candidate(
-                    (*video_dec_ctx).pix_fmt,
-                    sample_aspect_ratio(
-                        (*stream).sample_aspect_ratio,
-                        (*video_dec_ctx).sample_aspect_ratio,
-                    ),
-                );
+            let aspect = sample_aspect_ratio(
+                (*stream).sample_aspect_ratio,
+                (*video_dec_ctx).sample_aspect_ratio,
+            );
+            let mut gpu_frames = if let DecodeMode::GpuFrames { max_frames } = mode
+                && cfg!(feature = "vulkan")
+                && gpu_frame_candidate((*video_dec_ctx).pix_fmt, aspect)
+            {
+                GpuFrames::reserve_nv12((*video_dec_ctx).width, (*video_dec_ctx).height, max_frames)
+            } else {
+                None
+            };
             let hw_pix_fmt = find_hw_acceleration_for_codec(
                 &mut (*video_dec_ctx).hw_device_ctx,
                 dec,
                 mode,
-                prefer_vulkan,
+                gpu_frames.is_some(),
             );
-            let mut gpu_frames = None;
+            if hw_pix_fmt != Some(AVPixelFormat::AV_PIX_FMT_VULKAN) {
+                gpu_frames = None;
+            }
             if let Some(hw_pix_fmt) = hw_pix_fmt {
                 (*video_dec_ctx).opaque = hw_pix_fmt as i32 as *mut c_void;
                 (*video_dec_ctx).get_format = Some(get_hw_format);
-                if prefer_vulkan && hw_pix_fmt == AVPixelFormat::AV_PIX_FMT_VULKAN {
-                    // The frames of the render stay in the pool, so it needs room for them
-                    // beside the decoder's own references.
-                    let (width, height) =
-                        ((*(*stream).codecpar).width, (*(*stream).codecpar).height);
-                    let aligned = |size: i32| (size.max(0) as usize).next_multiple_of(64);
-                    let frame_bytes = aligned(width)
-                        .saturating_mul(aligned(height))
-                        .saturating_mul(3)
-                        / 2;
-                    if let Some((reservation, frames)) = crate::gpu_frames::reserve(
-                        frame_bytes,
-                        wanted_gpu_frames.min(i32::MAX as usize),
-                    ) {
-                        (*video_dec_ctx).extra_hw_frames = frames as i32;
-                        gpu_frames = Some(GpuFrames::new(reservation, frames));
-                    }
-                }
             }
 
             let ret = avcodec_open2(video_dec_ctx, dec, ptr::null_mut());
-            if ret < 0 && gpu_frames.is_some() {
-                // The GPU has no room for the pool of frames to keep: open the decoder
-                // without them, its frames are downloaded.
-                avcodec_free_context(&raw mut video_dec_ctx);
-                drop(gpu_frames);
-                return Self::open_codec_context(fmt_ctx, mode, 0);
-            }
             if ret < 0 {
                 avcodec_free_context(&raw mut video_dec_ctx);
                 return Err(FFramesMediaError::LibAVAudioDecodingError((
