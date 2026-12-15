@@ -74,6 +74,7 @@ pub(crate) struct Pipeline<'p, 'a, 'media, TVideo: Video + Sync + Send, TBackend
     pub(crate) output: &'p Path,
     pub(crate) pipeline_config: SkiaPipelineConfig,
     pub(crate) frame_export: SkiaFrameExport,
+    pub(crate) gpu_video_frames: bool,
     pub(crate) skia: &'p TBackend,
     pub(crate) timeline: &'a ResolvedRenderingTimeline<'a, AudioTimelineSamples>,
     pub(crate) usvg_options: &'a usvgr::Options<'a>,
@@ -130,6 +131,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
         output,
         pipeline_config,
         frame_export,
+        gpu_video_frames,
         skia,
         timeline,
         usvg_options,
@@ -210,7 +212,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
     } else {
         scheduler
     };
-    let gpu_video_frames = skia.shares_device_with_decoders(&encoder_input);
+    let gpu_video_frames = gpu_video_frames && skia.shares_device_with_decoders(&encoder_input);
     let writer = writer.with_encoder_input(encoder_input);
 
     #[cfg(feature = "debug")]
@@ -262,7 +264,9 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
                         usvg_options,
                         font_db,
                         tree_sender,
-                        gpu_video_frames,
+                        // A decoder can fill the tree queue while each GPU context
+                        // draws a frame and the generator prepares the next one.
+                        gpu_video_frames.then_some(queue_size + gpu_contexts + 1),
                         pipeline_config.cache.text_capacity,
                         ctx,
                         failed,
@@ -330,6 +334,10 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
             .collect::<Vec<_>>()
     });
 
+    if gpu_video_frames {
+        fframes::media::release_unused_gpu_frames();
+    }
+
     // report the error that stopped the pipeline rather than the ones it caused
     if let Some(err) = results.into_iter().filter_map(Result::err).min_by_key(
         |err| matches!(err, FFramesRendererError::Custom(message) if message.contains("closed")),
@@ -370,7 +378,7 @@ fn generate_frames<'a, 'media: 'a, TVideo: Video + Sync + Send>(
     usvg_options: &'a usvgr::Options<'a>,
     font_db: &'a usvgr::fontdb::Database,
     tree_sender: SyncSender<(FrameClaim, usvgr::Tree)>,
-    gpu_video_frames: bool,
+    gpu_frame_limit: Option<usize>,
     text_cache_capacity: usize,
     ctx: &'a FFramesContext<'a, 'media>,
     failed: &AtomicBool,
@@ -380,8 +388,8 @@ fn generate_frames<'a, 'media: 'a, TVideo: Video + Sync + Send>(
     let mut converter_cache = usvgr::Cache::new_with_text_cache(text_cache_capacity);
     // Trees in flight own their image pixels. Each decoder only needs its latest frame.
     let video_decoders_worker = VideoDecodersWorker::default();
-    let video_decoders_worker = if gpu_video_frames {
-        video_decoders_worker.with_gpu_frames()
+    let video_decoders_worker = if let Some(limit) = gpu_frame_limit {
+        video_decoders_worker.with_gpu_frames(limit)
     } else {
         video_decoders_worker
     };

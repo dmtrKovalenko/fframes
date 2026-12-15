@@ -57,6 +57,15 @@ impl<T> Markers<T> {
             .map(|(_, value)| Arc::clone(value))
     }
 
+    /// Reclaim entries even when their resources are needed to create the next marker.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn prune(&self) {
+        self.entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(image, _)| image.strong_count() > 0);
+    }
+
     /// Drops the values for which `keep` is false.
     pub fn retain(&self, keep: impl Fn(&T) -> bool) {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);

@@ -1,5 +1,6 @@
 use crate::FFramesMediaError;
 use crate::error::Result;
+use crate::gpu_frames::{GpuFrames, GpuVideoFrame};
 use crate::video_types::{FrameConvertOptions, PlaybackSpeed};
 use ffmpeg_sys_fframes::SwsFlags::{SWS_BICUBIC, SWS_BILINEAR};
 use ffmpeg_sys_fframes::*;
@@ -88,16 +89,23 @@ pub fn decode_video_resource(s: &str) -> Option<(&str, i64)> {
     Some((resource, pts_str.parse().ok()?))
 }
 
-/// The libswscale coefficients (`SWS_CS_*`) for a source tagged with `space`. A source with
+/// Both swscale and GPU renderers use the source dimensions before resizing. A source with
 /// no matrix tag is taken as BT.709 when it is HD (1280 wide, so cropped widescreen counts,
 /// or taller than PAL's 576 lines) and BT.601 otherwise, as players do.
-fn yuv_coefficients(space: AVColorSpace, width: i32, height: i32) -> libc::c_int {
+fn source_matrix(space: AVColorSpace, width: i32, height: i32) -> AVColorSpace {
     match space {
+        AVColorSpace::AVCOL_SPC_UNSPECIFIED if width >= 1280 || height > 576 => {
+            AVColorSpace::AVCOL_SPC_BT709
+        }
+        AVColorSpace::AVCOL_SPC_UNSPECIFIED => AVColorSpace::AVCOL_SPC_SMPTE170M,
+        other => other,
+    }
+}
+
+fn yuv_coefficients(space: AVColorSpace, width: i32, height: i32) -> libc::c_int {
+    match source_matrix(space, width, height) {
         AVColorSpace::AVCOL_SPC_BT709 => SWS_CS_ITU709,
-        AVColorSpace::AVCOL_SPC_UNSPECIFIED if width >= 1280 || height > 576 => SWS_CS_ITU709,
-        AVColorSpace::AVCOL_SPC_BT470BG
-        | AVColorSpace::AVCOL_SPC_SMPTE170M
-        | AVColorSpace::AVCOL_SPC_UNSPECIFIED => SWS_CS_ITU601,
+        AVColorSpace::AVCOL_SPC_BT470BG | AVColorSpace::AVCOL_SPC_SMPTE170M => SWS_CS_ITU601,
         AVColorSpace::AVCOL_SPC_FCC => SWS_CS_FCC,
         AVColorSpace::AVCOL_SPC_SMPTE240M => SWS_CS_SMPTE240M,
         AVColorSpace::AVCOL_SPC_BT2020_NCL => SWS_CS_BT2020,
@@ -392,7 +400,10 @@ pub enum DecodeMode {
     /// it shares with its decoders and encoder (feature `vulkan`, see
     /// [`shared_vulkan_device`](crate::shared_vulkan_device)): Vulkan decoders open that
     /// device instead of one of their own. Without the feature this is `Configured`.
-    GpuFrames,
+    GpuFrames {
+        /// Maximum number of frames the render pipeline can hold at once.
+        max_frames: usize,
+    },
 }
 
 #[derive(Debug)]
@@ -422,6 +433,8 @@ pub struct FFmpegDecoder {
     recent: VecDeque<*mut AVFrame>,
     recent_capacity: usize,
     seeks: u64,
+    /// Whether the stream's frames can be kept on the GPU, known after the first frame.
+    gpu_stream_ok: Option<bool>,
 }
 
 /// Frames the preview keeps for out-of-order requests, see `FFmpegDecoder::recent`.
@@ -479,6 +492,8 @@ pub struct FFmpegFrameBuf {
     latest_av_frame: *mut AVFrame,
     video_stream_info: VideoStreamInfo,
     converted: Arc<Mutex<ConvertedFrames>>,
+    /// Shared by the decoder cursor and the frames retained from its pool.
+    gpu_frames: Option<GpuFrames>,
 }
 
 impl Drop for FFmpegFrameBuf {
@@ -506,6 +521,7 @@ impl FFmpegFrameBuf {
         resource_name: String,
         video_stream_info: VideoStreamInfo,
         buf_size: usize,
+        gpu_frames: Option<GpuFrames>,
     ) -> Result<Self> {
         unsafe {
             let av_frame = av_frame_alloc();
@@ -517,6 +533,7 @@ impl FFmpegFrameBuf {
             Ok(FFmpegFrameBuf {
                 video_stream_info,
                 latest_av_frame: av_frame,
+                gpu_frames,
                 resource_name: resource_name.into(),
                 converted: Arc::new(Mutex::new(ConvertedFrames {
                     scaler: sws_ctx,
@@ -562,7 +579,10 @@ impl FFmpegFrameBuf {
 
         let mut pixels = converted.free_pixels();
         let scaler = &mut converted.scaler;
-        unsafe { scaler.convert(options, self.latest_av_frame, &mut pixels)? };
+        // A frame that stayed on the GPU is downloaded first.
+        let downloaded = unsafe { download_gpu_frame(self.latest_av_frame)? };
+        let source = downloaded.as_ref().map_or(self.latest_av_frame, |f| f.0);
+        unsafe { scaler.convert(options, source, &mut pixels)? };
         if scaler.source_has_alpha {
             premultiply_alpha(&mut pixels);
         }
@@ -578,6 +598,62 @@ impl FFmpegFrameBuf {
             image: Arc::clone(&image),
         });
         Ok(image)
+    }
+
+    pub(crate) fn latest_frame_ptr(&self) -> *mut AVFrame {
+        self.latest_av_frame
+    }
+
+    /// The latest frame as a [`GpuVideoFrame`] when it is a Vulkan frame the decoder kept on
+    /// the GPU, `None` when it is in memory. `options` are the conversion the pixels would
+    /// get ([`GpuVideoFrame::pixels`]).
+    pub fn gpu_frame(&self, options: Option<&FrameConvertOptions>) -> Option<GpuVideoFrame> {
+        let info = &self.video_stream_info;
+        let frame = unsafe {
+            if self.latest_av_frame.is_null()
+                || (*self.latest_av_frame).format != AVPixelFormat::AV_PIX_FMT_VULKAN as i32
+            {
+                return None;
+            }
+            let frame = av_frame_clone(self.latest_av_frame);
+            if frame.is_null() {
+                return None;
+            }
+            frame
+        };
+        let colors = unsafe {
+            (
+                source_matrix(
+                    match (*frame).colorspace {
+                        AVColorSpace::AVCOL_SPC_UNSPECIFIED => info.color_space,
+                        color_space => color_space,
+                    },
+                    info.width,
+                    info.height,
+                ),
+                match (*frame).color_range {
+                    AVColorRange::AVCOL_RANGE_UNSPECIFIED => info.color_range,
+                    color_range => color_range,
+                },
+            )
+        };
+        let display = options.map_or(
+            (info.display_width as u32, info.display_height as u32),
+            |options| (options.resize.width, options.resize.height),
+        );
+        Some(GpuVideoFrame::new(
+            FFmpegFrameBuf {
+                resource_name: Arc::clone(&self.resource_name),
+                latest_av_frame: frame,
+                video_stream_info: self.video_stream_info,
+                converted: Arc::clone(&self.converted),
+                gpu_frames: self.gpu_frames.clone(),
+            },
+            options.copied(),
+            (info.width as u32, info.height as u32),
+            display,
+            colors,
+        ))
     }
 
     /// Returns the timestamp of the frame in the native frame timebase
@@ -633,11 +709,14 @@ impl FFmpegDecoder {
         if latest_av_frame.is_null() {
             return Err(FFramesMediaError::LibAVAllocationError("frame"));
         }
+        let on_gpu =
+            unsafe { (*latest_av_frame).format } == AVPixelFormat::AV_PIX_FMT_VULKAN as i32;
         Ok(Arc::new(FFmpegFrameBuf {
             latest_av_frame,
             resource_name: Arc::clone(&frame.resource_name),
             video_stream_info: self.video_stream_info,
             converted: Arc::clone(&frame.converted),
+            gpu_frames: frame.gpu_frames.as_ref().filter(|_| on_gpu).cloned(),
         }))
     }
 
@@ -734,12 +813,18 @@ impl FFmpegDecoder {
                 )));
             }
 
-            let (mut codec_ctx, video_stream_info) = Self::open_codec_context(fmt_ctx, mode)
-                .inspect_err(|_| avformat_close_input(&raw mut fmt_ctx))?;
+            let wanted_gpu_frames = match mode {
+                DecodeMode::GpuFrames { max_frames } => max_frames,
+                _ => 0,
+            };
+            let (mut codec_ctx, video_stream_info, gpu_frames) =
+                Self::open_codec_context(fmt_ctx, mode, wanted_gpu_frames)
+                    .inspect_err(|_| avformat_close_input(&raw mut fmt_ctx))?;
             let frame_buf = FFmpegFrameBuf::new(
                 filename.to_string_lossy().into_owned(),
                 video_stream_info,
                 buffer_size,
+                gpu_frames,
             )
             .inspect_err(|_| {
                 avcodec_free_context(&raw mut codec_ctx);
@@ -768,12 +853,16 @@ impl FFmpegDecoder {
                 has_decoded_frame: false,
                 recent: VecDeque::new(),
                 // Export workers own their decoders and read in order.
-                recent_capacity: if matches!(mode, DecodeMode::Configured | DecodeMode::GpuFrames) {
+                recent_capacity: if matches!(
+                    mode,
+                    DecodeMode::Configured | DecodeMode::GpuFrames { .. }
+                ) {
                     0
                 } else {
                     RECENT_FRAMES
                 },
                 seeks: 0,
+                gpu_stream_ok: None,
             };
 
             decoder.pkt = av_packet_alloc();
@@ -797,7 +886,8 @@ impl FFmpegDecoder {
     unsafe fn open_codec_context(
         fmt_ctx: *mut AVFormatContext,
         mode: DecodeMode,
-    ) -> Result<(*mut AVCodecContext, VideoStreamInfo)> {
+        wanted_gpu_frames: usize,
+    ) -> Result<(*mut AVCodecContext, VideoStreamInfo, Option<GpuFrames>)> {
         unsafe {
             let ret = av_find_best_stream(
                 fmt_ctx,
@@ -841,12 +931,40 @@ impl FFmpegDecoder {
 
             let hw_pix_fmt =
                 find_hw_acceleration_for_codec(&mut (*video_dec_ctx).hw_device_ctx, dec, mode);
+            let mut gpu_frames = None;
             if let Some(hw_pix_fmt) = hw_pix_fmt {
                 (*video_dec_ctx).opaque = hw_pix_fmt as i32 as *mut c_void;
                 (*video_dec_ctx).get_format = Some(get_hw_format);
+                if matches!(mode, DecodeMode::GpuFrames { .. })
+                    && hw_pix_fmt == AVPixelFormat::AV_PIX_FMT_VULKAN
+                {
+                    // The frames of the render stay in the pool, so it needs room for them
+                    // beside the decoder's own references.
+                    let (width, height) =
+                        ((*(*stream).codecpar).width, (*(*stream).codecpar).height);
+                    let aligned = |size: i32| (size.max(0) as usize).next_multiple_of(64);
+                    let frame_bytes = aligned(width)
+                        .saturating_mul(aligned(height))
+                        .saturating_mul(3)
+                        / 2;
+                    if let Some((reservation, frames)) = crate::gpu_frames::reserve(
+                        frame_bytes,
+                        wanted_gpu_frames.min(i32::MAX as usize),
+                    ) {
+                        (*video_dec_ctx).extra_hw_frames = frames as i32;
+                        gpu_frames = Some(GpuFrames::new(reservation, frames));
+                    }
+                }
             }
 
             let ret = avcodec_open2(video_dec_ctx, dec, ptr::null_mut());
+            if ret < 0 && gpu_frames.is_some() {
+                // The GPU has no room for the pool of frames to keep: open the decoder
+                // without them, its frames are downloaded.
+                avcodec_free_context(&raw mut video_dec_ctx);
+                drop(gpu_frames);
+                return Self::open_codec_context(fmt_ctx, mode, 0);
+            }
             if ret < 0 {
                 avcodec_free_context(&raw mut video_dec_ctx);
                 return Err(FFramesMediaError::LibAVAudioDecodingError((
@@ -892,6 +1010,7 @@ impl FFmpegDecoder {
                     duration: stream_duration(fmt_ctx, stream),
                     frame_rate: (*stream).r_frame_rate,
                 },
+                gpu_frames,
             ))
         }
     }
@@ -1007,6 +1126,27 @@ impl FFmpegDecoder {
         }
     }
 
+    /// Whether `frame` (a frame of the hardware pool) stays on the GPU: the decoder keeps
+    /// frames there ([`DecodeMode::GpuFrames`]), has room for one more, and the frame is
+    /// one a rendering backend can draw from the GPU, see [`gpu_frame_is_drawable`].
+    unsafe fn keeps_on_gpu(&mut self, frame: *mut AVFrame) -> bool {
+        let Some(gpu_frames) = &self.frame_buf.gpu_frames else {
+            return false;
+        };
+        if !gpu_frames.has_room() {
+            return false;
+        }
+        unsafe {
+            let info = self.video_stream_info;
+            // what the stream says does not change from frame to frame
+            let stream_ok = *self.gpu_stream_ok.get_or_insert_with(|| {
+                (info.display_width, info.display_height) == (info.width, info.height)
+                    && gpu_stream_is_drawable(frame)
+            });
+            stream_ok && gpu_frame_is_drawable(frame)
+        }
+    }
+
     /// If we are actually using hardware accelerated frames it is required to correctly
     /// move the data from the hardware surface to the software frame
     unsafe fn transfer_hardware_surface_data(&mut self, target_frame: *mut AVFrame) -> Result<()> {
@@ -1014,6 +1154,18 @@ impl FFmpegDecoder {
             Some(hw_pix_fmt) if hw_pix_fmt as i32 == (*target_frame).format => {
                 // A retained frame can still own the last transfer's software planes.
                 let output = self.frame_buf.latest_av_frame;
+                if self.keeps_on_gpu(target_frame) {
+                    // The frame stays in the pool: the output holds a reference to it.
+                    av_frame_unref(output);
+                    let ret = av_frame_ref(output, target_frame);
+                    if ret < 0 {
+                        return Err(FFramesMediaError::LibAVAudioDecodingError((
+                            ret,
+                            "Error retaining the hardware frame".to_string(),
+                        )));
+                    }
+                    return Ok(());
+                }
                 if self.map_videotoolbox && hw_pix_fmt == AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX {
                     // FFmpeg holds a read lock on the CVPixelBuffer until the last
                     // mapped frame reference drops. swscale can read its planes directly.
@@ -1027,6 +1179,7 @@ impl FFmpegDecoder {
                 // copy_props appends side data and merges dictionaries. Retire those
                 // along with the pixels if this destination already has frame metadata.
                 if (!(*output).buf[0].is_null() && av_frame_is_writable(output) == 0)
+                    || (*output).format == hw_pix_fmt as i32
                     || (*output).nb_side_data != 0
                     || !(*output).metadata.is_null()
                 {
@@ -1297,6 +1450,12 @@ unsafe fn find_hw_acceleration_for_codec(
             AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN,
         ];
 
+        let mut hw_types = hw_types;
+        if matches!(mode, DecodeMode::GpuFrames { .. }) {
+            // the device the render draws on decodes the frames it draws
+            hw_types.sort_by_key(|&hw_type| hw_type != AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN);
+        }
+
         for &hw_type in &hw_types {
             #[cfg(all(feature = "preview-videotoolbox", not(feature = "videotoolbox")))]
             if hw_type == AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX
@@ -1343,7 +1502,9 @@ unsafe fn create_hw_device(
     mode: DecodeMode,
 ) -> i32 {
     #[cfg(feature = "vulkan")]
-    if mode == DecodeMode::GpuFrames && hw_type == AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN {
+    if matches!(mode, DecodeMode::GpuFrames { .. })
+        && hw_type == AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN
+    {
         return unsafe { crate::shared_vulkan_device(hw_device_ctx) };
     }
     let _ = mode;
@@ -1381,6 +1542,94 @@ unsafe extern "C" fn get_hw_format(
 
         AVPixelFormat::AV_PIX_FMT_NONE
     }
+}
+
+/// A host copy of a Vulkan frame (`None` for any other frame, which already is one), made
+/// like the decoder's own transfers. The caller converts it and drops it.
+unsafe fn download_gpu_frame(frame: *mut AVFrame) -> Result<Option<HostFrame>> {
+    unsafe {
+        if (*frame).format != AVPixelFormat::AV_PIX_FMT_VULKAN as i32 {
+            return Ok(None);
+        }
+        let host = av_frame_alloc();
+        if host.is_null() {
+            return Err(FFramesMediaError::LibAVAllocationError("frame"));
+        }
+        let host = HostFrame(host);
+        if let Some(format) = find_hw_out_source_format(frame) {
+            (*host.0).format = format as i32;
+        }
+        let ret = av_hwframe_transfer_data(host.0, frame, 0);
+        if ret < 0 {
+            return Err(FFramesMediaError::LibAVAudioDecodingError((
+                ret,
+                "Error transferring data from GPU surface".to_string(),
+            )));
+        }
+        let ret = av_frame_copy_props(host.0, frame);
+        if ret < 0 {
+            return Err(FFramesMediaError::LibAVAudioDecodingError((
+                ret,
+                "Error copying hardware frame properties".to_string(),
+            )));
+        }
+        Ok(Some(host))
+    }
+}
+
+struct HostFrame(*mut AVFrame);
+
+impl Drop for HostFrame {
+    fn drop(&mut self) {
+        unsafe { av_frame_free(&raw mut self.0) }
+    }
+}
+
+/// What a backend needs to draw the frames of a Vulkan stream from the GPU, the same for all
+/// of its frames: NV12 in a pool of images it can copy from.
+#[cfg(feature = "vulkan")]
+// `data` of a frames context is the `AVHWFramesContext` libav allocated.
+#[allow(clippy::cast_ptr_alignment)]
+unsafe fn gpu_stream_is_drawable(frame: *mut AVFrame) -> bool {
+    /// `VK_IMAGE_USAGE_TRANSFER_SRC_BIT`
+    const TRANSFER_SRC: i32 = 0x1;
+    unsafe {
+        if (*frame).hw_frames_ctx.is_null() {
+            return false;
+        }
+        let frames = (*(*frame).hw_frames_ctx).data.cast::<AVHWFramesContext>();
+        let frames_hwctx = &*(*frames).hwctx.cast::<AVVulkanFramesContext>();
+        (*frames).sw_format == AVPixelFormat::AV_PIX_FMT_NV12
+            && frames_hwctx.usage & TRANSFER_SRC != 0
+    }
+}
+
+#[cfg(not(feature = "vulkan"))]
+unsafe fn gpu_stream_is_drawable(_frame: *mut AVFrame) -> bool {
+    false
+}
+
+/// Whether this frame can be drawn from the GPU by any queue: one image holding both planes,
+/// usable by every queue family. libav marks images `CONCURRENT` (queue family
+/// `VK_QUEUE_FAMILY_IGNORED`) whenever its device uses more than one queue family, which is
+/// the case wherever decoding has a queue family of its own. An image owned by a single
+/// family would need a queue family ownership transfer first; those frames are downloaded.
+#[cfg(feature = "vulkan")]
+// `data[0]` of a Vulkan frame is the `AVVkFrame` libav allocated.
+#[allow(clippy::cast_ptr_alignment)]
+unsafe fn gpu_frame_is_drawable(frame: *mut AVFrame) -> bool {
+    unsafe {
+        let vk_frame = (*frame).data[0].cast::<AVVkFrame>();
+        !vk_frame.is_null()
+            && (*vk_frame).img[0] != 0
+            && (*vk_frame).img[1] == 0
+            && (*vk_frame).queue_family[0] == u32::MAX
+    }
+}
+
+#[cfg(not(feature = "vulkan"))]
+unsafe fn gpu_frame_is_drawable(_frame: *mut AVFrame) -> bool {
+    false
 }
 
 unsafe fn find_hw_out_source_format(frame: *mut AVFrame) -> Option<AVPixelFormat> {
@@ -1603,6 +1852,18 @@ mod color_tests {
     }
 
     #[test]
+    fn gpu_matrix_uses_source_size_only_for_untagged_frames() {
+        use AVColorSpace::{
+            AVCOL_SPC_BT709 as HD, AVCOL_SPC_SMPTE170M as SD, AVCOL_SPC_UNSPECIFIED as UNKNOWN,
+        };
+        assert_eq!(source_matrix(UNKNOWN, 1280, 536), HD);
+        assert_eq!(source_matrix(UNKNOWN, 720, 577), HD);
+        assert_eq!(source_matrix(UNKNOWN, 720, 576), SD);
+        assert_eq!(source_matrix(SD, 1920, 1080), SD);
+        assert_eq!(source_matrix(HD, 640, 480), HD);
+    }
+
+    #[test]
     fn untagged_sources_use_bt709_for_hd_and_bt601_for_sd() {
         for (space, width, height, bt709) in [
             (AVColorSpace::AVCOL_SPC_UNSPECIFIED, WIDTH, 1080, true),
@@ -1769,5 +2030,51 @@ mod color_tests {
                 expected_rgb(yuv, false, format == AVPixelFormat::AV_PIX_FMT_YUVJ444P),
             );
         }
+    }
+}
+
+#[cfg(all(test, feature = "vulkan"))]
+mod gpu_frame_tests {
+    use super::*;
+
+    /// A frame whose `data[0]` is `vk_frame`, as the Vulkan decoder's frames are.
+    fn frame_of(vk_frame: &mut AVVkFrame) -> HostFrame {
+        unsafe {
+            let frame = av_frame_alloc();
+            (*frame).data[0] = ptr::from_mut(vk_frame).cast();
+            HostFrame(frame)
+        }
+    }
+
+    fn decoded() -> AVVkFrame {
+        let mut vk_frame: AVVkFrame = unsafe { std::mem::zeroed() };
+        vk_frame.img[0] = 1;
+        vk_frame.queue_family[0] = u32::MAX;
+        vk_frame
+    }
+
+    #[test]
+    fn only_single_image_frames_usable_by_every_queue_family_stay_on_the_gpu() {
+        let mut vk_frame = decoded();
+        let frame = frame_of(&mut vk_frame);
+        assert!(unsafe { gpu_frame_is_drawable(frame.0) });
+
+        // planes in images of their own
+        let mut separate = decoded();
+        separate.img[1] = 2;
+        let frame = frame_of(&mut separate);
+        assert!(!unsafe { gpu_frame_is_drawable(frame.0) });
+
+        // owned by one queue family (a decode family): downloaded instead
+        let mut owned = decoded();
+        owned.queue_family[0] = 2;
+        let frame = frame_of(&mut owned);
+        assert!(!unsafe { gpu_frame_is_drawable(frame.0) });
+
+        // no image
+        let mut empty = decoded();
+        empty.img[0] = 0;
+        let frame = frame_of(&mut empty);
+        assert!(!unsafe { gpu_frame_is_drawable(frame.0) });
     }
 }
