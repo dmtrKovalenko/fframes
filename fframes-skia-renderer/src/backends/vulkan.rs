@@ -343,7 +343,11 @@ impl SkiaVulkanCtx {
                     .min(2 << 30),
             );
 
-            let queue_locks = shared_queue_locks(device.handle(), &queues);
+            let queue_locks = super::vulkan_queue::shared_queue_locks(
+                &encoder_device,
+                queue_family_index,
+                queues.len(),
+            );
             Ok(SkiaVulkanCtx {
                 entry,
                 instance,
@@ -685,22 +689,6 @@ unsafe fn extension_names(names: *const *const c_char, count: i32) -> Vec<String
 
 fn queue_locks(queues: &[vk::Queue]) -> Vec<super::QueueLock> {
     queues.iter().map(|_| super::QueueLock::default()).collect()
-}
-
-/// All backends borrowing the process-wide `FFmpeg` device can submit to the same
-/// queues. Keep one lock per queue for the lifetime of that device (at most 16).
-#[cfg(feature = "vulkan-video")]
-fn shared_queue_locks(device: vk::Device, queues: &[vk::Queue]) -> Vec<super::QueueLock> {
-    use std::collections::HashMap;
-    use std::sync::{LazyLock, Mutex, PoisonError};
-
-    type Locks = HashMap<(vk::Device, vk::Queue), super::QueueLock>;
-    static LOCKS: LazyLock<Mutex<Locks>> = LazyLock::new(Mutex::default);
-    let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
-    queues
-        .iter()
-        .map(|&queue| locks.entry((device, queue)).or_default().clone())
-        .collect()
 }
 
 #[cfg(all(test, feature = "vulkan-video"))]

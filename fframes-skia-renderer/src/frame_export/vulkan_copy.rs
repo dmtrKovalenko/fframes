@@ -3,7 +3,6 @@
 
 use ash::vk;
 use fframes::AvBuffer;
-use fframes::ffmpeg_sys_fframes::{AVHWDeviceContext, AVVulkanDeviceContext};
 use fframes::{FFramesRendererError, FFramesRendererResult};
 
 pub(super) fn vulkan_error(what: &str, result: vk::Result) -> FFramesRendererError {
@@ -19,26 +18,13 @@ pub(crate) struct SharedQueueLock {
     pub(super) backend_lock: crate::QueueLock,
     pub(super) encoder_device: AvBuffer,
     pub(super) queue_family_index: u32,
-    pub(super) queue_index: u32,
 }
 
 impl SharedQueueLock {
     /// Runs `submit` while no other thread submits to the queue.
     pub(crate) fn locked<T>(&self, submit: impl FnOnce() -> T) -> T {
-        let _backend = crate::lock_queue(Some(&self.backend_lock));
-        unsafe {
-            let device = self.encoder_device.data::<AVHWDeviceContext>();
-            let hwctx = &*(*device).hwctx.cast::<AVVulkanDeviceContext>();
-
-            if let Some(lock) = hwctx.lock_queue {
-                lock(device, self.queue_family_index, self.queue_index);
-            }
-            let result = submit();
-            if let Some(unlock) = hwctx.unlock_queue {
-                unlock(device, self.queue_family_index, self.queue_index);
-            }
-            result
-        }
+        let _guard = crate::lock_queue(Some(&self.backend_lock));
+        submit()
     }
 }
 

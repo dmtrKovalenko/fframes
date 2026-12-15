@@ -209,6 +209,8 @@ impl VulkanFrameTarget {
         }
 
         let context = backend.create_context()?;
+        // On failure the partially built surfaces and context drop under both locks.
+        let _guard = crate::lock_queue(Some(&context.queue_lock));
         let mut gpu = context.gpu;
 
         let scene = gpu::surfaces::render_target(
@@ -251,10 +253,9 @@ impl VulkanFrameTarget {
         let ring = CopyRing::new(&device, queue_family_index, IN_FLIGHT_COPIES)?;
 
         let queue_lock = SharedQueueLock {
-            backend_lock: context.queue_lock,
+            backend_lock: context.queue_lock.clone(),
             encoder_device: encoder_device.clone(),
             queue_family_index,
-            queue_index: context.queue_index,
         };
         let video = plane_formats_supported(backend.instance(), backend.physical_device())
             .then(|| {

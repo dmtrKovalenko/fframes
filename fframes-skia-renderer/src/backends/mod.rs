@@ -2,6 +2,8 @@
 pub mod metal;
 #[cfg(feature = "vulkan")]
 pub mod vulkan;
+#[cfg(feature = "vulkan-video")]
+mod vulkan_queue;
 #[cfg(feature = "vulkan")]
 pub(crate) mod vulkan_readback;
 #[cfg(feature = "wgpu")]
@@ -15,12 +17,38 @@ use crate::{HardwareFrameTarget, SkiaFFramesRenderer};
 /// The lock of the GPU queue a context submits to, see [`SkiaContext::queue_lock`].
 pub type QueueLock = std::sync::Arc<std::sync::Mutex<()>>;
 
-/// Holds `lock` (when there is one) until the guard is dropped.
-pub fn lock_queue(lock: Option<&QueueLock>) -> Option<std::sync::MutexGuard<'_, ()>> {
-    lock.map(|lock| {
-        lock.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    })
+/// Holds both queue locks until the submission or readback completes.
+#[cfg(feature = "vulkan-video")]
+pub struct QueueGuard<'a> {
+    _backend: std::sync::MutexGuard<'a, ()>,
+    ffmpeg: Option<vulkan_queue::FfmpegGuard>,
+}
+
+#[cfg(feature = "vulkan-video")]
+impl Drop for QueueGuard<'_> {
+    fn drop(&mut self) {
+        // Release FFmpeg while the backend mutex still excludes other Skia contexts.
+        self.ffmpeg = None;
+    }
+}
+
+#[cfg(not(feature = "vulkan-video"))]
+pub type QueueGuard<'a> = std::sync::MutexGuard<'a, ()>;
+
+/// Holds `lock` (when there is one) until the guard is dropped. On the shared
+/// Vulkan device, take the backend mutex first and then the matching `FFmpeg` lock.
+pub fn lock_queue(lock: Option<&QueueLock>) -> Option<QueueGuard<'_>> {
+    let lock = lock?;
+    let backend = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    #[cfg(feature = "vulkan-video")]
+    return Some(QueueGuard {
+        _backend: backend,
+        ffmpeg: vulkan_queue::FfmpegGuard::acquire(lock),
+    });
+    #[cfg(not(feature = "vulkan-video"))]
+    Some(backend)
 }
 
 /// Reads the pixels of a GPU surface without keeping the queue of its context busy, see
