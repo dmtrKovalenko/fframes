@@ -1609,21 +1609,70 @@ unsafe fn gpu_stream_is_drawable(_frame: *mut AVFrame) -> bool {
     false
 }
 
+/// Read or update an AVVkFrame under libav's frame lock. Without both
+/// callbacks, leave the frame to libav's normal download path.
+///
+/// # Safety
+/// `frame` must be a live libav Vulkan frame for the duration of `use_frame`.
+/// The caller must respect libav's semaphore and layout rules and must not
+/// re-enter libav with this frame or retain access after the callback.
+#[cfg(feature = "vulkan")]
+#[doc(hidden)]
+#[allow(clippy::cast_ptr_alignment)]
+pub unsafe fn with_locked_vulkan_frame<T>(
+    frame: *mut AVFrame,
+    use_frame: impl FnOnce(&mut AVVkFrame, &AVHWFramesContext) -> Option<T>,
+) -> Option<T> {
+    struct FrameLock {
+        frames: *mut AVHWFramesContext,
+        image: *mut AVVkFrame,
+        unlock: unsafe extern "C" fn(*mut AVHWFramesContext, *mut AVVkFrame),
+    }
+
+    impl Drop for FrameLock {
+        fn drop(&mut self) {
+            unsafe { (self.unlock)(self.frames, self.image) }
+        }
+    }
+
+    unsafe {
+        let image = (*frame).data[0].cast::<AVVkFrame>();
+        if image.is_null() {
+            return None;
+        }
+        let frames = (*frame)
+            .hw_frames_ctx
+            .as_ref()?
+            .data
+            .cast::<AVHWFramesContext>();
+        let hw = frames.as_ref()?.hwctx.cast::<AVVulkanFramesContext>();
+        if hw.is_null() {
+            return None;
+        }
+        let (lock, unlock) = ((*hw).lock_frame?, (*hw).unlock_frame?);
+        lock(frames, image);
+        let _guard = FrameLock {
+            frames,
+            image,
+            unlock,
+        };
+        use_frame(&mut *image, &*frames)
+    }
+}
+
 /// Whether this frame can be drawn from the GPU by any queue: one image holding both planes,
 /// usable by every queue family. libav marks images `CONCURRENT` (queue family
 /// `VK_QUEUE_FAMILY_IGNORED`) whenever its device uses more than one queue family, which is
 /// the case wherever decoding has a queue family of its own. An image owned by a single
 /// family would need a queue family ownership transfer first; those frames are downloaded.
 #[cfg(feature = "vulkan")]
-// `data[0]` of a Vulkan frame is the `AVVkFrame` libav allocated.
-#[allow(clippy::cast_ptr_alignment)]
 unsafe fn gpu_frame_is_drawable(frame: *mut AVFrame) -> bool {
     unsafe {
-        let vk_frame = (*frame).data[0].cast::<AVVkFrame>();
-        !vk_frame.is_null()
-            && (*vk_frame).img[0] != 0
-            && (*vk_frame).img[1] == 0
-            && (*vk_frame).queue_family[0] == u32::MAX
+        with_locked_vulkan_frame(frame, |image, _| {
+            (image.img[0] != 0 && image.img[1] == 0 && image.queue_family[0] == u32::MAX)
+                .then_some(())
+        })
+        .is_some()
     }
 }
 
@@ -2037,12 +2086,41 @@ mod color_tests {
 mod gpu_frame_tests {
     use super::*;
 
-    /// A frame whose `data[0]` is `vk_frame`, as the Vulkan decoder's frames are.
-    fn frame_of(vk_frame: &mut AVVkFrame) -> HostFrame {
+    // Make the real image visible only while locked. Count both callbacks
+    // even on paths that reject the frame.
+    unsafe extern "C" fn lock(_: *mut AVHWFramesContext, image: *mut AVVkFrame) {
         unsafe {
-            let frame = av_frame_alloc();
-            (*frame).data[0] = ptr::from_mut(vk_frame).cast();
-            HostFrame(frame)
+            (*image).img[0] = (*image).img[2];
+            (*image).sem_value[0] += 1;
+        }
+    }
+
+    unsafe extern "C" fn unlock(_: *mut AVHWFramesContext, image: *mut AVVkFrame) {
+        unsafe {
+            (*image).img[0] = 0;
+            (*image).sem_value[1] += 1;
+        }
+    }
+
+    fn drawable(mut image: AVVkFrame, paired: bool) -> bool {
+        unsafe {
+            // AVVkFrameFlags has no zero discriminant in the Rust bindings.
+            let mut hw = std::mem::MaybeUninit::<AVVulkanFramesContext>::zeroed();
+            let hw_ptr = hw.as_mut_ptr();
+            (*hw_ptr).flags = AVVkFrameFlags::AV_VK_FRAME_FLAG_NONE;
+            (*hw_ptr).lock_frame = Some(lock);
+            (*hw_ptr).unlock_frame = paired.then_some(unlock);
+            let frame = HostFrame(av_frame_alloc());
+            let ctx = av_buffer_allocz(std::mem::size_of::<AVHWFramesContext>());
+            (*(*ctx).data.cast::<AVHWFramesContext>()).hwctx = hw_ptr.cast();
+            (*frame.0).hw_frames_ctx = ctx;
+            (*frame.0).data[0] = ptr::from_mut(&mut image).cast();
+            image.img[2] = image.img[0];
+            image.img[0] = 0;
+            let result = gpu_frame_is_drawable(frame.0);
+            assert_eq!(image.sem_value[..2], [u64::from(paired); 2]);
+            assert_eq!(image.img[0], 0);
+            result
         }
     }
 
@@ -2054,27 +2132,24 @@ mod gpu_frame_tests {
     }
 
     #[test]
-    fn only_single_image_frames_usable_by_every_queue_family_stay_on_the_gpu() {
-        let mut vk_frame = decoded();
-        let frame = frame_of(&mut vk_frame);
-        assert!(unsafe { gpu_frame_is_drawable(frame.0) });
+    fn a_missing_unlock_callback_prevents_locking() {
+        assert!(!drawable(decoded(), false));
+    }
 
-        // planes in images of their own
+    #[test]
+    fn only_single_image_frames_usable_by_every_queue_family_stay_on_the_gpu() {
+        assert!(drawable(decoded(), true));
+
         let mut separate = decoded();
         separate.img[1] = 2;
-        let frame = frame_of(&mut separate);
-        assert!(!unsafe { gpu_frame_is_drawable(frame.0) });
+        assert!(!drawable(separate, true));
 
-        // owned by one queue family (a decode family): downloaded instead
         let mut owned = decoded();
         owned.queue_family[0] = 2;
-        let frame = frame_of(&mut owned);
-        assert!(!unsafe { gpu_frame_is_drawable(frame.0) });
+        assert!(!drawable(owned, true));
 
-        // no image
         let mut empty = decoded();
         empty.img[0] = 0;
-        let frame = frame_of(&mut empty);
-        assert!(!unsafe { gpu_frame_is_drawable(frame.0) });
+        assert!(!drawable(empty, true));
     }
 }

@@ -19,14 +19,14 @@
 //!
 //! Any frame this can not take is left to the caller, which draws its pixels.
 
-use super::vulkan_copy::{CopyRing, SharedQueueLock};
+use super::vulkan_copy::{CopyCommands, CopyRing, SharedQueueLock};
 use crate::render::gpu_video::GpuVideoSource;
 use ash::vk::{self, Handle};
 use fframes::ffmpeg_sys_fframes::{
     AVColorRange, AVColorSpace, AVHWDeviceContext, AVHWFramesContext, AVVkFrame,
     AVVulkanDeviceContext, AVVulkanFramesContext,
 };
-use fframes::media::GpuVideoFrame;
+use fframes::media::{GpuVideoFrame, with_locked_vulkan_frame};
 use fframes::{AvBuffer, FFramesRendererResult};
 use skia_safe::gpu::{
     self, BackendTexture, RecordingContext, SurfaceOrigin, YUVABackendTextures,
@@ -323,38 +323,29 @@ impl VulkanVideoFrames {
         Some(self.sets.len() - 1)
     }
 
-    /// Whether `frame` can be copied from here. Returns the `AVVkFrame` and the frames context.
-    // `data[0]` of a Vulkan frame is the `AVVkFrame` libav allocated.
-    #[allow(clippy::cast_ptr_alignment)]
+    /// Check the locked image immediately before recording the copy.
     unsafe fn usable(
         &self,
-        frame: &GpuVideoFrame,
-    ) -> Option<(*mut AVVkFrame, *mut AVHWFramesContext)> {
+        vk_frame: &AVVkFrame,
+        frames: &AVHWFramesContext,
+        picture: (u32, u32),
+    ) -> Option<()> {
         unsafe {
-            let raw = frame.as_ptr();
-            let vk_frame = (*raw).data[0].cast::<AVVkFrame>();
-            if vk_frame.is_null() || (*raw).hw_frames_ctx.is_null() {
-                return None;
-            }
-            let frames = (*(*raw).hw_frames_ctx).data.cast::<AVHWFramesContext>();
-            let frames_hwctx = &*(*frames).hwctx.cast::<AVVulkanFramesContext>();
-            let device = &*(*(*frames).device_ctx)
-                .hwctx
-                .cast::<AVVulkanDeviceContext>();
+            let frames_hwctx = &*frames.hwctx.cast::<AVVulkanFramesContext>();
+            let device = &*(*frames.device_ctx).hwctx.cast::<AVVulkanDeviceContext>();
             let facts = FrameFacts {
                 same_device: device.act_dev as usize as u64 == self.device_handle,
-                first_image: (*vk_frame).img[0] != 0,
-                second_image: (*vk_frame).img[1] != 0,
+                first_image: vk_frame.img[0] != 0,
+                second_image: vk_frame.img[1] != 0,
                 nv12: frames_hwctx.format[0] == vk::Format::G8_B8R8_2PLANE_420_UNORM.as_raw(),
                 transfer_source: frames_hwctx.usage
                     & vk::ImageUsageFlags::TRANSFER_SRC.as_raw() as i32
                     != 0,
-                queue_family: (*vk_frame).queue_family[0],
-                picture: frame.picture_size(),
-                image_size: ((*frames).width, (*frames).height),
+                queue_family: vk_frame.queue_family[0],
+                picture,
+                image_size: (frames.width, frames.height),
             };
-            facts.check().ok()?;
-            Some((vk_frame, frames))
+            facts.check().ok()
         }
     }
 
@@ -362,11 +353,11 @@ impl VulkanVideoFrames {
     unsafe fn copy(
         &mut self,
         vk_frame: &mut AVVkFrame,
+        copy: CopyCommands,
         (width, height): (u32, u32),
         set: usize,
     ) -> Result<(), vk::Result> {
         unsafe {
-            let copy = self.ring.take().map_err(|_| vk::Result::ERROR_UNKNOWN)?;
             let commands = copy.commands;
             let device = &self.device;
             let (luma, chroma) = (self.sets[set].luma.image, self.sets[set].chroma.image);
@@ -523,19 +514,16 @@ impl GpuVideoSource for VulkanVideoFrames {
     fn image(&mut self, context: &mut RecordingContext, frame: &GpuVideoFrame) -> Option<Image> {
         unsafe {
             let color = yuv_color_space(frame.color())?;
-            let (vk_frame, frames) = self.usable(frame)?;
             let size = frame.picture_size();
+            // Allocate planes and wait for the previous copy outside the frame lock.
             let set = self.take_set(size)?;
-
-            let frames_hwctx = &*(*frames).hwctx.cast::<AVVulkanFramesContext>();
-            if let Some(lock) = frames_hwctx.lock_frame {
-                lock(frames, vk_frame);
-            }
-            let copied = self.copy(&mut *vk_frame, size, set);
-            if let Some(unlock) = frames_hwctx.unlock_frame {
-                unlock(frames, vk_frame);
-            }
-            if copied.is_err() {
+            let copied = self.ring.take().ok().and_then(|copy| {
+                with_locked_vulkan_frame(frame.as_ptr(), |image, frames| {
+                    self.usable(image, frames, size)?;
+                    self.copy(image, copy, size, set).ok()
+                })
+            });
+            if copied.is_none() {
                 self.sets[set].in_use = false;
                 return None;
             }
