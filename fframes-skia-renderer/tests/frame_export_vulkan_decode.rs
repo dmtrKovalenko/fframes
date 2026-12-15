@@ -475,3 +475,56 @@ fn a_full_pool_reuses_expired_markers_without_another_render() {
     assert!(unsafe { decoder.decode_up_to(3) }.unwrap());
     assert!(decoder.get_raw_frame().gpu_frame(None).is_some());
 }
+
+#[test]
+fn retained_frame_downloads_can_run_alongside_decoder_fallback() {
+    let Some(setup) = setup() else { return };
+    let clip = setup.dir.join("media/clip.mp4");
+    let mut decoder = unsafe {
+        FFmpegDecoder::new_with_mode(&clip, FPS, 1, DecodeMode::GpuFrames { max_frames: 2 })
+    }
+    .unwrap();
+
+    let mut reference =
+        unsafe { FFmpegDecoder::new_with_mode(&clip, FPS, 1, DecodeMode::Software) }.unwrap();
+    for index in (0..FRAMES).step_by(3) {
+        // Hold both slots so the next decode has to download its own frame.
+        let mut retain = |i| {
+            assert!(unsafe { decoder.decode_up_to(i as i64) }.unwrap());
+            decoder.get_raw_frame().gpu_frame(None).unwrap()
+        };
+        let first = retain(index);
+        let second = retain(index + 1);
+        let start = std::sync::Barrier::new(2);
+        let (a, b) = std::thread::scope(|scope| {
+            let render = scope.spawn(|| {
+                start.wait();
+                (first.pixels().unwrap(), second.pixels().unwrap())
+            });
+            start.wait();
+            assert!(unsafe { decoder.decode_up_to((index + 2) as i64) }.unwrap());
+            assert!(decoder.get_raw_frame().gpu_frame(None).is_none());
+            render.join().unwrap()
+        });
+        let c = unsafe {
+            decoder
+                .get_raw_frame()
+                .convert_last_decoded_frame_into_svg_image(None)
+        }
+        .unwrap();
+        for (offset, image) in [a, b, c].iter().enumerate() {
+            assert!(unsafe { reference.decode_up_to((index + offset) as i64) }.unwrap());
+            let expected = unsafe {
+                reference
+                    .get_raw_frame()
+                    .convert_last_decoded_frame_into_svg_image(None)
+            }
+            .unwrap();
+            assert!(
+                psnr(&image.data, &expected.data) > 40.,
+                "frame {}",
+                index + offset
+            );
+        }
+    }
+}

@@ -1195,8 +1195,19 @@ impl FFmpegDecoder {
                     }
                 }
 
-                let ret =
-                    av_hwframe_transfer_data(self.frame_buf.latest_av_frame, self.hw_frame, 0);
+                // Decoding uses its own command pool. Downloads share one per
+                // frames context, even for different images. When retention is
+                // full, serialize this download with the retained frames' pixels()
+                // using the same per-decoder lock as download_gpu_frame.
+                let ret = {
+                    let _transfer = self.frame_buf.gpu_frames.as_ref().map(|_| {
+                        self.frame_buf
+                            .converted
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    });
+                    av_hwframe_transfer_data(output, target_frame, 0)
+                };
 
                 if ret < 0 {
                     return Err(FFramesMediaError::LibAVAudioDecodingError((
