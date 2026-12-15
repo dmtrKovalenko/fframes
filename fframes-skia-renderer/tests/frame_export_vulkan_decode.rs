@@ -238,7 +238,7 @@ fn setup() -> Option<Setup> {
 fn render_player(
     setup: &Setup,
     name: &str,
-    gpu_video_frames: bool,
+    gpu_video_frames: Option<bool>,
     resized: bool,
 ) -> (PathBuf, usize, u64) {
     let output = setup.dir.join(name);
@@ -256,8 +256,11 @@ fn render_player(
             ..Default::default()
         },
     )
-    .unwrap()
-    .gpu_video_frames(gpu_video_frames);
+    .unwrap();
+    let backend = match gpu_video_frames {
+        Some(enabled) => backend.gpu_video_frames(enabled),
+        None => backend,
+    };
 
     let player = Player {
         resized,
@@ -276,14 +279,14 @@ fn render_player(
 fn decoded_frames_drawn_from_the_gpu_match_the_cpu_conversion() {
     let Some(setup) = setup() else { return };
 
-    let (on_cpu, kept, drawn) = render_player(&setup, "cpu.mp4", false, false);
+    let (on_cpu, kept, drawn) = render_player(&setup, "cpu.mp4", None, false);
     assert_eq!(
         (kept, drawn),
         (0, 0),
-        "the option did not turn the GPU path off"
+        "the default should use CPU conversion"
     );
 
-    let (on_gpu, kept, drawn) = render_player(&setup, "gpu.mp4", true, false);
+    let (on_gpu, kept, drawn) = render_player(&setup, "gpu.mp4", Some(true), false);
     // every frame arrives in the tree as a GPU frame and is drawn from there
     assert_eq!(kept, FRAMES, "the decoders downloaded frames");
     assert_eq!(
@@ -312,9 +315,9 @@ fn decoded_frames_drawn_from_the_gpu_match_the_cpu_conversion() {
 fn frames_asked_for_at_another_size_are_drawn_at_that_size_from_the_gpu() {
     let Some(setup) = setup() else { return };
 
-    let (on_cpu, kept, drawn) = render_player(&setup, "small-cpu.mp4", false, true);
+    let (on_cpu, kept, drawn) = render_player(&setup, "small-cpu.mp4", Some(false), true);
     assert_eq!((kept, drawn), (0, 0));
-    let (on_gpu, kept, drawn) = render_player(&setup, "small-gpu.mp4", true, true);
+    let (on_gpu, kept, drawn) = render_player(&setup, "small-gpu.mp4", Some(true), true);
     assert_eq!((kept, drawn), (FRAMES, FRAMES as u64));
 
     // the same picture, drawn to the same place: compared over the whole frame
