@@ -201,7 +201,10 @@ pub fn image_pixels(
         return layer.pixels();
     }
     if let Some(frame) = crate::resolve_gpu_video_frame(image) {
-        return frame.pixels();
+        return frame
+            .pixels()
+            .inspect_err(|err| crate::log::error!("Video frame conversion failed: {err:?}"))
+            .ok();
     }
     Some(Arc::clone(image))
 }

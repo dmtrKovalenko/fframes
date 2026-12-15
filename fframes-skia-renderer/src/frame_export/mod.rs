@@ -330,8 +330,9 @@ impl<'b> SkiaEncoderFrameRenderer<'b> {
             canvas.clear(background);
             canvas.save();
             crate::apply_fit(canvas, tree, width, height);
-            crate::render::render_tree(tree, canvas, render_cache);
+            let result = crate::render::try_render_tree(tree, canvas, render_cache);
             canvas.restore();
+            result
         };
 
         match self
@@ -344,11 +345,11 @@ impl<'b> SkiaEncoderFrameRenderer<'b> {
                     .gpu
                     .as_mut()
                     .expect("hardware targets are created on a GPU context");
-                draw(target.begin_frame(gpu)?);
+                draw(target.begin_frame(gpu)?)?;
                 target.finish_frame(gpu).map(Rendered::Frame)
             }
             Target::Planes { surface, exporter } => {
-                draw(surface);
+                draw(surface)?;
                 exporter.convert(surface)?;
 
                 let (gpu, queue) = (self.gpu.as_mut(), &mut self.queue);
@@ -357,7 +358,7 @@ impl<'b> SkiaEncoderFrameRenderer<'b> {
                     .map(Rendered::Frame)
             }
             Target::Rgba { surface, info } => {
-                draw(surface);
+                draw(surface)?;
 
                 let mut pixels = rgba_buffer(info.compute_byte_size(info.min_row_bytes()));
                 self.queue

@@ -164,6 +164,8 @@ pub struct RenderCache {
     /// there are sampled in place, all others are read back.
     #[cfg_attr(not(feature = "wgpu"), allow(dead_code))]
     shared_gpu: Option<u64>,
+    /// Defer the first failure until the tree traversal has balanced its canvas saves.
+    video_error: Option<fframes::media::FFramesMediaError>,
     /// Draws the video frames the decoders kept on the GPU, when the context can.
     video_frames: Option<std::sync::Arc<std::sync::Mutex<dyn gpu_video::GpuVideoSource>>>,
 }
@@ -216,6 +218,29 @@ impl RenderCache {
             video_frames: self.video_frames.clone(),
             ..Self::with_config(config)
         }
+    }
+
+    fn video_pixels(
+        &mut self,
+        result: fframes::media::Result<Arc<usvgr::PreloadedImageData>>,
+    ) -> Option<Arc<usvgr::PreloadedImageData>> {
+        match result {
+            Ok(pixels) => Some(pixels),
+            Err(err) => {
+                self.video_error.get_or_insert(err);
+                None
+            }
+        }
+    }
+
+    fn finish_frame(&mut self) -> fframes::FFramesRendererResult<()> {
+        if let Some(err) = self.video_error.take() {
+            // Do not replay partially recorded draws on a retry.
+            self.pictures = Generational::default();
+            self.filtered_layers = Generational::default();
+            return Err(err.into());
+        }
+        Ok(())
     }
 
     fn begin_frame(&mut self) {
@@ -282,6 +307,17 @@ impl RenderCache {
 /// Pass a `RenderCache` that persists across frames to get cross-frame caching of
 /// Skia paths and image assets.
 pub fn render_tree(tree: &usvgr::Tree, canvas: &Canvas, cache: &mut RenderCache) {
+    if let Err(err) = try_render_tree(tree, canvas, cache) {
+        fframes::log::error!("Rendering video frame failed: {err}");
+    }
+}
+
+/// Like [`render_tree`], but returns a failed video download or conversion to the caller.
+pub fn try_render_tree(
+    tree: &usvgr::Tree,
+    canvas: &Canvas,
+    cache: &mut RenderCache,
+) -> fframes::FFramesRendererResult<()> {
     cache.begin_frame();
 
     let ts = tree.view_box().to_transform(tree.size());
@@ -290,6 +326,7 @@ pub fn render_tree(tree: &usvgr::Tree, canvas: &Canvas, cache: &mut RenderCache)
     canvas.concat(&to_matrix(ts));
     render_nodes(tree.root(), canvas, cache);
     canvas.restore();
+    cache.finish_frame()
 }
 
 fn render_nodes(parent: &usvgr::Group, canvas: &Canvas, cache: &mut RenderCache) {
@@ -1188,7 +1225,7 @@ fn render_raster_image(
                 alpha,
                 false,
             );
-        } else if let Some(pixels) = video.pixels()
+        } else if let Some(pixels) = cache.video_pixels(video.pixels())
             && let Some(image) = cache.image(&pixels).map(SkiaImage::image)
         {
             draw_raster_image(image, None, view_box, rendering_mode, canvas, alpha, true);
@@ -1377,4 +1414,24 @@ fn render_svg_image(
 /// Convert a usvgr Transform to a Skia Matrix.
 fn to_matrix(ts: usvgr::Transform) -> Matrix {
     Matrix::new_all(ts.sx, ts.kx, ts.tx, ts.ky, ts.sy, ts.ty, 0.0, 0.0, 1.0)
+}
+
+#[test]
+fn failed_video_conversion_fails_only_the_affected_frame() {
+    use fframes::media::FFramesMediaError::LibAVAllocationError;
+    let mut cache = RenderCache::new();
+    cache.begin_frame();
+    assert!(
+        cache
+            .video_pixels(Err(LibAVAllocationError("frame")))
+            .is_none()
+    );
+    assert!(matches!(
+        cache.finish_frame(),
+        Err(fframes::FFramesRendererError::MediaError(
+            LibAVAllocationError("frame")
+        ))
+    ));
+    cache.begin_frame();
+    cache.finish_frame().unwrap();
 }

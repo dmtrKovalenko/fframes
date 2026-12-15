@@ -18,7 +18,7 @@ use crate::video_decoder::FFmpegFrameBuf;
 use crate::video_types::FrameConvertOptions;
 use ffmpeg_sys_fframes::{AVColorRange, AVColorSpace, AVFrame};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 use usvgr::PreloadedImageData;
 
 /// The frames in trees: an image that stands for a [`GpuVideoFrame`], see [`Markers`].
@@ -148,7 +148,7 @@ impl GpuFrames {
 pub struct GpuVideoFrame {
     frame: FFmpegFrameBuf,
     options: Option<FrameConvertOptions>,
-    pixels: OnceLock<Option<Arc<PreloadedImageData>>>,
+    pixels: FramePixels,
     picture: (u32, u32),
     display: (u32, u32),
     color_space: AVColorSpace,
@@ -166,7 +166,7 @@ impl GpuVideoFrame {
         Self {
             frame,
             options,
-            pixels: OnceLock::new(),
+            pixels: FramePixels::default(),
             picture,
             display,
             color_space,
@@ -199,14 +199,35 @@ impl GpuVideoFrame {
 
     /// The frame as the premultiplied RGBA pixels the decoder otherwise delivers: downloaded
     /// from the GPU and converted. For a backend that can not draw the frame from the GPU.
-    pub fn pixels(&self) -> Option<Arc<PreloadedImageData>> {
-        self.pixels
-            .get_or_init(|| unsafe {
-                self.frame
-                    .convert_last_decoded_frame_into_svg_image(self.options.as_ref())
-                    .ok()
-            })
-            .clone()
+    /// A failed conversion is returned to the caller and can be retried.
+    pub fn pixels(&self) -> crate::Result<Arc<PreloadedImageData>> {
+        self.pixels.get_or_convert(|| unsafe {
+            self.frame
+                .convert_last_decoded_frame_into_svg_image(self.options.as_ref())
+        })
+    }
+}
+
+// The decoder's conversion cache is shared by multiple frames. Keep a successful
+// conversion here as long as this particular frame is alive.
+#[derive(Default)]
+struct FramePixels(Mutex<Option<Arc<PreloadedImageData>>>);
+
+impl FramePixels {
+    fn get_or_convert(
+        &self,
+        convert: impl FnOnce() -> crate::Result<Arc<PreloadedImageData>>,
+    ) -> crate::Result<Arc<PreloadedImageData>> {
+        let mut cached = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(image) = &*cached {
+            return Ok(Arc::clone(image));
+        }
+        let image = convert()?;
+        *cached = Some(Arc::clone(&image));
+        Ok(image)
     }
 }
 
@@ -222,6 +243,27 @@ impl std::fmt::Debug for GpuVideoFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pixel_conversion_retries_failures_and_caches_success() {
+        let pixels = FramePixels::default();
+        assert!(matches!(
+            pixels.get_or_convert(|| Err(crate::FFramesMediaError::LibAVAllocationError("frame"))),
+            Err(crate::FFramesMediaError::LibAVAllocationError("frame"))
+        ));
+        let image = pixels
+            .get_or_convert(|| {
+                Ok(Arc::new(PreloadedImageData {
+                    data: std::borrow::Cow::Owned(vec![255; 4]),
+                    width: 1,
+                    height: 1,
+                    id: "frame".to_owned(),
+                }))
+            })
+            .unwrap();
+        let cached = pixels.get_or_convert(|| panic!("converted twice")).unwrap();
+        assert!(Arc::ptr_eq(&image, &cached));
+    }
 
     const FRAME: usize = 3_000_000;
 

@@ -1561,14 +1561,14 @@ unsafe fn download_gpu_frame(frame: *mut AVFrame) -> Result<Option<HostFrame>> {
         }
         let ret = av_hwframe_transfer_data(host.0, frame, 0);
         if ret < 0 {
-            return Err(FFramesMediaError::LibAVAudioDecodingError((
+            return Err(FFramesMediaError::LibAVVideoDecodingError((
                 ret,
                 "Error transferring data from GPU surface".to_string(),
             )));
         }
         let ret = av_frame_copy_props(host.0, frame);
         if ret < 0 {
-            return Err(FFramesMediaError::LibAVAudioDecodingError((
+            return Err(FFramesMediaError::LibAVVideoDecodingError((
                 ret,
                 "Error copying hardware frame properties".to_string(),
             )));
