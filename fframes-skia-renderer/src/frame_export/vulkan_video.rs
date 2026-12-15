@@ -522,6 +522,7 @@ impl VulkanVideoFrames {
 impl GpuVideoSource for VulkanVideoFrames {
     fn image(&mut self, context: &mut RecordingContext, frame: &GpuVideoFrame) -> Option<Image> {
         unsafe {
+            let color = yuv_color_space(frame.color())?;
             let (vk_frame, frames) = self.usable(frame)?;
             let size = frame.picture_size();
             let set = self.take_set(size)?;
@@ -539,7 +540,7 @@ impl GpuVideoSource for VulkanVideoFrames {
                 return None;
             }
 
-            let image = yuva_image(context, &self.sets[set], frame);
+            let image = yuva_image(context, &self.sets[set], color);
             if image.is_some() {
                 DRAWN.fetch_add(1, Ordering::Relaxed);
             } else {
@@ -560,14 +561,14 @@ impl GpuVideoSource for VulkanVideoFrames {
 unsafe fn yuva_image(
     context: &mut RecordingContext,
     set: &PlaneSet,
-    frame: &GpuVideoFrame,
+    color: YUVColorSpace,
 ) -> Option<Image> {
     let (width, height) = set.size;
     let info = YUVAInfo::new(
         (width as i32, height as i32),
         PlaneConfig::Y_UV,
         Subsampling::S420,
-        yuv_color_space(frame.color()),
+        color,
         None,
         // Skia only knows chroma centered between the luma samples
         Some((Siting::Centered, Siting::Centered)),
@@ -611,20 +612,34 @@ fn plane_texture(
 
 /// The decoder resolves missing matrix tags using the source dimensions.
 /// A missing range defaults to limited, as in the software conversion.
-fn yuv_color_space((space, range): (AVColorSpace, AVColorRange)) -> YUVColorSpace {
-    let full = range == AVColorRange::AVCOL_RANGE_JPEG;
-    match (space, full) {
-        (AVColorSpace::AVCOL_SPC_BT709, true) => YUVColorSpace::Rec709_Full,
-        (AVColorSpace::AVCOL_SPC_BT709, false) => YUVColorSpace::Rec709_Limited,
-        (AVColorSpace::AVCOL_SPC_BT2020_NCL | AVColorSpace::AVCOL_SPC_BT2020_CL, true) => {
-            YUVColorSpace::BT2020_8bit_Full
+/// Use the CPU conversion for matrices without a matching Skia transform.
+fn yuv_color_space((space, range): (AVColorSpace, AVColorRange)) -> Option<YUVColorSpace> {
+    use AVColorSpace::{
+        AVCOL_SPC_BT470BG, AVCOL_SPC_BT709, AVCOL_SPC_BT2020_NCL, AVCOL_SPC_FCC,
+        AVCOL_SPC_SMPTE170M, AVCOL_SPC_SMPTE240M, AVCOL_SPC_UNSPECIFIED,
+    };
+
+    let (limited, full) = match space {
+        AVCOL_SPC_BT709 => (YUVColorSpace::Rec709_Limited, YUVColorSpace::Rec709_Full),
+        AVCOL_SPC_BT470BG | AVCOL_SPC_SMPTE170M | AVCOL_SPC_UNSPECIFIED => {
+            (YUVColorSpace::Rec601_Limited, YUVColorSpace::JPEG)
         }
-        (AVColorSpace::AVCOL_SPC_BT2020_NCL | AVColorSpace::AVCOL_SPC_BT2020_CL, false) => {
-            YUVColorSpace::BT2020_8bit_Limited
-        }
-        (_, true) => YUVColorSpace::JPEG,
-        (_, false) => YUVColorSpace::Rec601_Limited,
-    }
+        AVCOL_SPC_BT2020_NCL => (
+            YUVColorSpace::BT2020_8bit_Limited,
+            YUVColorSpace::BT2020_8bit_Full,
+        ),
+        AVCOL_SPC_FCC => (YUVColorSpace::FCC_Limited, YUVColorSpace::FCC_Full),
+        AVCOL_SPC_SMPTE240M => (
+            YUVColorSpace::SMPTE240_Limited,
+            YUVColorSpace::SMPTE240_Full,
+        ),
+        _ => return None,
+    };
+    Some(if range == AVColorRange::AVCOL_RANGE_JPEG {
+        full
+    } else {
+        limited
+    })
 }
 
 #[cfg(test)]
@@ -721,6 +736,13 @@ mod tests {
         use AVColorSpace::*;
         let unspecified = AVColorRange::AVCOL_RANGE_UNSPECIFIED;
         let cases = [
+            ((AVCOL_SPC_FCC, LIMITED), YUVColorSpace::FCC_Limited),
+            ((AVCOL_SPC_FCC, FULL), YUVColorSpace::FCC_Full),
+            (
+                (AVCOL_SPC_SMPTE240M, LIMITED),
+                YUVColorSpace::SMPTE240_Limited,
+            ),
+            ((AVCOL_SPC_SMPTE240M, FULL), YUVColorSpace::SMPTE240_Full),
             ((AVCOL_SPC_BT709, LIMITED), YUVColorSpace::Rec709_Limited),
             ((AVCOL_SPC_BT709, FULL), YUVColorSpace::Rec709_Full),
             (
@@ -739,7 +761,11 @@ mod tests {
             ((AVCOL_SPC_SMPTE170M, FULL), YUVColorSpace::JPEG),
         ];
         for (colors, expected) in cases {
-            assert_eq!(yuv_color_space(colors), expected, "{colors:?}");
+            assert_eq!(yuv_color_space(colors), Some(expected), "{colors:?}");
+        }
+        for range in [FULL, LIMITED] {
+            assert_eq!(yuv_color_space((AVCOL_SPC_BT2020_CL, range)), None);
+            assert_eq!(yuv_color_space((AVCOL_SPC_YCGCO, range)), None);
         }
     }
 }
