@@ -1208,6 +1208,18 @@ fn render_raster_image(
     // a decoded frame that stayed on the GPU: drawn from there, or from its pixels
     if let Some(video) = fframes::media::resolve_gpu_video_frame(img) {
         let drawn = cache.video_frames.as_ref().and_then(|source| {
+            // The copied planes have no mipmaps. Decide before copying so a small
+            // picture uses the normal filtered resize and mipmapped pixel path.
+            if rendering_mode == usvgr::ImageRendering::OptimizeQuality
+                && video_needs_filtering(
+                    canvas.local_to_device_as_3x3(),
+                    view_box,
+                    video.picture_size(),
+                    video.display_size(),
+                )
+            {
+                return None;
+            }
             let mut context = canvas.recording_context()?;
             source
                 .lock()
@@ -1271,6 +1283,47 @@ fn render_raster_image(
 /// filtering reads every source pixel.
 const MIPMAP_SCALE: f32 = 0.5;
 
+/// Account for both an explicit resize and the final placement of the image,
+/// including any transforms on its ancestors. As for mipmaps, use the less reduced axis.
+fn video_needs_filtering(
+    mut device: Matrix,
+    view_box: usvgr::ViewBox,
+    picture: (u32, u32),
+    display: (u32, u32),
+) -> bool {
+    let Some(transform) = raster_transform(display, view_box) else {
+        return true;
+    };
+    device.pre_concat(&transform).pre_scale(
+        (
+            display.0 as f32 / picture.0 as f32,
+            display.1 as f32 / picture.1 as f32,
+        ),
+        None,
+    );
+    device.max_scale() < MIPMAP_SCALE
+}
+
+fn raster_transform((width, height): (u32, u32), view_box: usvgr::ViewBox) -> Option<Matrix> {
+    let img_size = usvgr::Size::from_wh(width as f32, height as f32)?;
+    let vb_rect = view_box.rect;
+    let viewport_size = usvgr::Size::from_wh(vb_rect.width(), vb_rect.height())?;
+    let content_vb = usvgr::ViewBox {
+        rect: img_size.to_non_zero_rect(0.0, 0.0),
+        aspect: view_box.aspect,
+    };
+    let ts = content_vb.to_transform(viewport_size);
+    // translate(x, y) * ts — left-multiplying a translate just offsets tx, ty.
+    Some(to_matrix(usvgr::Transform::from_row(
+        ts.sx,
+        ts.ky,
+        ts.kx,
+        ts.sy,
+        ts.tx + vb_rect.x(),
+        ts.ty + vb_rect.y(),
+    )))
+}
+
 /// Draws `sk_image` into the `view_box` of an `<image>` element. `size` is the size the image
 /// is laid out at when that is not its own (a video frame on the GPU is scaled to the size its
 /// pixels would have had).
@@ -1289,29 +1342,11 @@ fn draw_raster_image(
     alpha: f32,
     mipmaps: bool,
 ) {
-    let (width, height) = size.map_or((sk_image.width(), sk_image.height()), |(width, height)| {
-        (width as i32, height as i32)
-    });
-    let Some(img_size) = usvgr::Size::from_wh(width as f32, height as f32) else {
+    let (width, height) = size.unwrap_or((sk_image.width() as u32, sk_image.height() as u32));
+    let Some(transform) = raster_transform((width, height), view_box) else {
         return;
     };
-
-    // Compute the content-to-element transform as a single matrix.
-    // ViewBox::to_transform maps from self.rect (content space) to the Size
-    // argument (viewport).  For a raster image the content space is the image's
-    // intrinsic dimensions at the origin and the viewport is the element's
-    // width × height.  The element's (x, y) position is folded in by offsetting
-    // the translation component, keeping this to a single canvas.concat() call.
     let vb_rect = view_box.rect;
-    let Some(viewport_size) = usvgr::Size::from_wh(vb_rect.width(), vb_rect.height()) else {
-        return;
-    };
-    let content_vb = usvgr::ViewBox {
-        rect: img_size.to_non_zero_rect(0.0, 0.0),
-        aspect: view_box.aspect,
-    };
-    let ts = content_vb.to_transform(viewport_size);
-
     canvas.save();
     // Clip to the element's viewport: with preserveAspectRatio="...slice" the
     // scaled content overflows the element rect and must not leak outside it.
@@ -1320,15 +1355,7 @@ fn draw_raster_image(
         skia_safe::ClipOp::Intersect,
         true,
     );
-    // translate(x, y) * ts — left-multiplying a translate just offsets tx, ty.
-    canvas.concat(&to_matrix(usvgr::Transform::from_row(
-        ts.sx,
-        ts.ky,
-        ts.kx,
-        ts.sy,
-        ts.tx + vb_rect.x(),
-        ts.ty + vb_rect.y(),
-    )));
+    canvas.concat(&transform);
 
     // The less reduced axis decides, like in the CPU renderer.
     let minified = mipmaps
@@ -1418,7 +1445,25 @@ fn to_matrix(ts: usvgr::Transform) -> Matrix {
 
 #[cfg(test)]
 mod tests {
-    use super::RenderCache;
+    use super::{Matrix, RenderCache, usvgr, video_needs_filtering};
+
+    #[test]
+    fn filtering_uses_the_scale_from_decoded_picture_to_device() {
+        let picture = (640, 360);
+        let quarter = (160, 90);
+        let needs_filtering = |display, width, scale| {
+            let view_box = usvgr::ViewBox {
+                rect: usvgr::NonZeroRect::from_xywh(0., 0., width, width * 9. / 16.).unwrap(),
+                aspect: Default::default(),
+            };
+            video_needs_filtering(Matrix::scale((scale, scale)), view_box, picture, display)
+        };
+        assert!(!needs_filtering(picture, 320., 1.));
+        assert!(needs_filtering(picture, 160., 1.));
+        assert!(needs_filtering(quarter, 160., 1.));
+        assert!(!needs_filtering(quarter, 640., 1.));
+        assert!(needs_filtering(picture, 640., 0.25));
+    }
 
     #[test]
     fn failed_video_conversion_fails_only_the_affected_frame() {

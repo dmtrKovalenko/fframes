@@ -69,13 +69,20 @@ impl Video for Pattern {
     }
 }
 
-/// Shows the clip `clip.mp4` of the media folder full frame, and counts the frames that
+#[derive(Clone, Copy, Debug, Default)]
+enum Placement {
+    #[default]
+    Full,
+    HalfDrawnFull,
+    Quarter,
+}
+
+/// Shows the clip `clip.mp4` of the media folder and counts the frames that
 /// arrive in the tree as decoded GPU frames.
 #[derive(Debug, Default)]
 struct Player {
     on_gpu: AtomicUsize,
-    /// Ask for the frame at half the size, like `Clip::image_at_width`.
-    resized: bool,
+    placement: Placement,
 }
 
 impl Video for Player {
@@ -98,11 +105,16 @@ impl Video for Player {
         else {
             return Svgr::empty();
         };
-        let image = if self.resized {
+        let (divisor, width) = match self.placement {
+            Placement::Full => (1, WIDTH),
+            Placement::HalfDrawnFull => (2, WIDTH),
+            Placement::Quarter => (4, WIDTH / 4),
+        };
+        let image = if divisor > 1 {
             let Some(image) = clip.into_resized_image(&FrameConvertOptions {
                 resize: ResizeVideoFrame {
-                    width: WIDTH as u32 / 2,
-                    height: HEIGHT as u32 / 2,
+                    width: WIDTH as u32 / divisor,
+                    height: HEIGHT as u32 / divisor,
                 },
             }) else {
                 return Svgr::empty();
@@ -116,7 +128,7 @@ impl Video for Player {
         }
         fframes::svgr!(
             <svg xmlns="http://www.w3.org/2000/svg" width={Self::WIDTH} height={Self::HEIGHT}>
-                <image href={image.href()} x="0" y="0" width={Self::WIDTH} preserveAspectRatio="none" />
+                <image href={image.href()} x="0" y="0" width={width} preserveAspectRatio="none" />
             </svg>
         )
     }
@@ -239,7 +251,7 @@ fn render_player(
     setup: &Setup,
     name: &str,
     gpu_video_frames: Option<bool>,
-    resized: bool,
+    placement: Placement,
 ) -> (PathBuf, usize, u64) {
     let output = setup.dir.join(name);
     let folder = MediaDirectory::read_folder(setup.dir.join("media")).unwrap();
@@ -263,7 +275,7 @@ fn render_player(
     };
 
     let player = Player {
-        resized,
+        placement,
         ..Player::default()
     };
     let drawn_before = gpu_video_frames_drawn();
@@ -279,14 +291,14 @@ fn render_player(
 fn decoded_frames_drawn_from_the_gpu_match_the_cpu_conversion() {
     let Some(setup) = setup() else { return };
 
-    let (on_cpu, kept, drawn) = render_player(&setup, "cpu.mp4", None, false);
+    let (on_cpu, kept, drawn) = render_player(&setup, "cpu.mp4", None, Placement::Full);
     assert_eq!(
         (kept, drawn),
         (0, 0),
         "the default should use CPU conversion"
     );
 
-    let (on_gpu, kept, drawn) = render_player(&setup, "gpu.mp4", Some(true), false);
+    let (on_gpu, kept, drawn) = render_player(&setup, "gpu.mp4", Some(true), Placement::Full);
     // every frame arrives in the tree as a GPU frame and is drawn from there
     assert_eq!(kept, FRAMES, "the decoders downloaded frames");
     assert_eq!(
@@ -315,9 +327,19 @@ fn decoded_frames_drawn_from_the_gpu_match_the_cpu_conversion() {
 fn frames_asked_for_at_another_size_are_drawn_at_that_size_from_the_gpu() {
     let Some(setup) = setup() else { return };
 
-    let (on_cpu, kept, drawn) = render_player(&setup, "small-cpu.mp4", Some(false), true);
+    let (on_cpu, kept, drawn) = render_player(
+        &setup,
+        "small-cpu.mp4",
+        Some(false),
+        Placement::HalfDrawnFull,
+    );
     assert_eq!((kept, drawn), (0, 0));
-    let (on_gpu, kept, drawn) = render_player(&setup, "small-gpu.mp4", Some(true), true);
+    let (on_gpu, kept, drawn) = render_player(
+        &setup,
+        "small-gpu.mp4",
+        Some(true),
+        Placement::HalfDrawnFull,
+    );
     assert_eq!((kept, drawn), (FRAMES, FRAMES as u64));
 
     // the same picture, drawn to the same place: compared over the whole frame
@@ -329,6 +351,31 @@ fn frames_asked_for_at_another_size_are_drawn_at_that_size_from_the_gpu() {
         worst > 25.0,
         "the resized GPU frame differs from the CPU one: {worst:.1} dB"
     );
+}
+
+#[test]
+fn quarter_size_video_uses_the_filtered_pixels_and_matches_the_cpu_resize() {
+    let Some(setup) = setup() else { return };
+    let (cpu, _, _) = render_player(&setup, "quarter-cpu.mp4", Some(false), Placement::Quarter);
+    let (gpu, kept, drawn) =
+        render_player(&setup, "quarter-gpu.mp4", Some(true), Placement::Quarter);
+    assert_eq!((kept, drawn), (FRAMES, 0));
+
+    // Compare only the clip. The rest of the frame is the same black background.
+    let crop = |path: &Path, index| -> Vec<u8> {
+        frame_pixels(path, index)
+            .as_chunks::<{ WIDTH * 4 }>()
+            .0
+            .iter()
+            .take(HEIGHT / 4)
+            .flat_map(|row| &row[..(WIDTH / 4) * 4])
+            .copied()
+            .collect()
+    };
+    for index in (0..FRAMES).step_by(11) {
+        let quality = psnr(&crop(&cpu, index), &crop(&gpu, index));
+        assert!(quality > 35., "quarter-size frame {index}: {quality:.1} dB");
+    }
 }
 
 #[test]
