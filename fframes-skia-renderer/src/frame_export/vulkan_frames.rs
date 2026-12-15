@@ -508,7 +508,11 @@ impl VulkanFrameTarget {
 
     /// See [`HardwareFrameTarget::retire`].
     fn retire_with(mut self: Box<Self>, gpu: DirectContext) {
-        self.ring.wait();
+        if !self.ring.finish(self.queue, &self.queue_lock) {
+            // Skia owns the copy sources. They must outlive any pending work.
+            std::mem::forget((self, gpu));
+            return;
+        }
         let queue_lock = self.queue_lock.clone();
         let video = self.video.take();
         drop(self);

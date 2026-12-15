@@ -49,6 +49,20 @@ struct CopySlot {
     in_flight: bool,
 }
 
+impl CopySlot {
+    fn wait(
+        &mut self,
+        wait_for: impl FnOnce(vk::Fence) -> Result<(), vk::Result>,
+    ) -> Result<(), vk::Result> {
+        if self.in_flight {
+            // A failed wait can lead to CPU fallback and another trip around the ring.
+            wait_for(self.fence)?;
+            self.in_flight = false;
+        }
+        Ok(())
+    }
+}
+
 /// A few command buffers used in turn for copies, each with the fence of its submission.
 /// Taking a buffer that is still running waits for it.
 pub(crate) struct CopyRing {
@@ -123,11 +137,8 @@ impl CopyRing {
         self.next = (self.next + 1) % self.slots.len();
         let slot = &mut self.slots[index];
         unsafe {
-            if std::mem::take(&mut slot.in_flight) {
-                self.device
-                    .wait_for_fences(&[slot.fence], true, u64::MAX)
-                    .map_err(|err| vulkan_error("waiting for a frame copy failed", err))?;
-            }
+            slot.wait(|fence| self.device.wait_for_fences(&[fence], true, u64::MAX))
+                .map_err(|err| vulkan_error("waiting for a frame copy failed", err))?;
             self.device
                 .reset_fences(&[slot.fence])
                 .and_then(|()| {
@@ -149,20 +160,41 @@ impl CopyRing {
     }
 
     /// Waits until the copies that are still running on the GPU are done.
-    pub(crate) fn wait(&mut self) {
+    fn wait(&mut self) -> Result<(), vk::Result> {
         for slot in &mut self.slots {
-            if std::mem::take(&mut slot.in_flight) {
-                unsafe {
-                    let _ = self.device.wait_for_fences(&[slot.fence], true, u64::MAX);
+            slot.wait(|fence| unsafe { self.device.wait_for_fences(&[fence], true, u64::MAX) })?;
+        }
+        Ok(())
+    }
+
+    /// Before releasing the images touched by copies, establish completion even
+    /// if a fence wait failed. Queue idle is only needed on the error path.
+    pub(crate) fn finish(&mut self, queue: vk::Queue, lock: &SharedQueueLock) -> bool {
+        if let Err(err) = self.wait() {
+            fframes::log::warn!("Frame copy fence wait failed during cleanup: {err}");
+            if let Err(err) = lock.locked(|| unsafe { self.device.queue_wait_idle(queue) }) {
+                // Device loss counts as completion for resource destruction.
+                if err != vk::Result::ERROR_DEVICE_LOST {
+                    fframes::log::error!(
+                        "Retaining pending Vulkan resources after queue wait failed: {err}"
+                    );
+                    return false;
                 }
             }
+            for slot in &mut self.slots {
+                slot.in_flight = false;
+            }
         }
+        true
     }
 }
 
 impl Drop for CopyRing {
     fn drop(&mut self) {
-        self.wait();
+        if let Err(err) = self.wait() {
+            fframes::log::error!("Cannot release pending Vulkan copy commands: {err}");
+            return;
+        }
         unsafe {
             for slot in &self.slots {
                 self.device.destroy_fence(slot.fence, None);
@@ -170,4 +202,27 @@ impl Drop for CopyRing {
             self.device.destroy_command_pool(self.command_pool, None);
         }
     }
+}
+
+#[test]
+fn failed_fence_wait_is_retried_before_slot_reuse() {
+    let mut slot = CopySlot {
+        commands: vk::CommandBuffer::null(),
+        fence: vk::Fence::null(),
+        in_flight: true,
+    };
+    assert_eq!(
+        slot.wait(|_| Err(vk::Result::TIMEOUT)),
+        Err(vk::Result::TIMEOUT)
+    );
+    assert!(slot.in_flight);
+    let mut retried = false;
+    slot.wait(|_| {
+        retried = true;
+        Ok(())
+    })
+    .unwrap();
+    assert!(retried);
+    assert!(!slot.in_flight);
+    slot.wait(|_| panic!("already completed")).unwrap();
 }

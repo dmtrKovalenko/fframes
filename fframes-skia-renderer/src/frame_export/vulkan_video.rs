@@ -206,7 +206,9 @@ impl VulkanVideoFrames {
 
     /// Destroys the images. The GPU context that drew them has to be gone, or done with them.
     pub(crate) fn destroy(&mut self) {
-        self.ring.wait();
+        if !self.ring.finish(self.queue, &self.queue_lock) {
+            return;
+        }
         for set in self.sets.drain(..) {
             unsafe {
                 for plane in [set.luma, set.chroma] {
