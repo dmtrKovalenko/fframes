@@ -276,14 +276,11 @@ impl SkiaVulkanCtx {
     /// Fails when `FFmpeg` can not open a Vulkan device (Vulkan 1.3 is required).
     #[cfg(feature = "vulkan-video")]
     pub fn new_shared_with_encoder(width: usize, height: usize) -> FFramesRendererResult<Self> {
-        use fframes::ffmpeg_sys_fframes::{
-            AVHWDeviceContext, AVHWDeviceType, AVVulkanDeviceContext,
-        };
+        use fframes::ffmpeg_sys_fframes::{AVHWDeviceContext, AVVulkanDeviceContext};
 
-        let encoder_device = fframes::hardware_device(AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN)
-            .map_err(|err| {
-                FFramesRendererError::Skia(format!("FFmpeg can not open a Vulkan device: {err}"))
-            })?;
+        let encoder_device = fframes::shared_vulkan_device().map_err(|err| {
+            FFramesRendererError::Skia(format!("FFmpeg can not open a Vulkan device: {err}"))
+        })?;
 
         unsafe {
             let hwctx = &*(*encoder_device.data::<AVHWDeviceContext>())
@@ -330,13 +327,34 @@ impl SkiaVulkanCtx {
                 })
                 .collect();
 
+            let physical_device = vk::PhysicalDevice::from_raw(hwctx.phys_dev as usize as u64);
+            // Decoders that keep their frames on the GPU share a part of its memory.
+            let memory = instance.get_physical_device_memory_properties(physical_device);
+            let device_local = memory.memory_heaps[..memory.memory_heap_count as usize]
+                .iter()
+                .filter(|heap| heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
+                .map(|heap| heap.size)
+                .max()
+                .unwrap_or(0);
+            // a quarter, at most 2 GiB: video frames are one use of the GPU among others
+            fframes::media::set_gpu_frame_budget(
+                usize::try_from(device_local / 4)
+                    .unwrap_or(usize::MAX)
+                    .min(2 << 30),
+            );
+
+            let queue_locks = super::vulkan_queue::shared_queue_locks(
+                &encoder_device,
+                queue_family_index,
+                queues.len(),
+            );
             Ok(SkiaVulkanCtx {
                 entry,
                 instance,
                 device,
-                physical_device: vk::PhysicalDevice::from_raw(hwctx.phys_dev as usize as u64),
+                physical_device,
                 queue_family_index,
-                queue_locks: queue_locks(&queues),
+                queue_locks,
                 queues,
                 next_queue: std::sync::atomic::AtomicUsize::new(0),
                 width,
@@ -571,6 +589,16 @@ impl SkiaBackend for SkiaVulkanCtx {
         })
     }
     #[cfg(feature = "vulkan-video")]
+    fn shares_device_with_decoders(&self, input: &fframes::EncoderInput) -> bool {
+        self.encoder_device.is_some()
+            && input.is_hardware()
+            && crate::frame_export::vulkan_video::plane_formats_supported(
+                &self.instance,
+                self.physical_device,
+            )
+    }
+
+    #[cfg(feature = "vulkan-video")]
     fn negotiate_hardware_frames(
         &self,
         encoder: &fframes::VideoEncoderInfo<'_>,
@@ -682,3 +710,24 @@ fn vulkan_version(entry: &Entry) -> FFramesRendererResult<Option<(usize, usize, 
 #[cfg(test)]
 #[path = "vulkan_lifetime_tests.rs"]
 mod lifetime_tests;
+
+#[cfg(all(test, feature = "vulkan-video"))]
+mod tests {
+    use super::SkiaVulkanCtx;
+
+    #[test]
+    fn backends_on_the_same_device_serialize_only_matching_queues() {
+        let Ok(first) = SkiaVulkanCtx::new_shared_with_encoder(64, 64) else {
+            eprintln!("Skipping shared queue test without a Vulkan device");
+            return;
+        };
+        let second = SkiaVulkanCtx::new_shared_with_encoder(128, 128).unwrap();
+        assert_eq!(first.device.handle(), second.device.handle());
+        assert_eq!(first.queues, second.queues);
+        for (index, lock) in first.queue_locks.iter().enumerate() {
+            for (other, candidate) in second.queue_locks.iter().enumerate() {
+                assert_eq!(std::sync::Arc::ptr_eq(lock, candidate), index == other);
+            }
+        }
+    }
+}

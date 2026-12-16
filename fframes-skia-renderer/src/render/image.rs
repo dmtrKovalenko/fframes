@@ -19,6 +19,10 @@ pub(super) struct SkiaImage {
 
 impl SkiaImage {
     pub(super) fn new(pixels: &Arc<PreloadedImageData>) -> Option<Self> {
+        // An unresolved video marker has layout dimensions but no pixels.
+        if pixels.data.is_empty() {
+            return None;
+        }
         let image_info = ImageInfo::new(
             ISize::new(pixels.width as i32, pixels.height as i32),
             ColorType::RGBA8888,
@@ -43,4 +47,10 @@ impl SkiaImage {
     pub(super) fn image(&self) -> &Image {
         &self.image
     }
+}
+
+#[test]
+fn an_unrecognized_marker_draws_nothing() {
+    let marker = PreloadedImageData::new_blended("unknown".into(), 320, 180, &[]);
+    assert!(SkiaImage::new(&Arc::new(marker)).is_none());
 }

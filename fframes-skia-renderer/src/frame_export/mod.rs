@@ -1,3 +1,4 @@
+use crate::render::gpu_video::GpuVideoSource;
 use crate::{QueueLock, SkiaBackend, SkiaContext, SurfaceReader, lock_queue};
 use fframes::{
     Color, EncoderFrameRenderer, EncoderInput, FFramesRendererError, FFramesRendererResult,
@@ -9,7 +10,11 @@ mod planes;
 #[cfg(all(target_os = "macos", feature = "metal"))]
 pub(crate) mod videotoolbox;
 #[cfg(feature = "vulkan-video")]
+pub(crate) mod vulkan_copy;
+#[cfg(feature = "vulkan-video")]
 pub(crate) mod vulkan_frames;
+#[cfg(feature = "vulkan-video")]
+pub(crate) mod vulkan_video;
 
 /// How the frames Skia renders are handed to the video encoder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -45,6 +50,14 @@ pub trait HardwareFrameTarget {
     /// Submits what was drawn since [`Self::begin_frame`] and returns it as a frame of the
     /// encoder.
     fn finish_frame(&mut self, gpu: &mut gpu::DirectContext) -> FFramesRendererResult<VideoFrame>;
+
+    /// Where the context of this target gets decoded video frames that stayed on the GPU
+    /// from (`fframes_media::DecodeMode::GpuFrames`). `None` (the default): the pixels of
+    /// those frames are downloaded and drawn like any image.
+    #[doc(hidden)]
+    fn video_source(&self) -> Option<std::sync::Arc<std::sync::Mutex<dyn GpuVideoSource>>> {
+        None
+    }
 
     /// Ends the target and then the GPU context it was created with, in that order: the
     /// surfaces of the target live on the context. Destroying a context submits to its
@@ -220,9 +233,11 @@ impl<'b> SkiaEncoderFrameRenderer<'b> {
     ) -> FFramesRendererResult<Self> {
         let (width, height) = (width as i32, height as i32);
 
+        let mut video_source = None;
         let (target, gpu, queue) = if input.is_hardware() {
             // hardware frames bring their own surfaces
             let (gpu, target) = backend.hardware_frame_target(input, width, height)?;
+            video_source = target.video_source();
             let queue = ContextQueue {
                 lock: None,
                 reader: None,
@@ -272,7 +287,9 @@ impl<'b> SkiaEncoderFrameRenderer<'b> {
 
         Ok(Self {
             target: Some(target),
-            render_cache: crate::render::RenderCache::new().for_backend(backend),
+            render_cache: crate::render::RenderCache::new()
+                .for_backend(backend)
+                .with_video_frames(video_source),
             converter: None,
             input: input.clone(),
             width,
@@ -313,8 +330,9 @@ impl<'b> SkiaEncoderFrameRenderer<'b> {
             canvas.clear(background);
             canvas.save();
             crate::apply_fit(canvas, tree, width, height);
-            crate::render::render_tree(tree, canvas, render_cache);
+            let result = crate::render::try_render_tree(tree, canvas, render_cache);
             canvas.restore();
+            result
         };
 
         match self
@@ -327,11 +345,11 @@ impl<'b> SkiaEncoderFrameRenderer<'b> {
                     .gpu
                     .as_mut()
                     .expect("hardware targets are created on a GPU context");
-                draw(target.begin_frame(gpu)?);
+                draw(target.begin_frame(gpu)?)?;
                 target.finish_frame(gpu).map(Rendered::Frame)
             }
             Target::Planes { surface, exporter } => {
-                draw(surface);
+                draw(surface)?;
                 exporter.convert(surface)?;
 
                 let (gpu, queue) = (self.gpu.as_mut(), &mut self.queue);
@@ -340,7 +358,7 @@ impl<'b> SkiaEncoderFrameRenderer<'b> {
                     .map(Rendered::Frame)
             }
             Target::Rgba { surface, info } => {
-                draw(surface);
+                draw(surface)?;
 
                 let mut pixels = rgba_buffer(info.compute_byte_size(info.min_row_bytes()));
                 self.queue
