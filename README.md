@@ -316,15 +316,24 @@ comment card or an orange timeline marker to open the full note and jump to its 
 The left and right arrow keys browse sent comments, including multiple comments on
 the same frame. Press `Space` to resume playback.
 
-Each send immediately writes one JSON line with `"event":"fframes.review"` to stdout.
+In a terminal, each send shows the note and frame first, followed by the video,
+scene, timecode, pin and any annotated PNG. Set `NO_COLOR=1` for plain text. Pipe stdout or use
+`preview --json` to receive one flushed JSON line per submission, even while the
+window is open. The event starts with `"event":"fframes.review"`, `text` and `frame`.
+If present, `image_path` comes next so the agent can open the drawing right away.
+
 After the first submission, click **Copy all** above the timeline or use
 `Cmd/Ctrl+Shift+C` to copy every submitted comment for an agent. The clipboard
-contains the same JSON lines in submission order, including marks and comments from
+always contains the JSON lines in submission order, including marks and comments from
 other scenes. Unsent drafts stay out of the export.
-Comments live in memory until the window closes. An agent that launches the preview
-can read these events while it runs. Each includes the video title, zero-based frame,
+Comments live in memory until the window closes. An agent running a [live review](skills/fframes-video/SKILL.md#follow-live-preview-comments)
+should keep reading stdout until the preview exits and process the last lines on exit.
+Submitting a comment does not start a new agent turn.
+Each event includes the video title, zero-based frame,
 FPS, seconds, timecode, overlapping scenes and their local frames, text and annotations.
-Anchors and rectangles use video pixels from the top left, independent of the window size.
+Anchors, rectangles and freehand stroke `bounds` use video pixels from the top left,
+independent of the window size. Bounds give the sampled stroke's `x`, `y`, `width`
+and `height`. Inspect the PNG for the shape and direction of a drawing.
 
 Submitting a drawing or selection saves a full-resolution PNG of the frame with that
 comment’s marks. Both stdout and **Copy all** include the absolute `image_path`, e.g.

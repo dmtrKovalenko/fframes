@@ -3,6 +3,7 @@
 mod anchor;
 mod attachment;
 mod editor;
+mod output;
 mod playback;
 mod view;
 
@@ -21,6 +22,7 @@ use winit::window::CursorIcon;
 use crate::motion::{Easing, Tween};
 use crate::presenter::Presenter;
 use editor::Editor;
+pub(crate) use output::OutputFormat;
 
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -32,8 +34,8 @@ enum Mark {
         height: u32,
     },
     Stroke {
-        // The agent sees the rendered stroke in the PNG. Keep the points for playback.
-        #[serde(skip)]
+        // Include the footprint for agents without sending hundreds of points.
+        #[serde(rename = "bounds", serialize_with = "output::stroke_bounds")]
         points: Vec<[u32; 2]>,
     },
 }
@@ -90,23 +92,24 @@ struct Scene {
 
 #[derive(Serialize)]
 struct Comment {
+    // Put feedback and the annotated frame before metadata in truncated tool output.
     event: &'static str,
+    text: String,
+    frame: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image_path: Option<PathBuf>,
     id: usize,
     video: String,
-    frame: usize,
+    scenes: Vec<Scene>,
+    timecode: String,
     fps: usize,
     seconds: f64,
-    timecode: String,
-    scenes: Vec<Scene>,
     width: u32,
     height: u32,
     coordinates: &'static str,
     // The right-click position is independent of any subsequent drawing.
     anchor: [u32; 2],
     annotations: Vec<Mark>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    image_path: Option<PathBuf>,
-    text: String,
     #[serde(skip)]
     visible: Range<usize>,
 }
@@ -141,6 +144,7 @@ enum Mode {
 }
 
 pub(crate) struct Review {
+    output: OutputFormat,
     mode: Mode,
     comments: Vec<Comment>,
     cards: Vec<playback::Card>,
@@ -162,6 +166,7 @@ pub(crate) struct Review {
 impl Review {
     pub fn new(now: Instant) -> Self {
         Self {
+            output: OutputFormat::Json,
             mode: Mode::Closed,
             comments: vec![],
             cards: vec![],
@@ -178,6 +183,11 @@ impl Review {
             submitted: None,
             transform: anchor::Pop::default(),
         }
+    }
+
+    pub fn with_output(mut self, output: OutputFormat) -> Self {
+        self.output = output;
+        self
     }
 
     pub fn is_open(&self) -> bool {
@@ -199,7 +209,7 @@ impl Review {
         }
     }
 
-    // Mirror stdout in submission order, including comments outside the current scene.
+    // Always copy JSON in submission order, including comments outside the current scene.
     fn export(&self) -> String {
         let mut lines = String::new();
         for note in &self.comments {
@@ -378,8 +388,8 @@ impl Review {
             self.status(Feedback::Input("Add a note or mark"));
             return;
         }
-        // A single, escaped JSON line, flushed while the window is still open.
-        if let Err(error) = writeln!(out, "{}", note.json()).and_then(|()| out.flush()) {
+        if let Err(error) = writeln!(out, "{}", self.output.format(note)).and_then(|()| out.flush())
+        {
             eprintln!("fframes review: {error}");
             if let Some(path) = note.image_path.take() {
                 let _ = std::fs::remove_file(path);
@@ -648,6 +658,88 @@ mod tests {
             self.flushes += 1;
             Ok(())
         }
+    }
+
+    #[test]
+    fn terminal_puts_feedback_first_and_keeps_copy_all_machine_readable() {
+        let mut review = draft().with_output(OutputFormat::Terminal { color: false });
+        let Mode::Draft(note) = &mut review.mode else {
+            unreachable!()
+        };
+        note.text = "make it to the moon\n→ here\x1b[2J".into();
+        note.image_path = Some("/tmp/fframes-review/123.png".into());
+        let mut out = Output::default();
+        review.send(&mut out);
+        assert_eq!(out.flushes, 1);
+        let plain = String::from_utf8(out.bytes).unwrap();
+        assert!(plain.starts_with(
+            "Review 1  make it to the moon   frame 386\n          → here\\u{1b}[2J\n"
+        ));
+        assert!(plain.contains("Demo / Scene 0 (local 386) / Scene 1 (local 26)"));
+        assert!(plain.contains("00:00:12:26  pin (1400, 700)"));
+        assert!(plain.ends_with("PNG  /tmp/fframes-review/123.png\n"));
+        assert!(!plain.contains('\x1b'));
+        let json = review.export();
+        assert!(json.starts_with("{\"event\":\"fframes.review\",\"text\":\"make it to the moon"));
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["text"], "make it to the moon\n→ here\x1b[2J");
+    }
+
+    #[test]
+    fn two_pins_on_the_same_frame_remain_distinct_in_both_formats() {
+        let mut review =
+            Review::new(Instant::now()).with_output(OutputFormat::Terminal { color: false });
+        review.picture = Rect::from_wh(1920., 1080.);
+        let timeline = TimelineIndex::new(30, 720, None);
+        let mut out = Output::default();
+        for (text, point) in [
+            ("make it to the moon", Point::new(999., 760.)),
+            ("make this 69", Point::new(405., 521.)),
+        ] {
+            review.begin("signal-lab", (1920, 1080), 214, &timeline, point);
+            review.commit(text);
+            review.send(&mut out);
+        }
+        assert_eq!(out.flushes, 2);
+        let terminal = String::from_utf8(out.bytes).unwrap();
+        let mut headers = terminal.lines().filter(|line| line.starts_with("Review "));
+        assert_eq!(
+            headers.next(),
+            Some("Review 1  make it to the moon   frame 214")
+        );
+        assert_eq!(
+            headers.next(),
+            Some("Review 2  make this 69          frame 214")
+        );
+        let notes: Vec<serde_json::Value> = review
+            .export()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[0]["anchor"], serde_json::json!([999, 760]));
+        assert_eq!(notes[1]["anchor"], serde_json::json!([405, 521]));
+        assert_ne!(notes[0]["id"], notes[1]["id"]);
+    }
+
+    #[test]
+    fn drawing_only_review_gives_the_agent_a_region_without_raw_points() {
+        let mut review = draft().with_output(OutputFormat::Terminal { color: true });
+        review.right_press(Point::new(800., 400.), false);
+        review.move_to(Some(Point::new(780., 430.)));
+        review.move_to(Some(Point::new(750., 410.)));
+        review.release(MouseButton::Right);
+        let mut out = Output::default();
+        review.send(&mut out);
+        let terminal = String::from_utf8(out.bytes).unwrap();
+        assert!(terminal.contains("\x1b[") && terminal.contains("Annotation"));
+        let event: serde_json::Value = serde_json::from_str(&review.export()).unwrap();
+        assert_eq!(
+            event["annotations"][0],
+            serde_json::json!({
+                "type":"stroke", "bounds":{"x":1300, "y":700, "width":100, "height":60}
+            })
+        );
     }
 
     #[test]

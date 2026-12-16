@@ -31,8 +31,9 @@
 //!   Left-drag to draw. Cmd/Ctrl+Z undoes text and marks, Cmd/Ctrl+Shift+Z redoes them.
 //!   Click away to discard a blank draft. Option+Delete and Ctrl+W delete a word.
 //! - Enter sends, Shift+Enter or Option+Enter adds a line, Esc closes and discards an unsent draft.
-//!   Each send flushes one `fframes.review` JSON line to stdout. Copy all above the
-//!   timeline or Cmd/Ctrl+Shift+C copies every sent line in submission order.
+//!   A terminal displays each review as a note. Piping stdout or passing `--json`
+//!   flushes one `fframes.review` JSON line per submission. Copy all above the
+//!   timeline or Cmd/Ctrl+Shift+C copies every sent JSON line in submission order.
 //!   Drawings and selections include an `image_path` to the annotated PNG in the
 //!   temporary review directory. Comments and marks fade within five seconds of their
 //!   frame, limited to the scene. Click a card or timeline marker to read the full
@@ -76,6 +77,14 @@ use crate::scheduler::{Scheduler, WorkerKind};
 pub fn play<'a, 'media: 'a, TVideo: Video + Sync>(
     video: &'a TVideo,
     options: &PlayerOptions<'a, 'media>,
+) -> PlayerResult<()> {
+    play_with_output(video, options, review::OutputFormat::stdout(false))
+}
+
+fn play_with_output<'a, 'media: 'a, TVideo: Video + Sync>(
+    video: &'a TVideo,
+    options: &PlayerOptions<'a, 'media>,
+    review_output: review::OutputFormat,
 ) -> PlayerResult<()> {
     // Warnings on stderr, unless `fframes::log::init` or the application set the log up.
     fframes::log::ensure_init();
@@ -172,6 +181,7 @@ pub fn play<'a, 'media: 'a, TVideo: Video + Sync>(
 
     let mut app = App::new(
         AppConfig {
+            review_output,
             title: options.title,
             video_size: (TVideo::WIDTH as u32, TVideo::HEIGHT as u32),
             window_size,
@@ -275,7 +285,7 @@ pub fn cli_preview<'a, 'media: 'a, TVideo: Video + Sync>(
         })
         .unwrap_or_else(|| "fframes".to_owned());
 
-    play(
+    play_with_output(
         video,
         &PlayerOptions {
             media: options.media,
@@ -291,6 +301,10 @@ pub fn cli_preview<'a, 'media: 'a, TVideo: Video + Sync>(
             audio_mix: options.audio_mix,
             ..Default::default()
         },
+        review::OutputFormat::stdout(matches!(
+            options.logger,
+            fframes::FFramesLoggerVariant::Json
+        )),
     )
     .map_err(|err| err.to_string())
 }

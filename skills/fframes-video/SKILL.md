@@ -7,8 +7,9 @@ description: >-
   .mp4/.webm made programmatically, or asks to change, fix, speed up or check an fframes video.
   Covers installing fframes, creating a project, designing good-looking motion, 3D shots
   (`fframes::three_d`, three.js style scenes), sound (music, voice, SFX, loudness), watching it in a
-  real-time preview window, and checking the result without watching it: frames and contact
-  sheets as PNG, automatic problem detection, loudness numbers, fast draft and range renders.
+  real-time preview window, following live preview comments on stdout, and checking the result
+  with PNG frames and contact sheets, automatic problem detection, loudness numbers, fast
+  drafts and range renders.
 ---
 
 # Making videos with fframes
@@ -184,27 +185,50 @@ with the project's binary name. Save the chosen title as the default in `src/mai
 snapshot or visual-regression tests, test modules, or test harnesses. Validate the video
 with `inspect`, rendered frames, contact sheets, audio checks and the native preview.
 
-**Preview, do not render.** If the video uses the GPU render backend and a GPU is available
-on this machine, run the native preview (or show the user the command) instead of rendering
-the video again after every change. Once the changes are ready to review:
+**Always open the native preview** for the first cut and each revision ready for review,
+including changes requested through preview comments. Launch it without waiting for another
+prompt unless the user opts out. Check that the player shows the latest cut with its audio.
+For a promo made from preview footage, open the promo itself.
 
-1. Show a complete command in a copyable shell code block, using the actual project path and
-   package name; do not require the user to have defined the `F` helper. For example:
-   `cd /absolute/path/to/fframes && cargo run --release -p my-video -- preview 0s`.
-2. Explicitly offer to run that preview for the user. If they have already authorized
-   opening or refreshing the preview, show the command and continue within that authorization.
+Show the command with the actual project path, package and start time. For example,
+`cd /absolute/path/to/fframes && cargo run --release -p my-video -- preview 0s --json`.
+Use the native preview for iteration without encoding a full export each time. If a window
+cannot open, explain the blocker and show a rendered strip of the changed section.
 
-When running a native preview for review, keep stdout attached and check for JSON lines
-with `"event":"fframes.review"` while the window is open. The user can right-click the picture to comment,
-drag to draw and send with Enter. Treat the text as video feedback. Locate the requested
-change using the zero-based frame and scene-local frames. When a review includes
-`image_path`, inspect that local PNG to see the frame with the user's selection or
-drawing. Anchors and rectangles use source pixels measured from the top left. Check for additional comments before closing
-the review session. Older players may have no comment controls.
+### Follow live preview comments
+
+When you open a native preview, follow the review through window close unless the user
+asks to stop or just launch and leave it running. Tell them they can right-click to
+comment, drag to draw, press Enter to submit and close the window when done.
+
+1. Run `preview --json` in a session you can keep reading. Keep stdout attached and
+   retain the session handle. The player flushes one JSON line per submission. Output
+   alone cannot wake an agent after it ends its turn.
+2. **Stay in the turn.** Read new output every few seconds while the process runs,
+   including between edits. With Codex, keep the `session_id` from `exec_command` and
+   poll `write_stdin` with empty `chars`. An empty poll means no new output yet.
+   If the user asks whether comments arrived, reply briefly and continue the review.
+3. Process complete JSON lines whose `event` is `fframes.review`. Keep a partial line
+   for the next read. Track each `id` within its preview session, including distinct
+   comments on the same frame. Use the zero-based `frame`, scene-local frames and
+   `anchor` from the version under review. Inspect the local `image_path` PNG when
+   present. Anchors, rectangles and stroke bounds use video pixels from the top left.
+4. Treat comments as feedback on this video. Start clear, in-scope edits as they arrive
+   without waiting for another chat message. Answer questions and clarify ambiguous
+   changes. Respect feedback-only requests. Keep the current preview available while
+   the user reviews it.
+5. Read the final output on exit, including comments submitted just before close.
+   Finish outstanding edits and verify the affected frames. If the cut changed, open
+   the new version and follow its stream from step 1, even if the previous window
+   closed. If the cut is unchanged, closing the window ends that review round.
+   If the stream is unavailable, say so and use **Copy all** while the window is
+   still open. Older players may lack review controls.
+
+### Check the revision
 
 After a requested change, set the command's start time to a specific second at or just before
 the changed section, with enough lead-in to see its entrance or transition. For example,
-`preview 8.5s` lets the user review a change around 9 seconds without replaying the beginning.
+`preview 8.5s --json` lets the user review a change around 9 seconds without replaying the beginning.
 State which section they will see. Render the full video when the user requests the final
 export; do not require another confirmation if that request is already explicit.
 
@@ -228,10 +252,9 @@ Choose checks that cover the change:
    shape is which.
 5. `F onion "Intro@0..Intro@1s" -n 6` blends frames into one image (`onion.png`) to show the
    path and spacing of a movement: easing, overshoot, stagger.
-6. `F preview Intro` opens a real-time window with sound for the user to watch (space
-   play/pause, h/l seek a second, j/k step a frame, q quit). It blocks until closed, so start
-   it in the background when running it for the user. Show the command and offer to launch
-   it as described above; after edits, use a specific second near the change.
+6. `F preview Intro --json` opens a real-time window with sound (space play/pause,
+   h/l seek a second, j/k step a frame, q quit). Follow live preview comments as
+   described above. After edits, use a specific second near the change.
 
 When an encoded sample is needed, `F render Intro --draft` encodes one scene at half
 resolution. `F render` writes the full video for a requested final export.
@@ -276,7 +299,7 @@ times with commas.
 | `frame TIMES [-o dir] [--svg] [--crop x,y,w,h] [--zoom N] [--ids]` | full-size PNGs (and the laid-out SVG) of chosen frames, sharp crops, labelled elements |
 | `onion RANGE -n N` | see a movement's trajectory and easing |
 | `svg TIME` | read a frame's final SVG as text (positions, text, colors) |
-| `preview [TIME] [--paused] [--mute]` | real-time window with sound, for the user |
+| `preview [TIME] [--paused] [--mute] [--json]` | real-time window with sound and live review events |
 | `render [RANGE] [-o out.mp4] [--draft]` | encode the video or a part of it (audio cut to match) |
 | `audio analyze [RANGE] [--waveform w.png]` | loudness (LUFS), true peak, clipping, silence, per scene |
 | `audio at TIMES` | which sounds play at a moment, where in their file and how loud |
@@ -382,13 +405,13 @@ the user listen in `F preview`.
 2. A strip of every scene looks right and key frames are checked at full size.
 3. Nothing from the "No slop" list at the top of this file is left in any strip.
 4. `F audio analyze` shows sensible levels.
-5. For GPU work awaiting review, show the preview command and offer to run it at the relevant
-   second. When the user requests the final export, run `F render -o out.mp4`, then confirm
+5. Open the latest cut near the change and follow live preview comments.
+   When the user requests the final export, run `F render -o out.mp4`, then confirm
    size, frame count and audio with
    `ffprobe -v error -show_entries stream=codec_type,width,height,nb_frames,duration out.mp4`.
 
-For preview review, provide the concrete preview command, its start time and the offer to
-launch it. After final export, provide the output path and duration.
+Report which version you opened and what changed. After final export, provide the output
+path and duration.
 
 ## Troubleshooting
 

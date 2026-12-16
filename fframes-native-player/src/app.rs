@@ -13,7 +13,7 @@ use crate::error::PlayerError;
 use crate::motion::{Intent, Motion, Timing};
 use crate::options::PlayerBackend;
 use crate::presenter::Presenter;
-use crate::review::{Action, Review};
+use crate::review::{Action, OutputFormat, Review};
 use crate::scheduler::Scheduler;
 use crate::studio::{Studio, StudioLayout, StudioScroll};
 use fframes_skia_renderer::skia_safe::{Contains, Point};
@@ -100,6 +100,7 @@ impl Clock {
 }
 
 pub(crate) struct AppConfig<'a> {
+    pub review_output: OutputFormat,
     pub studio: Studio,
     pub title: &'a str,
     pub video_size: (u32, u32),
@@ -218,7 +219,7 @@ impl<'s> App<'s> {
             scrub_target: None,
             studio_open: true,
             scroll: StudioScroll::default(),
-            review: Review::new(now),
+            review: Review::new(now).with_output(config.review_output),
             modifiers: ModifiersState::default(),
             stats_since: now,
             frames_shown: 0,
@@ -1119,6 +1120,7 @@ mod tests {
         };
         App::new(
             AppConfig {
+                review_output: OutputFormat::Json,
                 studio: Studio::new(time, &timeline, None, 0, 1.),
                 title: "test",
                 video_size: (1920, 1080),

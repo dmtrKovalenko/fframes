@@ -786,9 +786,15 @@ See `examples/teej-podcast/src/main.rs`.
 | `timeline` | size, fps, scenes with frame and second ranges, audio tracks |
 | `inspect [RANGE] [--every 0.25s] [--pops]` | missing media/fonts/glyphs, text cut by the canvas edge, NaN transforms, panics; exit code 2 on errors. `--pops` also renders every frame small and warns about pops: parts that change in one frame between still frames (an element appearing, vanishing or jumping in front of another) |
 | `audio render/analyze/at` | WAV of the mix, loudness report and waveform, tracks playing at a time |
-| `preview [TIME] [--paused] [--mute]` | real-time GPU window (`fframes_native_player`), blocks until closed |
+| `preview [TIME] [--paused] [--mute] [--json]` | real-time GPU window (`fframes_native_player`), blocks until closed |
 
-Global flags: `--json` (one JSON document on stdout, JSON progress events on stderr),
+Always open the native preview with audio for the first cut and each revised video unless
+the user opts out. Start just before the change, even if the previous window has closed.
+For [live review](skills/fframes-video/SKILL.md#follow-live-preview-comments), run
+`just preview <example-name> --json`. Follow stdout while the user reviews the video.
+Handle each `fframes.review` line as it arrives and read the remaining output on exit.
+
+Global flags: `--json` (one JSON document on stdout, one line per review for `preview`, JSON progress events on stderr),
 `--scale 0.5`, `--renderer cpu|skia-cpu|gpu` (another backend for this run, see below),
 `-v` (the debug log of fframes on stderr: encoder options, fallbacks), `-vv` (also the info
 log of libav), `-vvv` (traces).
