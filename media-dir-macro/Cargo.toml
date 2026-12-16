@@ -1,6 +1,6 @@
 [package]
 name = "fframes-media-dir-macro"
-version = "1.4.4"
+version = "1.5.0"
 edition = "2024"
 description = "A macro for generating SVG trees at compile time"
 license = "MIT"
