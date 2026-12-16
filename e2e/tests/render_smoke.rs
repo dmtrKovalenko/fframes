@@ -156,3 +156,26 @@ fn renders_and_decodes_video() {
 fn override_fps_sets_the_rendered_frame_rate() {
     render_and_check("override-fps", Some(FPS / 2));
 }
+
+#[test]
+fn output_in_a_missing_directory_fails_with_its_path() {
+    let dir = std::env::temp_dir().join(format!("fframes-output-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let output = dir.join("missing").join("out.mp4");
+    let error = fframes::render(
+        &output,
+        &SmokeVideo { source: None },
+        fframes::cpu::CpuRenderingBackend::default(),
+        &RenderOptions {
+            logger: fframes::fframes_logger::FFramesLoggerVariant::Silent,
+            tmp_files_directory: Some(&dir),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(
+        error.to_string().contains(&output.display().to_string()),
+        "{error}"
+    );
+}
