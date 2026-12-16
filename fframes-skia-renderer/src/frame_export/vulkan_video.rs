@@ -1,9 +1,9 @@
 //! Decoded video frames drawn from the GPU, on the Vulkan device shared with libav (feature
 //! `vulkan-video`).
 //!
-//! libav keeps a decoded frame in a Vulkan image with both planes of NV12. Skia could sample
-//! it through a YCbCr sampler, but Skia only enables that when it is told that the device has
-//! the feature, which `skia-safe` has no way to say. So the planes are copied, on the GPU,
+//! libav keeps both NV12 planes in one Vulkan image. The ignored `compare_nv12`
+//! benchmark measures direct YCbCr sampling of immutable images with Skia 0.156.
+//! During export the decoder can reuse a frame while Skia draws. We copy the planes
 //! into two ordinary images (`R8` for luma, `R8G8` for chroma) that Skia draws as the planes
 //! of a YUVA image and converts to RGB itself:
 //!
@@ -165,6 +165,10 @@ impl FrameFacts {
 
 /// See the module docs. One per GPU context, used by the thread that draws with it.
 pub(crate) struct VulkanVideoFrames {
+    // Only for immutable, externally retained benchmark frames on a single queue.
+    // A live decoder could recycle its image before Skia finishes sampling it.
+    #[cfg(test)]
+    benchmark_direct: bool,
     device: ash::Device,
     /// `VkDevice` of libav's device, which has to be the one frames are decoded on.
     device_handle: u64,
@@ -193,6 +197,8 @@ impl VulkanVideoFrames {
             hwctx.act_dev as usize as u64
         };
         Ok(Self {
+            #[cfg(test)]
+            benchmark_direct: false,
             device: device.clone(),
             device_handle,
             memory: unsafe { instance.get_physical_device_memory_properties(physical_device) },
@@ -415,6 +421,21 @@ impl VulkanVideoFrames {
                 )?;
                 // what the decoder left the frame in, to what the copy reads; the plane images
                 // are written whole, whatever they held
+                #[cfg(test)]
+                if self.benchmark_direct {
+                    let transition = [barrier(
+                        source,
+                        (all, memory),
+                        (all, vk::AccessFlags2::SHADER_READ),
+                        vk::ImageLayout::from_raw(vk_frame.layout[0]),
+                        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    )];
+                    device.cmd_pipeline_barrier2(
+                        commands,
+                        &vk::DependencyInfo::default().image_memory_barriers(&transition),
+                    );
+                    return device.end_command_buffer(commands);
+                }
                 let before = [
                     barrier(
                         source,
@@ -503,6 +524,12 @@ impl VulkanVideoFrames {
             self.ring.submitted(&copy);
 
             vk_frame.sem_value[0] += 1;
+            #[cfg(test)]
+            if self.benchmark_direct {
+                vk_frame.layout[0] = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL.as_raw();
+                vk_frame.access[0] = vk::AccessFlags2::SHADER_READ.as_raw() as _;
+                return Ok(());
+            }
             vk_frame.layout[0] = vk::ImageLayout::TRANSFER_SRC_OPTIMAL.as_raw();
             vk_frame.access[0] = vk::AccessFlags2::TRANSFER_READ.as_raw() as _;
             Ok(())
@@ -757,3 +784,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod nv12_bench;
