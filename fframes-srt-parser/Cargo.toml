@@ -1,0 +1,13 @@
+[package]
+name = "fframes-srt-parser"
+version = "1.4.4"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/dmtrKovalenko/fframes"
+description = "SubRip (.srt) subtitle parser for Rust"
+keywords = ["srt", "subrip", "parser", "subtitle"]
+
+[dependencies]
+
+[lints]
+workspace = true

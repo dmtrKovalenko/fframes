@@ -30,7 +30,8 @@ use syn::{Ident, parse_macro_input};
 /// `include_bytes!`, so a rebuild decodes only the files that changed.
 /// Audio is mixed down to mono unless the
 /// `stereo` option is given; mono files stay mono either way.
-/// Subtitles can be `WebVTT` or JSON cues; both use the same owned subtitle type.
+/// Subtitles can be `WebVTT`, JSON cues or, with the `srt` feature, `SubRip` (`.srt`); all use
+/// the same owned subtitle type.
 #[proc_macro]
 pub fn include_media_dir(input: TokenStream) -> TokenStream {
     let fframes_crate_ident = resolve_fframes_crate_ident();
@@ -309,6 +310,11 @@ impl MediaVariant {
             "ttf" | "ttc" | "otf" | "otc" => Some(MediaVariant::Font),
             "jpeg" | "png" | "jpg" => Some(MediaVariant::Image),
             "vtt" => Some(MediaVariant::Subtitles),
+            "srt" if cfg!(feature = "srt") => Some(MediaVariant::Subtitles),
+            "srt" => panic!(
+                "{}: SubRip subtitles require the `srt` feature of fframes.",
+                path.display()
+            ),
             "json" if is_subtitle_json(file_name, path) => Some(MediaVariant::Subtitles),
             "json" if cfg!(feature = "lottie") => Some(MediaVariant::Lottie),
             "json" => panic!(
@@ -749,9 +755,19 @@ impl MediaFile {
                 // same parser used by runtime loading, without a second cue schema.
                 let file_str = std::fs::read_to_string(&self.path).unwrap();
                 let file_str_literal = Literal::string(&file_str);
+                // By extension: content detection cannot tell the format of an empty `.srt`.
+                let parse = if self
+                    .path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("srt"))
+                {
+                    quote! { from_srt }
+                } else {
+                    quote! { parse }
+                };
 
                 quote! {
-                    #fframes_crate_ident::media::Subtitles::parse(
+                    #fframes_crate_ident::media::Subtitles::#parse(
                         #file_str_literal
                     ).map_err(#fframes_crate_ident::media::FFramesMediaError::from)?
                 }

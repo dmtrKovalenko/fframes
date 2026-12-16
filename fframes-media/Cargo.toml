@@ -13,6 +13,7 @@ exclude = ["test_audio/*"]
 [dependencies]
 quote = { version = "1.0.9", optional = true }
 webvtt-parser.workspace = true
+fframes-srt-parser = { workspace = true, optional = true }
 bytemuck = { version = "1.13.1", features = ["derive"] }
 ttf-parser = "0.25.1"
 itoa = "1.0.14"
@@ -56,6 +57,8 @@ ffmpeg-sys-fframes = { workspace = true, features = ["build", "static"] }
 # by default we enable only platform specific encoders that 
 # would be always populated by the platform sysroot itself
 default = []
+# SubRip (`.srt`) subtitles: `CaptionTrack::from_srt` and detection in `CaptionTrack::parse`
+srt = ["dep:fframes-srt-parser"]
 # Preserve prebuilt downloads and omit host CPU flags when building from source.
 build-portable = ["ffmpeg-sys-fframes/build-portable"]
 # enable various encoder & decoders libraries
