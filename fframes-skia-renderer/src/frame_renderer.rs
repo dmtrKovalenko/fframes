@@ -155,8 +155,9 @@ impl<TBackend: SkiaBackend> FrameRenderer for SkiaFrameRenderer<'_, TBackend> {
         ));
         canvas.save();
         apply_fit(canvas, tree, w, h);
-        crate::render::render_tree(tree, canvas, &mut self.render_cache);
+        let result = crate::render::try_render_tree(tree, canvas, &mut self.render_cache);
         canvas.restore();
+        result?;
 
         // Always read back as RGBA regardless of the surface's native (often BGRA) order.
         let info = ImageInfo::new((w, h), ColorType::RGBA8888, AlphaType::Premul, None);

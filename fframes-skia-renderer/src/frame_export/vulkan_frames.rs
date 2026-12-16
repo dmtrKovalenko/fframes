@@ -1,10 +1,12 @@
 use super::planes::Channel;
+use super::vulkan_copy::{CopyRing, SharedQueueLock, vulkan_error};
+use super::vulkan_video::{VulkanVideoFrames, plane_formats_supported};
 use crate::HardwareFrameTarget;
+use crate::render::gpu_video::GpuVideoSource;
 use crate::vulkan::SkiaVulkanCtx;
 use ash::vk::{self, Handle};
 use fframes::ffmpeg_sys_fframes::{
-    AVHWDeviceContext, AVHWFramesContext, AVPixelFormat, AVVkFrame, AVVulkanDeviceContext,
-    AVVulkanFramesContext,
+    AVHWFramesContext, AVPixelFormat, AVVkFrame, AVVulkanFramesContext,
 };
 use fframes::{
     AvBuffer, EncoderInput, FFramesRendererError, FFramesRendererResult, VideoEncoderInfo,
@@ -16,6 +18,7 @@ use skia_safe::{
     AlphaType, BlendMode, ColorType, FilterMode, ImageInfo, MipmapMode, Paint, RuntimeEffect,
     SamplingOptions, Surface, TileMode,
 };
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Copies that may be in flight on the GPU before the rendering thread waits for the oldest.
 const IN_FLIGHT_COPIES: usize = 4;
@@ -42,10 +45,6 @@ half4 main(float2 coord) {
 
 fn skia_error(message: &str) -> FFramesRendererError {
     FFramesRendererError::Skia(message.to_owned())
-}
-
-fn vulkan_error(what: &str, result: vk::Result) -> FFramesRendererError {
-    FFramesRendererError::Skia(format!("{what}: {result}"))
 }
 
 /// Offers NV12 Vulkan frames to encoders that take them, when the device is shared.
@@ -171,45 +170,6 @@ impl Plane {
     }
 }
 
-/// The lock of the queue a GPU context submits to. `FFmpeg` uses the queues of the shared
-/// device too and guards them with these locks, so everything Skia or we submit to the
-/// queue has to hold it.
-#[derive(Clone)]
-struct SharedQueueLock {
-    /// The lock other Skia contexts on the same queue take.
-    backend_lock: crate::QueueLock,
-    encoder_device: AvBuffer,
-    queue_family_index: u32,
-    queue_index: u32,
-}
-
-impl SharedQueueLock {
-    /// Runs `submit` while no other thread submits to the queue.
-    fn locked<T>(&self, submit: impl FnOnce() -> T) -> T {
-        let _backend = crate::lock_queue(Some(&self.backend_lock));
-        unsafe {
-            let device = self.encoder_device.data::<AVHWDeviceContext>();
-            let hwctx = &*(*device).hwctx.cast::<AVVulkanDeviceContext>();
-
-            if let Some(lock) = hwctx.lock_queue {
-                lock(device, self.queue_family_index, self.queue_index);
-            }
-            let result = submit();
-            if let Some(unlock) = hwctx.unlock_queue {
-                unlock(device, self.queue_family_index, self.queue_index);
-            }
-            result
-        }
-    }
-}
-
-/// A command buffer for one copy and the fence that tells when the GPU is done with it.
-struct CopySlot {
-    commands: vk::CommandBuffer,
-    fence: vk::Fence,
-    in_flight: bool,
-}
-
 /// Renders frames into the Vulkan images of the encoder's frame pool, see the module docs.
 pub(crate) struct VulkanFrameTarget {
     scene: Surface,
@@ -219,10 +179,11 @@ pub(crate) struct VulkanFrameTarget {
     device: ash::Device,
     queue: vk::Queue,
     queue_lock: SharedQueueLock,
-    command_pool: vk::CommandPool,
-    slots: Vec<CopySlot>,
-    next_slot: usize,
+    ring: CopyRing,
     frames: AvBuffer,
+    /// Draws decoded video frames from the GPU, see [`super::vulkan_video`]. `None` on a device
+    /// that can not.
+    video: Option<Arc<Mutex<VulkanVideoFrames>>>,
 }
 
 impl VulkanFrameTarget {
@@ -248,6 +209,8 @@ impl VulkanFrameTarget {
         }
 
         let context = backend.create_context()?;
+        // On failure the partially built surfaces and context drop under both locks.
+        let _guard = crate::lock_queue(Some(&context.queue_lock));
         let mut gpu = context.gpu;
 
         let scene = gpu::surfaces::render_target(
@@ -287,44 +250,26 @@ impl VulkanFrameTarget {
 
         let device = backend.device().clone();
         let queue_family_index = backend.queue_family_index();
-        let (command_pool, slots) = unsafe {
-            let command_pool = device
-                .create_command_pool(
-                    &vk::CommandPoolCreateInfo::default()
-                        .queue_family_index(queue_family_index)
-                        .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER),
-                    None,
-                )
-                .map_err(|err| vulkan_error("can not create a command pool", err))?;
+        let ring = CopyRing::new(&device, queue_family_index, IN_FLIGHT_COPIES)?;
 
-            let mut slots = Vec::with_capacity(IN_FLIGHT_COPIES);
-            let allocated = device
-                .allocate_command_buffers(
-                    &vk::CommandBufferAllocateInfo::default()
-                        .command_pool(command_pool)
-                        .level(vk::CommandBufferLevel::PRIMARY)
-                        .command_buffer_count(IN_FLIGHT_COPIES as u32),
-                )
-                .and_then(|buffers| {
-                    for commands in buffers {
-                        slots.push(CopySlot {
-                            commands,
-                            fence: device.create_fence(&vk::FenceCreateInfo::default(), None)?,
-                            in_flight: false,
-                        });
-                    }
-                    Ok(())
-                });
-
-            if let Err(err) = allocated {
-                for slot in &slots {
-                    device.destroy_fence(slot.fence, None);
-                }
-                device.destroy_command_pool(command_pool, None);
-                return Err(vulkan_error("can not allocate command buffers", err));
-            }
-            (command_pool, slots)
+        let queue_lock = SharedQueueLock {
+            backend_lock: context.queue_lock.clone(),
+            encoder_device: encoder_device.clone(),
+            queue_family_index,
         };
+        let video = plane_formats_supported(backend.instance(), backend.physical_device())
+            .then(|| {
+                VulkanVideoFrames::new(
+                    backend.instance(),
+                    backend.physical_device(),
+                    &device,
+                    context.queue,
+                    queue_lock.clone(),
+                )
+                .ok()
+            })
+            .flatten()
+            .map(|video| Arc::new(Mutex::new(video)));
 
         Ok((
             gpu,
@@ -335,29 +280,12 @@ impl VulkanFrameTarget {
                 effect,
                 device,
                 queue: context.queue,
-                queue_lock: SharedQueueLock {
-                    backend_lock: context.queue_lock,
-                    encoder_device: encoder_device.clone(),
-                    queue_family_index,
-                    queue_index: context.queue_index,
-                },
-                command_pool,
-                slots,
-                next_slot: 0,
+                queue_lock,
+                ring,
                 frames: frames.clone(),
+                video,
             },
         ))
-    }
-
-    /// Waits until the copies that are still running on the GPU are done.
-    fn wait_for_copies(&mut self) {
-        for slot in &mut self.slots {
-            if std::mem::take(&mut slot.in_flight) {
-                unsafe {
-                    let _ = self.device.wait_for_fences(&[slot.fence], true, u64::MAX);
-                }
-            }
-        }
     }
 
     /// Copies the converted planes into the images of `frame` and hands the images over to
@@ -373,22 +301,8 @@ impl VulkanFrameTarget {
                 return Err(skia_error("the hardware frame has no Vulkan image"));
             }
 
-            let slot_index = self.next_slot;
-            self.next_slot = (self.next_slot + 1) % self.slots.len();
-            let slot = &mut self.slots[slot_index];
-            if std::mem::take(&mut slot.in_flight) {
-                self.device
-                    .wait_for_fences(&[slot.fence], true, u64::MAX)
-                    .map_err(|err| vulkan_error("waiting for a frame copy failed", err))?;
-            }
-            self.device
-                .reset_fences(&[slot.fence])
-                .and_then(|()| {
-                    self.device
-                        .reset_command_buffer(slot.commands, vk::CommandBufferResetFlags::empty())
-                })
-                .map_err(|err| vulkan_error("can not reuse a command buffer", err))?;
-            let (commands, fence) = (slot.commands, slot.fence);
+            let copy = self.ring.take()?;
+            let (commands, fence) = (copy.commands, copy.fence);
 
             if let Some(lock) = frames_hwctx.lock_frame {
                 lock(frames_context, vk_frame);
@@ -399,7 +313,7 @@ impl VulkanFrameTarget {
             }
             result?;
 
-            self.slots[slot_index].in_flight = true;
+            self.ring.submitted(&copy);
             Ok(())
         }
     }
@@ -463,9 +377,18 @@ impl VulkanFrameTarget {
                             })
                     })
                     .collect();
+                // Skia transitions both source planes to TRANSFER_SRC_OPTIMAL. Queue
+                // order alone does not make those writes visible to the following copies.
+                let sources = [vk::MemoryBarrier2::default()
+                    .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                    .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
+                    .dst_stage_mask(vk::PipelineStageFlags2::COPY)
+                    .dst_access_mask(vk::AccessFlags2::TRANSFER_READ)];
                 device.cmd_pipeline_barrier2(
                     commands,
-                    &vk::DependencyInfo::default().image_memory_barriers(&barriers),
+                    &vk::DependencyInfo::default()
+                        .memory_barriers(&sources)
+                        .image_memory_barriers(&barriers),
                 );
 
                 for (plane, (target, aspect)) in
@@ -524,7 +447,9 @@ impl VulkanFrameTarget {
             for index in 0..images {
                 frame.sem_value[index] += 1;
                 frame.layout[index] = vk::ImageLayout::TRANSFER_DST_OPTIMAL.as_raw();
-                frame.access[index] = vk::AccessFlags2::TRANSFER_WRITE.as_raw();
+                // libav reuses this mask on the encoder queue, which may have no
+                // transfer stage. The timeline semaphore orders the cross-queue write.
+                frame.access[index] = vk::AccessFlags2::MEMORY_WRITE.as_raw();
             }
 
             Ok(())
@@ -534,7 +459,14 @@ impl VulkanFrameTarget {
 
 impl HardwareFrameTarget for VulkanFrameTarget {
     fn begin_frame(&mut self, _gpu: &mut DirectContext) -> FFramesRendererResult<&mut Surface> {
+        // a frame that failed before it was submitted left its video planes held
+        self.end_video_frame();
         Ok(&mut self.scene)
+    }
+
+    fn video_source(&self) -> Option<Arc<Mutex<dyn GpuVideoSource>>> {
+        let video: Arc<Mutex<dyn GpuVideoSource>> = Arc::clone(self.video.as_ref()?) as _;
+        Some(video)
     }
 
     fn retire(self: Box<Self>, gpu: DirectContext) {
@@ -560,7 +492,10 @@ impl HardwareFrameTarget for VulkanFrameTarget {
                 Some(&copy_source),
             );
         }
-        if !self.queue_lock.locked(|| gpu.submit(gpu::SyncCpu::No)) {
+        let submitted = self.queue_lock.locked(|| gpu.submit(gpu::SyncCpu::No));
+        // what the frame drew is submitted: its video planes may be filled again
+        self.end_video_frame();
+        if !submitted {
             return Err(skia_error("can not submit the frame to the GPU"));
         }
 
@@ -574,24 +509,33 @@ impl HardwareFrameTarget for VulkanFrameTarget {
 }
 
 impl VulkanFrameTarget {
+    fn end_video_frame(&self) {
+        if let Some(video) = &self.video {
+            video
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .end_frame();
+        }
+    }
+
     /// See [`HardwareFrameTarget::retire`].
     fn retire_with(mut self: Box<Self>, gpu: DirectContext) {
-        self.wait_for_copies();
+        if !self.ring.finish(self.queue, &self.queue_lock) {
+            // Skia owns the copy sources. They must outlive any pending work.
+            std::mem::forget((self, gpu));
+            return;
+        }
         let queue_lock = self.queue_lock.clone();
+        let video = self.video.take();
         drop(self);
         // destroying the context waits for its queue
         queue_lock.locked(|| drop(gpu));
-    }
-}
-
-impl Drop for VulkanFrameTarget {
-    fn drop(&mut self) {
-        self.wait_for_copies();
-        unsafe {
-            for slot in &self.slots {
-                self.device.destroy_fence(slot.fence, None);
-            }
-            self.device.destroy_command_pool(self.command_pool, None);
+        // the planes of video frames lived on the context: they go after it
+        if let Some(video) = video {
+            video
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .destroy();
         }
     }
 }

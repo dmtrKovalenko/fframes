@@ -236,6 +236,18 @@ impl SurfaceReader for VulkanSurfaceReader {
                     &vk::CommandBufferBeginInfo::default()
                         .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
                 )?;
+                // Make Skia's final layout transition visible to the readback.
+                device.cmd_pipeline_barrier(
+                    self.commands,
+                    vk::PipelineStageFlags::ALL_COMMANDS,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::DependencyFlags::empty(),
+                    &[vk::MemoryBarrier::default()
+                        .src_access_mask(vk::AccessFlags::MEMORY_WRITE)
+                        .dst_access_mask(vk::AccessFlags::TRANSFER_READ)],
+                    &[],
+                    &[],
+                );
                 device.cmd_copy_image_to_buffer(
                     self.commands,
                     image,
