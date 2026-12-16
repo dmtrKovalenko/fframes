@@ -24,16 +24,45 @@ When matching a supplied video, first follow the reference-analysis guidance in
 `references/design.md`. Its cuts, pacing and motion take precedence over design defaults.
 Preserve intentional fast edits and black frames.
 
-## Plan the cut
+## Three rules before anything else
 
-For a new video, establish the audience, format, main idea and available assets. Ask
-only about gaps that affect the cut. Use verified product facts, numbers and quotes.
-When editing, preserve the existing direction unless the user asks to change it.
+### Plan before you write code
 
-Let the subject guide the motion. For example, carry an object across a cut or time
-a reveal to a spoken phrase. Choose music or narration first when it drives the edit.
-Replace template content and generic slogans with details specific to the brief.
-Use `references/design.md` for layout and timing defaults when the brief leaves them open.
+Do not open the template and start animating. First:
+
+1. Pin down the brief: who watches it and where (the platform decides format and length), the
+   one thing the viewer must remember, the tone, and the assets that exist (logo, product
+   shots, footage, music, voice-over). Ask the user for what is missing and matters. Never
+   invent product facts, numbers or quotes.
+2. When the video is cut to music or a voice, choose the sound first. Its tempo, beats and
+   phrases set the timing of everything else.
+3. Plan the motion design first, sync the motion design to the sound peaks to make a single
+   unique flow: where the elements will appear from, how they will transform. Try to create a
+   unique motion design for every scene so it looks unique and polished. The video shouldn't
+   look like a slide show.
+4. Try to reason about the feeling for the person that is watching the final video and adjust
+   every piece of design you do accordingly: the flow, tempo, beats, motion, and colors.
+
+### No slop
+
+Slop is a video made of default choices: it could be about any product with only the text
+changed, and viewers recognise it within a second. Unless the user asks for it, do not ship:
+
+- Template leftovers: the starter layout, colors, font or decorations, placeholder text, fake
+  logos, invented numbers.
+- Beat spam: the whole frame zooming, shaking or flashing on every beat. Sync small things to
+  the beat (a stroke, a word, a spark) and change the whole frame only at a few cuts.
+- One motion for everything: every element fading up 40 px with the same easing and duration.
+- Static scenes: one thing appears, holds and fades while nothing else moves.
+- Generic copy: "Introducing", "Unleash", "Seamless", "Next-level", three-word taglines
+  ("Fast. Simple. Powerful."). Write on-screen text the way a person would say it.
+- Text in general: the amount of text should be limited and on point.
+
+Instead, give every element a reason tied to the subject and remove what has none. Spend the
+effort on detail and motion rather than words: secondary motion, staggered entrances, drawn
+strokes, objects that react to each other, elements carried across cuts. Before showing the
+user anything, look at a strip and ask whether the video would still work for a different
+product with only the text changed. If it would, change the idea, not the colors.
 
 ### The video is the Rust crate and `media/`
 
