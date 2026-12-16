@@ -138,7 +138,7 @@ mod tests {
                 <image id="both" href="frame"/>
             </svg>"#,
             &options,
-            &Default::default(),
+            &usvgr::fontdb::Database::new(),
         )
         .unwrap();
         for (id, size) in [
