@@ -230,7 +230,7 @@ mod tests {
             surface.canvas().concat(transform);
             super::super::render_tree(tree, surface.canvas(), &mut cache);
             if let Some(context) = context.as_mut() {
-                context.flush_submit_and_sync_cpu();
+                let _ = context.flush_submit_and_sync_cpu();
             }
             let info = skia_safe::ImageInfo::new_n32_premul((128, 128), None);
             let mut pixels = vec![0; 128 * 128 * 4];

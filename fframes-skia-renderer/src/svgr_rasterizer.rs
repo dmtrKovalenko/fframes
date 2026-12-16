@@ -306,7 +306,7 @@ impl<B: SkiaBackend> SkiaSvgrRasterizer<'_, B> {
         );
         {
             let _queue = lock_queue(context.queue_lock.as_ref());
-            gpu_context.flush_surface_with_texture_state(
+            let _ = gpu_context.flush_surface_with_texture_state(
                 &mut surface,
                 &gpu::FlushInfo::default(),
                 Some(&state),

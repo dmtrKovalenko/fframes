@@ -504,7 +504,7 @@ impl Bench<'_> {
                     fframes_skia_renderer::render::render_tree(&tree, surface.canvas(), cache);
                     let t_sync = Instant::now();
                     if let Some(direct) = direct.as_mut() {
-                        direct.flush_submit_and_sync_cpu();
+                        let _ = direct.flush_submit_and_sync_cpu();
                     }
                     if warm {
                         t_gpu_draw += t_sync.duration_since(t).as_secs_f64();

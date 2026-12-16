@@ -315,7 +315,7 @@ impl VideoToolboxFrameTarget {
     /// executed first, the texture of the frame can not be released before that.
     fn abandon_frame(&mut self, gpu: &mut DirectContext) {
         if self.current.is_some() {
-            gpu.flush_submit_and_sync_cpu();
+            let _ = gpu.flush_submit_and_sync_cpu();
             self.current = None;
         }
     }
@@ -387,7 +387,7 @@ impl HardwareFrameTarget for VideoToolboxFrameTarget {
 
         // The encoder reads the pixel buffer as soon as it gets the frame, the GPU has to
         // be done with it by then.
-        gpu.flush_submit_and_sync_cpu();
+        let _ = gpu.flush_submit_and_sync_cpu();
 
         drop(surface);
         drop(texture);

@@ -447,9 +447,11 @@ impl WindowTarget for VulkanTarget {
         let mut flush_info = FlushInfo::default();
         // SAFETY: `signal` outlives the flush.
         unsafe { flush_info.set_signal_semaphores(&mut signal) };
-        let signaled =
-            self.gpu
-                .flush_surface_with_texture_state(surface, &flush_info, Some(&present_layout));
+        let signaled = self
+            .gpu
+            .flush_surface_with_texture_state(surface, &flush_info, Some(&present_layout))
+            // a failed flush still says whether the semaphore was submitted
+            .unwrap_or_else(|err| err.submitted);
         // The flush copied image pixels into staging buffers, so the CPU does not wait for
         // the GPU: the present does. Without a signal (nothing was drawn) it waits here.
         let wait_semaphores: &[vk::Semaphore] = if signaled == SemaphoresSubmitted::Yes {

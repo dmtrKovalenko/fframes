@@ -486,7 +486,7 @@ impl HardwareFrameTarget for VulkanFrameTarget {
             vk::QUEUE_FAMILY_IGNORED,
         );
         for plane in [&mut self.luma, &mut self.chroma] {
-            gpu.flush_surface_with_texture_state(
+            let _ = gpu.flush_surface_with_texture_state(
                 &mut plane.surface,
                 &gpu::FlushInfo::default(),
                 Some(&copy_source),

@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 clap = { version = "4.3.4", features = ["derive"] }
 fframes = { workspace = true, features = ["compile-time-svgtree", "h264", "libav-agree-gpl"] }
-skia-safe = "0.153.3"
+skia-safe = "0.156.0"
 svgr.workspace = true
 rand = "0.8.5"
 serde = { version = "1", features = ["derive"] }

@@ -217,7 +217,7 @@ impl SurfaceReader for VulkanSurfaceReader {
 
         // Skia records what was drawn (this is the expensive part and needs no queue) and
         // leaves the image in the layout it is copied from.
-        gpu.flush_surface_with_texture_state(
+        let _ = gpu.flush_surface_with_texture_state(
             surface,
             &gpu::FlushInfo::default(),
             Some(&gpu::vk::mutable_texture_states::new_vulkan(

@@ -106,7 +106,7 @@ impl WindowTarget for MetalTarget {
             draw(surface.canvas());
             // The flush copies image pixels into transfer buffers, so the CPU does not
             // wait for the GPU. The layer limits the drawables in flight.
-            self.gpu.flush_and_submit_surface(&mut surface, SyncCpu::No);
+            let _ = self.gpu.flush_and_submit_surface(&mut surface, SyncCpu::No);
             drop(surface);
 
             // Skia submitted to the same queue, the drawable is presented after its work.

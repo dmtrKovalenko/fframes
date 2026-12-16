@@ -473,6 +473,22 @@ impl SkiaVulkanCtx {
                 backend_context =
                     backend_context.with_extensions(&instance_extensions, &device_extensions);
             }
+            // Skia turns on the paths that need a device feature (such as sampling through a
+            // YCbCr conversion) only for the features the device was created with. On the
+            // device of FFmpeg those are the ones libav enabled, kept in its context.
+            #[cfg(feature = "vulkan-video")]
+            if let Some(encoder_device) = &self.encoder_device {
+                use fframes::ffmpeg_sys_fframes::{AVHWDeviceContext, AVVulkanDeviceContext};
+
+                let hwctx = &*(*encoder_device.data::<AVHWDeviceContext>())
+                    .hwctx
+                    .cast::<AVVulkanDeviceContext>();
+                // Both are `VkPhysicalDeviceFeatures2` from the Vulkan headers. libav owns the
+                // structure and its `pNext` chain for as long as the device, which `self` holds.
+                let device_features =
+                    &*(&raw const hwctx.device_features).cast::<gpu::vk::PhysicalDeviceFeatures2>();
+                backend_context = backend_context.with_device_features(device_features);
+            }
             let backend_context = backend_context.build();
 
             // Configure context options (same as in Metal implementation)

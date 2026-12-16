@@ -271,7 +271,7 @@ fn surfaces_release_images_and_memory_on_success_and_failure() {
         context.surface.canvas().clear(skia_safe::Color::RED);
         {
             let _lock = super::super::lock_queue(context.queue_lock.as_ref());
-            context.gpu.as_mut().unwrap().flush_and_submit();
+            let _ = context.gpu.as_mut().unwrap().flush_and_submit();
         }
         let submissions = SUBMITS.load(Ordering::SeqCst);
         assert!(submissions > 0);
