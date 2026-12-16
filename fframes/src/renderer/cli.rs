@@ -58,7 +58,7 @@ pub struct Cli<A: Args = NoArgs> {
     #[command(subcommand)]
     pub command: Option<Command>,
 
-    /// Print one JSON document to stdout; progress and warnings go to stderr.
+    /// Print JSON to stdout. Preview emits one line per review. Progress and warnings go to stderr.
     #[arg(long, global = true)]
     pub json: bool,
 

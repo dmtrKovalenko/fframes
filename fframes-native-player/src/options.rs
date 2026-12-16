@@ -25,7 +25,8 @@ pub struct PlayerOptions<'a, 'media> {
     pub default_font: &'a str,
     /// Window title, defaults to "fframes".
     pub title: &'a str,
-    /// Initial window size in logical pixels. Landscape defaults fit within 1280×720.
+    /// Initial window size in logical pixels. Landscape defaults fit the video within
+    /// 1280×720 and reserve room below it for the timeline when the display allows.
     /// Portrait defaults fit up to 960 pixels tall with a timeline on the left, subject
     /// to the size of the display.
     pub window_size: Option<(u32, u32)>,

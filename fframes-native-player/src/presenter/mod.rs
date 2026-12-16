@@ -1,6 +1,6 @@
 //! Draws the frames into the window. The GPU backends render into the images the window
 //! shows (a `CAMetalLayer` drawable or a Vulkan swapchain image) and the CPU backend into
-//! the pixel buffer of the window, so no frame is read back from the GPU.
+//! the pixel buffer of the window. Only an annotated review needs a GPU readback.
 
 mod cpu;
 #[cfg(feature = "metal")]
@@ -8,11 +8,13 @@ mod metal;
 #[cfg(feature = "vulkan")]
 mod vulkan;
 
+use std::io;
 use std::rc::Rc;
 
 use fframes::usvgr;
 use fframes_skia_renderer::render::RenderCache;
-use fframes_skia_renderer::skia_safe::{Canvas, Color, Rect};
+use fframes_skia_renderer::skia_safe::{Canvas, Color, ImageInfo, Rect, Surface, gpu, surfaces};
+use fframes_skia_renderer::{QueueLock, lock_queue};
 use winit::window::Window;
 
 use crate::controls::{Control, Controls, ControlsLayout, ControlsState, mix};
@@ -23,6 +25,11 @@ use crate::studio::{Studio, StudioLayout, StudioScroll};
 /// The images of the window that Skia draws into.
 trait WindowTarget {
     fn is_gpu(&self) -> bool;
+
+    /// Offscreen reviews use the same device as playback, including GPU-only layers.
+    fn review_context(&mut self) -> (Option<&mut gpu::DirectContext>, Option<&QueueLock>) {
+        (None, None)
+    }
 
     /// An empty cache for the canvas of this target. A target on a GPU that the backend
     /// shares with wgpu samples the wgpu layers of the frames in place.
@@ -53,6 +60,8 @@ pub(crate) struct Presenter {
     duration_label: String,
     audio_rows: usize,
     video_aspect: f32,
+    /// User preference in points, preserved across DPI changes and smaller windows.
+    timeline_height: Option<f32>,
 }
 
 impl Presenter {
@@ -85,6 +94,7 @@ impl Presenter {
             studio_layout: None,
             audio_rows: model.audio_rows(),
             video_aspect: model.video_aspect,
+            timeline_height: None,
         };
 
         presenter.resize()?;
@@ -115,6 +125,7 @@ impl Presenter {
             logical.height,
             self.audio_rows,
             self.video_aspect,
+            self.timeline_height,
         );
         self.layout = ControlsLayout::new(
             &self.controls,
@@ -127,15 +138,88 @@ impl Presenter {
         Ok(())
     }
 
+    /// Moving the divider changes the layout, never the swapchain or video source.
+    pub(crate) fn set_timeline_height(&mut self, height: Option<f32>) {
+        let Some(old) = &self.studio_layout else {
+            return;
+        };
+        if old.portrait {
+            return;
+        }
+        let Some(layout) = StudioLayout::new(
+            old.stage.width(),
+            old.stage.bottom + old.panel_height(),
+            self.audio_rows,
+            self.video_aspect,
+            height,
+        ) else {
+            return;
+        };
+        self.timeline_height = height.map(|_| layout.panel_height());
+        if old.stage != layout.stage {
+            self.studio_layout = Some(layout);
+        }
+    }
+
+    /// Render the paused tree at video resolution, without any window chrome.
+    pub(crate) fn review_frame(
+        &mut self,
+        tree: &usvgr::Tree,
+        size: (u32, u32),
+    ) -> io::Result<Surface> {
+        let (gpu, queue) = self.target.review_context();
+        let info = ImageInfo::new_n32_premul((size.0 as i32, size.1 as i32), None);
+        let mut raster = surfaces::raster(&info, None, None)
+            .ok_or_else(|| io::Error::other("cannot allocate review image"))?;
+        let picture = Rect::from_wh(size.0 as f32, size.1 as f32);
+        let mut offscreen = match gpu {
+            Some(context) => Some(
+                gpu::surfaces::render_target(
+                    context,
+                    gpu::Budgeted::No,
+                    &info,
+                    None,
+                    gpu::SurfaceOrigin::TopLeft,
+                    None,
+                    false,
+                    None,
+                )
+                .ok_or_else(|| io::Error::other("cannot allocate GPU review surface"))?,
+            ),
+            None => None,
+        };
+        let canvas = offscreen.as_mut().unwrap_or(&mut raster).canvas();
+        canvas.clear(Color::BLACK);
+        draw_video(
+            canvas,
+            tree,
+            picture,
+            self.background,
+            &mut self.render_cache,
+        );
+        if let Some(mut surface) = offscreen {
+            let pixels = raster
+                .peek_pixels()
+                .ok_or_else(|| io::Error::other("missing review buffer"))?;
+            let _queue = lock_queue(queue);
+            if !surface.read_pixels_to_pixmap(&pixels, (0, 0)) {
+                return Err(io::Error::other("cannot read review frame from GPU"));
+            }
+        }
+        Ok(raster)
+    }
+
     /// Draws the current frame and the chrome around it before presenting the window.
     /// `controls.motion.studio` places the view between focus (0) and studio (1): the
     /// video grows or shrinks into place while the panel slides off its edge.
     pub(crate) fn present(
         &mut self,
         frame: Option<&usvgr::Tree>,
+        displayed_frame: usize,
         controls: &ControlsState,
         model: &Studio,
         scroll: &StudioScroll,
+        review: &mut crate::review::Review,
     ) -> PlayerResult<()> {
         let pixel_scale = self.window.scale_factor() as f32;
         let Self {
@@ -161,10 +245,33 @@ impl Presenter {
                 studio,
                 pixel_scale,
             );
+            let logical = |r: Rect| {
+                Rect::from_ltrb(
+                    r.left / pixel_scale,
+                    r.top / pixel_scale,
+                    r.right / pixel_scale,
+                    r.bottom / pixel_scale,
+                )
+            };
+            let bounds = logical(window);
+            review.picture = picture.map_or(Rect::default(), logical);
             if let (Some(tree), Some(picture)) = (frame, picture) {
                 draw_video(canvas, tree, picture, *background, render_cache);
             }
-            if let Some((progress, playing)) = controls.motion.flash {
+            if !review.is_open() && review.frames().next().is_some() {
+                canvas.save();
+                canvas.scale((pixel_scale, pixel_scale));
+                let dock_top = if studio < 1. {
+                    layout.bar.top / pixel_scale
+                } else {
+                    bounds.bottom
+                };
+                review.draw_playback(canvas, bar, displayed_frame, dock_top, controls.motion.now);
+                canvas.restore();
+            }
+            if !review.is_open()
+                && let Some((progress, playing)) = controls.motion.flash
+            {
                 let center = picture.unwrap_or(window).center();
                 bar.flash(canvas, center, pixel_scale, progress, playing);
             }
@@ -176,7 +283,7 @@ impl Presenter {
                     let (dx, dy) = ui.closed_offset();
                     canvas.save();
                     canvas.translate((dx * (1. - studio), dy * (1. - studio)));
-                    ui.draw(canvas, bar, controls, model, scroll);
+                    ui.draw(canvas, bar, controls, model, scroll, review);
                     canvas.restore();
                 }
                 ui.draw_restore(
@@ -187,7 +294,15 @@ impl Presenter {
                 );
                 canvas.restore();
             }
-            bar.draw(canvas, layout, controls);
+            if !review.is_open() {
+                bar.draw(canvas, layout, controls);
+            }
+            if review.is_open() || review.animating(controls.motion.now) {
+                canvas.save();
+                canvas.scale((pixel_scale, pixel_scale));
+                review.draw(canvas, bar, bounds, displayed_frame, controls.motion.now);
+                canvas.restore();
+            }
         })
     }
 }
