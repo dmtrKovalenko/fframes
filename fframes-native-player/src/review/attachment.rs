@@ -1,6 +1,6 @@
 //! One image per submitted, annotated frame. Paths stay valid after the player exits.
 
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -33,10 +33,11 @@ impl Comment {
 }
 
 fn save_png(dir: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
-    let mut builder = DirBuilder::new();
     #[cfg(unix)]
-    builder.mode(0o700);
-    if let Err(error) = builder.create(dir)
+    let created = fs::DirBuilder::new().mode(0o700).create(dir);
+    #[cfg(not(unix))]
+    let created = fs::create_dir(dir);
+    if let Err(error) = created
         && (error.kind() != io::ErrorKind::AlreadyExists || !dir.symlink_metadata()?.is_dir())
     {
         return Err(error);
@@ -51,18 +52,17 @@ fn save_png(dir: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
         .as_nanos();
     for offset in 0..100 {
         let path = dir.join(format!("{}.png", time + offset));
-        match options.open(&path) {
-            Ok(mut file) => {
-                if let Err(error) = file.write_all(bytes) {
-                    drop(file);
-                    let _ = fs::remove_file(&path);
-                    return Err(error);
-                }
-                return Ok(path);
-            }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        let mut file = match options.open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
+        };
+        if let Err(error) = file.write_all(bytes) {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(error);
         }
+        return Ok(path);
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,

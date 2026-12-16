@@ -75,6 +75,16 @@ impl Editor {
         self.record(Edit::RemoveMark);
     }
 
+    // Undo and redo both restore the replaced text and the previous selection.
+    fn inverse(&self, text: &str, range: Range<usize>, replacement: &str) -> Edit {
+        Edit::Replace {
+            range: range.start..range.start + replacement.len(),
+            value: text[range].to_owned(),
+            anchor: self.anchor,
+            cursor: self.cursor,
+        }
+    }
+
     fn replace(&mut self, text: &mut String, range: Range<usize>, value: &str) {
         if range.is_empty() && value.is_empty() {
             return;
@@ -93,12 +103,7 @@ impl Editor {
         {
             previous.end = end;
         } else {
-            self.record(Edit::Replace {
-                range: range.start..end,
-                value: text[range.clone()].to_owned(),
-                anchor: self.anchor,
-                cursor: self.cursor,
-            });
+            self.record(self.inverse(text, range.clone(), value));
         }
         text.replace_range(range, value);
         self.move_to(end, false);
@@ -121,12 +126,7 @@ impl Editor {
                 anchor,
                 cursor,
             } => {
-                let inverse = Edit::Replace {
-                    range: range.start..range.start + value.len(),
-                    value: note.text[range.clone()].to_owned(),
-                    anchor: self.anchor,
-                    cursor: self.cursor,
-                };
+                let inverse = self.inverse(&note.text, range.clone(), &value);
                 note.text.replace_range(range, &value);
                 self.anchor = anchor;
                 self.move_to(cursor, true);
@@ -301,15 +301,12 @@ impl Editor {
                 "u" | "U" => self.delete_to(text, self.paragraph(text).start, true),
                 "k" | "K" => {
                     let end = self.paragraph(text).end;
-                    self.delete_to(
-                        text,
-                        if cursor == end {
-                            next(text, cursor)
-                        } else {
-                            end
-                        },
-                        true,
-                    );
+                    let target = if cursor == end {
+                        next(text, cursor)
+                    } else {
+                        end
+                    };
+                    self.delete_to(text, target, true);
                 }
                 "y" | "Y" if cfg!(target_os = "macos") => {
                     if !self.killed.is_empty() {
@@ -329,14 +326,8 @@ impl Editor {
 
         match key {
             Key::Character("a" | "A") if command => self.select_all(text),
-            Key::Named(Home | End) => self.move_to(
-                if key == Key::Named(Home) {
-                    0
-                } else {
-                    text.len()
-                },
-                shift,
-            ),
+            Key::Named(Home) => self.move_to(0, shift),
+            Key::Named(End) => self.move_to(text.len(), shift),
             Key::Named(ArrowUp | ArrowDown) => {
                 let up = key == Key::Named(ArrowUp);
                 if command {
