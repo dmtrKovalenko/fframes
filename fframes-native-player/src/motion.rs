@@ -159,14 +159,18 @@ impl Timing {
 }
 
 /// The buttons that have a hover and a press of their own.
-const BUTTONS: [Control; 7] = [
+const BUTTONS: [Control; 11] = [
+    Control::PreviousFrame,
+    Control::NextFrame,
     Control::Back,
     Control::PlayPause,
     Control::Forward,
     Control::Seek,
+    Control::ResizeTimeline,
     Control::Loop,
     Control::Fullscreen,
     Control::Focus,
+    Control::CopyAll,
 ];
 
 fn slot(control: Control) -> Option<usize> {
@@ -180,9 +184,9 @@ pub(crate) struct Motion {
     /// The focus dock: 0 hidden, 1 shown.
     dock: Tween,
     /// One per button: 0 at rest, 1 hovered.
-    hover: [Tween; 7],
+    hover: [Tween; BUTTONS.len()],
     /// One per button: 0 at rest, 1 held down.
-    press: [Tween; 7],
+    press: [Tween; BUTTONS.len()],
     /// The primary glyph: 0 play, 1 pause.
     glyph: Tween,
     /// The loop toggle: 0 off, 1 on.
@@ -200,8 +204,8 @@ impl Motion {
             timing,
             studio: on(intent.studio),
             dock: on(intent.dock),
-            hover: [Tween::at(0., now); 7],
-            press: [Tween::at(0., now); 7],
+            hover: [Tween::at(0., now); BUTTONS.len()],
+            press: [Tween::at(0., now); BUTTONS.len()],
             glyph: on(intent.playing),
             looping: on(intent.looping),
             scene: None,
@@ -284,9 +288,9 @@ impl Motion {
 
     /// The values to draw with at `now`.
     pub(crate) fn sample(&self, now: Instant) -> Sample {
-        let mut hover = [0.; 7];
-        let mut press = [0.; 7];
-        for index in 0..7 {
+        let mut hover = [0.; BUTTONS.len()];
+        let mut press = [0.; BUTTONS.len()];
+        for index in 0..BUTTONS.len() {
             hover[index] = self.hover[index].value(now);
             press[index] = self.press[index].value(now);
         }
@@ -320,8 +324,8 @@ pub(crate) struct Sample {
     /// 0 focus view, 1 studio view.
     pub studio: f32,
     pub dock: f32,
-    hover: [f32; 7],
-    press: [f32; 7],
+    hover: [f32; BUTTONS.len()],
+    press: [f32; BUTTONS.len()],
     pub glyph: f32,
     pub looping: f32,
     /// The hovered scene's first frame and how lit it is.

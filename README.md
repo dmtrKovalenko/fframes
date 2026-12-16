@@ -286,9 +286,61 @@ just preview teej-podcast --software-decode
 ```
 
 The preview timeline sits below landscape and square videos and to the left of portrait videos.
+The bottom timeline grows into extra vertical space. Hover over its top edge to reveal
+the resize handle. Drag to resize the filmstrip and waveforms, or double-click the
+edge to restore automatic sizing.
 Drag the filmstrip to scrub, or click a scene marker to pause on its first frame. Use `[` and `]`
-to jump between scenes and `,` and `.` to step one frame. Press `Space` to play or pause, or `T`
-to hide the timeline and expand the video.
+to jump between scenes and `,` and `.` to step one frame. Press `Space` to play or pause.
+Fullscreen keeps the timeline visible. In a window, press `Shift+T` to hide the timeline and
+`T` to bring it back.
+
+Right-click the picture to pause and comment, or hold the right button and drag to
+draw freehand. Release to type at the starting point. Drag with either button to add
+more strokes. Hold Shift while dragging for a rectangle. Click outside the input
+before typing to discard the draft and its marks.
+Use `Cmd/Ctrl+Z` to undo text edits and marks in order, and `Cmd/Ctrl+Shift+Z` to redo.
+On macOS, use Option with the arrow keys to move by word or paragraph and Command
+to move to the ends of lines or the draft. Hold Shift to select as you move.
+`Option+Delete` and `Ctrl+W` delete the preceding word. `Cmd+Delete` deletes to
+the start of the displayed line and `Ctrl+U` deletes to the previous line break.
+Use `Shift+Enter` or `Option+Enter` for a new line. Press `Enter`
+or click the arrow to send. The picture stays paused. Press `Esc` to discard a draft.
+
+The JSON field `anchor` holds the original right-click position as `[x, y]` in video
+pixels. Drawing and undoing marks leave the anchor in place.
+
+During playback and scrubbing, comments and their marks fade in and out within five
+seconds on either side of the annotated frame. The window ends at scene boundaries.
+A comment made during a crossfade appears only while both scenes overlap. Click a
+comment card or an orange timeline marker to open the full note and jump to its frame.
+The left and right arrow keys browse sent comments, including multiple comments on
+the same frame. Press `Space` to resume playback.
+
+In a terminal, each send shows the note and frame first, followed by the video,
+scene, timecode, pin and any annotated PNG. Set `NO_COLOR=1` for plain text. Pipe stdout or use
+`preview --json` to receive one flushed JSON line per submission, even while the
+window is open. The event starts with `"event":"fframes.review"`, `text` and `frame`.
+If present, `image_path` comes next so the agent can open the drawing right away.
+
+After the first submission, click **Copy all** above the timeline or use
+`Cmd/Ctrl+Shift+C` to copy every submitted comment for an agent. The clipboard
+always contains the JSON lines in submission order, including marks and comments from
+other scenes. Unsent drafts stay out of the export.
+Comments live in memory until the window closes. An agent running a [live review](skills/fframes-video/SKILL.md#follow-live-preview-comments)
+should keep reading stdout until the preview exits and process the last lines on exit.
+Submitting a comment does not start a new agent turn.
+Each event includes the video title, zero-based frame,
+FPS, seconds, timecode, overlapping scenes and their local frames, text and annotations.
+Anchors, rectangles and freehand stroke `bounds` use video pixels from the top left,
+independent of the window size. Bounds give the sampled stroke's `x`, `y`, `width`
+and `height`. Inspect the PNG for the shape and direction of a drawing.
+
+Submitting a drawing or selection saves a full-resolution PNG of the frame with that
+comment’s marks. Both stdout and **Copy all** include the absolute `image_path`, e.g.
+`/tmp/fframes-review/1797216000123456789.png` on Unix. Other platforms use the system
+temporary directory. The image stays local after the preview closes. An agent on a
+different machine needs a copy of the file. Text-only comments omit `image_path`.
+Freehand points stay in memory for playback. The rendered video is unchanged.
 
 On macOS the studio tries VideoToolbox for supported source videos and falls back to software
 for unsupported formats. `preview --software-decode` uses the CPU for decoding while keeping

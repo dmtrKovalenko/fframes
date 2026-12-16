@@ -1,14 +1,9 @@
 ---
 name: fframes-video
 description: >-
-  Create, animate, review and render videos in code with fframes (Rust, SVG scenes, ffmpeg
-  encoding, Skia GPU rendering). Use whenever the user wants a video, animation, motion graphic,
-  explainer, promo, social clip, title card, podcast visual, lyric/caption video or any rendered
-  .mp4/.webm made programmatically, or asks to change, fix, speed up or check an fframes video.
-  Covers installing fframes, creating a project, designing good-looking motion, 3D shots
-  (`fframes::three_d`, three.js style scenes), sound (music, voice, SFX, loudness), watching it in a
-  real-time preview window, and checking the result without watching it: frames and contact
-  sheets as PNG, automatic problem detection, loudness numbers, fast draft and range renders.
+  Create, edit, preview, debug and export programmatic videos with fframes in Rust.
+  Use for motion graphics, explainers, promos, 3D animation, footage, captions,
+  audio mixing and live review of fframes videos.
 ---
 
 # Making videos with fframes
@@ -26,48 +21,38 @@ writing code, `references/audio.md` for sound and `references/3d.md` for 3D shot
 (`fframes::three_d`).
 
 When matching a supplied video, first follow the reference-analysis guidance in
-`references/design.md`. Its cuts, pacing and motion take precedence over the design defaults
-below; fast edits and intentional black frames may be part of the requested result.
+`references/design.md`. Its cuts, pacing and motion take precedence over design defaults.
+Preserve intentional fast edits and black frames.
 
-## Three rules before anything else
-
-### Plan before you write code
+## IMPORTANT: Plan before you write code
 
 Do not open the template and start animating. First:
 
 1. Pin down the brief: who watches it and where (the platform decides format and length), the
    one thing the viewer must remember, the tone, and the assets that exist (logo, product
-   shots, footage, music, voice-over). Ask the user for what is missing and matters. Never
-   invent product facts, numbers or quotes.
+   shots, footage, music, voice-over). Ask the user for what is missing and matters.
 2. When the video is cut to music or a voice, choose the sound first. Its tempo, beats and
    phrases set the timing of everything else.
-3. Plan the motion design first, sync the motion design to the sound peaks to make a single
-   unique flow: where the elements will appear from, how they will transform. Try to create a
-   unique motion design for every scene so it looks unique and polished. The video shouldn't
-   look like a slide show.
-4. Try to reason about the feeling for the person that is watching the final video and adjust
-   every piece of design you do accordingly: the flow, tempo, beats, motion, and colors.
+3. Plan the motion design first, sync the motion design to the audio beat and flow to make a single
+   unique flow: where the elements will appear from, how they will transform, align it with the pace.
+   Create a unique motion design for every scene so it looks unique, detailed, and interesting.
+   The video shouldn't look like a slide show or presentation, unless the user asks for a slide show.
+4. Try to reason about the feeling for the person that is watching the final video need to feel and adjust
+   every piece of design & motion you do accordingly: the flow, tempo, beats, motion, and colors.
 
 ### No slop
 
 Slop is a video made of default choices: it could be about any product with only the text
 changed, and viewers recognise it within a second. Unless the user asks for it, do not ship:
 
-- Template leftovers: the starter layout, colors, font or decorations, placeholder text, fake
-  logos, invented numbers.
+- Template leftovers: the starter layout, colors, font or decorations, placeholder text, fake logos, invented numbers.
 - Beat spam: the whole frame zooming, shaking or flashing on every beat. Sync small things to
   the beat (a stroke, a word, a spark) and change the whole frame only at a few cuts.
 - One motion for everything: every element fading up 40 px with the same easing and duration.
 - Static scenes: one thing appears, holds and fades while nothing else moves.
-- Generic copy: "Introducing", "Unleash", "Seamless", "Next-level", three-word taglines
-  ("Fast. Simple. Powerful."). Write on-screen text the way a person would say it.
-- Text in general: the amount of text should be limited and on point.
-
-Instead, give every element a reason tied to the subject and remove what has none. Spend the
-effort on detail and motion rather than words: secondary motion, staggered entrances, drawn
-strokes, objects that react to each other, elements carried across cuts. Before showing the
-user anything, look at a strip and ask whether the video would still work for a different
-product with only the text changed. If it would, change the idea, not the colors.
+- Large amount of text: people can't preserve much of a text on a screen, try to limit the text to absolute bare minimum required to represent the thought
+- Bottom progressbar of a current scene / video
+- Corner text with a current scene number or name
 
 ### The video is the Rust crate and `media/`
 
@@ -112,7 +97,7 @@ fframes README.
 
 ## 2. Create a project
 
-Update `cargo-fframes` before scaffolding each new video so it uses the latest published template.
+For a new project, install or update `cargo-fframes` to get the latest template. Skip setup for existing projects.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/dmtrKovalenko/fframes/main/scripts/new-video.sh | FFRAMES_REINSTALL=1 bash -s -- my-video --yes
@@ -138,28 +123,9 @@ Templates:
 The template content is placeholder code that shows the API. Replace its layout, colors,
 fonts and decorations with a design made for the video the user asked for.
 
-**Use the Skia GPU backend (the default).** `cargo fframes new` picks Skia on Metal (macOS) or
-Vulkan (Linux, Windows). It renders about 10x faster than the CPU backend and gives you the
-real-time `preview` window. On macOS and Linux the first build downloads prebuilt Skia and ffmpeg
-and only compiles the Rust dependencies (about a minute; other targets, or `metal` and `vulkan`
-together, compile Skia from source for ~20 minutes). Start it right away and write the video
-while it runs:
-
-```bash
-cd my-video && cargo build --release        # run in the background, the first build is the slow one
-```
-
-`--backend cpu` needs no Skia but has no preview window; pick it only when there is no GPU.
-
-The project renders as generated:
-
-```
-my-video/
-  src/lib.rs        # the video (from the template)
-  src/main.rs       # the command line
-  media/            # fonts, images and audio compiled into the binary (one starter font)
-  README.md         # the commands below
-```
+The default Skia backend supports native preview on Metal (macOS) and Vulkan
+(Linux and Windows). Use `--backend cpu` for a headless project without Skia.
+Start `cargo build --release` early so dependencies compile while you work.
 
 Use `cargo run --release -- <command>` for CPU and GPU work, including frame checks.
 The generated project already configures fast release rebuilds. For repeated commands, use
@@ -178,77 +144,39 @@ broaden the review when timing, scenes or audio change.
 To try title text in a generated project, run `./target/release/my-video frame 2s --title "Take two"`
 with the project's binary name. Save the chosen title as the default in `src/main.rs` once.
 
-## 3. The loop
+## 3. Review the video
 
-**Do not write tests at all when using this skill.** Do not create unit, integration,
-snapshot or visual-regression tests, test modules, or test harnesses. Validate the video
-with `inspect`, rendered frames, contact sheets, audio checks and the native preview.
+Validate video content with the CLI and rendered frames. Skip test harnesses for creative edits.
 
-**Preview, do not render.** If the video uses the GPU render backend and a GPU is available
-on this machine, run the native preview (or show the user the command) instead of rendering
-the video again after every change. Once the changes are ready to review:
+### Follow live preview comments
 
-1. Show a complete command in a copyable shell code block, using the actual project path and
-   package name; do not require the user to have defined the `F` helper. For example:
-   `cd /absolute/path/to/fframes && cargo run --release -p my-video -- preview 0s`.
-2. Explicitly offer to run that preview for the user. If they have already authorized
-   opening or refreshing the preview, show the command and continue within that authorization.
+Unless the user opts out, open the first cut with `F preview --json`. Start revisions
+just before the change, for example `F preview 8.5s --json`. If a window cannot open,
+show a strip. In the player, right-click to comment, right-drag to draw and press
+Enter to submit.
 
-After a requested change, set the command's start time to a specific second at or just before
-the changed section, with enough lead-in to see its entrance or transition. For example,
-`preview 8.5s` lets the user review a change around 9 seconds without replaying the beginning.
-State which section they will see. Render the full video when the user requests the final
-export; do not require another confirmation if that request is already explicit.
+Keep reading stdout until the window closes, including the last lines on exit, unless
+the user only wants the preview launched. Each `fframes.review` line is a separate
+comment, even on the same frame. Use its zero-based frame and inspect `image_path`
+when present. Coordinates are video pixels from the top left. **Copy all** recovers
+comments while the window is open if the stream is unavailable.
 
-Choose checks that cover the change:
+Act on clear edit requests as they arrive. Leave the current preview available during
+review, then verify and reopen the revised cut.
 
-1. `F timeline` lists the scenes with their frame and second ranges, and every audio track.
-   Check structure and pacing here before looking at pixels.
-2. `F inspect` checks a frame every 0.25 s plus the first and last frame of every scene. It
-   reports missing images, fonts or glyphs, text cut off by the edge of the canvas, invalid
-   SVG (zero-sized rectangles, bad radii), broken transforms and panics, each with its time
-   and scene. It exits with code 2 on errors. Fix everything it reports. A warning that only
-   appears on a scene's first frames is usually an entrance; check it with a strip.
-3. `F strip <scene or range> -n 12` writes a contact sheet (`strip.png`): evenly spaced frames
-   in one labelled image. Open it with your image tool. It is the fastest way to judge layout,
-   rhythm and motion. `F strip 2s,5s,9s` puts chosen times side by side.
-4. `F frame Intro@end,Outro@50%` writes full-size PNGs into `frames/` for detail checks
-   (typography, alignment, contrast) and prints problems found in those frames. Judge small
-   details (contact between elements, edges, small shapes) on a sharp zoomed crop, never on a
-   scaled-down frame: `F frame 3s --crop 1100,520,240,120` (video pixels, zoomed to about
-   960 px wide). `--ids` outlines and names every element that has an `id`, to find which
-   shape is which.
-5. `F onion "Intro@0..Intro@1s" -n 6` blends frames into one image (`onion.png`) to show the
-   path and spacing of a movement: easing, overshoot, stagger.
-6. `F preview Intro` opens a real-time window with sound for the user to watch (space
-   play/pause, h/l seek a second, j/k step a frame, q quit). It blocks until closed, so start
-   it in the background when running it for the user. Show the command and offer to launch
-   it as described above; after edits, use a specific second near the change.
+### Check the revision
 
-When an encoded sample is needed, `F render Intro --draft` encodes one scene at half
-resolution. `F render` writes the full video for a requested final export.
+Match checks to the edit. Inspect the resulting PNGs.
 
-Before showing a finished video, run `F inspect --pops`: it renders every frame small and
-warns about pops, parts of the picture that change in one frame between still frames, like an
-element that appears, vanishes or jumps in front of another one instead of moving there. Each
-warning gives the `frame ... --crop ...` command to look at it; repeats of the same region
-(counters, blinking lights) are grouped into one warning.
-
-Rules:
-- Look at the PNGs before saying anything looks good.
-- Prefer `strip` to many `frame` calls. The size of its cells is `--width` (480 px by
-  default; `--scale` does not change a strip). Add `--scale 0.5` to `frame` when composition
-  is all you need.
-- Add `--json` when parsing output: the result goes to stdout, progress to stderr.
-- Read stderr after every command. `WARN` and `ERROR` lines (`WARN  fframes::frame: can not
-  decode a video frame ..`) are problems `inspect` does not report: a shader that did not
-  compile, a video frame that did not decode, a GPU or encoder fallback. Each is printed once.
-- When a render or an encoder fails without a reason, rerun with `-v` (the debug log of
-  fframes: the encoder and its options, fallbacks) or `-vv` (also the info log of libav).
-  `FFRAMES_LOG=debug` is `-v`; `RUST_LOG=wgpu_core=info,libav=debug` sets one target.
-- Log from the video with `fframes::log::warn!(..)` or `fframes::log!(..)` (shown with `-v`),
-  not `println!`: stdout is the result of the command.
-- Keep `--release`: debug builds render many times slower.
+- Use `F strip Intro -n 12` for pacing and layout. Set cell size with `--width`.
+- Check details at full size with `F frame Intro@end`. Use `--crop x,y,w,h` for a close
+  look and `--ids` to identify elements. Use `F onion "Intro@0..Intro@1s" -n 6` for motion.
+- Run `F inspect` for layout and media errors. Before delivery, use `F inspect --pops`
+  to find sudden changes. Check flagged regions against the intended cuts and entrances.
+- Check stderr for shader errors, decode failures and backend fallbacks that `inspect`
+  can miss. Use `-v` for encoder details or `-vv` for libav logs. Keep stdout available
+  for `--json` by logging with `fframes::log`.
+- For an encoded sample, `F render Intro --draft` renders one scene at half resolution.
 
 ### Addressing time
 
@@ -268,7 +196,7 @@ times with commas.
 | `frame TIMES [-o dir] [--svg] [--crop x,y,w,h] [--zoom N] [--ids]` | full-size PNGs (and the laid-out SVG) of chosen frames, sharp crops, labelled elements |
 | `onion RANGE -n N` | see a movement's trajectory and easing |
 | `svg TIME` | read a frame's final SVG as text (positions, text, colors) |
-| `preview [TIME] [--paused] [--mute]` | real-time window with sound, for the user |
+| `preview [TIME] [--paused] [--mute] [--json]` | real-time window with sound and live review events |
 | `render [RANGE] [-o out.mp4] [--draft]` | encode the video or a part of it (audio cut to match) |
 | `audio analyze [RANGE] [--waveform w.png]` | loudness (LUFS), true peak, clipping, silence, per scene |
 | `audio at TIMES` | which sounds play at a moment, where in their file and how loud |
@@ -300,7 +228,7 @@ impl Video for MyVideo<'_> {
 }
 ```
 
-- One scene per idea, 2-6 s each. Inside a scene `frame.seconds()` counts from the scene start.
+- Inside a scene `frame.seconds()` counts from the scene start.
 - Default to `frame.animate(fframes::timeline!(...))` directly in `svgr!` attributes for
   motion with fixed values. `svgr!` lifts these animations into cached statics. Define easings
   inline in the timeline, including `Easing::Spring { mass: 1.0, stiffness: 180.0, damping: 20.0 }`;
@@ -333,24 +261,7 @@ impl Video for MyVideo<'_> {
   `fframes::three_d` (feature `3d`), a three.js style scene graph that renders into an `<image>` with SVG below
   and above it. Build the scene once, pose it per frame. See `references/3d.md`.
 
-## 5. Making it look good
-
-The short version of `references/design.md`:
-
-- One idea per scene, large type, margins of 8-10% of the width, two or three colors plus
-  neutrals and one accent for emphasis.
-- Elements enter with a spring or ease-out over 300-600 ms and leave faster, with ease-in over
-  200-300 ms. Related items stagger by 60-120 ms. Give the viewer 1-2 s to read after the
-  motion settles, and never move everything at once.
-- Cross-fade scenes (`fn overlap(&self) -> Overlap { Overlap::Previous(0.4) }`; the overlap
-  is added to the scene's `duration()`, see `references/api.md`) or carry an element across
-  the cut. Keep a little motion during holds so they do not look frozen.
-- At 1920x1080: titles 96-140 px, body 44-60 px, at most about 8 words per line and 3 lines per
-  card. Portrait 1080x1920 is watched on a phone: same pixel sizes or larger, content inside
-  the middle 80% because platform UI covers the top and bottom.
-- Check every scene against the checklist in `references/design.md` with a strip.
-
-## 6. Sound
+## 5. Sound
 
 Put audio files in `media/` (compiled in, mono unless `include_media_dir!(.., "media", stereo)`)
 or load a folder at runtime with `MediaDirectory`, then place them:
@@ -368,19 +279,11 @@ Time sound effects from the same constants that drive the animation. Check level
 -1 dBTP, no unintended silence) and `F audio at 3.1s` for what plays at an event. Then let
 the user listen in `F preview`.
 
-## 7. Finish
+## 6. Deliver
 
-1. `F inspect --fail-on warning` passes, or the remaining warnings are understood entrances.
-2. A strip of every scene looks right and key frames are checked at full size.
-3. Nothing from the "No slop" list at the top of this file is left in any strip.
-4. `F audio analyze` shows sensible levels.
-5. For GPU work awaiting review, show the preview command and offer to run it at the relevant
-   second. When the user requests the final export, run `F render -o out.mp4`, then confirm
-   size, frame count and audio with
-   `ffprobe -v error -show_entries stream=codec_type,width,height,nb_frames,duration out.mp4`.
-
-For preview review, provide the concrete preview command, its start time and the offer to
-launch it. After final export, provide the output path and duration.
+For a final export, run `F render -o out.mp4` and verify the streams and duration with
+`ffprobe -v error -show_entries stream=codec_type,width,height,nb_frames,duration out.mp4`.
+Report the output path and duration.
 
 ## Troubleshooting
 
