@@ -1366,7 +1366,6 @@ dependencies = [
  "skia-safe",
  "svgr",
  "thingbuf",
- "uuid",
  "wgpu",
 ]
 
