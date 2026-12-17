@@ -3,8 +3,8 @@ use crate::{SkiaBackend, SkiaCacheConfig, SkiaEncoderFrameRenderer, SkiaFrameExp
 use fframes::AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX;
 use fframes::get_thread_count;
 use fframes::{
-    AudioTimelineSamples, FFramesContext, FrameClaim, FrameScheduler, RenderOptions,
-    ResolvedRenderingTimeline, SegmentDirectory, SegmentWriter, TextCache, Video,
+    AudioTimelineSamples, EncoderOptions, FFramesContext, FrameClaim, FrameScheduler,
+    RenderOptions, ResolvedRenderingTimeline, SegmentDirectory, SegmentWriter, TextCache, Video,
     VideoDecodersWorker, usvgr,
 };
 use fframes::{FFramesLogger, FFramesRendererError, FFramesRendererResult, concatenator};
@@ -67,6 +67,28 @@ impl SkiaPipelineConfig {
 const SOFTWARE_ENCODER_BYTES_PER_PIXEL: usize = 150;
 /// Memory budget for the software encoders running at once.
 const SOFTWARE_ENCODERS_MEMORY: usize = 8 << 30;
+
+/// Amortize `VideoToolbox` startup across whole GOPs. A late frame can hold up
+/// every later BGRA buffer in the segment, so shrink the target at higher
+/// resolutions. The scheduler may still fold a short tail into the last segment.
+fn segment_frames(
+    options: &EncoderOptions<'_>,
+    fps: usize,
+    pixels: usize,
+    videotoolbox: bool,
+    has_video_sources: bool,
+) -> usize {
+    const TARGET_BYTES: usize = 1 << 30;
+    const MAX_TARGET_FRAMES: usize = 240;
+    let minimum = options.min_segment_frames(fps);
+    // Video decoders work on whole segments. Keep enough for parallel decoding.
+    if options.segment_frames.is_some() || !videotoolbox || has_video_sources {
+        return minimum;
+    }
+    let target = MAX_TARGET_FRAMES.min(TARGET_BYTES / 4 / pixels.max(1));
+    let gop = options.gop_size.max(1) as usize;
+    (target / gop * gop).max(minimum)
+}
 
 pub(crate) struct Pipeline<'p, 'a, 'media, TVideo: Video + Sync + Send, TBackend: SkiaBackend> {
     pub(crate) ctx: &'a FFramesContext<'a, 'media>,
@@ -176,6 +198,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
         })
         .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
     let hardware_encoder = writer.is_hardware_encoder();
+    let pixels = ctx.current_video_size.width * ctx.current_video_size.height;
 
     // Generators own the segments, so their count also caps how many segments encode at
     // once. Half of the threads keeps the GPU fed and is enough for hardware encoders: they
@@ -190,9 +213,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
     let generators = if hardware_encoder {
         generators
     } else {
-        let frame_bytes = ctx.current_video_size.width
-            * ctx.current_video_size.height
-            * SOFTWARE_ENCODER_BYTES_PER_PIXEL;
+        let frame_bytes = pixels * SOFTWARE_ENCODER_BYTES_PER_PIXEL;
         (workers + workers / 2)
             .min(SOFTWARE_ENCODERS_MEMORY / frame_bytes.max(1))
             .max(generators)
@@ -201,19 +222,20 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
     // video frames when only a range is rendered.
     let frame_range = render_options.output_frame_range(ctx.duration_in_frames);
     let frame_offset = frame_range.start;
-    let scheduler = FrameScheduler::new(
-        frame_range.len(),
-        generators,
-        render_options
-            .video_encoder_options
-            .min_segment_frames(ctx.time_base.fps),
+    let has_video_sources = ctx
+        .media_source
+        .is_some_and(fframes::MediaProvider::has_video_sources);
+    let min_frames = segment_frames(
+        &render_options.video_encoder_options,
+        ctx.time_base.fps,
+        pixels,
+        encoder_input.pixel_format == AV_PIX_FMT_VIDEOTOOLBOX,
+        has_video_sources,
     );
+    let scheduler = FrameScheduler::new(frame_range.len(), generators, min_frames);
     // Each generator has its own decoders. Stealing a single frame can require
     // decoding a whole source GOP again. The GPU contexts still draw in parallel.
-    let scheduler = if ctx
-        .media_source
-        .is_some_and(fframes::MediaProvider::has_video_sources)
-    {
+    let scheduler = if has_video_sources {
         scheduler.keep_segments_together()
     } else {
         scheduler
@@ -579,4 +601,29 @@ fn encode_frames(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_group_gops_for_automatic_videotoolbox_exports_without_decoders() {
+        let mut options = EncoderOptions {
+            gop_size: 60,
+            ..Default::default()
+        };
+        let pixels = 1280 * 720;
+        assert_eq!(segment_frames(&options, 30, pixels, true, false), 240);
+        assert_eq!(segment_frames(&options, 30, 1920 * 1080, true, false), 120);
+        assert_eq!(segment_frames(&options, 30, 3840 * 2160, true, false), 30);
+        assert_eq!(segment_frames(&options, 30, pixels, false, false), 30);
+        assert_eq!(segment_frames(&options, 30, pixels, true, true), 30);
+        options.gop_size = 50;
+        assert_eq!(segment_frames(&options, 30, pixels, true, false), 200);
+        options.segment_frames = Some(7);
+        assert_eq!(segment_frames(&options, 30, pixels, true, false), 7);
+        options.segment_frames = Some(900);
+        assert_eq!(segment_frames(&options, 30, pixels, true, false), 900);
+    }
 }
