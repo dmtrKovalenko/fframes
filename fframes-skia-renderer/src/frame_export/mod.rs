@@ -109,13 +109,16 @@ pub(crate) fn negotiate<TBackend: SkiaBackend + ?Sized>(
     backend: &TBackend,
     mode: SkiaFrameExport,
     encoder: &VideoEncoderInfo<'_>,
+    try_open: impl FnOnce(&EncoderInput) -> RenderEncodingResult<()>,
 ) -> RenderEncodingResult<EncoderInput> {
     let mut hardware_error = None;
     if mode == SkiaFrameExport::Auto
         && let Some(input) = backend.negotiate_hardware_frames(encoder)
     {
-        match encoder.try_open(&input) {
+        match try_open(&input) {
             Ok(()) => return Ok(input),
+            // Changing the frame format cannot fix an unwritable segment.
+            Err(err @ fframes::RenderEncodingError::CantOpenFile(_)) => return Err(err),
             Err(err) => hardware_error = Some(err),
         }
     }
