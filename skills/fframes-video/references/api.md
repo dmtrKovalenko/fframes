@@ -144,12 +144,17 @@ for source-time effects, compute `source_frame * fps_den / fps_num` and sample a
 runtime or bind a custom shader clock. Ordinary `frame.animate` follows the frame's integer
 fps; placing keyframes at `source_frame / Video::FPS` preserves their frame positions.
 
-When exact source timing is required, retime the final export and verify every frame is
-retained. For the specific 30000/1001 case, FFmpeg video options
+When exact source timing is required, use the one post-render step the skill permits (see
+"The video is the Rust crate and `media/`" in `SKILL.md`): render at the integer fps as
+usual, then retime that export and mux the original soundtrack in a single FFmpeg step, and
+verify every frame is retained. For the specific 30000/1001 case, FFmpeg video options
 `-vf 'settb=1/30000,setpts=N*1001' -r 30000/1001 -fps_mode cfr -video_track_timescale 30000`
 give a 1001-tick frame interval. Do not combine output `-r` with `-fps_mode passthrough`.
-This export step does not change the native preview's clock. See `audio.md` for preserving
-the original soundtrack during muxing.
+This export step does not change the native preview's clock, so preview timing and any audio
+placed in the audio map still follow the integer fps; the preserved soundtrack only lines up
+in the final muxed file. `audio.md` ("Preserving the original soundtrack in a
+fractional-rate export") gives the full command, the frame and duration checks, and the
+limits of the procedure.
 
 ## Text
 
