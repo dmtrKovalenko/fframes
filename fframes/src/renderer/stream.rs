@@ -61,6 +61,16 @@ impl Drop for AvDict {
     }
 }
 
+/// Own a codec context until the stream has opened and its parameters have
+/// been copied. In particular a rejected hardware session may be retried.
+struct PendingCodec(*mut AVCodecContext);
+
+impl Drop for PendingCodec {
+    fn drop(&mut self) {
+        unsafe { avcodec_free_context(&raw mut self.0) };
+    }
+}
+
 #[derive(Clone)]
 pub struct Stream {
     pub(crate) st: *mut AVStream,
@@ -404,21 +414,20 @@ impl Stream {
         unsafe { (*self.st).nb_frames }
     }
 
-    pub(crate) unsafe fn prepare_stream_codec(
+    unsafe fn prepare_stream_codec(
         preferred_encoder: Option<&str>,
         codec_id: AVCodecID,
         oc: *mut AVFormatContext,
-    ) -> RenderEncodingResult<(
-        *const AVCodec,
-        AVCodecID,
-        *mut AVStream,
-        *mut AVCodecContext,
-    )> {
+    ) -> RenderEncodingResult<(*const AVCodec, *mut AVStream, PendingCodec)> {
         unsafe {
             let codec = find_encoder(preferred_encoder, codec_id, true)?;
-            let codec_id = (*codec).id;
 
             let st = avformat_new_stream(oc, std::ptr::null_mut());
+            if st.is_null() {
+                return Err(RenderEncodingError::CantAllocate(
+                    "output stream".to_owned(),
+                ));
+            }
             (*st).id = ((*oc).nb_streams - 1) as i32;
             let c = avcodec_alloc_context3(codec);
             if c.is_null() {
@@ -427,7 +436,7 @@ impl Stream {
                 ));
             }
 
-            Ok((codec, codec_id, st, c))
+            Ok((codec, st, PendingCodec(c)))
         }
     }
 
@@ -441,11 +450,12 @@ impl Stream {
         thread_count: i32,
     ) -> RenderEncodingResult<Self> {
         unsafe {
-            let (codec, _codec_id, st, c) = Self::prepare_stream_codec(
+            let (codec, st, mut context) = Self::prepare_stream_codec(
                 encoder_options.preferred_encoder,
                 (*(*oc).oformat).video_codec,
                 oc,
             )?;
+            let c = context.0;
 
             (*st).time_base = AVRational { num: 1, den: fps };
             open_video_encoder(
@@ -465,7 +475,7 @@ impl Stream {
 
             Ok(Stream {
                 st,
-                enc: c,
+                enc: std::mem::take(&mut context.0),
                 variant: StreamVariant::Video,
             })
         }
@@ -476,11 +486,12 @@ impl Stream {
         encoder_options: &EncoderOptions,
     ) -> RenderEncodingResult<Self> {
         unsafe {
-            let (codec, _codec_id, st, c) = Self::prepare_stream_codec(
+            let (codec, st, mut context) = Self::prepare_stream_codec(
                 encoder_options.preferred_encoder,
                 (*(*oc).oformat).audio_codec,
                 oc,
             )?;
+            let c = context.0;
 
             let sample_rate = encoder_options.sample_rate as i32;
             let validated_sample_rate = validate_sample_rate_fits_codec(codec, sample_rate);
@@ -518,7 +529,7 @@ impl Stream {
 
             Ok(Stream {
                 st,
-                enc: c,
+                enc: std::mem::take(&mut context.0),
                 variant: StreamVariant::Audio,
             })
         }
