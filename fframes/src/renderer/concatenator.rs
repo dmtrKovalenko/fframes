@@ -1,5 +1,5 @@
 use super::{
-    encoder::Encoder,
+    encoder::{Encoder, write_header},
     encoder_frame::EncoderFrame,
     renderer_error::{RenderEncodingError, RenderEncodingResult},
     stream::Stream,
@@ -140,63 +140,62 @@ unsafe fn create_encoder_copy_from_file(
         let mut input_format_ctx: *mut AVFormatContext = std::ptr::null_mut();
         let mut output_format_ctx: *mut AVFormatContext = std::ptr::null_mut();
 
-        let input_video_stream =
-            open_file_stream(file, &mut input_format_ctx, AVMediaType::AVMEDIA_TYPE_VIDEO)?;
-
         let output_file = CString::new(output.to_string_lossy().as_ref())
             .map_err(RenderEncodingError::CStringError)?;
-        avformat_alloc_output_context2(
-            &raw mut output_format_ctx,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            output_file.as_ptr(),
+        ffmpeg_action!(
+            avformat_alloc_output_context2(
+                &raw mut output_format_ctx,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                output_file.as_ptr(),
+            ),
+            RenderEncodingError::UnknownExtension(output.to_owned())
         );
 
         let output_video_stream = avformat_new_stream(output_format_ctx, std::ptr::null_mut());
-        let mut audio_stream =
-            match Stream::make_audio(output_format_ctx, &render_options.audio_encoder_options) {
-                Ok(audio_stream) => audio_stream,
-                Err(err) => {
-                    avformat_close_input(&raw mut input_format_ctx);
-                    avformat_free_context(output_format_ctx);
-                    return Err(err);
-                }
-            };
-
-        avcodec_parameters_copy(
-            (*output_video_stream).codecpar,
-            (*input_video_stream).codecpar,
-        );
-        (*output_video_stream).time_base = (*input_video_stream).time_base;
-
-        avformat_close_input(&raw mut input_format_ctx);
-        avio_open(
-            &raw mut (*output_format_ctx).pb,
-            output_file.as_ptr(),
-            AVIO_FLAG_WRITE,
-        );
-
-        // `Encoder::drop` writes the trailer, which libavformat only allows
-        // after a successful header write, so the encoder is only built once
-        // the header is out and a failed header releases the context by hand.
-        if let Err(err) = crate::renderer::encoder::write_header(output_format_ctx, true) {
-            audio_stream.free();
-            if !(*output_format_ctx).pb.is_null() {
-                avio_closep(&raw mut (*output_format_ctx).pb);
-            }
-            avformat_free_context(output_format_ctx);
-            return Err(err);
-        }
-
-        Ok(Encoder {
+        let mut encoder = Encoder {
             video_stream: Stream {
                 st: output_video_stream,
                 enc: std::ptr::null_mut(),
                 variant: StreamVariant::Video,
             },
-            audio_stream: Some(audio_stream),
+            audio_stream: None,
             oc: output_format_ctx,
-        })
+            header_written: false,
+        };
+        if output_video_stream.is_null() {
+            return Err(RenderEncodingError::CantAllocate(
+                "output stream".to_owned(),
+            ));
+        }
+
+        let input_video_stream =
+            open_file_stream(file, &mut input_format_ctx, AVMediaType::AVMEDIA_TYPE_VIDEO)
+                .inspect_err(|_| avformat_close_input(&raw mut input_format_ctx))?;
+        (*output_video_stream).time_base = (*input_video_stream).time_base;
+        crate::media::libav_log::clear_last_error();
+        let status = avcodec_parameters_copy(
+            (*output_video_stream).codecpar,
+            (*input_video_stream).codecpar,
+        );
+        avformat_close_input(&raw mut input_format_ctx);
+        if status < 0 {
+            return Err(super::encoder::ffmpeg_error_with_cause(status));
+        }
+        encoder.audio_stream = Some(Stream::make_audio(
+            output_format_ctx,
+            &render_options.audio_encoder_options,
+        )?);
+        ffmpeg_action!(
+            avio_open(
+                &raw mut (*output_format_ctx).pb,
+                output_file.as_ptr(),
+                AVIO_FLAG_WRITE,
+            ),
+            RenderEncodingError::CantOpenFile(output.to_owned())
+        );
+        write_header(&mut encoder, true)?;
+        Ok(encoder)
     }
 }
 
