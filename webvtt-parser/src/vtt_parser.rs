@@ -14,14 +14,14 @@ fn parse_note(input: Span<'_>) -> IResult<Span<'_>, Option<&str>> {
     let Some(suffix) = line.fragment().strip_prefix("NOTE") else {
         return Ok((input, None));
     };
-    if !suffix.is_empty() && !suffix.starts_with([' ', '\t']) {
+    if line.contains("-->") || (!suffix.is_empty() && !suffix.starts_with([' ', '\t'])) {
         return Ok((input, None));
     }
     // NOTE is a complete block, not a single line attached to a timing line.
     let (rest, block) = parse_payload(input)?;
-    // A timing line makes this a cue whose identifier starts with NOTE. Let the
-    // cue parser validate it rather than silently swallowing potentially visible text.
-    if block.contains("-->") {
+    // Preserve valid cues whose identifier starts with NOTE. Otherwise the note
+    // ends before an arrow line, just like a cue payload.
+    if parse_cue(input).is_ok() {
         return Ok((input, None));
     }
     let note = block.fragment()[4..].trim();
@@ -111,9 +111,6 @@ fn parse_cue(input: Span) -> IResult<Span, VttCue> {
     let (input, start) = parse_time(input)?;
     let (input, _) = preceded(timing_whitespace, tag("-->"))(input)?;
     let (input, end) = parse_time(input)?;
-    if end.as_milliseconds() < start.as_milliseconds() {
-        return Err(nom::Err::Failure(Error::new(input, ErrorKind::Verify)));
-    }
     let (input, cue_settings) = opt(parse_cue_settings)(input)?;
     let (input, _) = opt(line_ending)(input)?;
 
@@ -136,11 +133,24 @@ fn parse_cue(input: Span) -> IResult<Span, VttCue> {
 }
 
 /// Borrow the entire payload, preserving internal line endings and markup. Only the line
-/// ending immediately before a blank separator (or EOF) is excluded from the cue text.
+/// ending immediately before a blank separator, arrow line, or EOF is excluded.
 fn parse_payload(input: Span<'_>) -> IResult<Span<'_>, Span<'_>> {
+    parse_block(input, true)
+}
+
+fn parse_block(input: Span<'_>, stop_at_arrow: bool) -> IResult<Span<'_>, Span<'_>> {
     let mut remaining = input;
     loop {
         let (after_line, line) = not_line_ending(remaining)?;
+        if stop_at_arrow && line.contains("-->") {
+            let length = remaining.location_offset() - input.location_offset();
+            let payload = &input.fragment()[..length];
+            let payload = payload
+                .strip_suffix("\r\n")
+                .or_else(|| payload.strip_suffix('\n'))
+                .unwrap_or(payload);
+            return Ok((remaining, input.slice(..payload.len())));
+        }
         let length = after_line.location_offset() - input.location_offset();
         if after_line.is_empty() || line.is_empty() {
             return Ok((input.slice(length..), input.slice(..length)));
@@ -198,7 +208,11 @@ pub fn parse(text: Span) -> IResult<Span, Vtt> {
             text = rest;
             continue;
         }
-        let (rest, mut cue) = parse_cue(text)?;
+        let Ok((rest, mut cue)) = parse_cue(text) else {
+            let (rest, _) = parse_block(text, false)?;
+            text = rest;
+            continue;
+        };
         cue.note = note.take();
         cues.push(cue);
         text = rest;
