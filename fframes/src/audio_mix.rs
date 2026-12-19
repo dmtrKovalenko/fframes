@@ -426,14 +426,7 @@ impl<'m> AudioMixer<'m> {
         let rescale = sample_rate as f64 / map_sample_rate.max(1) as f64;
         let to_output = |sample: usize| (sample as f64 * rescale).round() as usize;
 
-        let voices: Vec<Range<f64>> = resolved
-            .iter()
-            .filter(|t| t.mix.voice)
-            .map(|t| {
-                to_output(t.range.start.as_usize()) as f64..to_output(t.range.end.as_usize()) as f64
-            })
-            .collect();
-
+        let mut voices = Vec::new();
         let mut tracks = Vec::new();
         for track in resolved {
             let audio = match media.and_then(|m| m.resolve_audio(&track.file)) {
@@ -512,20 +505,9 @@ impl<'m> AudioMixer<'m> {
                 )
             };
 
-            let duck_under = match track.mix.duck {
-                Some(ducking) => merge_ranges(
-                    voices
-                        .iter()
-                        // A voice track does not duck itself.
-                        .filter(|v| {
-                            !(track.mix.voice && **v == (range.start as f64..range.end as f64))
-                        })
-                        .cloned()
-                        .collect(),
-                    f64::from(ducking.merge_gap) * rate,
-                ),
-                None => Vec::new(),
-            };
+            if track.mix.voice {
+                voices.push((tracks.len(), range.start as f64..range.end as f64));
+            }
 
             tracks.push(PreparedTrack {
                 file: track.file.clone(),
@@ -544,8 +526,22 @@ impl<'m> AudioMixer<'m> {
                 declick_in: options.declick && track.mix.offset > 0.,
                 declick_out: options.declick && (range.end as f64) < natural_end - 1.,
                 range,
-                duck_under,
+                duck_under: Vec::new(),
             });
+        }
+
+        // Only prepared voices duck other tracks. Two voices can have the same range.
+        for (index, track) in tracks.iter_mut().enumerate() {
+            if let Some(ducking) = track.mix.duck {
+                track.duck_under = merge_ranges(
+                    voices
+                        .iter()
+                        .filter(|(voice, _)| *voice != index)
+                        .map(|(_, range)| range.clone())
+                        .collect(),
+                    f64::from(ducking.merge_gap) * rate,
+                );
+            }
         }
 
         Self {
@@ -895,6 +891,68 @@ mod tests {
         let (left, _) = mixer.render_all();
         assert!((left[RATE / 4] - 0.5).abs() < 1e-3);
         assert_eq!(left[RATE - 1], 1.);
+    }
+
+    #[test]
+    fn skipped_voices_do_not_duck_music() {
+        let media = Media(HashMap::from([
+            ("music".into(), audio(vec![0.5; 3 * RATE], RATE as u32)),
+            ("voice".into(), audio(vec![0.; RATE], RATE as u32)),
+        ]));
+        let map = resolve(
+            AudioMap::from([
+                AudioTrack::new("music", Second(0.)..Eof).duck_under_voice(),
+                AudioTrack::new("voice", Second(1.)..Eof).offset(1.).voice(),
+                AudioTrack::new("missing", Second(2.)..Second(3.)).voice(),
+            ]),
+            &media,
+        );
+        let mut mixer = AudioMixer::new(
+            Some(&map),
+            Some(&media),
+            RATE,
+            0..3 * RATE,
+            3 * RATE,
+            no_master(),
+        );
+        let (left, _) = mixer.render_all();
+        assert_eq!(left[RATE], 0.5, "voice trimmed to zero length");
+        assert_eq!(left[2 * RATE], 0.5, "missing voice");
+    }
+
+    #[test]
+    fn a_voice_ducks_under_another_voice_with_the_same_range() {
+        let media = Media(HashMap::from([
+            ("background".into(), audio(vec![0.5; RATE], RATE as u32)),
+            ("lead".into(), audio(vec![0.1; RATE], RATE as u32)),
+        ]));
+        let map = resolve(
+            AudioMap::from([
+                AudioTrack::new("background", Second(0.)..Eof)
+                    .voice()
+                    .duck_under_voice(),
+                AudioTrack::new("lead", Second(0.)..Eof).voice(),
+                AudioTrack::new("background", Second(2.)..Eof)
+                    .voice()
+                    .duck_under_voice(),
+            ]),
+            &media,
+        );
+        let mut mixer = AudioMixer::new(
+            Some(&map),
+            Some(&media),
+            RATE,
+            0..3 * RATE,
+            3 * RATE,
+            no_master(),
+        );
+        let (left, _) = mixer.render_all();
+        assert!((left[RATE / 2] - (0.1 + 0.5 * db_to_gain(-12.))).abs() < 1e-6);
+        assert_eq!(
+            left[2 * RATE + RATE / 2],
+            0.5,
+            "a voice must not duck itself"
+        );
     }
 
     #[test]
