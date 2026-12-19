@@ -12,10 +12,12 @@ use fframes_skia_renderer::skia_safe::{
     Canvas, Color, Contains, FilterMode, Font, IRect, Image, ImageInfo, Paint, PaintStyle, Path,
     PathBuilder, Point, RRect, Rect, RoundOut, SamplingOptions, surfaces,
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::controls::{
     Control, Controls, ControlsState, draw_tabular, fade, format_time, mix, tabular_width,
 };
+use crate::fallback_font::FallbackFont;
 use crate::review::Review;
 
 pub(crate) struct Studio {
@@ -658,7 +660,7 @@ impl StudioLayout {
                 let track = self.tracks();
                 let label = fit_label(
                     &review.summary(i),
-                    &ui.medium,
+                    |text| ui.hint_font.width(text),
                     (track.width() - 20.).min(320.),
                 )
                 .into_owned();
@@ -1315,15 +1317,15 @@ impl StudioLayout {
 }
 
 /// Scene names may be user-defined. Never cut a glyph in half at a scene boundary.
-fn fit_label<'a>(name: &'a str, font: &Font, width: f32) -> std::borrow::Cow<'a, str> {
-    if font.measure_str(name, None).0 <= width {
+fn fit_label(name: &str, measure: impl Fn(&str) -> f32, width: f32) -> std::borrow::Cow<'_, str> {
+    if measure(name) <= width {
         return name.into();
     }
-    let room = width - font.measure_str("…", None).0;
+    let room = width - measure("…");
     let prefix = name
-        .char_indices()
+        .grapheme_indices(true)
         .map(|(i, _)| &name[..i])
-        .take_while(|s| font.measure_str(s, None).0 <= room)
+        .take_while(|s| measure(s) <= room)
         .last()
         .unwrap_or_default();
     if prefix.is_empty() {
@@ -1352,14 +1354,16 @@ struct Ink<'a> {
     canvas: &'a Canvas,
     font: Font,
     medium: Font,
+    hint_font: &'a FallbackFont,
 }
 
 impl<'a> Ink<'a> {
-    fn new(canvas: &'a Canvas, controls: &Controls) -> Self {
+    fn new(canvas: &'a Canvas, controls: &'a Controls) -> Self {
         Self {
             canvas,
             font: controls.font(false, 1.),
             medium: controls.font(true, 1.),
+            hint_font: &controls.hint_font,
         }
     }
 
@@ -1371,20 +1375,21 @@ impl<'a> Ink<'a> {
     }
 
     fn hint(&self, label: &str, x: f32, y: f32, bounds: Rect) {
-        let font = self.medium.with_size(12.).unwrap();
-        let width = (font.measure_str(label, None).0 + 20.).min(bounds.width());
+        let width = (self.hint_font.width(label) + 20.).min(bounds.width());
         let left = (x - width / 2.).max(bounds.left).min(bounds.right - width);
         let rect = Rect::from_xywh(left, y, width, 25.);
         self.round(rect, Color::from_rgb(64, 66, 74), 6.);
         self.round(rect.with_inset((1., 1.)), TOOLBAR, 5.);
-        self.clipped_text(
+        self.canvas.save();
+        let clip = Rect::from_ltrb(left + 10., y, rect.right - 5., rect.bottom);
+        self.canvas.clip_rect(clip, None, false);
+        self.hint_font.draw(
+            self.canvas,
             label,
-            Rect::from_ltrb(left + 10., y, rect.right - 5., rect.bottom),
-            y + 17.,
-            12.,
-            TEXT,
-            true,
+            (left + 10., y + 17.),
+            &Self::paint(TEXT),
         );
+        self.canvas.restore();
     }
 
     fn track_label(&self, text: &str, y: f32, color: Color) {
@@ -1420,7 +1425,7 @@ impl<'a> Ink<'a> {
                 .filter(|s| !s.is_empty())
                 .unwrap_or(name);
             let font = self.medium.with_size(12.).unwrap();
-            let label = fit_label(short, &font, text.width());
+            let label = fit_label(short, |text| font.measure_str(text, None).0, text.width());
             self.text(
                 &label,
                 text.left,
@@ -1695,9 +1700,10 @@ mod tests {
         let font = Controls::new().font(true, 1.);
         let name = "Café à Paris";
         let width = font.measure_str("Café…", None).0;
-        assert_eq!(fit_label(name, &font, width), "Café…");
-        assert_eq!(fit_label(name, &font, 1.), "");
-        assert_eq!(fit_label(name, &font, 200.), name);
+        let measure = |text: &str| font.measure_str(text, None).0;
+        assert_eq!(fit_label(name, measure, width), "Café…");
+        assert_eq!(fit_label(name, measure, 1.), "");
+        assert_eq!(fit_label(name, measure, 200.), name);
     }
 
     #[test]

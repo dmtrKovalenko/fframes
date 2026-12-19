@@ -49,6 +49,7 @@ mod app;
 mod audio;
 mod controls;
 mod error;
+mod fallback_font;
 mod icons;
 mod motion;
 mod options;

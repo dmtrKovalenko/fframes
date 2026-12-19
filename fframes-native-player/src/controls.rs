@@ -9,10 +9,11 @@
 
 use fframes_skia_renderer::skia_safe::{
     self, BlurStyle, Canvas, Color, Contains, Font, FontMgr, FontStyle, MaskFilter, Paint,
-    PaintCap, PaintJoin, PaintStyle, Path, PathBuilder, PathFillType, Point, RRect, Rect, Typeface,
+    PaintCap, PaintJoin, PaintStyle, Path, PathBuilder, PathFillType, Point, RRect, Rect,
     font_style,
 };
 
+use crate::fallback_font::FallbackFont;
 use crate::icons::{self, Icon};
 use crate::motion::{Easing, Sample};
 
@@ -112,8 +113,8 @@ const SYSTEM_FONTS: &[&str] = &[
 ];
 
 pub(crate) struct Controls {
-    regular: Typeface,
-    medium: Typeface,
+    pub(crate) review_font: FallbackFont,
+    pub(crate) hint_font: FallbackFont,
     icons: IconPaths,
     pub(crate) frame_mark: skia_safe::svg::Dom,
 }
@@ -230,17 +231,21 @@ impl ControlsLayout {
 impl Controls {
     pub(crate) fn new() -> Self {
         let font_mgr = FontMgr::new();
-        let typeface = |weight: font_style::Weight| {
+        let font = |weight: font_style::Weight, size| {
             let style = FontStyle::new(
                 weight,
                 font_style::Width::NORMAL,
                 font_style::Slant::Upright,
             );
-            SYSTEM_FONTS
+            let typeface = SYSTEM_FONTS
                 .iter()
                 .find_map(|family| font_mgr.match_family_style(family, style))
                 .or_else(|| font_mgr.legacy_make_typeface(None, style))
-                .expect("no system font available")
+                .expect("no system font available");
+            let mut font = Font::from_typeface(typeface, size);
+            font.set_subpixel(true);
+            font.set_edging(skia_safe::font::Edging::AntiAlias);
+            FallbackFont::new(font, font_mgr.clone())
         };
 
         let icon = |icon: Icon| {
@@ -257,8 +262,8 @@ impl Controls {
                 .expect("valid fframes mark SVG");
 
         Self {
-            regular: typeface(font_style::Weight::NORMAL),
-            medium: typeface(font_style::Weight::MEDIUM),
+            review_font: font(font_style::Weight::NORMAL, FONT_SIZE),
+            hint_font: font(font_style::Weight::MEDIUM, 12.),
             frame_mark,
             icons: IconPaths {
                 step: icon(icons::STEP),
@@ -272,10 +277,13 @@ impl Controls {
     }
 
     pub(crate) fn font(&self, medium: bool, scale: f32) -> Font {
-        let typeface = if medium { &self.medium } else { &self.regular };
-        let mut font = Font::from_typeface(typeface, FONT_SIZE * scale);
-        font.set_subpixel(true);
-        font.set_edging(skia_safe::font::Edging::AntiAlias);
+        let font = if medium {
+            &self.hint_font
+        } else {
+            &self.review_font
+        };
+        let mut font = font.base.clone();
+        font.set_size(FONT_SIZE * scale);
         font
     }
 
