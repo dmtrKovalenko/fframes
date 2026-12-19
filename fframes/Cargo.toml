@@ -44,7 +44,6 @@ fframes_three_d = { workspace = true, optional = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 svgr = { workspace = true, optional = true }
 rayon = "1.5.1"
-same-file = "1"
 colored = "2"
 futures = "0.3.24"
 image = "0.25.0"
@@ -53,9 +52,13 @@ once_cell = "1.10.0"
 uuid = { version = "1.8.0", features = ["v4"] }
 clap = { version = "4.5", features = ["derive"], optional = true }
 
+[target.'cfg(all(not(unix), not(target_arch = "wasm32")))'.dependencies]
+same-file = "1"
+
 # Font files are memory mapped (see `renderer_font_source::font_file_data`).
 [target.'cfg(unix)'.dependencies]
 memmap2 = "0.9"
+rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 approx = "0.5.0"

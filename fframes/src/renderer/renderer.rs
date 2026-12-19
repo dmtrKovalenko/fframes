@@ -33,7 +33,7 @@ pub struct RenderOptions<'a, 'media> {
     /// Directory used to store temporary files and artifacts generated for rendering and encoding.
     pub tmp_files_directory: Option<&'a PathBuf>,
     /// Also mux the encoded video without audio. Both files must use the same
-    /// extension (`.mp4`, `.mov` or `.mkv`).
+    /// extension (`.mp4` or `.mov`).
     pub also_silent: Option<PathBuf>,
     /// Scale resolution factor, in svg terms this is basically increases the `viewBox` size,
     /// allowing to scale the video down or up, e.g. if the `WIDTH` and `HEIGHT` of the video
@@ -243,6 +243,11 @@ pub fn render<
 
     let output = PathBuf::from(output.as_ref());
     if let Some(silent) = &options.also_silent {
+        if !render_backend.supports_silent_copy() {
+            return Err(super::FFramesRendererError::Custom(
+                "The selected renderer does not support a silent copy".into(),
+            ));
+        }
         super::concatenator::check_silent_path(&output, silent, &[])
             .map_err(super::FFramesRendererError::ConcatChunkError)?;
     }

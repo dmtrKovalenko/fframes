@@ -291,6 +291,18 @@ pub struct Encoder {
 
 impl Drop for Encoder {
     fn drop(&mut self) {
+        let _ = self.close();
+    }
+}
+
+impl Encoder {
+    /// Finish once and report buffered I/O failures before announcing success.
+    pub(crate) fn finish(mut self) -> RenderEncodingResult<()> {
+        self.close()
+    }
+
+    fn close(&mut self) -> RenderEncodingResult<()> {
+        let mut status = 0;
         unsafe {
             if !self.oc.is_null() {
                 // Nothing is flushed here (and `Stream::free` sends no end of stream):
@@ -300,7 +312,8 @@ impl Drop for Encoder {
                 // An encoder can fail after the device session opened. Release
                 // it on every exit, but never write a trailer without a header.
                 if self.header_written {
-                    av_write_trailer(self.oc);
+                    crate::media::libav_log::clear_last_error();
+                    status = av_write_trailer(self.oc);
                 }
                 self.video_stream.free();
 
@@ -313,12 +326,20 @@ impl Drop for Encoder {
                 }
 
                 if !(*self.oc).pb.is_null() {
-                    avio_closep(&raw mut (*self.oc).pb);
+                    let closed = avio_closep(&raw mut (*self.oc).pb);
+                    if status >= 0 {
+                        status = closed;
+                    }
                 }
 
                 avformat_free_context(self.oc);
+                self.oc = std::ptr::null_mut();
             }
         }
+        if status < 0 {
+            return Err(ffmpeg_error_with_cause(status));
+        }
+        Ok(())
     }
 }
 

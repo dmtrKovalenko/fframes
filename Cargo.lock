@@ -1255,6 +1255,7 @@ dependencies = [
  "rand 0.9.1",
  "rangemap",
  "rayon",
+ "rustix 1.0.5",
  "same-file",
  "serde",
  "serde_json",

@@ -288,7 +288,7 @@ Report the output path and duration.
 For an upload that gets its music in the app, use
 `F render -o out.mp4 --also-silent upload.mp4`. Both files share the same encoded video.
 Only `out.mp4` includes the soundtrack. Use the same extension for both files
-(`.mp4`, `.mov` or `.mkv`).
+(`.mp4` or `.mov`).
 
 ## Troubleshooting
 

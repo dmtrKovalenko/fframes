@@ -165,7 +165,7 @@ pub struct RenderArgs {
     /// Output file, `out.mp4` unless the video sets another default.
     #[arg(short, long)]
     pub output: Option<PathBuf>,
-    /// Also write the video without audio. Use the same extension as --output (.mp4, .mov or .mkv).
+    /// Also write the video without audio. Use the same extension as --output (.mp4 or .mov).
     #[arg(long, value_name = "PATH")]
     pub also_silent: Option<PathBuf>,
     /// Fast low quality preview: half resolution (unless --scale) and fastest encoder preset.
