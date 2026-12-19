@@ -21,7 +21,6 @@ thingbuf = "0.1.6"
 fframes.workspace = true
 ash = { version = "0.38.0", optional = true }
 metal-rs = { package = "metal", version = "0.32.0", optional = true }
-uuid = "1.12.1"
 foreign-types-shared = "0.3.1"
 # `vulkan-portability`: the Vulkan backend on macOS too (MoltenVK), where `vulkan` alone has none
 wgpu = { version = "30", optional = true, default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan", "vulkan-portability", "metal", "dx12"] }
