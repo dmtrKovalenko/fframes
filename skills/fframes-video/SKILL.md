@@ -285,6 +285,11 @@ For a final export, run `F render -o out.mp4` and verify the streams and duratio
 `ffprobe -v error -show_entries stream=codec_type,width,height,nb_frames,duration out.mp4`.
 Report the output path and duration.
 
+For an upload that gets its music in the app, use
+`F render -o out.mp4 --also-silent upload.mp4`. Both files share the same encoded video.
+Only `out.mp4` includes the soundtrack. Use the same extension for both files
+(`.mp4`, `.mov` or `.mkv`).
+
 ## Troubleshooting
 
 - If a frame panics, rerun the failing command with `RUST_BACKTRACE=1` and check the

@@ -44,6 +44,7 @@ fframes_three_d = { workspace = true, optional = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 svgr = { workspace = true, optional = true }
 rayon = "1.5.1"
+same-file = "1"
 colored = "2"
 futures = "0.3.24"
 image = "0.25.0"

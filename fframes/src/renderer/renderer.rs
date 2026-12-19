@@ -32,6 +32,9 @@ pub struct RenderOptions<'a, 'media> {
     pub override_fps: Option<usize>,
     /// Directory used to store temporary files and artifacts generated for rendering and encoding.
     pub tmp_files_directory: Option<&'a PathBuf>,
+    /// Also mux the encoded video without audio. Both files must use the same
+    /// extension (`.mp4`, `.mov` or `.mkv`).
+    pub also_silent: Option<PathBuf>,
     /// Scale resolution factor, in svg terms this is basically increases the `viewBox` size,
     /// allowing to scale the video down or up, e.g. if the `WIDTH` and `HEIGHT` of the video
     /// are set to 1920x1080, setting `scale_resolution` to 2.0 will result in the video
@@ -93,6 +96,7 @@ impl Default for RenderOptions<'_, '_> {
             default_font: "Arial",
             abort_signal: None,
             tmp_files_directory: None,
+            also_silent: None,
             frame_range: None,
             audio_mix: crate::AudioMixOptions::default(),
         }
@@ -238,6 +242,10 @@ pub fn render<
     let logger = fframes_logger::make_logger(options.logger.clone());
 
     let output = PathBuf::from(output.as_ref());
+    if let Some(silent) = &options.also_silent {
+        super::concatenator::check_silent_path(&output, silent, &[])
+            .map_err(super::FFramesRendererError::ConcatChunkError)?;
+    }
     let scenes = video.define_scenes();
 
     let FFramesRendererRuntime {

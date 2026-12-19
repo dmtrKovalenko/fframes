@@ -165,6 +165,9 @@ pub struct RenderArgs {
     /// Output file, `out.mp4` unless the video sets another default.
     #[arg(short, long)]
     pub output: Option<PathBuf>,
+    /// Also write the video without audio. Use the same extension as --output (.mp4, .mov or .mkv).
+    #[arg(long, value_name = "PATH")]
+    pub also_silent: Option<PathBuf>,
     /// Fast low quality preview: half resolution (unless --scale) and fastest encoder preset.
     #[arg(long)]
     pub draft: bool,
@@ -773,6 +776,8 @@ fn ensure_parent(path: &Path) -> CliResult<()> {
 
 #[derive(Serialize)]
 struct RenderResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    also_silent: Option<PathBuf>,
     output: PathBuf,
     frames: std::ops::Range<usize>,
     start_seconds: f32,
@@ -814,10 +819,15 @@ fn render<'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend>(
 
     let output = args.output.unwrap_or_else(|| PathBuf::from("out.mp4"));
     ensure_parent(&output)?;
+    options.also_silent = args.also_silent.or(options.also_silent);
+    if let Some(path) = &options.also_silent {
+        ensure_parent(path)?;
+    }
     super::render(&output, video, backend, &options).map_err(err)?;
 
     let size = crate::VideoSize::new_scaled(V::WIDTH, V::HEIGHT, options.scale_resolution);
     let result = RenderResult {
+        also_silent: options.also_silent,
         output,
         start_seconds: timeline.frame_to_seconds(range.start),
         end_seconds: timeline.frame_to_seconds(range.end),
@@ -828,8 +838,12 @@ fn render<'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend>(
     };
     print(json, &result, || {
         format!(
-            "{} frames {}..{} ({:.2}s..{:.2}s) {}x{} in {:.1}s",
+            "{}{} frames {}..{} ({:.2}s..{:.2}s) {}x{} in {:.1}s",
             result.output.display(),
+            result
+                .also_silent
+                .as_ref()
+                .map_or_else(String::new, |p| format!(" (silent copy {})", p.display())),
             result.frames.start,
             result.frames.end,
             result.start_seconds,

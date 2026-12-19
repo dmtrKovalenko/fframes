@@ -1255,6 +1255,7 @@ dependencies = [
  "rand 0.9.1",
  "rangemap",
  "rayon",
+ "same-file",
  "serde",
  "serde_json",
  "svgr",
