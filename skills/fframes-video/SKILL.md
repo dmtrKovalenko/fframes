@@ -14,7 +14,7 @@ returns an SVG tree, built with the `svgr!` macro (SVG markup with `{rust expres
 Scenes split the timeline, `timeline!` and springs animate values, an audio map places sound,
 and ffmpeg encodes the result.
 
-Each project gets a command line (from `fframes::cli`). Use it for everything: render a video,
+Each project gets a command line (from `fframes::cli`). Use it to render a video,
 open the real-time preview window, and look at frames, contact sheets and loudness numbers as
 files you can read. Read `references/design.md` before designing, `references/api.md` while
 writing code, `references/audio.md` for sound and `references/3d.md` for 3D shots
@@ -62,9 +62,12 @@ Keep reusable drawing behavior in Rust; timed caption text and per-word enum met
 live in VTT/JSON loaded through the same media provider. Put source files into `media/`
 as the user gave them.
 
-- Do not write Python, shell or ffmpeg scripts that cut, join, retime or grade media, that
-  generate Rust code or data tables, or that change the file after `F render` (remux, retag,
-  replace the audio). Reading files to measure them (`ffprobe`, a sync offset) is fine.
+- Keep all creative edits in the fframes project so `F render` reproduces the video.
+  Make changes to text, overlays, cuts, timing, grading and the audio mix in the project.
+  Do not use custom scripts or FFmpeg to compose the video or generate Rust code or data tables.
+- You can inspect files with `ffprobe` and measure sync offsets. For additional deliverables,
+  you may use FFmpeg to copy any selection of whole streams from the render into a new file
+  without filtering, retiming or re-encoding. Keep the original render intact.
 - Footage: make one scene for each spoken segment. `Clip::new("IMG_0926.mov", 19.2..24.7)`
   plays seconds 19.2 to 24.7 of the file. The scene's `fn audio` places the voice recorded
   with it, so picture and voice move together when an earlier scene changes. Inserts and
