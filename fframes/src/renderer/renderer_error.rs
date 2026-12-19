@@ -9,6 +9,11 @@ pub enum RenderEncodingError {
     CantOpenFile(PathBuf),
     CantAllocate(String),
     CantWriteFrame(String),
+    SilentCopy {
+        primary: PathBuf,
+        silent: PathBuf,
+        error: Box<RenderEncodingError>,
+    },
     /// The encoder (`avcodec_send_frame`) rejected the frame. Contains the ffmpeg
     /// error description along with optional context about which frame failed.
     CantEncodeFrame {
@@ -48,6 +53,10 @@ impl fmt::Display for RenderEncodingError {
                     format!("libav error {code}: {description}"),
                 Self::CantWriteFrame(error) =>
                     format!("Can not write frame: {}", error.cyan()),
+                Self::SilentCopy { primary, silent, error } => format!(
+                    "Wrote {}, but could not finish silent copy {}: {error}",
+                    primary.display(), silent.display()
+                ),
                 Self::CantEncodeFrame { error, pts } => match pts {
                     Some(pts) => format!(
                         "Encoder rejected frame at PTS {}: {}",

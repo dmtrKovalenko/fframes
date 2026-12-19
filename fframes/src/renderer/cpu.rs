@@ -144,6 +144,10 @@ impl crate::SvgrRasterizer for CpuSvgrRasterizer {
 }
 
 impl FFramesRenderBackend for CpuRenderingBackend {
+    fn supports_silent_copy(&self) -> bool {
+        true
+    }
+
     fn frame_renderer(&self) -> Option<impl FrameRenderer + '_> {
         Some(super::CpuFrameRenderer::new(self.cache_capacity))
     }

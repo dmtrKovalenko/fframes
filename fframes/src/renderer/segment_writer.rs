@@ -106,6 +106,7 @@ const ENCODER_RETRIES_BEFORE_WAITING: usize = 3;
 #[doc(hidden)]
 pub struct SegmentWriter<'a, 'o, 'm> {
     directory: &'a Path,
+    prefix: String,
     extension: String,
     width: i32,
     height: i32,
@@ -132,6 +133,13 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
     ) -> Self {
         let mut writer = Self {
             directory,
+            // Both mux passes must read this render's segments, even when jobs
+            // share a scratch directory or an output has a numbered filename.
+            prefix: if render_options.also_silent.is_some() {
+                format!("{}-", uuid::Uuid::new_v4())
+            } else {
+                String::new()
+            },
             extension: extension.to_owned(),
             width,
             height,
@@ -179,7 +187,7 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
 
     fn segment_path(&self, segment: usize) -> PathBuf {
         self.directory
-            .join(format!("{segment:010}.{}", self.extension))
+            .join(format!("{}{segment:010}.{}", self.prefix, self.extension))
     }
 
     /// Encodes a claimed frame.
@@ -371,8 +379,7 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
                     .encoder
                     .flush_stream(&segment.encoder.video_stream)?;
             }
-            // dropping the encoder writes the trailer
-            drop(segment);
+            segment.encoder.finish()?;
 
             self.open.lock().unwrap().remove(&claim.segment);
             self.finished

@@ -9,6 +9,11 @@ use usvgr::fontdb;
 
 #[allow(clippy::too_many_arguments)]
 pub trait FFramesRenderBackend {
+    /// Whether a successful render also writes the requested video-only copy.
+    fn supports_silent_copy(&self) -> bool {
+        false
+    }
+
     /// Whether this backend draws [`usvgr::Node::FastShape`] natively. When `true`, frames are
     /// converted with [`usvgr::Options::fast_shapes`]: `circle`, `ellipse` and rounded `rect`
     /// stay shapes instead of becoming generic paths.

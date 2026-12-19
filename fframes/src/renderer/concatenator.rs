@@ -134,7 +134,7 @@ unsafe fn can_copy_segment_from_header(
 unsafe fn create_encoder_copy_from_file(
     file: &Path,
     output: &Path,
-    render_options: &RenderOptions,
+    audio: Option<&super::EncoderOptions>,
 ) -> Result<Encoder, RenderEncodingError> {
     unsafe {
         let mut input_format_ctx: *mut AVFormatContext = std::ptr::null_mut();
@@ -182,10 +182,9 @@ unsafe fn create_encoder_copy_from_file(
         if status < 0 {
             return Err(super::encoder::ffmpeg_error_with_cause(status));
         }
-        encoder.audio_stream = Some(Stream::make_audio(
-            output_format_ctx,
-            &render_options.audio_encoder_options,
-        )?);
+        if let Some(options) = audio {
+            encoder.audio_stream = Some(Stream::make_audio(output_format_ctx, options)?);
+        }
         ffmpeg_action!(
             avio_open(
                 &raw mut (*output_format_ctx).pb,
@@ -194,7 +193,14 @@ unsafe fn create_encoder_copy_from_file(
             ),
             RenderEncodingError::CantOpenFile(output.to_owned())
         );
-        write_header(&mut encoder, true)?;
+        // Faststart reopens the file for reading to move the index. A write-only
+        // destination can still receive a valid file with the index at the end.
+        #[cfg(unix)]
+        let faststart = rustix::fs::access(output, rustix::fs::Access::READ_OK)
+            != Err(rustix::io::Errno::ACCESS);
+        #[cfg(not(unix))]
+        let faststart = true;
+        write_header(&mut encoder, faststart)?;
         Ok(encoder)
     }
 }
@@ -383,10 +389,10 @@ impl Encoder {
                 let mut video_shift: Option<i64> = None;
                 let mut file_video_end = next_video_start;
 
-                loop {
+                let read_status = loop {
                     let res = av_read_frame(input_format_ctx, packet.get());
                     if res < 0 {
-                        break;
+                        break res;
                     }
 
                     let packet_stream_index = (*packet.get()).stream_index;
@@ -475,15 +481,101 @@ impl Encoder {
                             // Skip other types of packets
                         }
                     }
-                }
+                };
 
                 avformat_close_input(&raw mut input_format_ctx);
+                if read_status != AVERROR_EOF {
+                    return Err(RenderEncodingError::FFmpegError(
+                        read_status,
+                        super::encoder::av_error_to_string(read_status),
+                    ));
+                }
                 next_video_start = file_video_end;
             }
 
             Ok(())
         }
     }
+}
+
+#[cfg(unix)]
+fn same_file(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let a = a.metadata()?;
+    let b = b.metadata()?;
+    Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
+}
+
+#[cfg(not(unix))]
+use same_file::is_same_file as same_file;
+
+pub(super) fn check_silent_path(
+    output: &Path,
+    silent: &Path,
+    files: &[PathBuf],
+) -> RenderEncodingResult<()> {
+    let collision = || {
+        RenderEncodingError::Internal(format!(
+            "Silent output {} must be distinct from the main output and video segments",
+            silent.display()
+        ))
+    };
+    if output == silent {
+        return Err(collision());
+    }
+    // Some muxers (e.g. Matroska with AAC) shift video timestamps to compensate for
+    // audio encoder padding, so the two passes would start at different times.
+    let supported = ["mp4", "mov"].iter().any(|ext| {
+        [output, silent].iter().all(|path| {
+            path.extension()
+                .is_some_and(|value| value.eq_ignore_ascii_case(ext))
+        })
+    });
+    if !supported {
+        return Err(RenderEncodingError::Internal(
+            "Both outputs must use the same extension (.mp4 or .mov)".into(),
+        ));
+    }
+    // FFmpeg opens UTF-8 filenames and interprets URL schemes as protocols.
+    for path in [output, silent] {
+        if path.to_str().is_none() || (path.is_relative() && path.to_string_lossy().contains(':')) {
+            return Err(RenderEncodingError::CantOpenFile(path.to_owned()));
+        }
+    }
+    let exists = |path: &Path| {
+        let invalid = || RenderEncodingError::CantOpenFile(path.to_owned());
+        match path.metadata() {
+            Ok(meta) if meta.is_file() => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.is_symlink() => Ok(false),
+            _ => Err(invalid()),
+        }
+    };
+    let primary_exists = exists(output)?;
+    if exists(silent)? {
+        for path in std::iter::once(output)
+            .filter(|_| primary_exists)
+            .chain(files.iter().map(PathBuf::as_path))
+        {
+            if same_file(path, silent)
+                .map_err(|_| RenderEncodingError::CantOpenFile(path.to_owned()))?
+            {
+                return Err(collision());
+            }
+        }
+    } else if !primary_exists && output.file_name() == silent.file_name() {
+        // The files do not exist yet, but their parents can be aliases.
+        let parent = |p: &Path| {
+            p.parent()
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .unwrap_or(Path::new("."))
+                .canonicalize()
+                .map_err(|_| RenderEncodingError::CantOpenFile(p.to_owned()))
+        };
+        if parent(output)? == parent(silent)? {
+            return Err(collision());
+        }
+    }
+    Ok(())
 }
 
 pub unsafe fn concat_video_files_with_audio(
@@ -495,18 +587,31 @@ pub unsafe fn concat_video_files_with_audio(
     logger: &Arc<dyn super::fframes_logger::FFramesLogger>,
 ) -> Result<(), RenderEncodingError> {
     unsafe {
-        let encoder = create_encoder_copy_from_file(&files[0], output, render_options)?;
-
-        encoder.fill_streams_from_files(files)?;
-
-        if encoder.audio_stream.is_some() {
-            encoder.fill_audio_stream(
-                audio_map,
-                ctx,
-                render_options.output_frame_range(ctx.duration_in_frames),
-                render_options.audio_mix,
-                logger,
-            )?;
+        // Finish the primary file first. Each muxer applies the same timestamp
+        // adjustments to the original segments, without encoding video again.
+        let mux = |path: &Path, audio: Option<&super::EncoderOptions>| {
+            let encoder = create_encoder_copy_from_file(&files[0], path, audio)?;
+            encoder.fill_streams_from_files(files)?;
+            if encoder.audio_stream.is_some() {
+                encoder.fill_audio_stream(
+                    audio_map,
+                    ctx,
+                    render_options.output_frame_range(ctx.duration_in_frames),
+                    render_options.audio_mix,
+                    logger,
+                )?;
+            }
+            encoder.finish()
+        };
+        mux(output, Some(&render_options.audio_encoder_options))?;
+        if let Some(silent) = &render_options.also_silent {
+            check_silent_path(output, silent, files)
+                .and_then(|()| mux(silent, None))
+                .map_err(|error| RenderEncodingError::SilentCopy {
+                    primary: output.to_owned(),
+                    silent: silent.clone(),
+                    error: Box::new(error),
+                })?;
         }
 
         Ok(())
@@ -522,6 +627,120 @@ mod tests {
 
     const FPS: i32 = 60;
     const SEGMENT_FRAMES: i64 = 7;
+
+    #[test]
+    fn silent_output_cannot_overwrite_the_primary_or_a_segment() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let output = dir.join("out.mp4");
+        let alias = dir.join("alias.mp4");
+        assert!(check_silent_path(&output, &output, &[]).is_err());
+        assert!(check_silent_path(&output, &dir.join("silent.mov"), &[]).is_err());
+        assert!(check_silent_path(&dir.join("out.ts"), &dir.join("silent.ts"), &[]).is_err());
+        assert!(check_silent_path(&dir.join("out.mkv"), &dir.join("silent.mkv"), &[]).is_err());
+        assert!(check_silent_path(&output, &dir.join("silent.MP4"), &[]).is_ok());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&dir, dir.join("link")).unwrap();
+            assert!(check_silent_path(&output, &dir.join("link/out.mp4"), &[]).is_err());
+        }
+        std::fs::write(&output, b"existing").unwrap();
+        std::fs::hard_link(&output, &alias).unwrap();
+        assert!(check_silent_path(&output, &alias, &[]).is_err());
+        assert!(check_silent_path(&dir.join("other.mp4"), &alias, &[output]).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(feature = "cli")]
+    #[test]
+    fn render_also_silent_copies_only_video_packets() {
+        use crate::cli::{self, Cli, NoArgs};
+        use crate::media::PreloadedAudioData;
+        use crate::{
+            AudioData, AudioMap, AudioTimestamp::Second, Duration, DynamicMediaProvider, Frame,
+            Svgr, Video,
+        };
+        use clap::Parser;
+
+        struct Clip;
+        impl Video for Clip {
+            const FPS: usize = 60;
+            const WIDTH: usize = 64;
+            const HEIGHT: usize = 48;
+
+            fn duration(&self) -> Duration<'_> {
+                Duration::Seconds(1.)
+            }
+            fn audio(&self) -> AudioMap<'_> {
+                AudioMap::from([("tone", Second(0.)..Second(1.))])
+            }
+            fn render_frame<'a>(&'a self, _: Frame, _: &FFramesContext<'a, '_>) -> Svgr<'a> {
+                crate::svgr!(<svg width="64" height="48"><rect width="64" height="48" fill="red"/></svg>)
+            }
+        }
+
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let output = dir.join("out.mp4");
+        // This would be the first segment's name with a shared numbered prefix.
+        let silent = dir.join("0000000000.mp4");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(&silent, b"old copy").unwrap();
+            std::fs::set_permissions(&silent, std::fs::Permissions::from_mode(0o244)).unwrap();
+        }
+        let media = DynamicMediaProvider::default().with_audio(
+            "tone",
+            AudioData::Preloaded(PreloadedAudioData {
+                samples: vec![0.2; 44100].into(),
+                sample_rate: 44100,
+                right: None,
+            }),
+        );
+        let args = Cli::<NoArgs>::try_parse_from([
+            "video",
+            "render",
+            "0.5s..1s",
+            "-o",
+            output.to_str().unwrap(),
+            "--also-silent",
+            silent.to_str().unwrap(),
+        ])
+        .unwrap();
+        let status = cli::new(
+            &Clip,
+            RenderOptions {
+                media: Some(&media),
+                tmp_files_directory: Some(&dir),
+                video_encoder_options: EncoderOptions {
+                    preferred_encoder: Some("libx264"),
+                    gop_size: 7,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .args(args)
+        .run();
+        assert_eq!(status, std::process::ExitCode::SUCCESS);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&silent, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let packets = read_packets(&output);
+        assert_eq!(packets.len(), 30);
+        assert_eq!(packets, read_packets(&silent));
+        assert!(
+            !PreloadedAudioData::decode_raw_file(None, &output)
+                .unwrap()
+                .samples
+                .is_empty()
+        );
+        assert!(PreloadedAudioData::decode_raw_file(None, &silent).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn read_packets(path: &Path) -> Vec<(i64, i64, i64, Vec<u8>)> {
         unsafe {
@@ -603,8 +822,13 @@ mod tests {
             }
 
             let output = directory.join(format!("out-{codec_name}.mp4"));
-            unsafe {
-                let encoder = create_encoder_copy_from_file(&files[0], &output, &options).unwrap();
+            let remux = || unsafe {
+                let encoder = create_encoder_copy_from_file(
+                    &files[0],
+                    &output,
+                    Some(&options.audio_encoder_options),
+                )
+                .unwrap();
                 let filename = CString::new(files[0].to_str().unwrap()).unwrap();
                 let mut input = std::ptr::null_mut();
                 assert_eq!(
@@ -622,7 +846,9 @@ mod tests {
                 );
                 avformat_close_input(&raw mut input);
                 encoder.fill_streams_from_files(&files).unwrap();
-            }
+                encoder
+            };
+            remux().finish().unwrap();
 
             let packets = read_packets(&output);
             assert_eq!(packets.len(), (3 * SEGMENT_FRAMES) as usize);
@@ -638,6 +864,13 @@ mod tests {
                     .collect::<Vec<_>>(),
                 expected_data
             );
+            #[cfg(unix)]
+            {
+                // Faststart must reopen the output while writing the trailer.
+                let encoder = remux();
+                std::fs::remove_file(&output).unwrap();
+                assert!(encoder.finish().is_err());
+            }
         }
         std::fs::remove_dir_all(directory).unwrap();
     }

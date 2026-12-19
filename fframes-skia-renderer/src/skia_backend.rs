@@ -63,6 +63,10 @@ impl<'a, TSkiaBackend: SkiaBackend> SkiaFFramesRenderer<'a, TSkiaBackend> {
 }
 
 impl<TBackend: SkiaBackend> FFramesRenderBackend for SkiaFFramesRenderer<'_, TBackend> {
+    fn supports_silent_copy(&self) -> bool {
+        true
+    }
+
     /// Ovals and rounded rects are drawn analytically, see [`crate::render::render_tree`].
     fn fast_shapes(&self) -> bool {
         true
