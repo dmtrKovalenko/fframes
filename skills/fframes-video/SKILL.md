@@ -14,7 +14,7 @@ returns an SVG tree, built with the `svgr!` macro (SVG markup with `{rust expres
 Scenes split the timeline, `timeline!` and springs animate values, an audio map places sound,
 and ffmpeg encodes the result.
 
-Each project gets a command line (from `fframes::cli`). Use it for everything: render a video,
+Each project gets a command line (from `fframes::cli`). Use it to render a video,
 open the real-time preview window, and look at frames, contact sheets and loudness numbers as
 files you can read. Read `references/design.md` before designing, `references/api.md` while
 writing code, `references/audio.md` for sound and `references/3d.md` for 3D shots
@@ -62,9 +62,14 @@ Keep reusable drawing behavior in Rust; timed caption text and per-word enum met
 live in VTT/JSON loaded through the same media provider. Put source files into `media/`
 as the user gave them.
 
-- Do not write Python, shell or ffmpeg scripts that cut, join, retime or grade media, that
-  generate Rust code or data tables, or that change the file after `F render` (remux, retag,
-  replace the audio). Reading files to measure them (`ffprobe`, a sync offset) is fine.
+- Compose the whole video in the fframes project so `F render` reproduces every edit.
+  For text, overlays, cuts, transitions, timing, grading or audio changes, edit the
+  project and render again.
+- Do not use custom scripts or FFmpeg to edit media or generate Rust code or data tables.
+  You can inspect files with `ffprobe` or measure sync offsets.
+- Leave the original render untouched. For a separate delivery copy, you may run FFmpeg
+  directly to copy whole streams from that render without filtering, retiming or
+  re-encoding (see [Deliver](#6-deliver)).
 - Footage: make one scene for each spoken segment. `Clip::new("IMG_0926.mov", 19.2..24.7)`
   plays seconds 19.2 to 24.7 of the file. The scene's `fn audio` places the voice recorded
   with it, so picture and voice move together when an earlier scene changes. Inserts and
@@ -283,7 +288,18 @@ the user listen in `F preview`.
 
 For a final export, run `F render -o out.mp4` and verify the streams and duration with
 `ffprobe -v error -show_entries stream=codec_type,width,height,nb_frames,duration out.mp4`.
-Report the output path and duration.
+
+If the user also needs a silent upload, render once with audio. Copy the video stream
+directly to a new file.
+
+```sh
+ffmpeg -n -i out.mp4 -map 0:v:0 -c:v copy -movflags +faststart out-silent.mp4
+```
+
+Run the same `ffprobe` check on `out-silent.mp4`. Confirm it has only a video stream
+with the same dimensions, frame count and video duration as the original.
+
+Report each output path and duration.
 
 ## Troubleshooting
 
