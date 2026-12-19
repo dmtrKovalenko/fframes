@@ -4,13 +4,14 @@ use std::ops::Range;
 use std::time::Instant;
 
 use fframes::TimelineIndex;
-use fframes_skia_renderer::skia_safe::{Canvas, Color, Contains, Font, Point, Rect};
+use fframes_skia_renderer::skia_safe::{Canvas, Color, Contains, Point, Rect};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::anchor;
 use super::view::{INSET, paint};
 use super::{Comment, Review};
 use crate::controls::Controls;
+use crate::fallback_font::FallbackFont;
 use crate::motion::Easing;
 
 const RADIUS_SECONDS: usize = 5;
@@ -106,7 +107,7 @@ impl Review {
             card.alpha = self.comments[card.index].opacity(frame);
             card.alpha > 0.
         });
-        let font = controls.font(false, 1.);
+        let font = &controls.review_font;
         for (index, note) in self.comments.iter().enumerate().rev() {
             let alpha = note.opacity(frame);
             if alpha <= 0. {
@@ -118,7 +119,7 @@ impl Review {
             }
             if area.width() >= 105.
                 && area.height() >= 46.
-                && let Some(card) = self.place_card(index, &font, alpha)
+                && let Some(card) = self.place_card(index, font, alpha)
             {
                 self.cards.push(card);
             } else {
@@ -150,11 +151,11 @@ impl Review {
                 }
             }
             anchor::link(canvas, pin, card.displayed, card.alpha, t);
-            card.draw(canvas, &font, t);
+            card.draw(canvas, font, t);
         }
     }
 
-    fn place_card(&self, index: usize, font: &Font, alpha: f32) -> Option<Card> {
+    fn place_card(&self, index: usize, font: &FallbackFont, alpha: f32) -> Option<Card> {
         let area = self.card_area;
         let note = &self.comments[index];
         let available = area.width().min(310.);
@@ -163,7 +164,7 @@ impl Review {
         let mut lines = wrap(&note.text, font, max_width - 28., max_lines);
         // Avoid leaving one short word on its own if a more even pair fits.
         if lines.len() == 2 && !note.text.contains('\n') && !lines[1].ends_with('…') {
-            let target = font.measure_str(note.text.trim(), None).0 * 0.62;
+            let target = font.width(note.text.trim()) * 0.62;
             let balanced = wrap(&note.text, font, target, 3);
             if balanced.len() == 2 {
                 lines = balanced;
@@ -171,7 +172,7 @@ impl Review {
         }
         let width = lines
             .iter()
-            .map(|s| font.measure_str(s, None).0 + 28.)
+            .map(|s| font.width(s) + 28.)
             .fold(72., f32::max)
             .min(max_width);
         let height = (20. + LINE_HEIGHT * lines.len() as f32).min(area.height());
@@ -202,7 +203,7 @@ impl Review {
 }
 
 impl Card {
-    fn draw(&self, canvas: &Canvas, font: &Font, t: f32) {
+    fn draw(&self, canvas: &Canvas, font: &FallbackFont, t: f32) {
         let rect = self.displayed;
         anchor::layer(canvas, rect.with_outset((24., 24.)), self.alpha);
         anchor::surface(canvas, rect, 13., INSET.with_a(249));
@@ -211,10 +212,10 @@ impl Card {
         let x = rect.left + 14.;
         let y = rect.top + 24.;
         for (i, line) in self.lines.iter().enumerate() {
-            canvas.draw_str(
+            font.draw(
+                canvas,
                 line,
                 (x, y + i as f32 * LINE_HEIGHT),
-                font,
                 &paint(Color::WHITE),
             );
         }
@@ -224,7 +225,7 @@ impl Card {
 }
 
 // Keep the full message in the clickable review, even on narrow portrait frames.
-fn wrap(text: &str, font: &Font, width: f32, limit: usize) -> Vec<String> {
+fn wrap(text: &str, font: &FallbackFont, width: f32, limit: usize) -> Vec<String> {
     let mut rest = text.trim();
     if rest.is_empty() {
         return vec!["Annotation".into()];
@@ -241,7 +242,7 @@ fn wrap(text: &str, font: &Font, width: f32, limit: usize) -> Vec<String> {
             if g.trim().is_empty() {
                 space = Some(offset);
             }
-            advance += font.measure_str(g, None).0;
+            advance += font.width(g);
             if advance > width && end > 0 {
                 end = space.unwrap_or(end);
                 break;
@@ -251,8 +252,8 @@ fn wrap(text: &str, font: &Font, width: f32, limit: usize) -> Vec<String> {
         let mut line = rest[..end].trim_end().to_owned();
         rest = rest[end..].trim_start();
         if lines.len() + 1 == limit && !rest.is_empty() {
-            let room = width - font.measure_str("…", None).0;
-            while font.measure_str(&line, None).0 > room {
+            let room = width - font.width("…");
+            while font.width(&line) > room {
                 let Some((i, _)) = line.grapheme_indices(true).next_back() else {
                     break;
                 };
