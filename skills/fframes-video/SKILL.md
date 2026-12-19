@@ -62,14 +62,12 @@ Keep reusable drawing behavior in Rust; timed caption text and per-word enum met
 live in VTT/JSON loaded through the same media provider. Put source files into `media/`
 as the user gave them.
 
-- Compose the whole video in the fframes project so `F render` reproduces every edit.
-  For text, overlays, cuts, transitions, timing, grading or audio changes, edit the
-  project and render again.
-- Do not use custom scripts or FFmpeg to edit media or generate Rust code or data tables.
-  You can inspect files with `ffprobe` or measure sync offsets.
-- Leave the original render untouched. For a separate delivery copy, you may run FFmpeg
-  directly to copy whole streams from that render without filtering, retiming or
-  re-encoding (see [Deliver](#6-deliver)).
+- Keep all creative edits in the fframes project so `F render` reproduces the video.
+  Make changes to text, overlays, cuts, timing, grading and the audio mix in the project.
+  Do not use custom scripts or FFmpeg to compose the video or generate Rust code or data tables.
+- You can inspect files with `ffprobe` and measure sync offsets. For additional deliverables,
+  you may use FFmpeg to copy any selection of whole streams from the render into a new file
+  without filtering, retiming or re-encoding. Keep the original render intact.
 - Footage: make one scene for each spoken segment. `Clip::new("IMG_0926.mov", 19.2..24.7)`
   plays seconds 19.2 to 24.7 of the file. The scene's `fn audio` places the voice recorded
   with it, so picture and voice move together when an earlier scene changes. Inserts and
@@ -288,18 +286,7 @@ the user listen in `F preview`.
 
 For a final export, run `F render -o out.mp4` and verify the streams and duration with
 `ffprobe -v error -show_entries stream=codec_type,width,height,nb_frames,duration out.mp4`.
-
-If the user also needs a silent upload, render once with audio. Copy the video stream
-directly to a new file.
-
-```sh
-ffmpeg -n -i out.mp4 -map 0:v:0 -c:v copy -movflags +faststart out-silent.mp4
-```
-
-Run the same `ffprobe` check on `out-silent.mp4`. Confirm it has only a video stream
-with the same dimensions, frame count and video duration as the original.
-
-Report each output path and duration.
+Report the output path and duration.
 
 ## Troubleshooting
 
