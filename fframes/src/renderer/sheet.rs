@@ -30,14 +30,14 @@ pub(crate) fn to_pixmap(frame: &RgbaFrame) -> FFramesRendererResult<tiny_skia::P
     .ok_or_else(|| FFramesRendererError::Internal("invalid frame buffer".to_owned()))
 }
 
-fn escape_xml(text: &str) -> String {
+pub(super) fn escape_xml(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
 }
 
-/// Font families for labels: the requested one, then whatever the database has.
+/// XML-escaped font list for SVG labels, starting with the requested family.
 pub(crate) fn label_font_family(fontdb: &usvgr::fontdb::Database, preferred: &str) -> String {
     let mut families = vec![format!("'{}'", preferred)];
     if let Some(face) = fontdb.faces().next()
@@ -46,7 +46,7 @@ pub(crate) fn label_font_family(fontdb: &usvgr::fontdb::Database, preferred: &st
         families.push(format!("'{family}'"));
     }
     families.push("sans-serif".to_owned());
-    families.join(", ")
+    escape_xml(&families.join(", "))
 }
 
 /// Lays `cells` out in a grid with `columns` columns and a label bar under every frame.
@@ -72,7 +72,7 @@ pub fn contact_sheet(
     sheet.fill(tiny_skia::Color::from_rgba8(24, 24, 27, 255));
 
     let mut labels = String::new();
-    let family = escape_xml(&label_font_family(fontdb, font_family));
+    let family = label_font_family(fontdb, font_family);
     for (i, cell) in cells.iter().enumerate() {
         let col = i as u32 % columns;
         let row = i as u32 / columns;

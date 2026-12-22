@@ -69,6 +69,7 @@ pub enum SampleSize {
 pub struct VisualizeFrameInput<'a> {
     pub audio: &'a AudioData<'a>,
     pub sample_size: SampleSize,
+    /// Set to zero to use only the current frame.
     pub smooth_level: usize,
     pub window: Option<audio_window_functions::WindowFunction>,
 }
@@ -182,6 +183,23 @@ pub fn center_spectrum_low_frequencies(spectrum: &[f32]) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_smoothing_uses_only_the_current_frame() {
+        let audio = AudioData::Preloaded(media::PreloadedAudioData {
+            samples: std::borrow::Cow::Borrowed(&[0., 0., 0., 0., 1., 1., 1., 1.]),
+            sample_rate: 120,
+            right: None,
+        });
+        let frame = crate::Frame::new(1, 1, 30);
+        let spectrum = frame.visualize_audio_frame(VisualizeFrameInput {
+            audio: &audio,
+            sample_size: SampleSize::S4,
+            smooth_level: 0,
+            window: None,
+        });
+        assert_eq!(spectrum, [4., 0.]);
+    }
 
     #[test]
     fn test_prettify_spectrum() {

@@ -211,7 +211,7 @@ impl Frame {
     }
 
     pub fn visualize_audio_frame(&self, input: VisualizeFrameInput) -> Vec<f32> {
-        if self.index < input.smooth_level * 2 + 1 {
+        if input.smooth_level == 0 || self.index < input.smooth_level * 2 + 1 {
             return get_visualization(self.index, self.fps, &input);
         }
 

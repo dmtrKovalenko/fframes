@@ -1,13 +1,17 @@
+use std::process::ExitCode;
+
+// The derive below expands to `clap::...`.
+use fframes::cli::clap;
+use fframes::{EncoderOptions, RenderOptions, StaticMediaProvider, cli};
 #[cfg(all(
     not(test),
     feature = "dynamic-linking",
-    {{dylib_target}},
+    any(target_os = "macos", target_os = "linux"),
+    not(target_feature = "crt-static"),
 ))]
 use fframes_dylib as _;
-use fframes::{EncoderOptions, RenderOptions, StaticMediaProvider, cli};
-use {{lib_name}}::{ {{Struct}}Media, {{Struct}}Video };
-use fframes::cli::clap; // the derive below expands to `clap::...`
-use std::process::ExitCode;
+
+use {{lib_name}}::{{{Struct}}Media, {{Struct}}Video};
 
 /// Flags of this video next to the standard ones of `fframes::cli` (render, frame, strip,
 /// inspect, audio, ...). Run `cargo run --release -- --help`.
@@ -35,6 +39,6 @@ fn main() -> ExitCode {
             ..Default::default()
         },
     )
-        .args(args)
-        .run()
+    .args(args)
+    .run()
 }

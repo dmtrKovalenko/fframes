@@ -176,8 +176,9 @@ family, size and weight in the `<text>` attributes. `text-anchor="middle"` cente
 ## Media
 
 - `include_media_dir!(pub struct MyMedia, "media")` embeds a folder; the path is relative to
-  the Cargo workspace root, which in a generated project is the project folder. Call
-  `MyMedia::prepare()` in `main.rs`. Fonts register by family name, audio decodes to mono;
+  the Cargo workspace root, which in a standalone project is the project folder. Import
+  `use fframes::StaticMediaProvider;` in `main.rs` to call `MyMedia::prepare()`.
+  Fonts register by family name. Audio decodes to mono by default.
   `include_media_dir!(pub struct MyMedia, "media", stereo)` keeps stereo files stereo.
 - Large or stereo files: `let dir = MediaDirectory::read_folder("assets")?; let media = dir.process_media_source()?;`
   and combine providers with `CombinedMediaProvider::from([&static_media as &dyn MediaProvider, &media])`.
@@ -200,6 +201,9 @@ family, size and weight in the `<text>` attributes. `text-anchor="middle"` cente
 - One frame of a file: `frame.video_frame_at(ctx, "IMG_0926.mov", 21.0, None)` (seconds of the file).
 - Subtitles: `ctx.get_subtitles("subs.vtt").and_then(|s| frame.get_subtitle_phrase(s))`.
 - Audio spectrum: `frame.visualize_audio_frame(VisualizeFrameInput { audio, sample_size: SampleSize::S256, smooth_level: 4, window: Some(WindowFunction::Hann) })`.
+  Set `smooth_level: 0` to sample one frame. A scene's frame is local to the scene.
+  For music starting at video time zero, call `frame.clone().into_global().visualize_audio_frame(input)`
+  to keep the spectrum in sync across scenes.
 
 ## Lottie animations
 

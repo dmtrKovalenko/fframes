@@ -90,13 +90,6 @@ pub fn labelled_elements(tree: &usvgr::Tree) -> Vec<LabelledElement> {
     elements
 }
 
-fn escape_xml(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
 /// Draws `elements` of `tree` over `frame` (a render of the same tree): path outlines, boxes
 /// around groups, images and text, and the `id` of each.
 pub fn draw_labels(
@@ -120,7 +113,7 @@ pub fn draw_labels(
     // Lines and type keep the same size in pixels however large the frame is rendered.
     let unit = size.width() / frame.width as f32;
     let font_size = 12. * unit;
-    let family = escape_xml(&sheet::label_font_family(fontdb, font_family));
+    let family = sheet::label_font_family(fontdb, font_family);
 
     let mut shapes = String::new();
     let mut labels = String::new();
@@ -161,7 +154,7 @@ pub fn draw_labels(
         } else {
             (element.x + 2. * unit, element.y + font_size)
         };
-        let text = escape_xml(&element.id);
+        let text = sheet::escape_xml(&element.id);
         let width = text.chars().count() as f32 * font_size * 0.6 + 6. * unit;
         let anchor_x = if element.kind == "path" {
             x - width / 2.
