@@ -37,32 +37,38 @@ document.addEventListener("auxclick", trackLink);
 function setupTerminal() {
   const copy = $(".copy");
   const label = copy.querySelector("span");
+  // Include the link in plain text. Show it for manual copying if access fails.
+  const url = $(".prompt span");
+  url.textContent = " (" + $(".prompt a").href + ")";
   let timeout;
   function reset() {
     clearTimeout(timeout);
     delete copy.dataset.copied;
     label.textContent = "Copy";
   }
-  $(".methods").addEventListener("change", reset);
+  $(".methods").addEventListener("change", () => {
+    url.hidden = true;
+    reset();
+  });
   copy.hidden = false;
   copy.onclick = async () => {
     const method = $(".methods :checked");
     const lines = $(".command ." + method.value);
-    const text = Array.from(lines.querySelectorAll("code"), line =>
+    const text = Array.from(lines.querySelectorAll("p, code"), line =>
       line.textContent.trim().replace(/\s+/g, " ")
     ).join("\n");
     reset();
     try {
       await navigator.clipboard.writeText(text);
-      track("Copy command", {
-        command: method.value === "agent" ? "skill" : "cargo",
-      });
+      track("Copy command", { command: method.value });
       if (!method.checked) return;
+      url.hidden = true;
       copy.dataset.copied = "";
       label.textContent = "Copied";
       animateSvg(copy);
     } catch {
       if (!method.checked) return;
+      url.hidden = method.value !== "prompt";
       window.getSelection().selectAllChildren(lines);
       label.textContent = "Selected";
     }

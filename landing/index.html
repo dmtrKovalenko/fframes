@@ -918,7 +918,7 @@
                 aria-label="Installation method"
               >
                 <label>
-                  <input type="radio" name="method" value="agent" checked />
+                  <input type="radio" name="method" value="prompt" checked />
                   <svg viewBox="0 0 20 20" aria-hidden="true">
                     <path
                       d="M8 3c1.2 5.7 2.1 6.6 7.5 8-5.4 1.4-6.3 2.3-7.5 8-1.2-5.7-2.1-6.6-7.5-8C5.9 9.6 6.8 8.7 8 3Zm7.7-3c.5 2.9 1.1 3.5 4 4-2.9.5-3.5 1.1-4 4-.5-2.9-1.1-3.5-4-4 2.9-.5 3.5-1.1 4-4Z"
@@ -928,7 +928,21 @@
                   Agent
                 </label>
                 <label>
-                  <input type="radio" name="method" value="rust" />
+                  <input type="radio" name="method" value="skill" />
+                  <svg viewBox="0 0 20 20" aria-hidden="true">
+                    <path
+                      d="m3 5 5 5-5 5m8 0h6"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.8"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                  skills.sh
+                </label>
+                <label>
+                  <input type="radio" name="method" value="cargo" />
                   <svg viewBox="0 0 20 20" aria-hidden="true">
                     <path
                       d="M5.5 5.5 1 10l4.5 4.5M12.5 3l-5 14M14.5 5.5 19 10l-4.5 4.5"
@@ -973,24 +987,33 @@
               </button>
             </div>
             <div class="command">
-              <div class="agent">
+              <div class="prompt">
+                <p>
+                  Install the
+                  <a
+                    href="https://github.com/dmtrKovalenko/fframes/tree/main/skills/fframes-video"
+                    >fframes video skill</a
+                  ><span hidden></span>.<br />
+                  Ask me what video I want to make, then help me build it.
+                </p>
+              </div>
+              <div class="skill">
                 <code><b>npx</b> skills add https://fframes.studio</code>
               </div>
-              <div class="rust">
-                <code
-                  ><b>cargo</b> install --locked
-                  <span>cargo-fframes</span></code
-                >
-                <div class="steps">
-                  <div>
-                    <code><b>cargo</b> fframes new my-video</code>
-                    <code><b>cd</b> my-video</code>
-                    <code><b>cargo</b> run --release -- render</code>
-                  </div>
+              <div class="cargo">
+                <div>
+                  <code
+                    ><b>cargo</b> install --locked
+                    <span>cargo-fframes</span></code
+                  >
+                  <code><b>cargo</b> fframes new my-video</code>
+                  <code><b>cd</b> my-video</code>
+                  <code><b>cargo</b> run --release -- render</code>
                 </div>
               </div>
             </div>
             <div class="resources">
+              <span>Paste into your agent</span>
               <a
                 href="https://github.com/dmtrKovalenko/fframes/tree/main/skills/fframes-video"
                 >Agent skill

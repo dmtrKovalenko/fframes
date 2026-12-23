@@ -51,7 +51,7 @@ These are the homepage events.
 | --- | --- |
 | `GitHub click` | Repository links, with `placement` set to `header`, `hero`, `star` or `footer`. A click does not confirm a GitHub star. |
 | `Outbound click` | Other external links, including Docs, Sources and Benchmark. Includes `location`, `host` and `path`. |
-| `Copy command` | A successful clipboard write. The `command` is `skill` or `cargo`. |
+| `Copy command` | A successful copy. The `command` is `prompt` (Agent), `skill` (skills.sh) or `cargo` (Rust). |
 | `Film play` | Requested playback. Muted autoplay and hover previews are excluded. |
 | `Intro unmuted` | First audible playback of Introducing fframes or Made of Motion. |
 | `Intro finished` | Either of those two films reached the end. |

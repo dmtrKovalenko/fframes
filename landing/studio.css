@@ -1060,12 +1060,12 @@ h1 em,
   --inset: clamp(14px, 1.6vw, 26px);
   --ease: cubic-bezier(0.22, 0.74, 0.16, 1);
   --quiet: #bdbcb5;
+  container-type: inline-size;
   border-radius: clamp(14px, 1.3vw, 24px);
   font-size: clamp(14px, 1vw, 18px);
   box-shadow: 0 18px 38px -26px #38100099;
 }
 .toolbar,
-.methods,
 .methods label,
 .copy {
   display: flex;
@@ -1080,6 +1080,10 @@ h1 em,
   justify-content: space-between;
 }
 .methods {
+  --tab: 0;
+  display: grid;
+  flex: 0 1 clamp(294px, 22vw, 384px);
+  grid-template-columns: repeat(3, 1fr);
   position: relative;
   isolation: isolate;
   font-weight: 550;
@@ -1092,13 +1096,17 @@ h1 em,
   transition: transform 0.45s var(--ease);
 }
 .methods::before {
-  inset: 0 50% 0 0;
+  inset: 0 auto 0 0;
+  width: calc(100% / 3);
+  transform: translateX(calc(var(--tab) * 100%));
   border-radius: 10px 10px 0 0;
   background: var(--ink);
   box-shadow: inset 0 1px #ffffff18;
 }
 .methods::after {
-  inset: auto calc(50% - 8px) 0 -8px;
+  inset: auto auto 0 -8px;
+  width: calc(100% / 3 + 16px);
+  transform: translateX(calc(var(--tab) * (100% - 16px)));
   height: 8px;
   background:
     radial-gradient(circle at top left, transparent 7.5px, var(--ink) 8px) left,
@@ -1107,16 +1115,15 @@ h1 em,
   background-size: 8px 100%;
   background-repeat: no-repeat;
 }
-.methods:has([value="rust"]:checked)::before {
-  transform: translateX(100%);
+.methods:has([value="skill"]:checked) {
+  --tab: 1;
 }
-.methods:has([value="rust"]:checked)::after {
-  transform: translateX(calc(100% - 16px));
+.methods:has([value="cargo"]:checked) {
+  --tab: 2;
 }
 .methods label {
   justify-content: center;
   gap: 0.48em;
-  width: clamp(85px, 6.7vw, 118px);
   min-height: 44px;
   padding-block: 0.94em;
   color: var(--quiet);
@@ -1147,6 +1154,8 @@ h1 em,
   height: 1.1em;
 }
 .copy {
+  flex: 0 0 5.8em;
+  justify-content: flex-end;
   gap: 0.5em;
   padding-block: 10px;
   margin-bottom: 6px;
@@ -1161,11 +1170,11 @@ code {
   letter-spacing: 0;
 }
 .command {
-  display: grid;
   container-type: inline-size;
   padding: clamp(26px, 2.35vw, 42px) var(--inset);
 }
-.command code {
+.command code,
+.command p {
   position: relative;
   display: block;
   padding-left: 1.25em;
@@ -1173,10 +1182,22 @@ code {
   line-height: 1.76;
   overflow-wrap: anywhere;
 }
+.command p {
+  font-size: clamp(16px, 3.2cqi, 1.25em);
+  line-height: 1.55;
+  letter-spacing: -0.012em;
+  text-wrap: balance;
+}
+.prompt a {
+  color: #ffb482;
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
 .command code span {
   white-space: nowrap;
 }
-.command code::before {
+.command code::before,
+.command p::before {
   content: "";
   position: absolute;
   left: 0;
@@ -1192,39 +1213,39 @@ code {
   font-weight: 500;
 }
 .command > div {
-  grid-area: 1 / 1;
-  min-width: 0;
-  transition:
-    opacity 0.32s 0.1s,
-    transform 0.5s var(--ease);
-}
-.terminal:has([value="agent"]:checked) .rust,
-.terminal:has([value="rust"]:checked) .agent {
-  visibility: hidden;
-  pointer-events: none;
-  opacity: 0;
-  transform: translateY(6px);
-  transition:
-    opacity 0.12s,
-    visibility 0s 0.12s;
-}
-.steps {
   display: grid;
   grid-template-rows: 0fr;
-  transition: grid-template-rows 0.52s var(--ease);
+  visibility: hidden;
+  opacity: 0;
+  transition:
+    grid-template-rows 0.46s var(--ease),
+    opacity 0.14s,
+    visibility 0s 0.14s;
 }
-.steps > div {
-  overflow: hidden;
+.command > div > * {
+  min-height: 0;
+  overflow: clip;
+  overflow-clip-margin: 6px;
 }
-.terminal:has([value="rust"]:checked) .steps {
+.terminal:has([value="prompt"]:checked) .prompt,
+.terminal:has([value="skill"]:checked) .skill,
+.terminal:has([value="cargo"]:checked) .cargo {
   grid-template-rows: 1fr;
+  visibility: visible;
+  opacity: 1;
+  transition-delay: 0s, 0.15s, 0s;
 }
 .resources {
   display: grid;
   grid-template-columns: 1fr auto;
+  align-items: center;
   margin: 0 var(--inset);
   border-top: 1px solid #f2f1eb26;
   color: var(--quiet);
+}
+.terminal:has([value="prompt"]:checked) .resources a:first-of-type,
+.terminal:not(:has([value="prompt"]:checked)) .resources span {
+  display: none;
 }
 .resources a {
   width: fit-content;
@@ -1233,6 +1254,11 @@ code {
 .resources a:hover,
 .copy:hover {
   color: #ffac7a;
+}
+@container (max-width: 375px) {
+  .methods svg {
+    display: none;
+  }
 }
 
 #star h2 {
@@ -1566,9 +1592,6 @@ figcaption a {
 @media (max-width: 360px) {
   header nav a[href="#engine"] {
     display: none;
-  }
-  .methods label {
-    width: min(74px, 24vw);
   }
 }
 @media (max-width: 435px) {
