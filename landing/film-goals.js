@@ -9,8 +9,7 @@ function once(name, props, interactive = true) {
   window.plausible?.(name, { props, interactive });
 }
 
-// Each player has its own draw. Store only a film name so reloading, reordering
-// the tabs or opening another tab won't move a visitor between variants.
+// Reuse each player's saved film name even if the tabs change order.
 export function defaultFilm(from, files) {
   const experiment = experiments[from];
   if (!experiment) return null;

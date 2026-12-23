@@ -111,3 +111,8 @@ The homepage queues events locally on preview hosts.
 Compare films **within each player**. The floating player can autoplay and the
 showcase requires a click. Shorter clips have an advantage. Playback cannot
 confirm attention. Use the counts alongside the rates before choosing a default.
+
+Two tabs opened on a first visit can draw different films before either saves
+its choice. Clearing site data also allows a new draw. The same visitor can
+then appear in two rows for one player. Compare rates per row and avoid adding
+visitor counts across variants.
