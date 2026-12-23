@@ -90,7 +90,11 @@ pub(crate) fn kept_with_previous(parts: &[(&str, bool)]) -> Vec<bool> {
     // ๆ never starts a line, not even in the recommended spelling with a space: "เด็ก ๆ".
     let mut kept: Vec<bool> = parts
         .iter()
-        .map(|(text, _)| text.starts_with(MAI_YAMOK) || text.starts_with(WORD_JOINER))
+        .map(|(text, _)| {
+            text.starts_with(MAI_YAMOK)
+                || text.starts_with(WORD_JOINER)
+                || starts_with_trailing_mark(text)
+        })
         .collect();
     for index in 1..parts.len() {
         kept[index] |= parts[index - 1].0.ends_with(WORD_JOINER);
@@ -114,6 +118,14 @@ pub(crate) fn kept_with_previous(parts: &[(&str, bool)]) -> Vec<bool> {
     }
 
     kept
+}
+
+/// Does `text` start with ฯ or ฯลฯ ("and so on"), which follow the words they belong to?
+/// A ฯ that begins a word of its own does not count, as in ฯพณฯ, a title that belongs to
+/// the name after it.
+fn starts_with_trailing_mark(text: &str) -> bool {
+    text.strip_prefix(PAIYANNOI)
+        .is_some_and(|rest| rest.starts_with("\u{0e25}\u{0e2f}") || !rest.starts_with(is_thai))
 }
 
 /// Closes the positions inside the compound words of one run, such as ปัญญา|ประดิษฐ์.
@@ -418,6 +430,14 @@ mod tests {
     #[test]
     fn abbreviation_marks_do_not_start_a_line() {
         assert_eq!(breaks("ซื้อมะม่วงฯลฯ"), "ซื้อ|มะม่วงฯลฯ");
+    }
+
+    #[test]
+    fn abbreviation_marks_stay_with_their_word_after_a_space_too() {
+        assert_eq!(breaks("ซื้อมะม่วง ฯลฯ"), "ซื้อ|มะม่วง ฯลฯ");
+        assert_eq!(breaks("กรุงเทพ ฯ"), "กรุงเทพ ฯ");
+        // The title ฯพณฯ belongs to what follows it.
+        assert_eq!(breaks("เรียน ฯพณฯ"), "เรียน| ฯพณฯ");
     }
 
     #[test]

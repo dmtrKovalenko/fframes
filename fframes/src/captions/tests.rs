@@ -373,17 +373,18 @@ fn timed_thai_words_of_one_compound_move_to_the_next_line_together() {
     // Room for the first two words, but not for all three.
     let component = Captions::new(track, CaptionRect::new(0.0, 0.0, 160.0, 100.0)).font("Test", 10);
     let fonts = Fonts::default();
-    let rects: Vec<_> = component
+    let words = component
         .words_at(
             0.25,
             &mut Frame::new(0, 0, 10),
             &context(Some(&fonts), None),
         )
-        .unwrap()
-        .iter()
-        .map(|word| word.rect)
-        .collect();
+        .unwrap();
+    let rects: Vec<_> = words.iter().map(|word| word.rect).collect();
 
+    // Keeping the words together does not change their timing.
+    assert_eq!(words[0].state, WordState::Active);
+    assert_eq!(words[1].state, WordState::Upcoming);
     assert!(rects[1].y > rects[0].y);
     assert_eq!(rects[1].y, rects[2].y);
 }

@@ -240,7 +240,7 @@ impl Frame {
     ///
     /// Lines break at whitespace, and between words in Thai, Lao, Khmer and Burmese, which
     /// are written without spaces. Words are not broken apart otherwise. Thai compound words
-    /// stay whole and ๆ stays with its word; to keep anything else together, such as a name,
+    /// stay whole, and ๆ, ฯ and ฯลฯ stay with the word before them; to keep anything else together, such as a name,
     /// join it with a word joiner (`U+2060`). All of this holds as long as the joined text
     /// fits into the width, otherwise it breaks between its words.
     /// If font can not be resolved returns `None`.
