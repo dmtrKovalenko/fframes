@@ -94,8 +94,10 @@ while IFS= read -r file; do
   fi
 done < <(find "$tmp" -type f)
 
+# Publish the playlists last. The build rejects a missing stream, so an
+# interrupted update cannot pair the new stream with an old MP4.
 rm -rf "$out"
 mkdir -p "$(dirname "$out")"
-mv "$tmp/hls" "$out"
 mv "$tmp/$name.mp4" "$landing/"
+mv "$tmp/hls" "$out"
 du -sh "$out" "$landing/$name.mp4"
