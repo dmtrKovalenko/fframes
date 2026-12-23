@@ -12,14 +12,26 @@ scripts/landing-video.sh /path/to/master.mp4 arm
 npm run build:landing
 ```
 
-The encoder replaces the named film's HLS renditions and faststart MP4. For a new film,
-set the poster link's `href` and `data-stream` in [index.html](../landing/index.html).
-Add its MP4 to `run_worker_first` in [wrangler.jsonc](../wrangler.jsonc).
-Set `data-times` to six shot times in seconds, `data-chapters` to their names and
-`data-row` to the row of thumbnails. Match the silent hover preview to these shots.
-Use `data-tab-short` for a shorter label on phones.
+The encoder replaces the named film's HLS renditions and faststart MP4.
+Only one encode per film can run in a checkout. If a killed process leaves
+`target/landing-video/<name>` behind, confirm the encode has stopped before clearing it.
 
-The floating player's scene buttons for After the Ray Trace use the same gallery shots.
+For a new film, set the poster link's `href` to the MP4 and `data-stream`
+to the HLS master playlist in [index.html](../landing/index.html).
+Add its MP4 to `run_worker_first` in [wrangler.jsonc](../wrangler.jsonc).
+Set `data-times` to six increasing times in seconds and `data-chapters` to six
+single-word names. Separate entries with spaces. Match the silent hover preview
+to those shots. Use `data-tab-shot` (0 to 5) for the tab thumbnail and
+`data-tab-short` for its label on phones.
+
+All four rows of [the thumbnail sheet](../landing/strips.webp) are in use.
+For a new film, follow Ripple in [studio.css](../landing/studio.css).
+Make a separate sheet with six shots in one row, set `data-row="0"` and use the
+sheet for both the filmstrip and the tab. To extend the shared sheet instead,
+update its CSS background size and `shotPosition` in [showcase.js](../landing/showcase.js).
+
+The gallery shots for After the Ray Trace also mark scenes in the floating player.
+The first scene starts at frame zero even if its thumbnail comes later.
 For Made of Motion, the scene starts in [player.js](../landing/player.js) follow
 the [source edit](../examples/made-of-motion/src/lib.rs). If a cut changes, update its
 frame count, scene boundaries and [timeline images](../landing/review/).

@@ -48,7 +48,10 @@ export function attachFilm(
   let hls, blob;
   let pending = start;
   let playing = true;
+  let waitingForTab = false;
   function detach() {
+    document.removeEventListener("visibilitychange", attached);
+    waitingForTab = false;
     video.onloadedmetadata = video.onerror = null;
     hls?.destroy();
     hls = null;
@@ -79,16 +82,24 @@ export function attachFilm(
       video.currentTime = pending;
     pending = null;
   }
+  // A source can arrive after the viewer switches tabs. Let the player
+  // check visibility again on return, even if a fallback replaced the source.
+  function attached() {
+    waitingForTab = document.hidden;
+    if (waitingForTab)
+      document.addEventListener("visibilitychange", attached, { once: true });
+    else onAttach(playing);
+  }
   function useSource(url, error, progressive = false) {
     video.onloadedmetadata = () => metadata(progressive);
     video.onerror = error;
     video.src = url;
-    onAttach(playing);
+    attached();
   }
   function remember() {
     // No source yet if HLS is unsupported. Once attached, even a pause
     // at frame zero matters. A queued seek wins over the previous source.
-    if (video.src) playing = !video.paused;
+    if (video.src && !waitingForTab) playing = !video.paused;
     pending ??= video.currentTime;
     goals.remember();
   }
@@ -131,7 +142,7 @@ export function attachFilm(
     video.onloadedmetadata = () => metadata();
     hls.loadSource(stream);
     hls.attachMedia(video);
-    onAttach(playing);
+    attached();
   }
 
   // Chrome plays HLS without hls.js too, but then nothing limits the quality
@@ -147,14 +158,14 @@ export function attachFilm(
     get currentTime() {
       return pending ?? video.currentTime;
     },
-    // While the library loads or a fallback buffers, there is no source
-    // on the element. Keep transport requests for the next attachment.
+    // Keep transport requests while the library loads, a fallback buffers
+    // or playback has to wait for the tab to become visible.
     get paused() {
       return video.src ? video.paused : !playing;
     },
     setPlaying(value) {
       playing = value;
-      if (!video.src) return;
+      if (!video.src || waitingForTab) return;
       if (playing) video.play().catch(() => {});
       else video.pause();
     },

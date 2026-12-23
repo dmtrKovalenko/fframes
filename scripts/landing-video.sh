@@ -23,9 +23,17 @@ if [[ ! "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
   echo "error: expected a film name like fframes-demo" >&2
   exit 1
 fi
-landing="$(cd "$(dirname "$0")/.." && pwd)/landing"
+root="$(cd "$(dirname "$0")/.." && pwd)"
+landing="$root/landing"
 out="$landing/hls/$name"
-tmp="$(mktemp -d)"
+# Claim one staging directory per film so two encodes cannot publish a
+# stream and a fallback from different masters. Keep it out of the site.
+tmp="$root/target/landing-video/$name"
+mkdir -p "$(dirname "$tmp")"
+if ! mkdir "$tmp"; then
+  echo "Cannot stage $name. Check for an active encode before clearing $tmp." >&2
+  exit 1
+fi
 trap 'rm -rf "$tmp"' EXIT
 
 mkdir -p "$tmp/hls"

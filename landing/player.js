@@ -72,7 +72,7 @@ const crane = {
   audio: craneLink.getAttribute("href"),
   scenes: craneLink.dataset.times
     .split(" ")
-    .map((t, i) => [Math.round(t * 24), chapters[i]]),
+    .map((t, i) => [i === 0 ? 0 : Math.round(t * 24), chapters[i]]),
 };
 crane.video.id = "crane-film";
 crane.video.setAttribute("aria-label", crane.button.title);
