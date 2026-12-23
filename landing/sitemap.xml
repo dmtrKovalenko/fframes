@@ -1,5 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:video="http://www.google.com/schemas/sitemap-video/1.1">
   <url><loc>https://fframes.studio/</loc></url>
-  <url><loc>https://fframes.studio/the-why</loc></url>
+  <url>
+    <loc>https://fframes.studio/the-why/</loc>
+    <video:video>
+      <video:thumbnail_loc>https://fframes.studio/the-why/assets/the-why-poster.jpg</video:thumbnail_loc>
+      <video:title>The Why</video:title>
+      <video:description>Our first short film made with code and AI. 98 seconds about engineers and purpose, rendered in Rust with fframes.</video:description>
+      <video:content_loc>https://fframes.studio/the-why/assets/hls/master.m3u8</video:content_loc>
+      <video:duration>98</video:duration>
+    </video:video>
+  </url>
+  <url><loc>https://fframes.studio/after-the-rain-credits</loc></url>
 </urlset>

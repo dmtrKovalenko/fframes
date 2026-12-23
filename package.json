@@ -8,7 +8,7 @@
     "syncpack": "^12.3.0"
   },
   "scripts": {
-    "build:landing": "node scripts/build-skills-index.mjs",
+    "build:landing": "node scripts/build-skills-index.mjs && node landing-worker/check-assets.mjs",
     "preview:landing": "node landing/the-why/serve.mjs landing 4174"
   }
 }
