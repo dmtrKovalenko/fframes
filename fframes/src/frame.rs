@@ -238,8 +238,10 @@ impl Frame {
     /// It resolves individual character widths from provided font files automatically.
     /// **Important: it won't work with system fonts in the editor, but would work with them in the renderer**.
     ///
-    /// Line breaking rules are compatible with CSS line breaking rules with not support for word
-    /// break in any form.
+    /// Lines break at whitespace, and between words in Thai, Lao, Khmer and Burmese, which
+    /// are written without spaces. Words are not broken apart otherwise. Thai compound words
+    /// and ๆ stay with their word; to keep anything else together, such as a name, join it
+    /// with a word joiner (`U+2060`).
     /// If font can not be resolved returns `None`.
     ///
     /// ```no_run

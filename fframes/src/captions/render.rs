@@ -1,5 +1,5 @@
 use super::{CaptionError, CaptionMetadata, CaptionTrack, WordState};
-use crate::{FFramesContext, FontQuery, Frame, Svgr, diagnostics, svgr};
+use crate::{FFramesContext, FontQuery, Frame, Svgr, diagnostics, line_break, svgr};
 use parking_lot::Mutex;
 use std::{
     cell::Cell,
@@ -416,41 +416,54 @@ impl Captions {
         let line_height = self.font_size as f64 * self.line_height;
         let mut cues = Vec::with_capacity(track.cues().len());
         for (cue_index, cue) in track.cues().iter().enumerate() {
-            let tokens: Vec<(&str, PreparedToken, bool, bool)> = if cue.words.is_empty() {
+            // Each token with its text and whether it starts a new line of the source.
+            let tokens: Vec<(line_break::Piece<'_>, PreparedToken, bool)> = if cue.words.is_empty()
+            {
                 cue.text
                     .lines()
                     .enumerate()
                     .flat_map(|(line_index, line)| {
-                        line.split_whitespace()
-                            .enumerate()
-                            .map(move |(index, text)| {
-                                let start = text.as_ptr() as usize - cue.text.as_ptr() as usize;
+                        line_break::pieces(line).into_iter().enumerate().map(
+                            move |(index, piece)| {
+                                let start =
+                                    piece.text.as_ptr() as usize - cue.text.as_ptr() as usize;
                                 (
-                                    text,
-                                    PreparedToken::Text(start..start + text.len()),
-                                    true,
+                                    piece,
+                                    PreparedToken::Text(start..start + piece.text.len()),
                                     line_index > 0 && index == 0,
                                 )
-                            })
-                    })
-                    .collect()
-            } else {
-                cue.words
-                    .iter()
-                    .enumerate()
-                    .map(|(i, word)| {
-                        (
-                            word.text.as_str(),
-                            PreparedToken::Word(i),
-                            word.space_before,
-                            false,
+                            },
                         )
                     })
                     .collect()
+            } else {
+                let parts: Vec<_> = cue
+                    .words
+                    .iter()
+                    .map(|word| (word.text.as_str(), word.space_before))
+                    .collect();
+                parts
+                    .iter()
+                    .zip(line_break::kept_with_previous(&parts))
+                    .enumerate()
+                    .map(|(i, (&(text, space_before), keep_with_previous))| {
+                        let piece = line_break::Piece {
+                            text,
+                            space_before,
+                            keep_with_previous,
+                        };
+                        (piece, PreparedToken::Word(i), false)
+                    })
+                    .collect()
             };
+            let pieces: Vec<_> = tokens
+                .iter()
+                .map(|(piece, ..)| (*piece, font.text_width(piece.text) as f64))
+                .collect();
             let mut lines: Vec<(Vec<PreparedWord>, f64)> = vec![(Vec::new(), 0.0)];
-            for (text, token, space_before, break_before) in tokens {
-                let width = font.text_width(text) as f64;
+            for (index, (piece, token, break_before)) in tokens.into_iter().enumerate() {
+                let (text, space_before) = (piece.text, piece.space_before);
+                let width = pieces[index].1;
                 if width > inner.width {
                     return Err(CaptionError::invalid(
                         format!("cues[{cue_index}].layout"),
@@ -469,7 +482,8 @@ impl Captions {
                 } else {
                     space
                 };
-                if !line.is_empty() && *line_width + separator + width > inner.width {
+                let needed = line_break::width_needed(&pieces, index, space, inner.width);
+                if !line.is_empty() && *line_width + separator + needed > inner.width {
                     lines.push((
                         vec![PreparedWord {
                             token,
@@ -478,10 +492,29 @@ impl Captions {
                         width,
                     ));
                 } else {
-                    line.push(PreparedWord {
-                        token,
-                        rect: CaptionRect::new(*line_width + separator, 0.0, width, line_height),
-                    });
+                    match (line.last_mut(), &token) {
+                        // The pieces of one word on one line stay one token, so they are
+                        // shaped and drawn together.
+                        (
+                            Some(PreparedWord {
+                                token: PreparedToken::Text(previous),
+                                rect,
+                            }),
+                            PreparedToken::Text(next),
+                        ) if !space_before => {
+                            previous.end = next.end;
+                            rect.width += width;
+                        }
+                        _ => line.push(PreparedWord {
+                            token,
+                            rect: CaptionRect::new(
+                                *line_width + separator,
+                                0.0,
+                                width,
+                                line_height,
+                            ),
+                        }),
+                    }
                     *line_width += separator + width;
                 }
             }

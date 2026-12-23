@@ -1,5 +1,6 @@
 use crate::{
-    FFramesContext, FontFace, FontSource, FontStretch, FontStyle, FontVariant, Svgr, svgr,
+    FFramesContext, FontFace, FontSource, FontStretch, FontStyle, FontVariant, Svgr, line_break,
+    svgr,
 };
 use lru::LruCache;
 use std::{
@@ -221,6 +222,7 @@ impl TextCache {
 
 #[derive(Debug, Clone)]
 pub struct WrappedTextLine {
+    /// The parts of the line that are drawn with a space between them.
     pub words: Vec<String>,
     pub width: usize,
     pub dx: usize,
@@ -455,29 +457,35 @@ pub(crate) fn text_wrap_impl<
     let line_height_in_px = line_height * font.size as f32;
 
     for line in value.split('\n') {
-        let mut is_first_word_in_line = true;
+        let pieces: Vec<_> = line_break::pieces(line)
+            .into_iter()
+            .map(|piece| (piece, resolved.text_width(piece.text)))
+            .collect();
 
-        for word in line.split_whitespace() {
-            let word_width = resolved.text_width(word);
+        for (index, &(piece, piece_width)) in pieces.iter().enumerate() {
+            let needed = line_break::width_needed(&pieces, index, space_width, width);
             let (last_line, last_line_width) = structure.last_mut()?;
 
             // The first word of a line is never preceded by a space.
-            let separator_width = if *last_line_width == 0 {
-                0
-            } else {
+            let separator_width = if piece.space_before && *last_line_width != 0 {
                 space_width
+            } else {
+                0
             };
 
-            if *last_line_width + separator_width + word_width > width && !last_line.is_empty() {
-                structure.push((vec![word.to_owned()], word_width));
+            if *last_line_width + separator_width + needed > width && !last_line.is_empty() {
+                structure.push((vec![piece.text.to_owned()], piece_width));
             } else {
-                *last_line_width += separator_width + word_width;
-                last_line.push(word.to_owned());
+                *last_line_width += separator_width + piece_width;
+                match last_line.last_mut() {
+                    // The pieces of one word are joined again.
+                    Some(previous) if !piece.space_before => previous.push_str(piece.text),
+                    _ => last_line.push(piece.text.to_owned()),
+                }
             }
-            is_first_word_in_line = false;
         }
 
-        if !is_first_word_in_line {
+        if !pieces.is_empty() {
             structure.push((vec![], 0usize));
         }
     }
@@ -679,6 +687,89 @@ mod tests {
         assert_eq!(
             fit(&VARIABLE, "Hello world", CHAR_WIDTH, TextOverflow::Ellipsis),
             "…"
+        );
+    }
+
+    fn wrap(value: &str, width: usize) -> Vec<WrappedTextLine> {
+        let options = BreakLinesOpts::<i32, i32> {
+            width,
+            ..Default::default()
+        };
+        text_wrap_impl(0, value, &VARIABLE, options)
+            .expect("the fixed width font always resolves")
+            .lines
+    }
+
+    fn words(lines: &[WrappedTextLine]) -> Vec<Vec<&str>> {
+        lines
+            .iter()
+            .map(|line| line.words.iter().map(String::as_str).collect())
+            .collect()
+    }
+
+    #[test]
+    fn words_separated_by_spaces_are_never_split() {
+        assert_eq!(
+            words(&wrap("Hello wonderful well-known world", 7 * CHAR_WIDTH)),
+            [["Hello"], ["wonderful"], ["well-known"], ["world"]]
+        );
+    }
+
+    #[test]
+    fn thai_wraps_between_words_without_adding_spaces() {
+        let text = "วันนี้อากาศดีมากเราจะไปเที่ยวทะเลกันที่จังหวัดชลบุรี";
+        let width = 20 * CHAR_WIDTH;
+        let lines = wrap(text, width);
+
+        assert!(lines.len() > 1);
+        assert!(lines.iter().all(|line| line.width <= width));
+        assert!(lines.iter().all(|line| line.words.len() == 1));
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| line.words[0].as_str())
+                .collect::<String>(),
+            text
+        );
+    }
+
+    #[test]
+    fn thai_keeps_the_spaces_between_phrases() {
+        // Everything fits, so the result is the same as splitting at whitespace.
+        assert_eq!(
+            words(&wrap("ไปเที่ยวทะเล ที่ชลบุรี", 100 * CHAR_WIDTH)),
+            [["ไปเที่ยวทะเล", "ที่ชลบุรี"]]
+        );
+        // The second phrase fills the first line word by word.
+        assert_eq!(
+            words(&wrap("ไปเที่ยว ทะเลชลบุรี", 14 * CHAR_WIDTH)),
+            [vec!["ไปเที่ยว", "ทะเล"], vec!["ชลบุรี"]]
+        );
+    }
+
+    #[test]
+    fn a_thai_compound_moves_to_the_next_line_as_a_whole() {
+        // ปัญญา alone would still fit after เราใช้.
+        assert_eq!(
+            words(&wrap("เราใช้ปัญญาประดิษฐ์", 15 * CHAR_WIDTH)),
+            [["เราใช้"], ["ปัญญาประดิษฐ์"]]
+        );
+    }
+
+    #[test]
+    fn a_thai_compound_wider_than_the_box_breaks_between_its_words() {
+        assert_eq!(
+            words(&wrap("ปัญญาประดิษฐ์", 10 * CHAR_WIDTH)),
+            [["ปัญญา"], ["ประดิษฐ์"]]
+        );
+    }
+
+    #[test]
+    fn mai_yamok_moves_with_the_word_before_its_space() {
+        // พวกเด็ก fits, the space and ๆ do not.
+        assert_eq!(
+            words(&wrap("พวกเด็ก ๆ", 8 * CHAR_WIDTH)),
+            [vec!["พวก"], vec!["เด็ก", "ๆ"]]
         );
     }
 

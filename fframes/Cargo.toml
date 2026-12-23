@@ -23,6 +23,10 @@ num = "0.4.1"
 konst = "0.3.16"
 rangemap = "1.0.3"
 ttf-parser = "0.25.1"
+# Word boundaries for line wrapping in scripts written without spaces (Thai, Lao, Khmer, Burmese).
+icu_segmenter = { version = "2.4", default-features = false, features = ["compiled_data", "lstm"] }
+# Unpacks the Thai word list that the build script packs.
+miniz_oxide = "0.8"
 lru = "0.18.5"
 serde = { version = "1.0", features = ["derive"] }
 parking_lot = "0.12.1"
@@ -55,6 +59,9 @@ clap = { version = "4.5", features = ["derive"], optional = true }
 # Font files are memory mapped (see `renderer_font_source::font_file_data`).
 [target.'cfg(unix)'.dependencies]
 memmap2 = "0.9"
+
+[build-dependencies]
+miniz_oxide = "0.8"
 
 [dev-dependencies]
 approx = "0.5.0"
