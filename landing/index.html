@@ -91,7 +91,16 @@
         ]
       }
     </script>
+    <script type="module" src="player.js"></script>
+    <script type="module" src="showcase.js" blocking="render"></script>
     <script>
+      // On a shared showcase link, paint the chosen film at its final scroll
+      // position. Everywhere else the hero can paint before the players load.
+      if (location.hash !== "#showcase")
+        document
+          .querySelector('script[src="showcase.js"]')
+          .removeAttribute("blocking");
+
       window.plausible =
         window.plausible ||
         function () {
@@ -619,6 +628,7 @@
                 data-chapters="Origin GPU Shader Speed Preview Recap"
                 data-times="4 24 38 54 70 114"
                 data-row="3"
+                data-tab-shot="5"
                 aria-label="Play Introducing fframes"
               >
                 <img src="poster.jpg" alt="" loading="lazy" />
@@ -656,6 +666,7 @@
                 data-chapters="Paper Fold Bow Reflection Takeoff Flight"
                 data-times="0 12 26.25 34 45.75 55.5"
                 data-row="2"
+                data-tab-shot="2"
                 aria-label="Play After the Ray Trace"
               >
                 <img src="after-the-rain.webp" alt="" loading="lazy" />
@@ -693,6 +704,7 @@
                 data-chapters="Liquid Metal Color Glass Light Eclipse"
                 data-times="2 5 10.5 13 19 23.5"
                 data-row="1"
+                data-tab-shot="3"
                 aria-label="Play Shader Mode"
               >
                 <img src="shader-mode.jpg" alt="" loading="lazy" />
@@ -729,6 +741,7 @@
                 data-chapters="Startup Grasp Lift Turn Reach Finish"
                 data-times="3.9 9 12 17.6 25 31"
                 data-row="0"
+                data-tab-shot="1"
                 aria-label="Play Arm 3D"
               >
                 <img src="arm.jpg" alt="" loading="lazy" />
@@ -766,6 +779,7 @@
                 data-chapters="Pond Petal Ripple Ink Bloom Return"
                 data-times="0 2.5 4 6 8 10.5"
                 data-row="0"
+                data-tab-shot="0"
                 data-loop
                 aria-label="Play Ripple (Koi)"
               >
@@ -1222,8 +1236,6 @@
         </figcaption>
       </figure>
     </dialog>
-    <script type="module" src="player.js"></script>
-    <script type="module" src="showcase.js"></script>
     <script type="module" src="studio.js"></script>
   </body>
 </html>

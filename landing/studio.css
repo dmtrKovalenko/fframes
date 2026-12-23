@@ -498,16 +498,10 @@ h3 {
   flex-shrink: 0;
   width: 29%;
   aspect-ratio: 16/9;
-  background: var(--poster) center / cover;
+  background-position: var(--shot);
   border-radius: 4px;
   opacity: 0.7;
   transition: opacity 0.22s;
-}
-#choose-ripple::before {
-  background-position: center 8%;
-}
-.distant .program button::before {
-  background: none;
 }
 .distant .film img {
   display: none;
@@ -761,13 +755,14 @@ h3 {
   position: relative;
   width: 100%;
   background-color: #252525;
-  background-size: 600% 400%;
   aspect-ratio: 16/9;
   min-height: 24px;
   transition: transform 0.18s;
 }
-.gallery:not(.distant) .strip button {
+.gallery:not(.distant) .strip button,
+.gallery:not(.distant) .program button::before {
   background-image: url(strips.webp);
+  background-size: 600% 400%;
 }
 /* Give the portrait cut the same stage as the widescreen films. The SVG
    drawings fill only the margins, behind the complete 4:5 picture. */
@@ -781,9 +776,12 @@ h3 {
 #ripple .inline-film:not(:fullscreen) {
   background: transparent;
 }
-.gallery:not(.distant) #ripple .strip button {
+.gallery:not(.distant) #ripple .strip button,
+.gallery:not(.distant) #choose-ripple::before {
   background-image: url(preview/ripple.webp);
-  background-size: 600% 100%;
+  background-size: 600% auto;
+}
+#ripple .strip button {
   aspect-ratio: 1;
 }
 @media (min-width: 631px), (orientation: landscape) {

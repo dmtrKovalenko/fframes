@@ -63,10 +63,14 @@ function openMobile(link, start) {
 
 const shotTimes = link => link.dataset.times.split(" ").map(Number);
 
+// Tabs reuse the six chapter images so only the selected film needs a poster.
+function shotPosition(link, col = 0) {
+  return `${(100 * col) / 5}% ${(100 * link.dataset.row) / 3}%`;
+}
+
 function addStrips() {
   document.querySelectorAll(".film[data-times]").forEach(link => {
     const shots = shotTimes(link);
-    const row = Number(link.dataset.row);
     const strip = document.createElement("div");
     strip.className = "strip";
     strip.setAttribute("role", "toolbar");
@@ -83,8 +87,7 @@ function addStrips() {
       if (chapters) button.dataset.chapter = chapters[col];
       button.dataset.time = time;
       button.tabIndex = col === 0 ? 0 : -1;
-      button.style.backgroundPosition =
-        (100 * col) / 5 + "% " + (100 * row) / 3 + "%";
+      button.style.backgroundPosition = shotPosition(link, col);
       button.onclick = () => openFilm(link, start);
       button.onfocus = () => {
         for (const sibling of strip.children)
@@ -225,7 +228,7 @@ const tabs = panels.map((panel, index) => {
   tab.id = "choose-" + panel.id;
   tab.setAttribute("role", "tab");
   tab.setAttribute("aria-controls", panel.id);
-  tab.style.setProperty("--poster", `url("${link.querySelector("img").src}")`);
+  tab.style.setProperty("--shot", shotPosition(link, link.dataset.tabShot));
   const name = link.dataset.tabTitle ?? titleOf(panel);
   tab.setAttribute("aria-label", name);
   tab.dataset.short = link.dataset.tabShort ?? name;
