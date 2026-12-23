@@ -66,7 +66,8 @@ export function attachFilm(
   const session = new AbortController();
   const { signal } = session;
   const reportError = filmGoals(video, file, from, automatic, signal);
-  let hls, blob, resumeAt;
+  let hls, blob;
+  let pending = start;
   let playing = true;
   function detach() {
     video.onloadedmetadata = video.onerror = null;
@@ -95,8 +96,8 @@ export function attachFilm(
         return;
       }
     }
-    const time = resumeAt ?? start();
-    if (time) video.currentTime = time;
+    if (pending) video.currentTime = pending;
+    pending = null;
   }
   function useSource(url, error, progressive = false) {
     video.onloadedmetadata = () => metadata(progressive);
@@ -105,10 +106,10 @@ export function attachFilm(
     onAttach(playing);
   }
   function remember() {
-    if (video.readyState && video.currentTime) {
-      resumeAt = video.currentTime;
-      playing = !video.paused;
-    }
+    // No source yet if HLS is unsupported. Once attached, even a pause
+    // at frame zero matters. A queued seek wins over the previous source.
+    if (video.src) playing = !video.paused;
+    pending ??= video.currentTime;
   }
   // Hosts without byte ranges cannot seek until they have the entire MP4.
   async function buffer() {
@@ -140,7 +141,7 @@ export function attachFilm(
       maxBufferLength: 12,
       maxMaxBufferLength: 20,
       backBufferLength: 12,
-      startPosition: start(),
+      startPosition: pending,
     });
     hls.on(Hls.Events.ERROR, (_, data) => {
       if (data.fatal) mp4();
@@ -159,5 +160,11 @@ export function attachFilm(
   if (native && (navigator.vendor.startsWith("Apple") || !mse))
     useSource(stream, mp4);
   else adaptive();
-  return session;
+  return {
+    abort: () => session.abort(),
+    seek(time) {
+      if (pending !== null) pending = time;
+      else video.currentTime = time;
+    },
+  };
 }

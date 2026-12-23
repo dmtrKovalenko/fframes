@@ -215,7 +215,7 @@ function load() {
     file: take.file,
     stream: take.stream,
     from: "review",
-    start: frameTime,
+    start: frameTime(),
     automatic: () => intent === "auto",
     onAttach: playIfVisible,
     onError: () => fail(take),
@@ -255,7 +255,7 @@ function sync() {
 function seekTo(n) {
   showFrame(n);
   load();
-  if (current.video.readyState > 0) current.video.currentTime = frameTime();
+  playback.seek(frameTime());
 }
 function pauseAt(n) {
   intent = "pause";
@@ -335,6 +335,16 @@ for (const take of [motion, crane]) {
   }
   video.onloadeddata = () => revealFrame(false);
   video.onseeked = () => revealFrame(true);
+  // A native transport action changes our intended playback. Autoplay
+  // and visibility changes already agree with shouldPlay().
+  function nativeControls() {
+    return (
+      document.fullscreenElement === video || video.webkitDisplayingFullscreen
+    );
+  }
+  video.onplay = () => {
+    if (take === current && nativeControls() && !shouldPlay()) intent = "play";
+  };
   video.onplaying = () => {
     if (take !== current) return video.pause();
     stopFollowing();
@@ -342,7 +352,10 @@ for (const take of [motion, crane]) {
     updateControls();
   };
   video.onpause = () => {
-    if (take !== current || !video.paused) return;
+    if (take !== current) return;
+    if (nativeControls() && !video.ended && !video.error && shouldPlay())
+      intent = "pause";
+    if (!video.paused) return;
     stopFollowing();
     updateControls();
   };
@@ -356,7 +369,6 @@ for (const take of [motion, crane]) {
   video.onfullscreenchange = () => {
     video.controls = document.fullscreenElement === video;
     if (!video.controls) {
-      intent = video.paused ? "pause" : "play";
       showFrame(Math.floor(video.currentTime * fps));
       updateControls();
     }

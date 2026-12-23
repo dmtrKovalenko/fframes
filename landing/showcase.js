@@ -17,7 +17,7 @@ function playMovie(video, link, start, onError) {
     file: link.href,
     stream: link.dataset.stream,
     from: "showcase",
-    start: () => start,
+    start,
     onAttach(playing) {
       // Leave the controls available when the browser requires another tap.
       if (!playing || document.hidden) return;
@@ -423,7 +423,7 @@ function playInline(link, start) {
     follow();
   }
   seek.oninput = () => {
-    video.currentTime = seek.valueAsNumber;
+    playback.seek(seek.valueAsNumber);
     show();
     update();
   };
@@ -435,7 +435,8 @@ function playInline(link, start) {
       [link, seek].includes(event.target) &&
       ["ArrowLeft", "ArrowRight"].includes(event.key)
     ) {
-      video.currentTime += event.key === "ArrowLeft" ? -5 : 5;
+      const time = video.readyState ? video.currentTime : seek.valueAsNumber;
+      playback.seek(Math.max(0, time + (event.key === "ArrowLeft" ? -5 : 5)));
     } else return;
     event.preventDefault();
     show();
