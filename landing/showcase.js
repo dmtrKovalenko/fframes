@@ -512,7 +512,7 @@ function playInline(link, start) {
   listen(wrap, "keydown", keydown);
   listen(wrap, "pointermove focusin", wake);
   listen(video, "play pause volumechange emptied", controls);
-  listen(video, "durationchange seeked timeupdate", update);
+  listen(video, "durationchange timeupdate", update);
   listen(video, "loadeddata", () => {
     wrap.classList.add("started");
     controls();
