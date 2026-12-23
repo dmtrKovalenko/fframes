@@ -1,5 +1,5 @@
 import { attachFilm } from "./stream.js";
-import { defaultFilm } from "./film-goals.js";
+import { showcaseTest } from "./film-goals.js";
 
 const $ = selector => document.querySelector(selector);
 const dialog = $("dialog");
@@ -277,10 +277,7 @@ function linkedPanel() {
 }
 let test = linkedPanel()
   ? null
-  : defaultFilm(
-      "showcase",
-      panels.map(p => p.querySelector(".film").href)
-    );
+  : showcaseTest(panels.map(p => p.querySelector(".film").href));
 const initialPanel = panels[test?.index ?? 0];
 let selected, exposure;
 function select(index, updateUrl = true) {

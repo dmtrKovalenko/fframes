@@ -1,6 +1,6 @@
 const filmName = file => new URL(file, document.baseURI).pathname.slice(1, -4);
 const counted = new Set();
-const experiments = { review: "review-v1", showcase: "showcase-v1" };
+const experiment = "showcase-v1";
 
 function once(name, props, interactive = true) {
   const key = [name, props.from, props.film].join("/");
@@ -9,9 +9,8 @@ function once(name, props, interactive = true) {
   window.plausible?.(name, { props, interactive });
 }
 
-// Reuse each player's saved film name even if the tabs change order.
-export function defaultFilm(from, files) {
-  const experiment = experiments[from];
+// Keep the same showcase film on return visits, even if the tabs change order.
+export function showcaseTest(files) {
   if (!experiment) return null;
   const films = files.map(filmName);
   const key = "fframes." + experiment;
@@ -27,7 +26,7 @@ export function defaultFilm(from, files) {
     return null;
   }
 
-  const props = { from, film, variant: experiment + "/" + film };
+  const props = { from: "showcase", film, variant: experiment + "/" + film };
   let shown = false;
   return {
     index: films.indexOf(film),

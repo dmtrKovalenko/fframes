@@ -35,24 +35,24 @@ for (const {
   dimensions: [variant, goal],
   metrics: [visitors],
 } of results) {
-  if (!/^(review|showcase)-v\d+\/[a-z0-9-]+$/.test(variant)) continue;
+  if (!/^showcase-v\d+\/[a-z0-9-]+$/.test(variant)) continue;
   if (!counts.has(variant)) counts.set(variant, [0, 0]);
   counts.get(variant)[goals.indexOf(goal)] = visitors;
 }
 if (!counts.size) {
   console.log(
-    "No film test data in this period. Check both goals and the variant property."
+    "No showcase test data in this period. Check both goals and the variant property."
   );
 } else {
   const rows = [];
   for (const variant of [...counts.keys()].sort()) {
-    const [player, film] = variant.split("/");
+    const [experiment, film] = variant.split("/");
     const [shown, watched] = counts.get(variant);
     const rate =
       shown && watched <= shown
         ? ((100 * watched) / shown).toFixed(1) + "%"
         : "Check date range";
-    rows.push({ player, film, shown, watched, rate });
+    rows.push({ experiment, film, shown, watched, rate });
   }
   console.table(rows);
 }

@@ -1,5 +1,4 @@
 import { attachFilm } from "./stream.js";
-import { defaultFilm } from "./film-goals.js";
 
 // Keep the videos mounted. Moving one in the DOM can invalidate WebKit seeks.
 const scene = document.querySelector("#review");
@@ -78,17 +77,6 @@ crane.video.id = "crane-film";
 crane.video.setAttribute("aria-label", crane.button.title);
 motion.video.after(crane.video);
 const takes = [motion, crane];
-function linkedTake() {
-  const name = new URLSearchParams(location.search).get("review");
-  return takes.find(take => take.name === name);
-}
-let test = linkedTake()
-  ? null
-  : defaultFilm(
-      "review",
-      takes.map(take => take.file)
-    );
-const initialTake = takes[test?.index ?? 0];
 
 let current,
   visible = false,
@@ -220,7 +208,6 @@ function showFrame(n) {
 function selectFilm(take, updateUrl = true) {
   const previous = current;
   if (previous) {
-    if (previous !== take) test = null;
     stopFollowing();
     playback?.abort();
     playback = null;
@@ -337,7 +324,6 @@ function load() {
     file: take.file,
     stream: take.stream,
     from: "review",
-    test,
     start: frameTime(),
     automatic: () => intent === "auto",
     onAttach: playIfVisible,
@@ -368,7 +354,6 @@ function playIfVisible() {
 
 function sync() {
   const { video } = current;
-  if (visible && !dialog.open) test?.show();
   if (shouldPlay()) {
     if (!playback) load();
     else if (video.src) playIfVisible();
@@ -576,7 +561,8 @@ choices.hidden = false;
 $(".dock").hidden = false;
 motion.button.setAttribute("aria-pressed", "false");
 function fromLocation() {
-  const take = linkedTake() ?? initialTake;
+  const name = new URLSearchParams(location.search).get("review");
+  const take = takes.find(take => take.name === name) ?? motion;
   if (current !== take) selectFilm(take, false);
 }
 fromLocation();
