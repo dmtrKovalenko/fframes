@@ -75,7 +75,8 @@ export function attachFilm(
         return;
       }
     }
-    if (pending) video.currentTime = pending;
+    if (pending !== null && pending !== video.currentTime)
+      video.currentTime = pending;
     pending = null;
   }
   function useSource(url, error, progressive = false) {
@@ -130,7 +131,7 @@ export function attachFilm(
     video.onloadedmetadata = () => metadata();
     hls.loadSource(stream);
     hls.attachMedia(video);
-    onAttach(true);
+    onAttach(playing);
   }
 
   // Chrome plays HLS without hls.js too, but then nothing limits the quality
@@ -143,9 +144,33 @@ export function attachFilm(
   else adaptive();
   return {
     abort: () => session.abort(),
+    get currentTime() {
+      return pending ?? video.currentTime;
+    },
+    // While the library loads or a fallback buffers, there is no source
+    // on the element. Keep transport requests for the next attachment.
+    get paused() {
+      return video.src ? video.paused : !playing;
+    },
+    setPlaying(value) {
+      playing = value;
+      if (!video.src) return;
+      if (playing) video.play().catch(() => {});
+      else video.pause();
+    },
     seek(time) {
-      if (pending !== null) pending = time;
-      else video.currentTime = time;
+      if (time === pending) return;
+      if (pending === null) {
+        video.currentTime = time;
+        return;
+      }
+      pending = time;
+      // HLS can already be fetching a chapter before loadedmetadata.
+      // Replace its start position even when replay moves back to zero.
+      if (hls) {
+        hls.config.startPosition = time;
+        if (hls.loadingEnabled) hls.startLoad(time);
+      }
     },
   };
 }

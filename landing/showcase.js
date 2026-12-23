@@ -396,12 +396,13 @@ function playInline(link, start) {
   }
   const play = button("#playMovie", toggle);
   const clock = document.createElement("span");
-  clock.textContent = stamp(start);
+  const durationLabel = link.querySelector("i").dataset.duration;
+  const [minutes, seconds] = durationLabel.split(":").map(Number);
   const seek = document.createElement("input");
   seek.type = "range";
   seek.step = "any";
-  seek.min = seek.value = "0";
-  seek.disabled = true;
+  seek.min = "0";
+  seek.max = minutes * 60 + seconds;
   seek.setAttribute("aria-label", "Seek " + title);
   clock.setAttribute("aria-hidden", "true");
   tools.append(clock, seek);
@@ -432,22 +433,16 @@ function playInline(link, start) {
       timer = setTimeout(() => tools.classList.add("idle"), 1800);
   }
   function update() {
-    const time = video.currentTime;
-    if (!Number.isFinite(video.duration)) return;
-    if (seek.disabled || +seek.max !== video.duration) {
-      seek.disabled = false;
+    const time = playback.currentTime;
+    if (Number.isFinite(video.duration) && +seek.max !== video.duration)
       seek.max = video.duration;
-    }
     seek.value = time;
-    seek.style.setProperty("--progress", (100 * time) / video.duration + "%");
+    seek.style.setProperty("--progress", (100 * time) / seek.max + "%");
     if (Math.floor(time) !== currentSecond) {
       currentSecond = Math.floor(time);
       const label = stamp(time);
       clock.textContent = label;
-      seek.setAttribute(
-        "aria-valuetext",
-        label + " of " + link.querySelector("i").dataset.duration
-      );
+      seek.setAttribute("aria-valuetext", label + " of " + durationLabel);
     }
     let i = times.length - 1;
     while (i >= 0 && time + 0.001 < times[i]) i--;
@@ -464,15 +459,15 @@ function playInline(link, start) {
     update();
   }
   function toggle() {
-    if (video.paused) video.play().catch(() => {});
-    else video.pause();
+    playback.setPlaying(playback.paused);
+    controls();
   }
   function controls() {
-    const action = video.paused ? "Play" : "Pause";
+    const action = playback.paused ? "Play" : "Pause";
     play.title = action;
     link.setAttribute("aria-label", action + " " + title);
     play.setAttribute("aria-label", action + " " + title);
-    play.classList.toggle("running", !video.paused);
+    play.classList.toggle("running", !playback.paused);
     mute.title = video.muted ? "Unmute" : "Mute";
     mute.setAttribute("aria-pressed", String(video.muted));
     show();
@@ -491,8 +486,9 @@ function playInline(link, start) {
       [link, seek].includes(event.target) &&
       ["ArrowLeft", "ArrowRight"].includes(event.key)
     ) {
-      const time = video.readyState ? video.currentTime : seek.valueAsNumber;
-      playback.seek(Math.max(0, time + (event.key === "ArrowLeft" ? -5 : 5)));
+      seek.value = playback.currentTime + (event.key === "ArrowLeft" ? -5 : 5);
+      playback.seek(seek.valueAsNumber);
+      update();
     } else return;
     event.preventDefault();
     show();
@@ -502,9 +498,16 @@ function playInline(link, start) {
     show();
     if (idle) follow();
   };
-  video.onplay = video.onpause = video.onvolumechange = controls;
+  video.onplay =
+    video.onpause =
+    video.onvolumechange =
+    video.onemptied =
+      controls;
   video.ondurationchange = video.onseeked = video.ontimeupdate = update;
-  video.onloadeddata = () => wrap.classList.add("started");
+  video.onloadeddata = () => {
+    wrap.classList.add("started");
+    controls();
+  };
   video.onended = () => {
     if (replayLoop(video, link)) return;
     const focus = tools.contains(document.activeElement);
@@ -523,7 +526,12 @@ function playInline(link, start) {
     observer.disconnect();
     document.removeEventListener("visibilitychange", suspend);
     wrap.onkeydown = wrap.onpointermove = wrap.onfocusin = null;
-    video.onplay = video.onpause = video.onended = video.onvolumechange = null;
+    video.onplay =
+      video.onpause =
+      video.onended =
+      video.onvolumechange =
+      video.onemptied =
+        null;
     video.ondurationchange =
       video.ontimeupdate =
       video.onseeked =
@@ -549,18 +557,15 @@ function playInline(link, start) {
     wrap.append(fallback);
   }
   wrap.querySelector(".fallback")?.remove();
-  controls();
   playMovie(video, link, start, failed);
+  controls();
   return {
     close,
     toggle,
     seek(seconds) {
-      if (!video.readyState) playMovie(video, link, seconds, failed);
-      else {
-        video.currentTime = seconds;
-        if (video.paused) toggle();
-        show();
-      }
+      playback.seek(seconds);
+      playback.setPlaying(true);
+      controls();
     },
   };
 }

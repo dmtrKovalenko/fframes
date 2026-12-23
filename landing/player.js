@@ -267,9 +267,14 @@ function selectFilm(take, updateUrl = true) {
   schedule();
 }
 
+function isPlaying() {
+  const { video } = current;
+  return playback && !video.src ? shouldPlay() : !video.paused;
+}
+
 function updateControls() {
   const { video, button } = current;
-  const running = !video.paused;
+  const running = isPlaying();
   const action = running ? "Pause" : video.ended ? "Replay" : "Play";
   play.title = action + " film";
   play.setAttribute("aria-label", play.title);
@@ -394,7 +399,7 @@ function start() {
 }
 play.onclick = () => {
   const { video, fps } = current;
-  if (!video.paused)
+  if (isPlaying())
     return pauseAt(Math.max(frame(), Math.floor(video.currentTime * fps)));
   if (frame() === current.last) seekTo(0);
   start();
