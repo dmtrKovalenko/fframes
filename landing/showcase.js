@@ -61,19 +61,12 @@ function openMobile(link, start) {
   });
 }
 
-// Six source times and the row of the contact sheet. Ripple has its own
-// square thumbnails because the film is portrait.
-const strips = [
-  ["arm.mp4", [3.9, 9, 12, 17.6, 25, 31], 0],
-  ["shader-mode.mp4", [2, 5, 10.5, 13, 19, 23.5], 1],
-  ["after-the-rain.mp4", [0, 12, 26.25, 34, 45.75, 55.5], 2],
-  ["fframes-demo.mp4", [4, 24, 38, 54, 70, 114], 3],
-  ["ripple.mp4", [0, 2.5, 4, 6, 8, 10.5], 0],
-];
+const shotTimes = link => link.dataset.times.split(" ").map(Number);
 
 function addStrips() {
-  strips.forEach(([file, shots, row]) => {
-    const link = $(`.film[href="${file}"]`);
+  document.querySelectorAll(".film[data-times]").forEach(link => {
+    const shots = shotTimes(link);
+    const row = Number(link.dataset.row);
     const strip = document.createElement("div");
     strip.className = "strip";
     strip.setAttribute("role", "toolbar");
@@ -116,7 +109,7 @@ function addStrips() {
       strip.append(button);
     }
     link.parentElement.after(strip);
-    previewShots(link, file, strip);
+    previewShots(link, link.getAttribute("href"), strip);
   });
 }
 
@@ -430,7 +423,7 @@ function playInline(link, start) {
   wrap.append(video, tools);
 
   const shots = Array.from(selected.querySelectorAll(".strip button"));
-  const times = strips.find(([file]) => file === link.getAttribute("href"))[1];
+  const times = shotTimes(link);
   let timer, frame, shot, currentSecond;
   function show() {
     tools.classList.remove("idle");

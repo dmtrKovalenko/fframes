@@ -160,6 +160,13 @@
           d="M4 2q0-1.5 1.35-.7l10.5 6q1.2.7 0 1.4l-10.5 6Q4 15.5 4 14Z"
         />
         <path id="pause-icon" d="M3 1h3.5v14H3zM10.5 1H14v14h-3.5z" />
+        <path
+          id="step-icon"
+          fill="currentColor"
+          stroke="none"
+          d="M5 5.8Q5 4.2 6.4 5L16 11.1Q17 12 16 12.9L6.4 19Q5 19.8 5 18.2Z M18 5Q18 4 19 4Q20 4 20 5V19Q20 20 19 20Q18 20 18 19Z"
+        />
+        <path id="skip-icon" d="M4.5 3.5V8H9M4.5 8a8.5 8.5 0 1 1-1 5" />
         <symbol id="x-mark" viewBox="0 0 24 24">
           <path
             fill="currentColor"
@@ -334,23 +341,9 @@
         <img loading="lazy" class="profile" src="review/profile.webp" alt="" />
         <img loading="lazy" class="gesture" src="review/gesture.webp" alt="" />
         <svg class="orbit" aria-hidden="true" hidden>
-          <defs><path id="trajectory" pathLength="1" /></defs>
+          <defs><path id="trajectory" /></defs>
           <path class="ribbon" />
           <use class="ribbon" href="#trajectory" />
-          <use
-            class="trace"
-            href="#trajectory"
-            stroke-dasharray="1 1.01"
-            stroke-dashoffset="1"
-          >
-            <animate
-              attributeName="stroke-dashoffset"
-              dur="100s"
-              from="1"
-              to="0"
-              fill="freeze"
-            />
-          </use>
           <g class="keyframe">
             <path d="M-7 0 0-7 7 0 0 7Z" />
             <animateMotion dur="100s" fill="freeze">
@@ -429,74 +422,138 @@
           </div>
           <div class="dock" hidden>
             <div class="tools">
-              <button id="playMovie" title="Play film" aria-label="Play film">
-                <svg class="glyph" aria-hidden="true" viewBox="0 0 17 16">
-                  <use href="#play-icon" />
-                  <use href="#pause-icon" />
-                </svg>
-              </button>
-              <button
-                id="back"
-                title="Previous frame (,)"
-                aria-label="Previous frame"
-                aria-keyshortcuts=","
-              >
-                <svg viewBox="0 0 24 24">
-                  <path d="M6 5v14m11-13-8 6 8 6z" />
-                </svg>
-              </button>
-              <button
-                id="forward"
-                title="Next frame (.)"
-                aria-label="Next frame"
-                aria-keyshortcuts="."
-              >
-                <svg viewBox="0 0 24 24">
-                  <path d="M18 5v14M7 6l8 6-8 6z" />
-                </svg>
-              </button>
               <div class="counter" aria-hidden="true">
-                <span id="position">00:00:00</span><span id="length"></span>
+                <span
+                  ><span id="position">00:00</span><span id="length"></span
+                ></span>
+                <span class="frames">
+                  <svg viewBox="-5 106 249 300">
+                    <use href="brand/fframes-mark.svg#f" fill="#fb6a22" />
+                    <use href="brand/fframes-mark.svg#f" x="96" fill="white" />
+                  </svg>
+                  <span id="current-frame">0</span><span id="last-frame"></span>
+                </span>
               </div>
-              <button
-                id="mute"
-                aria-pressed="true"
-                aria-label="Mute film"
-                title="Mute"
-              >
-                <svg viewBox="0 0 24 24">
-                  <path d="M3 9h4l5-4v14l-5-4H3z" />
-                  <path class="waves" d="M16 9q3 3 0 6m3-9q6 6 0 12" />
-                  <path class="quiet" d="m16 9 6 6m0-6-6 6" />
-                </svg>
-              </button>
-              <button
-                id="expand"
-                aria-label="Full screen"
-                title="Full screen"
-                hidden
-              >
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5" />
-                </svg>
-              </button>
+              <div class="transport-buttons">
+                <button
+                  id="rewind"
+                  title="Back one second"
+                  aria-label="Back one second"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <use href="#skip-icon" />
+                    <path d="m10.5 10 1.7-1.1v6.2" stroke-width="1.4" />
+                  </svg>
+                </button>
+                <button
+                  id="back"
+                  title="Previous frame (,)"
+                  aria-label="Previous frame"
+                  aria-keyshortcuts=","
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <use
+                      href="#step-icon"
+                      transform="translate(24) scale(-1 1)"
+                    />
+                  </svg>
+                </button>
+                <button id="playMovie" title="Play film" aria-label="Play film">
+                  <svg class="glyph" aria-hidden="true" viewBox="0 0 17 16">
+                    <use href="#play-icon" />
+                    <use href="#pause-icon" />
+                    <path
+                      class="play-pause"
+                      transform="translate(-3.5 -4)"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      d="M7 5.9 12.4 8.92 12.4 15.08 7 18.1Z M12.4 8.92 17.9 11.85 17.9 12.15 12.4 15.08Z"
+                    />
+                  </svg>
+                </button>
+                <button
+                  id="forward"
+                  title="Next frame (.)"
+                  aria-label="Next frame"
+                  aria-keyshortcuts="."
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <use href="#step-icon" />
+                  </svg>
+                </button>
+                <button
+                  id="skip"
+                  title="Forward one second"
+                  aria-label="Forward one second"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <use
+                      href="#skip-icon"
+                      transform="translate(24) scale(-1 1)"
+                    />
+                    <path d="m10.5 10 1.7-1.1v6.2" stroke-width="1.4" />
+                  </svg>
+                </button>
+              </div>
+              <div class="transport-options">
+                <button
+                  id="mute"
+                  aria-pressed="true"
+                  aria-label="Mute film"
+                  title="Mute"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M3 9h4l5-4v14l-5-4H3z" />
+                    <path class="waves" d="M16 9q3 3 0 6m3-9q6 6 0 12" />
+                    <path class="quiet" d="m16 9 6 6m0-6-6 6" />
+                  </svg>
+                </button>
+                <button
+                  id="loopMovie"
+                  aria-label="Loop film"
+                  title="Loop film"
+                  aria-pressed="false"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      d="M3.5 11a8.5 8.5 0 0 1 15.8-3.5V4m0 3.5h-3.5M20.5 13a8.5 8.5 0 0 1-15.8 3.5V20m0-3.5h3.5"
+                    />
+                    <path d="M11 10v4l3-2Z" fill="currentColor" />
+                  </svg>
+                </button>
+                <button
+                  id="expand"
+                  aria-label="Full screen"
+                  title="Full screen"
+                  hidden
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M14 4h6v6m0-6-6 6M10 20H4v-6m0 6 6-6" />
+                  </svg>
+                </button>
+              </div>
             </div>
             <div class="tracks">
-              <picture>
-                <source
-                  media="(max-width: 480px), (orientation: landscape) and (min-width: 631px) and (max-width: 1024px)"
-                  srcset="review/tracks-compact.webp"
-                  width="920"
-                  height="123"
-                />
-                <img
-                  src="review/tracks.webp"
-                  width="1840"
-                  height="123"
-                  alt=""
-                  loading="lazy"
-                />
-              </picture>
+              <div class="timecodes" aria-hidden="true"></div>
+              <div class="cuts" role="toolbar" aria-label="Film scenes"></div>
+              <div class="lanes" aria-hidden="true">
+                <picture>
+                  <source
+                    media="(max-width: 480px), (orientation: landscape) and (min-width: 631px) and (max-width: 1024px)"
+                    srcset="review/tracks-compact.webp"
+                    width="960"
+                    height="150"
+                  />
+                  <img
+                    src="review/tracks.webp"
+                    width="1760"
+                    height="200"
+                    alt=""
+                    loading="lazy"
+                  />
+                </picture>
+                <span class="audio-name"></span>
+              </div>
               <input
                 aria-label="Film frame"
                 id="frame"
@@ -560,6 +617,8 @@
                 data-tab-short="Launch"
                 data-stream="hls/fframes-demo/master.m3u8"
                 data-chapters="Origin GPU Shader Speed Preview Recap"
+                data-times="4 24 38 54 70 114"
+                data-row="3"
                 aria-label="Play Introducing fframes"
               >
                 <img src="poster.jpg" alt="" loading="lazy" />
@@ -595,6 +654,8 @@
                 data-tab-short="Ray Trace"
                 data-stream="hls/after-the-rain/master.m3u8"
                 data-chapters="Paper Fold Bow Reflection Takeoff Flight"
+                data-times="0 12 26.25 34 45.75 55.5"
+                data-row="2"
                 aria-label="Play After the Ray Trace"
               >
                 <img src="after-the-rain.webp" alt="" loading="lazy" />
@@ -630,6 +691,8 @@
                 data-tab-short="Shader"
                 data-stream="hls/shader-mode/master.m3u8"
                 data-chapters="Liquid Metal Color Glass Light Eclipse"
+                data-times="2 5 10.5 13 19 23.5"
+                data-row="1"
                 aria-label="Play Shader Mode"
               >
                 <img src="shader-mode.jpg" alt="" loading="lazy" />
@@ -664,6 +727,8 @@
                 href="arm.mp4"
                 data-stream="hls/arm/master.m3u8"
                 data-chapters="Startup Grasp Lift Turn Reach Finish"
+                data-times="3.9 9 12 17.6 25 31"
+                data-row="0"
                 aria-label="Play Arm 3D"
               >
                 <img src="arm.jpg" alt="" loading="lazy" />
@@ -699,6 +764,8 @@
                 data-tab-short="Koi"
                 data-stream="hls/ripple/master.m3u8"
                 data-chapters="Pond Petal Ripple Ink Bloom Return"
+                data-times="0 2.5 4 6 8 10.5"
+                data-row="0"
                 data-loop
                 aria-label="Play Ripple (Koi)"
               >

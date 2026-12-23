@@ -15,7 +15,14 @@ npm run build:landing
 The encoder replaces the named film's HLS renditions and faststart MP4. For a new film,
 set the poster link's `href` and `data-stream` in [index.html](../landing/index.html).
 Add its MP4 to `run_worker_first` in [wrangler.jsonc](../wrangler.jsonc).
-Keep the gallery shots and silent hover preview in sync with the cut.
+Set `data-times` to six shot times in seconds, `data-chapters` to their names and
+`data-row` to the row of thumbnails. Match the silent hover preview to these shots.
+Use `data-tab-short` for a shorter label on phones.
+
+The floating player's scene buttons for After the Ray Trace use the same gallery shots.
+For Made of Motion, the scene starts in [player.js](../landing/player.js) follow
+the [source edit](../examples/made-of-motion/src/lib.rs). If a cut changes, update its
+frame count, scene boundaries and [timeline images](../landing/review/).
 [The Why](../landing/the-why/README.txt) has its own watch page and encoder.
 
 The build checks the [25 MiB limit](https://developers.cloudflare.com/workers/platform/limits/#static-assets)

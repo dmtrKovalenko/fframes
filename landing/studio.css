@@ -1754,11 +1754,6 @@ figcaption a {
   fill: none;
   stroke: #fff3;
 }
-.orbit .trace {
-  fill: none;
-  stroke: #ff844c99;
-  stroke-width: 1.25;
-}
 .keyframe {
   fill: var(--orange);
   stroke: #18181877;
@@ -1930,6 +1925,8 @@ figcaption a {
   padding-bottom: 4.3%;
 }
 .dock {
+  --quiet: #a8abb7;
+  background: #17181c;
   width: 106%;
   margin: -2.8% 0 0 -10%;
   container-type: inline-size;
@@ -1947,9 +1944,9 @@ figcaption a {
   align-items: center;
 }
 .chrome {
-  justify-content: center;
   position: relative;
-  height: 38px;
+  height: 34px;
+  padding-left: 76px;
   background: #24252a;
 }
 .chrome a:last-child {
@@ -2022,22 +2019,92 @@ figcaption a {
   opacity: 0.4;
   cursor: default;
 }
-.tools #playMovie {
-  background: #fff;
-  color: var(--ink);
+.dock .tools {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  padding: 7px 12px;
+}
+.transport-buttons,
+.transport-options,
+.counter,
+.frames {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.transport-options {
+  justify-self: end;
+}
+.dock .tools button {
+  width: clamp(30px, 5cqi, 36px);
+  height: auto;
+  min-width: 0;
+  padding: 0;
+  aspect-ratio: 1;
   border-radius: 50%;
-  margin-right: 8px;
+  color: #cdced5;
+  transition:
+    background-color 0.18s,
+    color 0.18s,
+    scale 0.15s;
+}
+.dock .tools button:active {
+  scale: 0.92;
+}
+.dock #playMovie {
+  background: var(--orange);
+  color: white;
+  width: clamp(34px, 6cqi, 40px);
+}
+.dock #playMovie:focus-visible {
+  outline-color: white;
+  outline-offset: 2px;
+}
+.play-pause {
+  display: none;
+}
+/* Interpolate the native player's two joined quads into pause bars. */
+@supports (d: path("M0 0")) {
+  #playMovie use {
+    display: none;
+  }
+  #playMovie .play-pause {
+    display: block;
+    transition: d 0.18s ease;
+  }
+  #playMovie.running .play-pause {
+    d: path(
+      "M6.5 6.5 10.5 6.5 10.5 17.5 6.5 17.5Z M13.5 6.5 17.5 6.5 17.5 17.5 13.5 17.5Z"
+    );
+  }
+}
+.dock :is(#rewind, #skip) svg {
+  width: 22px;
+  height: 22px;
+}
+#loopMovie[aria-pressed="true"] {
+  color: #ff864a;
+  background: #fb6a2220;
 }
 .counter {
-  margin-inline: auto;
-  font-size: 12px;
+  gap: 10px;
+  font-size: clamp(12px, 2.1cqi, 17px);
+  line-height: 1;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-#length {
-  color: #b0b1bb;
-  font-weight: 400;
+.frames {
+  font-size: clamp(10px, 1.5cqi, 12px);
+}
+.frames svg {
+  width: 1em;
+  height: 1.2em;
+  stroke: none;
+}
+#length,
+#last-frame {
+  color: var(--quiet);
 }
 .tools button[aria-pressed="false"] .quiet,
 .tools button[aria-pressed="true"] .waves {
@@ -2054,7 +2121,138 @@ figcaption a {
 }
 .tracks {
   position: relative;
-  margin: 14px 16px;
+  margin: 4px 16px 12px clamp(42px, 6cqi, 56px);
+  font:
+    500 clamp(9px, 1.28cqi, 11px) / 1.2 system-ui,
+    sans-serif;
+  color: var(--quiet);
+}
+.timecodes {
+  position: relative;
+  height: clamp(22px, 3cqi, 29px);
+  font-variant-numeric: tabular-nums;
+  background:
+    linear-gradient(to right, var(--quiet) 1px, transparent 1px) left bottom /
+      var(--step) 8px repeat-x,
+    linear-gradient(to right, #53555f 1px, transparent 1px) left bottom /
+      calc(var(--step) / 2) 6px repeat-x,
+    linear-gradient(to right, #53555f 1px, transparent 1px) left bottom /
+      calc(var(--step) / 10) 3px repeat-x;
+}
+.timecodes span {
+  position: absolute;
+  translate: -50%;
+}
+.timecodes span:first-child {
+  translate: 0;
+}
+.timecodes span:last-child {
+  right: 0;
+  translate: 0;
+}
+.cuts {
+  display: flex;
+  position: relative;
+  z-index: 1;
+  margin-block: 4px;
+  height: clamp(18px, 3.2cqi, 25px);
+}
+.cuts::before,
+.lanes::before,
+.lanes::after {
+  position: absolute;
+  right: 100%;
+  width: clamp(42px, 6cqi, 56px);
+  text-align: center;
+  translate: 0 -50%;
+}
+.cuts::before {
+  content: "Scenes";
+  top: 50%;
+}
+.lanes::before {
+  content: "V1";
+  top: 30%;
+}
+.lanes::after {
+  content: "A1";
+  top: 82.5%;
+  color: #60bea5;
+}
+.cuts button {
+  container-type: inline-size;
+  --color: #94aeff;
+  position: relative;
+  min-width: 0;
+  text-align: left;
+  border-right: 1px solid #17181c;
+  border-radius: 4px;
+  color: var(--color);
+  background: color-mix(in srgb, currentColor 10%, #1f2025);
+  transition:
+    background-color 0.16s,
+    color 0.16s;
+}
+.cuts button:nth-child(6n + 2) {
+  --color: #b79cff;
+}
+.cuts button:nth-child(6n + 3) {
+  --color: #f39cc9;
+}
+.cuts button:nth-child(6n + 4) {
+  --color: #f0c678;
+}
+.cuts button:nth-child(6n + 5) {
+  --color: #7dd3f1;
+}
+.cuts button:nth-child(6n) {
+  --color: #9fd49a;
+}
+.cuts button::before {
+  content: "";
+  position: absolute;
+  inset: 20% auto 20% clamp(0px, 50% - 1px, 4px);
+  width: min(100%, 2px);
+  border-radius: 1px;
+  background: currentColor;
+}
+.cuts button span {
+  display: block;
+  margin-inline: 9px 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@container (max-width: 44px) {
+  .cuts button span {
+    display: none;
+  }
+}
+.cuts button[aria-current] {
+  color: var(--accent);
+}
+.cuts button:is(:hover, :focus-visible, [aria-current]) {
+  background: color-mix(in srgb, currentColor 24%, #1f2025);
+}
+.cuts button:is(:hover, :focus-visible, [aria-current]) span {
+  color: white;
+}
+.cuts button:focus-visible {
+  z-index: 1;
+  outline-offset: 0;
+}
+.lanes {
+  position: relative;
+}
+.audio-name {
+  position: absolute;
+  left: 4px;
+  top: 82.5%;
+  translate: 0 -50%;
+  padding: 2px 5px;
+  background: #0d0e11bd;
+  border-radius: 3px;
+  color: white;
 }
 .tracks img {
   display: block;
@@ -2069,12 +2267,13 @@ figcaption a {
 }
 .marker {
   position: absolute;
+  z-index: 2;
   left: var(--progress);
   width: 2px;
   margin-left: -1px;
-  height: 100%;
+  top: calc(1.25em + 5px);
   bottom: 0;
-  color: white;
+  color: var(--accent);
   background: currentColor;
   pointer-events: none;
   filter: drop-shadow(0 1px 2px #0009);
@@ -2091,8 +2290,8 @@ figcaption a {
   .tools button:not(:disabled):hover {
     background: #41434a;
   }
-  .tools #playMovie:hover {
-    background: var(--accent);
+  .dock #playMovie:hover {
+    background: #ff864a;
   }
   .chrome a:hover {
     color: var(--accent);
@@ -2154,28 +2353,43 @@ figcaption a {
     margin-left: -6%;
   }
 }
-@container (max-width: 415px) {
-  #length {
+@container (max-width: 605px) {
+  .counter {
+    flex-direction: column;
+    align-items: start;
+    gap: 4px;
+  }
+}
+@container (max-width: 418px) {
+  #rewind,
+  #skip,
+  .audio-name {
     display: none;
   }
-  .tools {
-    padding: 6px;
-    gap: 0;
+  .dock .tools {
+    padding: 6px 8px;
   }
-  .tools button {
-    min-width: clamp(28px, (100cqi - 105px) / 4, 40px);
-    height: 38px;
-    padding: 0;
+  .tracks {
+    margin-inline: 12px;
   }
-  .tools #playMovie {
-    min-width: 32px;
-    height: 32px;
-    margin-right: 4px;
+  .cuts::before,
+  .lanes::before,
+  .lanes::after,
+  .crane .timecodes span:nth-child(2n) {
+    display: none;
   }
 }
 @container (max-width: 350px) {
+  .transport-buttons,
+  .transport-options {
+    gap: 0;
+  }
+  .dock .tools button {
+    width: clamp(25px, 9cqi, 30px);
+  }
   .chrome {
     font-size: 11px;
+    padding-left: 55px;
   }
   .chrome i {
     width: 8px;
@@ -2187,6 +2401,12 @@ figcaption a {
   }
   .chrome a:last-child {
     right: 8px;
+  }
+}
+@container (max-width: 305px) {
+  #length,
+  #last-frame {
+    display: none;
   }
 }
 @container (max-width: 248px) {

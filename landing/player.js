@@ -11,6 +11,8 @@ const poster = $("#movie img");
 const movie = $("#movie");
 const play = $("#playMovie");
 const range = $("#frame");
+const loop = $("#loopMovie");
+const cuts = $(".cuts");
 const mute = $("#mute");
 const expand = $("#expand");
 const status = $("#film-status");
@@ -30,8 +32,31 @@ const motion = {
   video: $("#motion-film"),
   fps: 24000 / 1001,
   last: 488,
+  audio: "soundtrack.wav",
+  // First frames from EDIT in examples/made-of-motion/src/lib.rs.
+  scenes: [
+    [0, "Question"],
+    [48, "Signal"],
+    [93, "Portrait"],
+    [153, "ThermalCut"],
+    [157, "Orbit"],
+    [200, "Code"],
+    [220, "CarouselA"],
+    [237, "Motion"],
+    [253, "CarouselB"],
+    [265, "Feeling"],
+    [286, "OrbitReturn"],
+    [302, "Scatter"],
+    [331, "Human"],
+    [382, "M"],
+    [389, "O"],
+    [397, "V"],
+    [403, "E"],
+    [413, "Fframes"],
+  ],
 };
 const craneLink = document.querySelector("#after-the-rain .film");
+const chapters = craneLink.dataset.chapters.split(" ");
 const crane = {
   name: "crane",
   heading: ["After the", "Ray Trace"],
@@ -44,6 +69,10 @@ const crane = {
   video: motion.video.cloneNode(),
   fps: 24,
   last: 1679,
+  audio: craneLink.getAttribute("href"),
+  scenes: craneLink.dataset.times
+    .split(" ")
+    .map((t, i) => [Math.round(t * 24), chapters[i]]),
 };
 crane.video.id = "crane-film";
 crane.video.setAttribute("aria-label", crane.button.title);
@@ -69,12 +98,65 @@ let current,
 const frame = () => range.valueAsNumber;
 const two = n => String(n).padStart(2, "0");
 function time(n) {
-  const fps = Math.round(current.fps);
-  const seconds = Math.floor(n / fps);
-  return [Math.floor(seconds / 60), seconds % 60, n % fps].map(two).join(":");
+  const seconds = Math.floor(n / current.fps);
+  return two(Math.floor(seconds / 60)) + ":" + two(seconds % 60);
 }
 const position = $("#position");
+const frameNumber = $("#current-frame");
 const orbit = $(".orbit");
+
+let activeCut;
+function drawTracks(take) {
+  $(".tracks source").srcset = take.tracks.replace(".webp", "-compact.webp");
+  $(".tracks img").src = take.tracks;
+  $(".audio-name").textContent = take.audio;
+  $("#length").textContent = " / " + time(take.last + 1);
+  $("#last-frame").textContent = " / " + take.last;
+  range.max = take.last;
+
+  // Keep the ruler, cuts and playhead on the same frame scale.
+  const ruler = $(".timecodes");
+  const step = Math.round(take.fps) * (take === motion ? 5 : 10);
+  ruler.style.setProperty("--step", (100 * step) / take.last + "%");
+  ruler.replaceChildren();
+  for (let n = 0; n <= take.last + 1; n += step) {
+    const label = document.createElement("span");
+    if (n + step <= take.last + 1)
+      label.style.left = (100 * n) / take.last + "%";
+    label.textContent = time(n);
+    ruler.append(label);
+  }
+
+  activeCut = null;
+  cuts.replaceChildren();
+  take.scenes.forEach(([start, name], i) => {
+    const end = take.scenes[i + 1]?.[0] ?? take.last;
+    const button = document.createElement("button");
+    button.style.width = (100 * (end - start)) / take.last + "%";
+    button.tabIndex = -1;
+    button.title = name + "  " + time(start);
+    button.setAttribute("aria-label", "Go to " + name + ", " + time(start));
+    const label = document.createElement("span");
+    label.textContent = name;
+    button.append(label);
+    button.onclick = () => pauseAt(start);
+    cuts.append(button);
+  });
+}
+
+cuts.onkeydown = event => {
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  const button = event.target;
+  let next;
+  if (event.key === "ArrowRight") next = button.nextElementSibling;
+  else if (event.key === "ArrowLeft") next = button.previousElementSibling;
+  else if (event.key === "Home") next = cuts.firstElementChild;
+  else if (event.key === "End") next = cuts.lastElementChild;
+  else return;
+  event.preventDefault();
+  next?.focus({ preventScroll: true });
+  next?.click();
+};
 
 // Seek the paused SVG clock by percentage. A 100s scale preserves individual
 // frames even in browsers that round SVG seeks to whole milliseconds.
@@ -115,7 +197,24 @@ function showFrame(n) {
   n = Math.max(0, Math.min(n, current.last));
   range.value = n;
   showProgress();
-  position.textContent = time(n);
+  const clock = time(n);
+  if (position.textContent !== clock) position.textContent = clock;
+  frameNumber.textContent = n;
+  const index = current.scenes.findLastIndex(([start]) => start <= n);
+  const cut = cuts.children[index];
+  if (activeCut !== cut) {
+    if (activeCut) {
+      activeCut.removeAttribute("aria-current");
+      activeCut.tabIndex = -1;
+    }
+    activeCut = cut;
+    cut.setAttribute("aria-current", "true");
+    cut.tabIndex = 0;
+  }
+  range.setAttribute(
+    "aria-valuetext",
+    `${clock}, frame ${n}, ${cut.textContent}`
+  );
 }
 
 function selectFilm(take, updateUrl = true) {
@@ -147,10 +246,7 @@ function selectFilm(take, updateUrl = true) {
   watch.href = movie.href = take.file;
   movie.dataset.stream = take.stream;
   poster.src = take.poster;
-  $(".tracks source").srcset = take.tracks.replace(".webp", "-compact.webp");
-  $(".tracks img").src = take.tracks;
-  $("#length").textContent = " / " + time(take.last + 1);
-  range.max = take.last;
+  drawTracks(take);
   showFrame(0);
   status.hidden = true;
   expand.disabled = true;
@@ -318,6 +414,14 @@ watch.onclick = event => {
 range.oninput = () => seekTo(frame());
 $("#back").onclick = () => pauseAt(frame() - 1);
 $("#forward").onclick = () => pauseAt(frame() + 1);
+$("#rewind").onclick = () => seekTo(frame() - Math.round(current.fps));
+$("#skip").onclick = () => seekTo(frame() + Math.round(current.fps));
+loop.onclick = () => {
+  loop.setAttribute(
+    "aria-pressed",
+    String(loop.getAttribute("aria-pressed") !== "true")
+  );
+};
 mute.onclick = () => {
   if (!current.video.paused) intent = "play";
   current.video.muted = !current.video.muted;
@@ -385,6 +489,12 @@ for (const take of takes) {
   };
   video.onended = () => {
     if (take !== current || !video.ended) return;
+    // Let the completion goal observe the end before starting another pass.
+    if (loop.getAttribute("aria-pressed") === "true" && shouldPlay()) {
+      seekTo(0);
+      playIfVisible();
+      return;
+    }
     intent = "pause";
     showFrame(last);
     updateControls();
