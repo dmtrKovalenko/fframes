@@ -747,6 +747,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "thai-dictionary")]
     #[test]
     fn a_thai_compound_moves_to_the_next_line_as_a_whole() {
         // ปัญญา alone would still fit after เราใช้.

@@ -3,10 +3,11 @@
 //! Text is split at whitespace. Thai, Lao, Khmer and Burmese do not put spaces between
 //! words, so inside a chunk of those scripts the words come from the ICU4X LSTM models.
 //! For Thai, some of these positions are then closed again, where Thai writing keeps the
-//! text together although a model or a space would allow a break.
+//! text together although a model or a space would allow a break. Compound words need a
+//! word list, which the `thai-dictionary` feature adds.
 
 use icu_segmenter::{LineSegmenter, options::LineBreakOptions};
-use std::{cmp::Reverse, collections::HashSet, ops::Add, sync::LazyLock};
+use std::ops::Add;
 
 /// Thai repetition mark, ๆ.
 const MAI_YAMOK: char = '\u{0e46}';
@@ -22,33 +23,20 @@ const PREFIXES: [&str; 4] = [
     "\u{0e1c}\u{0e39}\u{0e49}",
 ];
 
-/// The files of `line_break/`, deflated by the build script.
-static THAI_WORDS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/thai_words.deflate"));
+#[cfg(feature = "thai-dictionary")]
+mod dictionary;
 
-struct Words {
-    set: HashSet<&'static str>,
-    longest_in_chars: usize,
-}
-
-/// Unpacked the first time Thai text is wrapped.
-static WORDS: LazyLock<Words> = LazyLock::new(|| {
-    // The bytes are written by our own build script, so unpacking does not fail. Should it
-    // ever, lines still wrap between the words of the model.
-    let text: &'static str = miniz_oxide::inflate::decompress_to_vec(THAI_WORDS)
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .unwrap_or_default()
-        .leak();
-    let set: HashSet<&str> = text
-        .lines()
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .collect();
-    let longest_in_chars = set.iter().map(|word| word.chars().count()).max();
-    Words {
-        longest_in_chars: longest_in_chars.unwrap_or_default(),
-        set,
+/// Without the word list no compound is found, and no word is known to be missing from it.
+#[cfg(not(feature = "thai-dictionary"))]
+mod dictionary {
+    pub(super) fn listed_words(_text: &str, _breaks: &[usize]) -> Vec<(usize, usize)> {
+        Vec::new()
     }
-});
+
+    pub(super) fn is_unlisted(_word: &str) -> bool {
+        false
+    }
+}
 
 /// A piece of a line of text that a new line may start with.
 #[derive(Debug, Clone, Copy)]
@@ -139,7 +127,7 @@ fn keep_thai_words_whole(run: &[(&str, bool)], kept: &mut [bool]) {
         // The model can return a prefix together with the word before it, as กดการ. A
         // listed word that only ends like a prefix, as บริการ, is not one.
         kept[index] |= PREFIXES.iter().any(|&prefix| {
-            before == prefix || (before.ends_with(prefix) && !WORDS.set.contains(before))
+            before == prefix || (before.ends_with(prefix) && dictionary::is_unlisted(before))
         });
     }
 
@@ -153,58 +141,11 @@ fn keep_thai_words_whole(run: &[(&str, bool)], kept: &mut [bool]) {
             offset
         })
         .collect();
-    for (start, end) in listed_words(&text, &offsets[1..]) {
+    for (start, end) in dictionary::listed_words(&text, &offsets[1..]) {
         let inside =
             offsets.partition_point(|&at| at <= start)..offsets.partition_point(|&at| at < end);
         kept[inside].fill(true);
     }
-}
-
-/// The words of the Thai word list in `text` that run across one of the `breaks`, as byte
-/// ranges in order. `breaks` are sorted positions in `text`. Where words overlap the longest one counts: a shorter word that starts
-/// earlier must not take the first syllable of a longer one, as in มีนัก|ศึกษา.
-fn listed_words(text: &str, breaks: &[usize]) -> Vec<(usize, usize)> {
-    let words = &*WORDS;
-    let at_break = |at: usize| at == 0 || at == text.len() || breaks.binary_search(&at).is_ok();
-    let mut found: Vec<(usize, usize)> = Vec::new();
-    // Not only where the model starts a word: it can miss the start of the second of two
-    // words, as in แอปพลิเคชั่นเวอร์|ชั่น.
-    for (start, _) in text.char_indices() {
-        // A leading vowel, เ แ โ ใ ไ, belongs to the consonant after it.
-        if text[..start].ends_with(|c| matches!(c, '\u{0e40}'..='\u{0e44}')) {
-            continue;
-        }
-        // A word has to run past the next break.
-        let Some(&next_break) = breaks.get(breaks.partition_point(|&at| at <= start)) else {
-            break;
-        };
-        for (index, char) in text[start..].char_indices().take(words.longest_in_chars) {
-            let end = start + index + char.len_utf8();
-            if next_break < end
-                // One side has to agree with the model, or this is two halves of other
-                // words that happen to spell one, as นก in นาน|กว่า.
-                && (at_break(start) || at_break(end))
-                // A vowel or tone sign after the match belongs to its last consonant.
-                && !text[end..].starts_with(is_dependent_sign)
-                && words.set.contains(&text[start..end])
-            {
-                found.push((start, end));
-            }
-        }
-    }
-
-    found.sort_by_key(|&(start, end)| (Reverse(end - start), start));
-    // The bytes of `text` that belong to a word already.
-    let mut used = vec![false; text.len()];
-    found.retain(|&(start, end)| {
-        let free = !used[start..end].contains(&true);
-        if free {
-            used[start..end].fill(true);
-        }
-        free
-    });
-    found.sort_unstable();
-    found
 }
 
 /// The width that has to be free on the current line for `pieces[index]` to go there.
@@ -270,7 +211,7 @@ fn split_word(chunk: &str) -> Vec<&str> {
 
     // Two listed words side by side may be separated, also where the model did not.
     if chunk.chars().any(is_thai) {
-        let words = listed_words(chunk, &ends);
+        let words = dictionary::listed_words(chunk, &ends);
         let between = words.windows(2).filter(|pair| pair[0].1 == pair[1].0);
         ends.extend(between.map(|pair| pair[0].1));
         ends.sort_unstable();
@@ -290,11 +231,6 @@ fn split_word(chunk: &str) -> Vec<&str> {
 fn is_thai(c: char) -> bool {
     // Without the baht sign, ฿, which also shows up in Latin text.
     matches!(c, '\u{0e01}'..='\u{0e3e}' | '\u{0e40}'..='\u{0e7f}')
-}
-
-/// Thai vowels and tone signs that cannot start a syllable.
-fn is_dependent_sign(c: char) -> bool {
-    matches!(c, '\u{0e30}'..='\u{0e3a}' | '\u{0e45}' | '\u{0e47}'..='\u{0e4e}')
 }
 
 fn is_unspaced_script(c: char) -> bool {
@@ -349,13 +285,16 @@ mod tests {
     #[test]
     fn thai_breaks_between_words() {
         // A dictionary based segmenter reads this as ดีม|า|กเรา. ดีมาก and ไปเที่ยว are
-        // entries of the word list, so they are not split.
-        assert_eq!(
-            breaks("อากาศดีมากเราจะไปเที่ยวทะเล"),
+        // entries of the word list, so with the dictionary they are not split.
+        let expected = if cfg!(feature = "thai-dictionary") {
             "อากาศ|ดีมาก|เรา|จะ|ไปเที่ยว|ทะเล"
-        );
+        } else {
+            "อากาศ|ดี|มาก|เรา|จะ|ไป|เที่ยว|ทะเล"
+        };
+        assert_eq!(breaks("อากาศดีมากเราจะไปเที่ยวทะเล"), expected);
     }
 
+    #[cfg(feature = "thai-dictionary")]
     #[test]
     fn thai_compound_words_stay_whole() {
         for word in [
@@ -379,6 +318,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "thai-dictionary")]
     #[test]
     fn compound_words_stay_whole_next_to_each_other() {
         let words = [
@@ -414,6 +354,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "thai-dictionary")]
     #[test]
     fn a_shorter_word_does_not_take_the_start_of_a_compound() {
         assert_eq!(breaks("เรามีนักศึกษา"), "เรา|มี|นักศึกษา");
@@ -435,7 +376,13 @@ mod tests {
     #[test]
     fn abbreviation_marks_stay_with_their_word_after_a_space_too() {
         assert_eq!(breaks("ซื้อมะม่วง ฯลฯ"), "ซื้อ|มะม่วง ฯลฯ");
-        assert_eq!(breaks("กรุงเทพ ฯ"), "กรุงเทพ ฯ");
+        // Without the word list the model reads กรุง|เทพ, the mark stays with it either way.
+        let expected = if cfg!(feature = "thai-dictionary") {
+            "กรุงเทพ ฯ"
+        } else {
+            "กรุง|เทพ ฯ"
+        };
+        assert_eq!(breaks("กรุงเทพ ฯ"), expected);
         // The title ฯพณฯ belongs to what follows it.
         assert_eq!(breaks("เรียน ฯพณฯ"), "เรียน| ฯพณฯ");
     }
@@ -443,11 +390,13 @@ mod tests {
     #[test]
     fn a_word_joiner_keeps_words_together() {
         // A company name that the word list does not know.
-        assert_eq!(breaks("บริษัทสยามซอฟต์แวร์"), "บริษัท|สยาม|ซอฟต์แวร์");
-        assert_eq!(
-            breaks("บริษัทสยาม\u{2060}ซอฟต์แวร์"),
-            "บริษัท|สยาม\u{2060}ซอฟต์แวร์"
-        );
+        let (plain, joined) = if cfg!(feature = "thai-dictionary") {
+            ("บริษัท|สยาม|ซอฟต์แวร์", "บริษัท|สยาม\u{2060}ซอฟต์แวร์")
+        } else {
+            ("บริษัท|สยาม|ซอฟต์|แวร์", "บริษัท|สยาม\u{2060}ซอฟต์|แวร์")
+        };
+        assert_eq!(breaks("บริษัทสยามซอฟต์แวร์"), plain);
+        assert_eq!(breaks("บริษัทสยาม\u{2060}ซอฟต์แวร์"), joined);
     }
 
     #[test]
@@ -491,7 +440,7 @@ mod tests {
         // Text and "a space precedes it", as timed caption words come.
         assert_eq!(
             kept_with_previous(&[("ปัญญา", true), ("ประดิษฐ์", false), ("ๆ", true)]),
-            [false, true, true]
+            [false, cfg!(feature = "thai-dictionary"), true]
         );
         // With a space between them these are two words.
         assert_eq!(

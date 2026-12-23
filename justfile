@@ -102,6 +102,7 @@ install-ffmpeg version:
   cd ffmpeg && sudo make install
 test *ARGS: 
   cargo test {{ARGS}}
+  cargo test -p fframes --features captions,thai-dictionary {{ARGS}}
   cargo test -p fframes_test_utils --no-default-features {{ARGS}}
 
 # Key frames of every example on one renderer against e2e/snapshots; --update accepts changes

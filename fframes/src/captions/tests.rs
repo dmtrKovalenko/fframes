@@ -356,6 +356,7 @@ fn thai_phrases_wrap_between_words_and_keep_one_token_per_line() {
     assert!(shared_lines <= 1);
 }
 
+#[cfg(feature = "thai-dictionary")]
 #[test]
 fn timed_thai_words_of_one_compound_move_to_the_next_line_together() {
     // เราใช้ | ปัญญา | ประดิษฐ์, as speech recognition may time them.

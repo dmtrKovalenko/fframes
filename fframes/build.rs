@@ -1,4 +1,5 @@
-/// The Thai word lists of `src/line_break.rs`, deflated: 1.5 MB of text in 0.3 MB.
+/// The Thai word lists of `src/line_break/dictionary.rs`, deflated: 1.5 MB of text in 0.3 MB.
+#[cfg(feature = "thai-dictionary")]
 fn pack_thai_words() {
     let mut words = String::new();
     for path in ["src/line_break/words_th.txt", "src/line_break/extra_th.txt"] {
@@ -16,6 +17,7 @@ fn pack_thai_words() {
 }
 
 fn main() {
+    #[cfg(feature = "thai-dictionary")]
     pack_thai_words();
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();

@@ -1,7 +1,7 @@
 # Thai word lists
 
-Lines are not broken inside a word listed here, unless the word alone is wider than the
-text area, see `../line_break.rs`.
+With the `thai-dictionary` feature of fframes, a line is not broken inside a word listed
+here, unless the word alone is wider than the text area, see `dictionary.rs`.
 The build script deflates both files into the binary.
 
 - `words_th.txt`: the unmodified word list of [PyThaiNLP](https://github.com/PyThaiNLP/pythainlp/blob/1d330e6f12d827205810bf25853545df33b24f2e/pythainlp/corpus/words_th.txt)
