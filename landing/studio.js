@@ -6,9 +6,11 @@ function animateSvg(root) {
   for (const effect of root.querySelectorAll("animate, animateTransform"))
     effect.beginElement?.();
 }
-for (const link of document.querySelectorAll(
-  ".primary, .explore, .star-link"
-)) {
+// Each link runs its own copy of the same SVG arrow animation.
+const slide = $('use[href="#arrows"] animate');
+for (const arrow of document.querySelectorAll('use[href="#arrows"]')) {
+  if (!arrow.firstElementChild) arrow.append(slide.cloneNode());
+  const link = arrow.closest("a");
   link.addEventListener("pointerenter", () => animateSvg(link));
   link.addEventListener("focus", () => animateSvg(link));
 }
@@ -85,11 +87,11 @@ for (let i = 1; i <= 16; i++) {
   slices.prepend(slice);
 }
 
-function animateOnEntry(target, threshold) {
+function animateOnEntry(target, threshold, run = animateSvg) {
   new IntersectionObserver(
     ([entry], observer) => {
       if (entry.intersectionRatio < threshold) return;
-      animateSvg(entry.target);
+      run(entry.target);
       observer.disconnect();
     },
     { threshold }
@@ -522,8 +524,8 @@ async function sculpture() {
     if (playing) {
       echo.setCurrentTime(frame / fps);
       echo.unpauseAnimations();
+      request = requestAnimationFrame(tick);
     }
-    if (playing) request = requestAnimationFrame(tick);
   }
   toggle.onclick = () => {
     playing = !playing;
@@ -595,14 +597,7 @@ function footerMark(paths) {
   animateSvg(svg);
   // Resolve the first pose now. WebKit defers it while the clock is paused.
   svg.setCurrentTime(0);
-  new IntersectionObserver(
-    ([entry], observer) => {
-      if (entry.intersectionRatio < 0.3) return;
-      svg.unpauseAnimations();
-      observer.disconnect();
-    },
-    { threshold: 0.3 }
-  ).observe(svg);
+  animateOnEntry(svg, 0.3, () => svg.unpauseAnimations());
 }
 
 async function readSvg(url) {

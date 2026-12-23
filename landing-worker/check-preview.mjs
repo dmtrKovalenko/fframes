@@ -7,57 +7,32 @@ import { media, movies } from "./check-assets.mjs";
 const base = `http://127.0.0.1:${Number(process.argv[2] ?? 8787)}/`;
 const get = (path, headers) => fetch(new URL(path, base), { headers });
 
-// A legacy intro cookie should never change the films or the GitHub link.
-for (const query of [
-  "",
-  "?review=crane",
-  "?film=ripple",
-  "?film=arm",
-  "?intro=a",
-  "?intro=b",
-]) {
-  const response = await get(query, { Cookie: "intro=b" });
-  assert.equal(response.status, 200);
-  assert.equal(response.headers.get("set-cookie"), null);
-  const hint = response.headers.get("link") ?? "";
-  assert.equal(
-    hint.includes("/review/crane-first.webp"),
-    query === "?review=crane"
-  );
-  const html = await response.text();
-  assert.doesNotMatch(html, /(?:data|event)-intro=/);
-  assert.match(
-    html,
-    /<link rel="canonical" href="https:\/\/fframes\.studio\/"/
-  );
-  const repository = 'href="https://github.com/dmtrKovalenko/fframes"';
-  const header = html.match(/<header[\s\S]*?<\/header>/)?.[0];
-  const footer = html.match(/<footer[\s\S]*?<\/footer>/)?.[0];
-  assert.ok(header?.includes('href="https://docs.rs/fframes"'));
-  assert.ok(header.includes(repository));
-  assert.ok(footer?.includes(`${repository}>GitHub</a>`));
-  assert.ok(
-    html.includes(
-      'href="https://docs.rs/fframes/latest/fframes/#minimal-video"'
-    )
-  );
-  assert.ok(!html.includes('href="echo.rs"'));
-  assert.ok(html.includes('href="after-the-rain.mp4"'));
-  assert.equal(
-    html.match(/class="premiere" id="([^"]+)"/)?.[1],
-    "fframes-intro"
-  );
-  assert.ok(html.includes('aria-label="Play Arm 3D"'));
-  assert.ok(html.includes('aria-label="Play After the Ray Trace"'));
-  assert.ok(html.includes('href="made-of-motion.mp4"'));
-  assert.ok(html.includes('href="ripple.mp4"'));
-  assert.ok(
-    html.includes(
-      'href="https://github.com/dmtrKovalenko/fframes/tree/main/render-bench/vs-remotion"'
-    )
-  );
-  assert.ok(!html.includes("Watch reel"));
-}
+// Film links and old intro cookies all receive the same static page.
+const response = await get("?review=crane&film=arm&intro=b", {
+  Cookie: "intro=b",
+});
+assert.equal(response.status, 200);
+assert.equal(response.headers.get("set-cookie"), null);
+const html = await response.text();
+assert.equal(
+  html,
+  await readFile(new URL("../landing/index.html", import.meta.url), "utf8")
+);
+assert.doesNotMatch(html, /(?:data|event)-intro=/);
+const repository = 'href="https://github.com/dmtrKovalenko/fframes"';
+const header = html.match(/<header[\s\S]*?<\/header>/)?.[0];
+const footer = html.match(/<footer[\s\S]*?<\/footer>/)?.[0];
+assert.ok(header?.includes('href="https://docs.rs/fframes"'));
+assert.ok(header.includes(repository));
+assert.ok(footer?.includes(`${repository}>GitHub</a>`));
+assert.ok(
+  html.includes('href="https://docs.rs/fframes/latest/fframes/#minimal-video"')
+);
+assert.ok(
+  html.includes(
+    'href="https://github.com/dmtrKovalenko/fframes/tree/main/render-bench/vs-remotion"'
+  )
+);
 
 // The cover must still move before the timeline script has loaded.
 const art = await get("echo.svg");
@@ -66,7 +41,7 @@ assert.match(
   await art.text(),
   /<animateTransform[^>]*repeatCount="indefinite"/
 );
-assert.equal((await get("echo.rs")).status, 404);
+assert.equal((await get("why.mp4")).status, 404);
 assert.equal((await get("benchmark-fable.mp4")).status, 404);
 
 // The sitemap, canonical URLs and social cards should all resolve without

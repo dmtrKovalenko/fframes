@@ -262,7 +262,6 @@ function selectFilm(take, updateUrl = true) {
         { duration: 380, easing: "cubic-bezier(.2,0,.2,1)" }
       );
   }
-  updateControls();
   sync();
   schedule();
 }
@@ -581,4 +580,8 @@ function fromLocation() {
   if (current !== take) selectFilm(take, false);
 }
 fromLocation();
+if (location.hash === "#review") {
+  poster.fetchPriority = "high";
+  poster.loading = "eager";
+}
 addEventListener("popstate", fromLocation);

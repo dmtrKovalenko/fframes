@@ -1,7 +1,7 @@
 # fframes.studio
 
 Cloudflare serves the [landing page](../landing/) and HLS files as static assets.
-The Worker adds a poster preload to shared crane links and handles byte ranges on MP4 downloads.
+The Worker handles byte ranges for MP4 files in the root of the site.
 
 ## Update a film
 
@@ -18,7 +18,6 @@ Only one encode per film can run in a checkout. If a killed process leaves
 
 For a new film, set the poster link's `href` to the MP4 and `data-stream`
 to the HLS master playlist in [index.html](../landing/index.html).
-Add its MP4 to `run_worker_first` in [wrangler.jsonc](../wrangler.jsonc).
 Set `data-times` to six increasing times in seconds and `data-chapters` to six
 single-word names. Separate entries with spaces. Match the silent hover preview
 to those shots. Use `data-tab-shot` (0 to 5) for the tab thumbnail and

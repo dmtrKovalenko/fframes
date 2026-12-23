@@ -1,12 +1,13 @@
 // Static Assets ignores Range. The Workers Cache API can stream a byte
 // range from a cached full response, so a filmstrip click can seek into
 // an MP4 without downloading it first. Scope the cache to this asset revision.
-async function movieResponse(request, assets) {
+async function movieResponse(request, { ASSETS: assets }) {
   const asset = await assets.fetch(request);
   const range = request.headers.get("Range");
   const etag = asset.headers.get("ETag");
   const validator = request.headers.get("If-Range");
   if (
+    request.method !== "GET" ||
     asset.status !== 200 ||
     !range ||
     !etag ||
@@ -41,27 +42,4 @@ async function movieResponse(request, assets) {
   return asset.bodyUsed ? assets.fetch(request) : asset;
 }
 
-export default {
-  async fetch(request, env) {
-    const url = new URL(request.url);
-    // Paths that match no asset reach the Worker too; leave their 404 to the assets.
-    const isPage = url.pathname === "/" || url.pathname === "/index.html";
-    if (request.method === "GET" && url.pathname.endsWith(".mp4")) {
-      return movieResponse(request, env.ASSETS);
-    }
-    if (!isPage || (request.method !== "GET" && request.method !== "HEAD")) {
-      return env.ASSETS.fetch(request);
-    }
-
-    const page = await env.ASSETS.fetch(request);
-    if (!page.ok || url.searchParams.get("review") !== "crane") return page;
-
-    // A shared player link opens directly on the crane's first frame.
-    const response = new Response(page.body, page);
-    response.headers.append(
-      "Link",
-      "</review/crane-first.webp>; rel=preload; as=image; fetchpriority=high"
-    );
-    return response;
-  },
-};
+export default { fetch: movieResponse };

@@ -10,11 +10,9 @@ const stamp = seconds =>
   new Date(Math.floor(seconds) * 1000).toISOString().slice(14, 19);
 let inline;
 
-// Gallery films load after a play request.
-let playback;
+// Each inline player owns its session. Only the mobile dialog reuses a video.
 function playMovie(video, link, start, onError) {
-  playback?.abort();
-  playback = attachFilm(video, {
+  return attachFilm(video, {
     file: link.href,
     stream: link.dataset.stream,
     from: "showcase",
@@ -43,7 +41,9 @@ function replayLoop(video, link) {
   return true;
 }
 
+let mobilePlayback;
 function openMobile(link, start) {
+  mobilePlayback?.abort();
   $("#title").textContent = titleOf(selected);
   $("#download").href = link.href;
   $("#feature-error").hidden = true;
@@ -56,7 +56,7 @@ function openMobile(link, start) {
   feature.onended = () => {
     if (dialog.open) replayLoop(feature, link);
   };
-  playMovie(feature, link, start, () => {
+  mobilePlayback = playMovie(feature, link, start, () => {
     $("#feature-error").hidden = false;
   });
 }
@@ -210,7 +210,9 @@ function previewShots(link, file, strip) {
 
 $("#close").onclick = () => dialog.close();
 dialog.addEventListener("close", () => {
-  if (!dialog.open && !inline) playback?.abort();
+  if (dialog.open) return;
+  mobilePlayback?.abort();
+  mobilePlayback = null;
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && dialog.open) feature.pause();
@@ -481,7 +483,7 @@ function playInline(link, start) {
     show();
     update();
   };
-  wrap.onkeydown = event => {
+  function keydown(event) {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.target === seek && event.key === " ") {
       if (!event.repeat) toggle();
@@ -495,51 +497,41 @@ function playInline(link, start) {
     } else return;
     event.preventDefault();
     show();
-  };
-  wrap.onpointermove = wrap.onfocusin = () => {
+  }
+  function wake() {
     const idle = tools.classList.contains("idle");
     show();
     if (idle) follow();
-  };
-  video.onplay =
-    video.onpause =
-    video.onvolumechange =
-    video.onemptied =
-      controls;
-  video.ondurationchange = video.onseeked = video.ontimeupdate = update;
-  video.onloadeddata = () => {
+  }
+  wrap.querySelector(".fallback")?.remove();
+  const playback = playMovie(video, link, start, failed);
+  function listen(target, events, handler) {
+    for (const type of events.split(" "))
+      target.addEventListener(type, handler, { signal: playback.signal });
+  }
+  listen(wrap, "keydown", keydown);
+  listen(wrap, "pointermove focusin", wake);
+  listen(video, "play pause volumechange emptied", controls);
+  listen(video, "durationchange seeked timeupdate", update);
+  listen(video, "loadeddata", () => {
     wrap.classList.add("started");
     controls();
-  };
-  video.onended = () => {
+  });
+  listen(video, "ended", () => {
     if (replayLoop(video, link)) return;
     const focus = tools.contains(document.activeElement);
     close();
     if (focus) link.focus({ preventScroll: true });
-  };
-  function suspend() {
+  });
+  listen(document, "visibilitychange", () => {
     if (document.hidden) video.pause();
-  }
-  document.addEventListener("visibilitychange", suspend);
+  });
   const observer = new IntersectionObserver(([entry]) => {
     if (!entry.isIntersecting && !document.fullscreenElement) video.pause();
   });
   observer.observe(wrap);
   function close() {
     observer.disconnect();
-    document.removeEventListener("visibilitychange", suspend);
-    wrap.onkeydown = wrap.onpointermove = wrap.onfocusin = null;
-    video.onplay =
-      video.onpause =
-      video.onended =
-      video.onvolumechange =
-      video.onemptied =
-        null;
-    video.ondurationchange =
-      video.ontimeupdate =
-      video.onseeked =
-      video.onloadeddata =
-        null;
     cancelAnimationFrame(frame);
     clearTimeout(timer);
     playback.abort();
@@ -559,8 +551,6 @@ function playInline(link, start) {
     fallback.setAttribute("aria-label", "Open " + title + " MP4");
     wrap.append(fallback);
   }
-  wrap.querySelector(".fallback")?.remove();
-  playMovie(video, link, start, failed);
   controls();
   return {
     close,

@@ -1,10 +1,8 @@
-# Source for the hero sculpture
-echo.rs
-
 # The benchmark now links to its source and no longer has a video.
 benchmark-fable.mp4
 
-# Development files of the-why that the old copy step never deployed
+# The Why ships its stream. Keep its 4K master and development files local.
+why.mp4
 the-why/_headers
 the-why/README.txt
 the-why/encode-hls.sh

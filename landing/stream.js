@@ -154,6 +154,7 @@ export function attachFilm(
     useSource(stream, mp4);
   else adaptive();
   return {
+    signal,
     abort: () => session.abort(),
     get currentTime() {
       return pending ?? video.currentTime;
