@@ -467,7 +467,8 @@ h3 {
 .program {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(var(--count), minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   border-block: 1px solid var(--line);
 }
 .program::after {
@@ -483,19 +484,19 @@ h3 {
 .program button {
   display: flex;
   align-items: center;
-  gap: 1.15vw;
+  gap: 0.85vw;
   padding: max(12px, 1.05vw) 0;
   font-weight: 500;
-  font-size: clamp(14px, 1.35vw, 28px);
+  font-size: clamp(13px, 1.12vw, 26px);
   letter-spacing: -0.02em;
   color: #bebdb8;
-  text-wrap: balance;
+  white-space: nowrap;
   transition: color 0.22s;
 }
 .program button::before {
   content: "";
   flex-shrink: 0;
-  width: 32%;
+  width: 29%;
   aspect-ratio: 16/9;
   background: var(--poster) center / cover;
   border-radius: 4px;
@@ -517,15 +518,26 @@ h3 {
 .program button:is(:hover, :focus-visible, [aria-selected="true"])::before {
   opacity: 1;
 }
-@media (max-width: 800px) {
+@media (max-width: 1100px) {
   .program button {
     flex-direction: column;
     justify-content: start;
     gap: 9px;
-    font-size: clamp(11px, 2.87vw, 17px);
+    font-size: clamp(12px, 1.7vw, 16px);
   }
   .program button::before {
-    width: 92%;
+    width: min(92%, 106px);
+  }
+}
+@media (max-width: 680px) {
+  .program button {
+    font-size: clamp(11px, 3vw, 15px);
+  }
+  .program button span {
+    display: none;
+  }
+  .program button::after {
+    content: attr(data-short);
   }
 }
 .screening {

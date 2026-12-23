@@ -233,7 +233,12 @@ const tabs = panels.map((panel, index) => {
   tab.setAttribute("role", "tab");
   tab.setAttribute("aria-controls", panel.id);
   tab.style.setProperty("--poster", `url("${link.querySelector("img").src}")`);
-  tab.textContent = link.dataset.tabTitle ?? titleOf(panel);
+  const name = link.dataset.tabTitle ?? titleOf(panel);
+  tab.setAttribute("aria-label", name);
+  tab.dataset.short = link.dataset.tabShort ?? name;
+  const label = document.createElement("span");
+  label.textContent = name;
+  tab.append(label);
   tab.onclick = () => select(index);
   tab.onkeydown = event => {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
