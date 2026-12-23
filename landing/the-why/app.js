@@ -37,7 +37,11 @@ const observer = new IntersectionObserver(entries => {
 }, { threshold: 0.12 });
 document.querySelectorAll('.reveal').forEach(el => observer.observe(el));
 const playlist = 'assets/hls/master.m3u8';
-const nativeHls = Boolean(document.createElement('video').canPlayType('application/vnd.apple.mpegurl'));
+// Chrome plays HLS without hls.js too, but then nothing limits the quality to the
+// player size or the buffer. Keep the built-in player for WebKit and for browsers
+// without Media Source Extensions.
+const nativeHls = Boolean(document.createElement('video').canPlayType('application/vnd.apple.mpegurl'))
+  && (navigator.vendor.startsWith('Apple') || !(window.MediaSource || window.ManagedMediaSource));
 // hls.js is 540 KB, so it loads only once a player is close to being used.
 let hlsLoader = null;
 function loadHls() {

@@ -134,7 +134,7 @@ export function attachFilm(
   async function adaptive() {
     const Hls = await loadHls();
     if (signal.aborted) return;
-    if (!Hls?.isSupported()) return mp4();
+    if (!Hls?.isSupported()) return native ? useSource(stream, mp4) : mp4();
     hls = new Hls({
       capLevelToPlayerSize: true,
       maxBufferLength: 12,
@@ -151,7 +151,12 @@ export function attachFilm(
     onAttach(true);
   }
 
-  if (video.canPlayType("application/vnd.apple.mpegurl"))
+  // Chrome plays HLS without hls.js too, but then nothing limits the quality
+  // to the player size or the buffer. Keep the built-in player for WebKit and
+  // for browsers without Media Source Extensions.
+  const native = video.canPlayType("application/vnd.apple.mpegurl");
+  const mse = window.MediaSource || window.ManagedMediaSource;
+  if (native && (navigator.vendor.startsWith("Apple") || !mse))
     useSource(stream, mp4);
   else adaptive();
   return session;
