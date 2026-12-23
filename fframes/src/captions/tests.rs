@@ -387,3 +387,20 @@ fn timed_thai_words_of_one_compound_move_to_the_next_line_together() {
     assert!(rects[1].y > rects[0].y);
     assert_eq!(rects[1].y, rects[2].y);
 }
+
+#[test]
+fn a_source_line_starting_with_mai_yamok_leaves_the_line_above_alone() {
+    let track = CaptionTrack::new([CaptionCue::text(0.0, 2.0, "กขค งจฉ\nๆ")]).unwrap();
+    // The first source line fills the width exactly, and there is height for two lines.
+    let component = Captions::new(track, CaptionRect::new(0.0, 0.0, 76.0, 32.0)).font("Test", 10);
+    let fonts = Fonts::default();
+    let rows: Vec<f64> = component
+        .words_at(0.5, &mut Frame::new(0, 0, 10), &context(Some(&fonts), None))
+        .unwrap()
+        .iter()
+        .map(|word| word.rect.y)
+        .collect();
+
+    assert_eq!(rows[0], rows[1]);
+    assert!(rows[2] > rows[1]);
+}

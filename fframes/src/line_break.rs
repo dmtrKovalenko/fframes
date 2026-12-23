@@ -107,6 +107,12 @@ pub(crate) fn kept_with_previous(parts: &[(&str, bool)]) -> Vec<bool> {
         start = end;
     }
 
+    // Nothing comes before the first part. Captions lay out all lines of a cue in one
+    // list, so a line starting with ๆ must not pull at the line above it.
+    if let Some(first) = kept.first_mut() {
+        *first = false;
+    }
+
     kept
 }
 
@@ -136,18 +142,18 @@ fn keep_thai_words_whole(run: &[(&str, bool)], kept: &mut [bool]) {
         })
         .collect();
     for (start, end) in listed_words(&text, &offsets[1..]) {
-        for (kept, &at) in kept.iter_mut().zip(&offsets) {
-            *kept |= at > start && at < end;
-        }
+        let inside =
+            offsets.partition_point(|&at| at <= start)..offsets.partition_point(|&at| at < end);
+        kept[inside].fill(true);
     }
 }
 
 /// The words of the Thai word list in `text` that run across one of the `breaks`, as byte
-/// ranges in order. Where words overlap the longest one counts: a shorter word that starts
+/// ranges in order. `breaks` are sorted positions in `text`. Where words overlap the longest one counts: a shorter word that starts
 /// earlier must not take the first syllable of a longer one, as in มีนัก|ศึกษา.
 fn listed_words(text: &str, breaks: &[usize]) -> Vec<(usize, usize)> {
     let words = &*WORDS;
-    let at_break = |at: usize| at == 0 || at == text.len() || breaks.contains(&at);
+    let at_break = |at: usize| at == 0 || at == text.len() || breaks.binary_search(&at).is_ok();
     let mut found: Vec<(usize, usize)> = Vec::new();
     // Not only where the model starts a word: it can miss the start of the second of two
     // words, as in แอปพลิเคชั่นเวอร์|ชั่น.
@@ -156,9 +162,13 @@ fn listed_words(text: &str, breaks: &[usize]) -> Vec<(usize, usize)> {
         if text[..start].ends_with(|c| matches!(c, '\u{0e40}'..='\u{0e44}')) {
             continue;
         }
+        // A word has to run past the next break.
+        let Some(&next_break) = breaks.get(breaks.partition_point(|&at| at <= start)) else {
+            break;
+        };
         for (index, char) in text[start..].char_indices().take(words.longest_in_chars) {
             let end = start + index + char.len_utf8();
-            if breaks.iter().any(|&at| at > start && at < end)
+            if next_break < end
                 // One side has to agree with the model, or this is two halves of other
                 // words that happen to spell one, as นก in นาน|กว่า.
                 && (at_break(start) || at_break(end))
@@ -172,14 +182,17 @@ fn listed_words(text: &str, breaks: &[usize]) -> Vec<(usize, usize)> {
     }
 
     found.sort_by_key(|&(start, end)| (Reverse(end - start), start));
-    let mut taken: Vec<(usize, usize)> = Vec::new();
-    for (start, end) in found {
-        if taken.iter().all(|&(s, e)| end <= s || start >= e) {
-            taken.push((start, end));
+    // The bytes of `text` that belong to a word already.
+    let mut used = vec![false; text.len()];
+    found.retain(|&(start, end)| {
+        let free = !used[start..end].contains(&true);
+        if free {
+            used[start..end].fill(true);
         }
-    }
-    taken.sort_unstable();
-    taken
+        free
+    });
+    found.sort_unstable();
+    found
 }
 
 /// The width that has to be free on the current line for `pieces[index]` to go there.
@@ -209,9 +222,9 @@ where
     if total <= max { total } else { own }
 }
 
-/// Splits a chunk without whitespace where the script allows a line break. Chunks of
-/// other scripts are returned whole: they keep wrapping at whitespace only. The parts
-/// always join back into `chunk`.
+/// Splits a chunk without whitespace where the script allows a line break. Text of other
+/// scripts keeps wrapping at whitespace only, also inside a mixed chunk. The parts always
+/// join back into `chunk`.
 fn split_word(chunk: &str) -> Vec<&str> {
     if !chunk.chars().any(is_unspaced_script) {
         return vec![chunk];
@@ -234,6 +247,14 @@ fn split_word(chunk: &str) -> Vec<&str> {
         }
         offset += run.len();
     }
+
+    // The model also applies the break rules of other scripts, such as after the slashes
+    // of a URL written right behind Thai. Only keep the breaks next to these scripts.
+    ends.retain(|&end| {
+        end == chunk.len()
+            || chunk[..end].ends_with(is_unspaced_script)
+            || chunk[end..].starts_with(is_unspaced_script)
+    });
 
     // Two listed words side by side may be separated, also where the model did not.
     if chunk.chars().any(is_thai) {
@@ -415,6 +436,21 @@ mod tests {
             breaks("well-known example.com/a/b ฿1,000/night 日本語の文章です a—b"),
             "well-known| example.com/a/b| ฿1,000/night| 日本語の文章です| a—b"
         );
+    }
+
+    #[test]
+    fn other_scripts_stay_whole_inside_a_thai_chunk() {
+        assert_eq!(breaks("ไทยexample.com/a/b"), "ไทยexample.com/a/b");
+        assert_eq!(
+            breaks("ดูที่https://example.com/thai-page/item"),
+            "ดู|ที่https://example.com/thai-page/item"
+        );
+        assert_eq!(breaks("แบบstate-of-the-art"), "แบบstate-of-the-art");
+    }
+
+    #[test]
+    fn the_first_part_of_a_line_has_nothing_to_stay_with() {
+        assert_eq!(kept_with_previous(&[("ๆ", true)]), [false]);
     }
 
     #[test]
