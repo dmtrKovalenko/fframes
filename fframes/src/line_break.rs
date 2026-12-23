@@ -15,6 +15,9 @@ const MAI_YAMOK: char = '\u{0e46}';
 const PAIYANNOI: char = '\u{0e2f}';
 /// Authors put it between two words that belong on the same line.
 const WORD_JOINER: char = '\u{2060}';
+/// Thai text without spaces of at most this many characters is not broken: it needs no
+/// break, and the model often gets such short words wrong on their own, as ทำ|ไม.
+const SHORT_RUN: usize = 4;
 /// Words that form one word with what follows them: การ, ความ, นัก and ผู้.
 const PREFIXES: [&str; 4] = [
     "\u{0e01}\u{0e32}\u{0e23}",
@@ -122,7 +125,18 @@ fn keep_thai_words_whole(run: &[(&str, bool)], kept: &mut [bool]) {
         return;
     }
 
+    let characters: usize = run.iter().map(|(text, _)| text.chars().count()).sum();
+    if characters <= SHORT_RUN {
+        kept[1..].fill(true);
+        return;
+    }
+
+    // A consonant on its own is not a word: the model has cut it off one, as มา|ก.
+    if is_lone_consonant(run[0].0) {
+        kept[1] = true;
+    }
     for index in 1..run.len() {
+        kept[index] |= is_lone_consonant(run[index].0);
         let before = run[index - 1].0;
         // The model can return a prefix together with the word before it, as กดการ. A
         // listed word that only ends like a prefix, as บริการ, is not one.
@@ -226,6 +240,15 @@ fn split_word(chunk: &str) -> Vec<&str> {
             part
         })
         .collect()
+}
+
+/// A single Thai consonant. ณ ("at") is left out, it is a word.
+fn is_lone_consonant(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .is_some_and(|c| matches!(c, '\u{0e01}'..='\u{0e2e}') && c != '\u{0e13}')
+        && chars.next().is_none()
 }
 
 fn is_thai(c: char) -> bool {
@@ -358,6 +381,22 @@ mod tests {
     #[test]
     fn a_shorter_word_does_not_take_the_start_of_a_compound() {
         assert_eq!(breaks("เรามีนักศึกษา"), "เรา|มี|นักศึกษา");
+    }
+
+    #[test]
+    fn short_words_the_model_gets_wrong_stay_whole() {
+        // On their own the model reads these as มา|ก, หา|ก, ทำ|ไม and ดู|แล.
+        assert_eq!(breaks("มาก หาก ทำไม ดูแล"), "มาก| หาก| ทำไม| ดูแล");
+        assert_eq!(breaks("เด็ก ๆ มาก ๆ"), "เด็ก ๆ| มาก ๆ");
+    }
+
+    #[test]
+    fn a_consonant_is_not_cut_off_the_end_of_a_word() {
+        for (line, word) in [("เป็นเรื่องยากมาก", "มาก"), ("เปิดดูบุ๊กมาร์ก", "มาร์ก")]
+        {
+            let result = breaks(line);
+            assert!(result.ends_with(word), "{result}");
+        }
     }
 
     #[test]
