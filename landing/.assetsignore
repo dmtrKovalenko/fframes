@@ -1,3 +1,9 @@
+# Source for the hero sculpture
+echo.rs
+
+# The benchmark now links to its source and no longer has a video.
+benchmark-fable.mp4
+
 # Development files of the-why that the old copy step never deployed
 the-why/_headers
 the-why/README.txt

@@ -18,7 +18,7 @@
   63%,84%{transform:translateY(0)}
   100%{transform:translateY(-3px)}
 }
-.watch-button{font-size:14px;padding:18px 24px}.watch-button small{font-size:12px}.watch-button .icon{width:18px;height:18px}
+.watch-button{font-size:14px;padding:18px 24px}.watch-button small{font-size:12px;opacity:.72}.watch-button .icon{width:18px;height:18px}
 .large-play{display:grid;place-items:center;padding:0}.large-play .icon{width:29px;height:29px;margin-left:3px}
 .section-heading h2{margin-top:0}.section-heading p{font-size:16px;line-height:1.7;max-width:360px;margin-top:0}
 .section-heading h2 a{color:var(--warm)}.section-heading h2 a:hover{color:var(--ink)}
@@ -125,6 +125,8 @@ header nav a{white-space:nowrap;flex-shrink:0}
 .wordmark{display:inline-flex;align-items:baseline;gap:12px}
 .wordmark .wordmark-studio{font-size:13px;font-weight:400;letter-spacing:0;color:var(--muted);vertical-align:baseline;margin:0;padding-right:12px;border-right:1px solid var(--line);transition:color .2s}
 .wordmark:hover .wordmark-studio{color:var(--warm)}
+/* The mobile crop keeps the same 63% focal point as the wide still. */
+@media(max-width:600px){.hero-image{background-image:url('assets/hero-mobile.webp')}}
 
 /* End screen over the player after the film finishes. */
 .player-end{position:absolute;inset:0;z-index:3;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:30px;padding:20px;text-align:center;background:radial-gradient(ellipse at center,#10100fcc,#10100ff2 70%);animation:end-in .6s ease both}

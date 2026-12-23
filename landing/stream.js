@@ -1,0 +1,158 @@
+// All full films on the homepage share one lazy copy of hls.js.
+let hlsLibrary;
+function loadHls() {
+  hlsLibrary ??= new Promise(resolve => {
+    const script = document.createElement("script");
+    script.src = "vendor/hls.min.js";
+    script.onload = () => resolve(window.Hls);
+    script.onerror = () => {
+      hlsLibrary = null;
+      resolve(null);
+    };
+    document.head.append(script);
+  });
+  return hlsLibrary;
+}
+
+const counted = new Set();
+function filmGoals(video, file, from, automatic, signal) {
+  const film = new URL(file, document.baseURI).pathname.slice(1, -4);
+  const intro = film === "made-of-motion" || film === "fframes-demo";
+  function once(name, extra, interactive = true) {
+    const key = [name, from, film].join("/");
+    if (counted.has(key)) return;
+    counted.add(key);
+    window.plausible?.(name, { props: { film, from, ...extra }, interactive });
+  }
+  function played() {
+    if (video.paused || video.readyState < 2) return;
+    if (!automatic()) once("Film play");
+    if (intro && !video.muted && video.volume > 0) once("Intro unmuted");
+  }
+  // Capture ended before teardown. Reaching the end from a chapter counts
+  // as a finish, but use played ranges to distinguish a full view.
+  const options = { signal, capture: true };
+  video.addEventListener("volumechange", played, options);
+  video.addEventListener("playing", played, options);
+  video.addEventListener(
+    "ended",
+    () => {
+      if (!video.ended) return;
+      const ranges = video.played;
+      let seconds = 0;
+      for (let i = 0; i < ranges.length; i++)
+        seconds += ranges.end(i) - ranges.start(i);
+      const auto = automatic();
+      once(
+        intro ? "Intro finished" : "Film finished",
+        {
+          playback: auto ? "autoplay" : "manual",
+          watched: seconds >= 0.95 * video.duration ? "95%+" : "partial",
+        },
+        !auto
+      );
+    },
+    options
+  );
+  return () => once("Film error", { reason: "playback failed" }, false);
+}
+
+// A session belongs to one video and one selection. Abort it on switch or
+// close, even if the library or an MP4 fallback is still on the way.
+export function attachFilm(
+  video,
+  { file, stream, from, start, onAttach, onError, automatic = () => false }
+) {
+  const session = new AbortController();
+  const { signal } = session;
+  const reportError = filmGoals(video, file, from, automatic, signal);
+  let hls, blob, resumeAt;
+  let playing = true;
+  function detach() {
+    video.onloadedmetadata = video.onerror = null;
+    hls?.destroy();
+    hls = null;
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+    if (blob) URL.revokeObjectURL(blob);
+  }
+  signal.onabort = detach;
+
+  function failed() {
+    if (signal.aborted) return;
+    reportError();
+    onError?.();
+  }
+  function metadata(progressive = false) {
+    if (progressive) {
+      const ranges = video.seekable;
+      if (
+        !ranges.length ||
+        ranges.end(ranges.length - 1) + 0.1 < video.duration
+      ) {
+        buffer();
+        return;
+      }
+    }
+    const time = resumeAt ?? start();
+    if (time) video.currentTime = time;
+  }
+  function useSource(url, error, progressive = false) {
+    video.onloadedmetadata = () => metadata(progressive);
+    video.onerror = error;
+    video.src = url;
+    onAttach(playing);
+  }
+  function remember() {
+    if (video.readyState && video.currentTime) {
+      resumeAt = video.currentTime;
+      playing = !video.paused;
+    }
+  }
+  // Hosts without byte ranges cannot seek until they have the entire MP4.
+  async function buffer() {
+    remember();
+    detach();
+    try {
+      const response = await fetch(file, { signal });
+      if (!response.ok) throw new Error(response.statusText);
+      const data = await response.blob();
+      if (signal.aborted) return;
+      blob = URL.createObjectURL(data);
+      useSource(blob, failed);
+    } catch {
+      failed();
+    }
+  }
+  function mp4() {
+    if (signal.aborted) return;
+    remember();
+    detach();
+    useSource(file, buffer, true);
+  }
+  async function adaptive() {
+    const Hls = await loadHls();
+    if (signal.aborted) return;
+    if (!Hls?.isSupported()) return mp4();
+    hls = new Hls({
+      capLevelToPlayerSize: true,
+      maxBufferLength: 12,
+      maxMaxBufferLength: 20,
+      backBufferLength: 12,
+      startPosition: start(),
+    });
+    hls.on(Hls.Events.ERROR, (_, data) => {
+      if (data.fatal) mp4();
+    });
+    video.onloadedmetadata = () => metadata();
+    hls.loadSource(stream);
+    hls.attachMedia(video);
+    onAttach(true);
+  }
+
+  if (video.canPlayType("application/vnd.apple.mpegurl"))
+    useSource(stream, mp4);
+  else adaptive();
+  return session;
+}

@@ -1,63 +1,44 @@
-// A/B test of the landing page intro video. Only the page itself runs through this Worker
-// first (`assets.run_worker_first` in wrangler.jsonc); videos, posters and the rest of
-// landing/ are served as plain static assets.
-//
-// index.html is variant A as is. A visitor gets a variant at random on the first visit and
-// keeps it through the `intro` cookie; `?intro=a` or `?intro=b` shows a variant for that
-// request without changing the cookie. The variant goes to Plausible as the `intro`
-// property of the pageview (`event-intro` on the script tag) and of the custom events sent
-// from index.html, which read it from `<html data-intro>`.
+// Static Assets ignores Range. The Workers Cache API can stream a byte
+// range from a cached full response, so a filmstrip click can seek into
+// an MP4 without downloading it first. Scope the cache to this asset revision.
+async function movieResponse(request, assets) {
+  const asset = await assets.fetch(request);
+  const range = request.headers.get("Range");
+  const etag = asset.headers.get("ETag");
+  const validator = request.headers.get("If-Range");
+  if (
+    asset.status !== 200 ||
+    !range ||
+    !etag ||
+    (validator && validator !== etag)
+  )
+    return asset;
 
-const COOKIE = "intro";
-const COOKIE_MAX_AGE = 60 * 60 * 24 * 90;
-
-/** Attribute and text replacements per variant, applied to index.html. */
-const VARIANTS = {
-  a: null,
-  b: {
-    poster: "made-of-motion-poster.jpg",
-    stream: "hls/made-of-motion/master.m3u8",
-    fallback: "made-of-motion.mp4",
-    label: "Made of motion, a film rebuilt with fframes",
-    caption:
-      'Jordan Watkins’ film, rebuilt in Rust with <strong>fframes</strong> and <a href="https://github.com/dmtrKovalenko/fframes/tree/main/examples/made-of-motion">open source</a>',
-  },
-};
-
-const isVariant = (value) => Object.hasOwn(VARIANTS, value);
-
-function chooseVariant(request, url) {
-  const forced = url.searchParams.get(COOKIE);
-  if (isVariant(forced)) return { intro: forced, persist: false };
-
-  const cookie = request.headers.get("Cookie") ?? "";
-  const stored = new RegExp(`(?:^|;\\s*)${COOKIE}=([a-z])`).exec(cookie)?.[1];
-  if (isVariant(stored)) return { intro: stored, persist: false };
-
-  const keys = Object.keys(VARIANTS);
-  return { intro: keys[Math.floor(Math.random() * keys.length)], persist: true };
-}
-
-function rewrite(response, intro) {
-  const variant = VARIANTS[intro];
-  let rewriter = new HTMLRewriter()
-    .on("html", { element: (el) => el.setAttribute("data-intro", intro) })
-    .on("script[data-domain]", { element: (el) => el.setAttribute("event-intro", intro) });
-
-  if (variant) {
-    rewriter = rewriter
-      .on("figure video", {
-        element(el) {
-          el.setAttribute("poster", variant.poster);
-          el.setAttribute("aria-label", variant.label);
-          el.setAttribute("data-stream", variant.stream);
-          el.setAttribute("data-fallback", variant.fallback);
-        },
-      })
-      .on("figcaption span", { element: (el) => el.setInnerContent(variant.caption, { html: true }) });
+  const key = new URL(request.url);
+  key.search = "?film=" + encodeURIComponent(etag);
+  const shot = new Request(key, { headers: { Range: range } });
+  try {
+    const cache = caches.default;
+    let part = await cache.match(shot);
+    if (!part) {
+      const film = new Response(asset.body, asset);
+      film.headers.set("Cache-Control", "public, max-age=86400");
+      await cache.put(key.href, film);
+      part = await cache.match(shot);
+    }
+    if (part?.status === 206 || part?.status === 416) {
+      const response = new Response(part.body, part);
+      response.headers.set("Accept-Ranges", "bytes");
+      response.headers.set(
+        "Cache-Control",
+        "public, max-age=0, must-revalidate"
+      );
+      return response;
+    }
+  } catch {
+    // The page can still play and seek a buffered MP4 without an edge cache.
   }
-
-  return rewriter.transform(response);
+  return asset.bodyUsed ? assets.fetch(request) : asset;
 }
 
 export default {
@@ -65,26 +46,22 @@ export default {
     const url = new URL(request.url);
     // Paths that match no asset reach the Worker too; leave their 404 to the assets.
     const isPage = url.pathname === "/" || url.pathname === "/index.html";
+    if (request.method === "GET" && url.pathname.endsWith(".mp4")) {
+      return movieResponse(request, env.ASSETS);
+    }
     if (!isPage || (request.method !== "GET" && request.method !== "HEAD")) {
       return env.ASSETS.fetch(request);
     }
 
-    // Ask for the page without the browser's conditional headers: a 304 would let the
-    // browser reuse a cached page of the other variant.
-    const page = await env.ASSETS.fetch(new Request(new URL("/", url), { method: request.method }));
-    if (!page.ok || !page.headers.get("Content-Type")?.startsWith("text/html")) return page;
+    const page = await env.ASSETS.fetch(request);
+    if (!page.ok || url.searchParams.get("review") !== "crane") return page;
 
-    const { intro, persist } = chooseVariant(request, url);
-    const response = new Response(rewrite(page, intro).body, page);
-    response.headers.delete("ETag");
-    response.headers.set("Cache-Control", "private, no-cache");
-    response.headers.append("Vary", "Cookie");
-    if (persist) {
-      response.headers.append(
-        "Set-Cookie",
-        `${COOKIE}=${intro}; Path=/; Max-Age=${COOKIE_MAX_AGE}; SameSite=Lax; Secure`,
-      );
-    }
+    // A shared player link opens directly on the crane's first frame.
+    const response = new Response(page.body, page);
+    response.headers.append(
+      "Link",
+      "</review/crane-first.webp>; rel=preload; as=image; fetchpriority=high"
+    );
     return response;
   },
 };

@@ -154,26 +154,36 @@ The skill's guides are plain Markdown, so you can read them too:
 [design](skills/fframes-video/references/design.md) and [sound](skills/fframes-video/references/audio.md).
 The full API reference is on [docs.rs/fframes](https://docs.rs/fframes).
 
+## Native preview
+
+Play your project with `cargo run --release -- preview`. Click the video to pause, then use
+`,` and `.` to step one frame at a time. [See the native player and its controls](fframes-native-player/).
+
+<a href="fframes-native-player/">
+  <img src="fframes-native-player/screenshots/fframes-intro.webp" width="800" alt="Native player paused on the GPU scene, above a filmstrip and three audio lanes" />
+</a>
+
+<!-- After editing this gallery, run `node scripts/build-examples-index.mjs` to update examples/README.md. -->
+
 ## Examples
 
-Click a poster to watch the video, or an example name to browse its source. Each example's README also has
-the video inline.
+Select a poster to watch the video or a project name to browse the source.
 
 - [Motion and launch videos](#motion-and-launch-videos)
 - [Shaders and 3D](#shaders-and-3d)
 - [Audio and video](#audio-and-video)
 - [Animation and rendering](#animation-and-rendering)
 
-From the repository root, `just run podcast` opens an example in the editor with live reload and
-`just render podcast` writes it to a file. Replace `podcast` with any example name below.
+From the repository root, try `just run podcast` to preview it in the editor or
+`just render podcast` to export it. See each project's README for setup and supported commands.
 
-<!-- Keep previews stacked: GitHub README tables cannot reflow into one column on mobile. -->
+<!-- Keep previews stacked so the gallery fits narrow screens on GitHub. -->
 
 ### Motion and launch videos
 
 #### [fframes-intro](examples/fframes-intro)
 
-The 128 second [launch video](https://x.com/neogoose_btw/status/2104432561200279774), everything placed on the beat grid of its soundtrack.
+The 128-second [launch video](https://x.com/neogoose_btw/status/2104432561200279774) syncs the animation to the beat of the soundtrack.
 
 <a href="https://github.com/user-attachments/assets/9fdfd7b6-121b-4b49-bbf4-6f34d240f3a5">
   <img alt="Watch fframes-intro" src="examples/_previews/fframes-intro.jpg" width="640" />
@@ -181,7 +191,7 @@ The 128 second [launch video](https://x.com/neogoose_btw/status/2104432561200279
 
 #### [signal-lab](examples/signal-lab)
 
-A 24 second motion study: product UI, data storytelling and a technical explainer.
+A 24-second motion study with animated product UI, charts and a technical explainer.
 
 <a href="https://github.com/user-attachments/assets/d03e5fe7-4782-4a67-9571-e435ed367477">
   <img alt="Watch signal-lab" src="examples/_previews/signal-lab.jpg" width="640" />
@@ -189,7 +199,7 @@ A 24 second motion study: product UI, data storytelling and a technical explaine
 
 #### [made-of-motion](examples/made-of-motion)
 
-A 20 second promo with pixel objects, a perspective carousel, thermal shaders and per-exposure vector ink, an adaptation of a reference film.
+A 20-second adaptation of a reference film with pixel art, a perspective carousel, thermal shaders and vector ink.
 
 <a href="https://github.com/user-attachments/assets/3c51ccae-3541-4c79-817c-f544cf83e415">
   <img alt="Watch made-of-motion" src="examples/_previews/made-of-motion.jpg" width="480" />
@@ -197,7 +207,7 @@ A 20 second promo with pixel objects, a perspective carousel, thermal shaders an
 
 #### [beta](examples/beta)
 
-A complicated multi-scene example (our beta announce video).
+Our beta announcement video combines multiple scenes.
 
 <a href="https://github.com/user-attachments/assets/fee736cc-e6e4-4ad6-b2a8-ca2ad287ab53">
   <img alt="Watch beta" src="examples/_previews/beta.jpg" width="640" />
@@ -215,7 +225,7 @@ Our marketing video.
 
 #### [shaders](examples/shaders)
 
-GPU shader layers composed with SVG: an SkSL background and a Shadertoy raymarcher clipped into a card.
+SVG clips a Shadertoy raymarcher into a card over an SkSL background.
 
 <a href="https://github.com/user-attachments/assets/2a97f8d0-abb9-4b24-9149-cde560b1efcb">
   <img alt="Watch shaders" src="examples/_previews/shaders.jpg" width="640" />
@@ -225,7 +235,7 @@ GPU shader layers composed with SVG: an SkSL background and a Shadertoy raymarch
 
 A 31-second shader promo with reference audio, a moving panel wall, native preview footage and 18 GPU shader programs, rendered with Skia on Metal or Vulkan.
 
-The preview is silent: its soundtrack is not in the repository.
+The preview is silent because the repository omits the soundtrack.
 
 <a href="https://github.com/user-attachments/assets/53bed61f-6478-471b-81c1-125a3054ee18">
   <img alt="Watch shader-mode" src="examples/_previews/shader-mode.jpg" width="640" />
@@ -241,7 +251,7 @@ A minimal shader clip built to make banding and motion artifacts easy to spot.
 
 #### [arm](examples/arm)
 
-A 37 second 3D short: a lab robot with a camera eye spells fframes, drops a letter and picks it up again, rendered with fframes-3d on the GPU.
+In this 37-second GPU-rendered 3D short, a robot spells fframes, drops a letter and picks it up again.
 
 <a href="https://github.com/user-attachments/assets/f752ebc6-6d7c-4304-abb6-27becc64801c">
   <img alt="Watch arm" src="examples/_previews/arm.jpg" width="640" />
@@ -249,7 +259,7 @@ A 37 second 3D short: a lab robot with a camera eye spells fframes, drops a lett
 
 #### [svg-in-3d](examples/svg-in-3d)
 
-An svgr UI on the screen of a turning 3D monitor, showing a 3D cube with the svgr logo: four nested levels of SVG and 3D that never leave the GPU.
+A rotating 3D monitor displays an SVG interface with a 3D cube and an SVG logo. All four layers stay on the GPU.
 
 <a href="https://github.com/user-attachments/assets/09432a37-4bd9-42ac-b068-ce92f59695af">
   <img alt="Watch svg-in-3d" src="examples/_previews/svg-in-3d.jpg" width="640" />
@@ -281,6 +291,10 @@ Teej's podcast with video and chapters visualization.
   <img alt="Watch teej-podcast" src="examples/_previews/teej-podcast.jpg" width="640" />
 </a>
 
+#### [anamorphic-video](examples/anamorphic-video)
+
+Decode a clip with non-square pixels at its intended display size. [View the rendered frame](e2e/snapshots/anamorphic-video/50p.png).
+
 ### Animation and rendering
 
 #### [hello-world](examples/hello-world)
@@ -301,7 +315,7 @@ A TikTok-like vertical video.
 
 #### [lottie](examples/lottie)
 
-An 18 second vertical launch video for Lottie support: every animation is a Lottie file and the music is synthesized in Rust.
+An 18-second vertical video with Lottie animations and music synthesized in Rust.
 
 <a href="https://github.com/user-attachments/assets/3736d334-624b-42b5-870d-0afd39cfe3ff">
   <img alt="Watch lottie" src="examples/_previews/lottie.jpg" width="240" />
@@ -317,7 +331,7 @@ One splash screen per conference talk, rendered in batch.
 
 #### [low-poly-art](examples/low-poly-art)
 
-A renderer stress test: animal art with a lot of polygons.
+Animal illustrations with thousands of polygons stress-test the renderer.
 
 <a href="https://github.com/user-attachments/assets/71f0b506-e37b-4e56-8064-b9bbc57cdfad">
   <img alt="Watch low-poly-art" src="examples/_previews/low-poly-art.jpg" width="640" />

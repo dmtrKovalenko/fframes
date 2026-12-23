@@ -60,7 +60,13 @@ function createPlayback(video, report) {
   async function initialize(current) {
     if (initialized) return true;
     if (!nativeHls) {
-      try { await loadHls(); } catch { report('The player could not load. Check your connection and try again.'); return false; }
+      try { await loadHls(); } catch {
+        if (current === request) {
+          report('The player could not load. Check your connection and try again.');
+          track('Film error', { reason: 'player unavailable' });
+        }
+        return false;
+      }
       if (current !== request) return false;
     }
     video.querySelector('source')?.remove();
@@ -270,7 +276,7 @@ document.addEventListener('click', event => {
 const shareData = {
   title: 'THE WHY',
   text: 'THE WHY, a 98-second film written in Rust and rendered with fframes.',
-  url: 'https://fframes.studio/the-why',
+  url: document.querySelector('link[rel="canonical"]').href,
 };
 function flash(button, text) {
   const label = button.querySelector('span') ?? button.firstChild;
@@ -292,7 +298,7 @@ document.querySelectorAll('[data-share]').forEach(button => button.addEventListe
     track('Share', { method: 'copy link', location: from });
     flash(button, 'Link copied ');
   } catch {
-    flash(button, 'Copy fframes.studio/the-why ');
+    flash(button, 'Copy fframes.studio/the-why/ ');
   }
 }));
 

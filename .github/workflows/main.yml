@@ -82,6 +82,12 @@ jobs:
           node-version: 23
           cache: "pnpm"
 
+      - name: Check the examples README against the main README
+        run: node scripts/build-examples-index.mjs --check
+
+      - name: Check landing page streams and Cloudflare file sizes
+        run: node landing-worker/check-assets.mjs
+
       - name: Install frontend deps
         run: pnpm install --frozen-lockfile --prefer-offline
 

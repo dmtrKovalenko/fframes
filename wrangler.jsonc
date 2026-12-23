@@ -3,7 +3,7 @@
 // npm runs the script from the repository root even when Builds starts in landing/.
 // The build step publishes skills/ under landing/.well-known/agent-skills for
 // `npx skills add https://fframes.studio`.
-// landing-worker/ runs only for the page itself, to A/B test the intro video.
+// The Worker preloads shared player links and serves byte ranges for the films.
 {
   "name": "fframes",
   "account_id": "86ddf0334885d2955aa80c778509d857",
@@ -13,7 +13,7 @@
   "assets": {
     "directory": "./landing",
     "binding": "ASSETS",
-    "run_worker_first": ["/", "/index.html"]
+    "run_worker_first": ["/", "/index.html", "/after-the-rain.mp4", "/shader-mode.mp4", "/arm.mp4", "/made-of-motion.mp4", "/fframes-demo.mp4"]
   },
   "previews": {}
 }
