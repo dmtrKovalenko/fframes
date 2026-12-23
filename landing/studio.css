@@ -380,11 +380,8 @@ button:not(.running) use[href="#pause-icon"] {
   stroke-linecap: round;
 }
 .thumb {
-  fill: var(--ink);
-  transition: fill 0.16s;
-}
-.scale:is(:active, :has(:focus-visible)) .thumb {
-  fill: var(--focus);
+  fill: var(--orange);
+  stroke: var(--focus);
 }
 /* Extend both native ranges by half a thumb to align their endpoints. */
 :is(#seek, #frame)::-webkit-slider-thumb {
