@@ -9,8 +9,7 @@ Select a poster to watch the video or a project name to browse the source.
 - [Audio and video](#audio-and-video)
 - [Animation and rendering](#animation-and-rendering)
 
-From the repository root, try `just run podcast` to preview it in the editor or
-`just render podcast` to export it. See each project's README for setup and supported commands.
+From the repository root, use `just preview podcast` for the native player, `just run podcast` for the web editor, or `just render podcast` to export. Replace `podcast` with a project name below.
 
 <!-- Keep previews stacked so the gallery fits narrow screens on GitHub. -->
 
@@ -18,7 +17,7 @@ From the repository root, try `just run podcast` to preview it in the editor or
 
 ### [fframes-intro](fframes-intro)
 
-The 128-second [launch video](https://x.com/neogoose_btw/status/2104432561200279774) syncs the animation to the beat of the soundtrack.
+The 128-second [launch video](https://x.com/0xfflock/status/2104432561200279774) syncs the animation to the beat of the soundtrack.
 
 <a href="https://github.com/user-attachments/assets/9fdfd7b6-121b-4b49-bbf4-6f34d240f3a5">
   <img alt="Watch fframes-intro" src="_previews/fframes-intro.jpg" width="640" />
@@ -50,7 +49,7 @@ Our beta announcement video combines multiple scenes.
 
 ### [marketing](marketing)
 
-Our marketing video.
+Our 2021 announcement video with audio visualization.
 
 <a href="https://github.com/user-attachments/assets/963e7f80-e13a-44a2-95de-63684e175006">
   <img alt="Watch marketing" src="_previews/marketing.jpg" width="640" />
@@ -102,9 +101,17 @@ A rotating 3D monitor displays an SVG interface with a 3D cube and an SVG logo. 
 
 ## Audio and video
 
+### [captions](captions)
+
+Caption presets and custom word highlights using the `Captions` module.
+
+<a href="_previews/captions.png">
+  <img alt="Caption presets and custom word highlights" src="_previews/captions.png" width="640" />
+</a>
+
 ### [audio-announce](audio-announce)
 
-An automated workflow to create audio visualisation with automated subtitles.
+Animated sound waves and automatic subtitles.
 
 <a href="https://github.com/user-attachments/assets/2b6706b8-562d-41fe-97aa-cc8198980001">
   <img alt="Watch audio-announce" src="_previews/audio-announce.jpg" width="640" />
@@ -120,7 +127,7 @@ An audio visualization for a podcast placeholder video.
 
 ### [teej-podcast](teej-podcast)
 
-Teej's podcast with video and chapters visualization.
+A two-speaker podcast with video and chapter markers.
 
 <a href="https://github.com/user-attachments/assets/fb57ae04-f908-4787-9ef0-bd440d36b1a4">
   <img alt="Watch teej-podcast" src="_previews/teej-podcast.jpg" width="640" />
@@ -134,7 +141,7 @@ Decode a clip with non-square pixels at its intended display size. [View the ren
 
 ### [hello-world](hello-world)
 
-A simple "hello world" video.
+A minimal video to start with if you want to read the code.
 
 <a href="https://github.com/user-attachments/assets/4731c533-c120-44d0-8022-e09600d0c52f">
   <img alt="Watch hello-world" src="_previews/hello-world.jpg" width="640" />
@@ -142,7 +149,7 @@ A simple "hello world" video.
 
 ### [tiktok](tiktok)
 
-A TikTok-like vertical video.
+A vertical video with audio visualization.
 
 <a href="https://github.com/user-attachments/assets/20dda3c9-8c44-4ea9-9663-860527d635be">
   <img alt="Watch tiktok" src="_previews/tiktok.jpg" width="240" />
@@ -170,6 +177,14 @@ Animal illustrations with thousands of polygons stress-test the renderer.
 
 <a href="https://github.com/user-attachments/assets/71f0b506-e37b-4e56-8064-b9bbc57cdfad">
   <img alt="Watch low-poly-art" src="_previews/low-poly-art.jpg" width="640" />
+</a>
+
+### [ripple](ripple)
+
+Two butterfly koi circle a pond. A falling petal reveals the Bézier handles that shape the fish, and a second petal brings the color back.
+
+<a href="ripple">
+  <img alt="Red and gold koi swimming among water lilies" src="../e2e/snapshots/ripple/0.png" width="320" />
 </a>
 
 ### [pixel-memory](pixel-memory)

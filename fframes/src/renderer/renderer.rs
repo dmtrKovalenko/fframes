@@ -6,7 +6,6 @@ use crate::Scenes;
 use crate::Video;
 use crate::VideoDecodersWorker;
 use crate::VideoSize;
-use crate::usvgr::fontdb;
 use crate::{AudioData, FFramesContext, ScenesWithAudio, TimeBase};
 use std::collections::HashMap;
 use std::path::Path;
@@ -27,6 +26,9 @@ pub struct RenderOptions<'a, 'media> {
     pub logger: FFramesLoggerVariant,
     pub audio_encoder_options: EncoderOptions<'a>,
     pub video_encoder_options: EncoderOptions<'a>,
+    /// Renders and encodes at this frame rate instead of `Video::FPS`. `Frame::seconds`
+    /// follows it, so a 2 s video at `Some(30)` has 60 frames whatever `Video::FPS` is.
+    /// `Some(0)` makes rendering return an error.
     pub override_fps: Option<usize>,
     /// Directory used to store temporary files and artifacts generated for rendering and encoding.
     pub tmp_files_directory: Option<&'a PathBuf>,
@@ -58,6 +60,17 @@ pub struct RenderOptions<'a, 'media> {
 }
 
 impl RenderOptions<'_, '_> {
+    /// The frame rate to render at: `override_fps`, or `video_fps` when it is `None`.
+    pub(crate) fn fps(&self, video_fps: usize) -> FFramesRendererResult<usize> {
+        match self.override_fps {
+            Some(0) => Err(super::FFramesRendererError::Custom(
+                "override_fps must be positive".to_owned(),
+            )),
+            Some(fps) => Ok(fps),
+            None => Ok(video_fps),
+        }
+    }
+
     /// The frames that will be rendered for a video of `duration_in_frames`, clamped to it.
     pub fn output_frame_range(&self, duration_in_frames: usize) -> std::ops::Range<usize> {
         match &self.frame_range {
@@ -105,11 +118,74 @@ impl<'a, 'media: 'a> FFramesRendererRuntime<'a> {
         scenes: &Scenes<'a>,
         media: Option<&'media dyn MediaProvider<'media>>,
     ) -> FFramesRendererResult<Self> {
-        let timeline = crate::resolve_timeline(
-            &video.duration(),
+        Self::with_audio_sample_rate(time_base, video, scenes, media, || time_base.sample_rate)
+    }
+
+    /// Choose the playback device's sample rate only for projects with audio tracks.
+    /// Silent projects keep the supplied time base and never need to open a device.
+    pub fn with_audio_sample_rate<TVideo: Video>(
+        mut time_base: TimeBase,
+        video: &'a TVideo,
+        scenes: &Scenes<'a>,
+        media: Option<&'media dyn MediaProvider<'media>>,
+        audio_sample_rate: impl FnOnce() -> usize,
+    ) -> FFramesRendererResult<Self> {
+        let scenes = ScenesWithAudio::new(scenes);
+        let audio = video.audio();
+        let has_tracks =
+            |map: &crate::AudioMap<'_>| map.0.as_ref().is_some_and(|tracks| !tracks.is_empty());
+        if has_tracks(&audio)
+            || scenes
+                .0
+                .iter()
+                .flatten()
+                .any(|scene| has_tracks(&scene.audio_map))
+        {
+            time_base.sample_rate = audio_sample_rate();
+        }
+        let timeline = Self::resolve_audio_timeline(time_base, video, &scenes, &audio, media)?;
+
+        let mut font_source = RendererFontSource::new();
+
+        if let Some(media) = media {
+            media.populate_font_source(&mut font_source);
+        }
+
+        Ok(Self {
+            time_base,
+            timeline,
+            font_source,
+        })
+    }
+
+    #[cfg(feature = "cli")]
+    pub(super) fn resolve_video_timeline<TVideo: Video>(
+        time_base: TimeBase,
+        video: &'a TVideo,
+        scenes: &Scenes<'a>,
+        media: Option<&'media dyn MediaProvider<'media>>,
+    ) -> FFramesRendererResult<ResolvedRenderingTimeline<'a, AudioTimelineSamples>> {
+        Self::resolve_audio_timeline(
+            time_base,
+            video,
             &ScenesWithAudio::new(scenes),
-            &time_base,
             &video.audio(),
+            media,
+        )
+    }
+
+    fn resolve_audio_timeline<TVideo: Video>(
+        time_base: TimeBase,
+        video: &'a TVideo,
+        scenes: &ScenesWithAudio<'a>,
+        audio: &crate::AudioMap<'_>,
+        media: Option<&'media dyn MediaProvider<'media>>,
+    ) -> FFramesRendererResult<ResolvedRenderingTimeline<'a, AudioTimelineSamples>> {
+        Ok(crate::resolve_timeline(
+            &video.duration(),
+            scenes,
+            &time_base,
+            audio,
             |name| {
                 let media = media.ok_or_else(|| {
                     crate::error::FFramesError::RequiredAudioNotFound(name.to_owned())
@@ -137,21 +213,7 @@ impl<'a, 'media: 'a> FFramesRendererRuntime<'a> {
                         crate::error::FFramesError::CanNotProcessAudioDuration(name.to_owned())
                     })
             },
-        )?;
-
-        let mut font_source = RendererFontSource {
-            fontdb: fontdb::Database::new(),
-        };
-
-        if let Some(media) = media {
-            media.populate_font_source(&mut font_source);
-        }
-
-        Ok(Self {
-            time_base,
-            timeline,
-            font_source,
-        })
+        )?)
     }
 }
 
@@ -171,6 +233,8 @@ pub fn render<
     render_backend: TBackend,
     options: &'a RenderOptions<'a, 'media>,
 ) -> FFramesRendererResult<()> {
+    // Warnings on stderr, unless `fframes::log::init` or the application set the log up.
+    crate::log::ensure_init();
     let logger = fframes_logger::make_logger(options.logger.clone());
 
     let output = PathBuf::from(output.as_ref());
@@ -182,7 +246,7 @@ pub fn render<
         mut font_source,
     } = FFramesRendererRuntime::new(
         TimeBase {
-            fps: TVideo::FPS,
+            fps: options.fps(TVideo::FPS)?,
             sample_rate: options.audio_encoder_options.sample_rate,
         },
         video,
@@ -203,7 +267,7 @@ pub fn render<
     };
 
     if options.load_system_fonts {
-        font_source.fontdb.load_system_fonts();
+        font_source.load_system_fonts();
     }
 
     let frame_range = options.output_frame_range(timeline.duration_in_frames);
@@ -282,7 +346,7 @@ pub fn render_frame<
         mut font_source,
     } = FFramesRendererRuntime::new(
         TimeBase {
-            fps: TVideo::FPS,
+            fps: options.fps(TVideo::FPS)?,
             sample_rate: options.audio_encoder_options.sample_rate,
         },
         video,
@@ -296,7 +360,7 @@ pub fn render_frame<
     }
 
     if options.load_system_fonts {
-        font_source.fontdb.load_system_fonts();
+        font_source.load_system_fonts();
     }
 
     let ctx = FFramesContext {
@@ -320,7 +384,7 @@ pub fn render_frame<
         crate::Frame::__internal_make_for_renderer(
             frame_index,
             frame_index,
-            TVideo::FPS,
+            time_base.fps,
             None,
             decoders,
         ),

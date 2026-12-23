@@ -30,6 +30,9 @@ just watch-editor
 # Run example with live reload (editor + WASM hot reload)
 just run <example-name>
 
+# Open an example in the native preview window
+just preview <example-name>
+
 # Render example to video file
 just render <example-name>
 ```
@@ -251,38 +254,12 @@ plugs it into the web editor for live preview. `examples/hello-world` is the min
 `examples/teej-podcast` shows video sources, dynamic media and the Skia GPU backend;
 `examples/beta` shows scenes.
 
-### 1. Scaffold the crate
+### 1. Start from an example
 
-```bash
-just new my-video                      # = cargo run -p cargo-fframes -- fframes new my-video --dir examples/my-video --yes
-cargo fframes new my-video --template multi-scene --fps 60 --backend skia-metal --yes   # anywhere
-curl -fsSL https://raw.githubusercontent.com/dmtrKovalenko/fframes/main/scripts/new-video.sh | bash -s -- my-video
-```
-
-`cargo-fframes new` asks for anything not passed when run in a terminal; `--yes` (or no
-terminal) never asks. Flags: `--template single-scene|multi-scene` (one scene in any format, or
-two scenes on a 16:9 grid), `--title`, `--format landscape|portrait|square|uhd`, `--fps`,
-`--backend cpu|skia-metal|skia-vulkan`, `--dir`, `--fframes-path <checkout>`. Inside this
-repository it uses workspace dependencies and registers the crate in the workspace members;
-elsewhere it pins the crates.io release matching its own version (`--git` for `main`,
-`--fframes-path` for a checkout) and makes the crate its own workspace. Every push to main
-publishes a nightly of all crates and `@fframes/editor` (`scripts/publish.sh`, version from
-`scripts/release-version.sh`); `./scripts/release.sh 1.2.3` cuts a release: it sets the
-versions, commits, pushes the `v1.2.3` tag, and CI publishes it and creates the GitHub release.
-
-The generated crate compiles and renders as is:
-
-```
-my-video/
-  Cargo.toml          # fframes with the `cli` and `compile-time-svgtree` features
-  media/              # embedded by include_media_dir! (a DM Sans font to start with)
-  src/lib.rs          # the Video from the template
-  src/main.rs         # fframes::cli (render, frame, strip, onion, svg, timeline, inspect, audio)
-```
-
-For the web editor copy `examples/hello-world/editor` next to it and adapt step 9; gate the
-`cli` and `compile-time-svgtree` features behind a `renderer` feature like hello-world does,
-the editor bridge builds the library with `default-features = false`.
+Copy `examples/hello-world` to `examples/my-video`, rename the crate and add it to the
+workspace members. Keep the `cli` and `compile-time-svgtree` features behind a `renderer`
+feature like hello-world does: the editor bridge builds the library with
+`default-features = false`.
 
 ### 2. Media
 
@@ -292,6 +269,13 @@ their family name. Audio (`mp3`, `wav`, `flac`, `aac`, `ogg`, `m4a`) is decoded 
 compile time unless the macro gets the `stereo` option
 (`include_media_dir!(pub struct MyVideoMedia, "examples/my-video/media", stereo)`, twice the
 embedded size); files loaded with `MediaDirectory` keep stereo.
+
+Images and audio are decoded once and kept in the build directory (`fframes-media/` in
+`OUT_DIR`, or next to the crate's build output when it has no build script). A rebuild
+decodes only the files that changed; an update of fframes or of its dependencies decodes
+all of them again. A changed, renamed or deleted file compiles the crate again. A file added to the
+folder does so only with a `build.rs` that prints `cargo:rerun-if-changed=media`; without
+it, edit a source file of the crate.
 
 ```rust
 use fframes::include_media_dir;
@@ -360,12 +344,16 @@ Rules for `render_frame`:
 - It runs once per frame on several threads. No panics, no I/O, no heavy allocation. Precompute
   in the constructor and read from `self`; memoise per-video data in a `std::sync::OnceLock`
   field (only store a measurement once it succeeded).
-- `svgr!` is SVG with Rust interpolation: attributes and text children accept `{expr}` where
-  `expr` is a string, number, `Color`, `Transform`, another `Svgr`, or an iterator of `Svgr`
-  (`.collect::<Vec<_>>()`). Comments are `// ...` lines inside the markup.
+- `svgr!` is SVG with Rust interpolation: attributes accept `{expr}` where `expr` is a
+  string, number, `Color`, `Transform` or an image `href()`; children accept a string,
+  another `Svgr`, an `Option<Svgr>`, or an iterator of `Svgr` (`.collect::<Vec<_>>()`). A
+  number as a child needs `.to_string()`. Comments are `// ...` lines inside the markup.
 - Subtrees whose markup contains no `{}` get a compile-time `static_hash` and are cached by
   the renderers across frames (paths, paints, whole groups). Keep decorative geometry lexically
-  static and put the animated values on a wrapping `<g transform={...} opacity={...}>`.
+  static and put animated values on a wrapping `<g opacity={...}>`. Everything under a
+  `transform={...}` moves with its value, so it has no static hash and is drawn again in every
+  frame, also when it comes from another `svgr!` (`<g transform={slide}>{card}</g>`). Write a
+  transform that never changes as a literal (`transform="translate(100,200)"`) to keep the cache.
 - Return `Svgr::empty()` for "nothing this frame".
 
 ### 4. Animate
@@ -472,9 +460,22 @@ lets scenes cross-fade; `ctx.get_scene_info(&scene)` gives the resolved frame ra
 let Some(video_frame) = frame.get_synced_video_frame(ctx, "clip.mp4", &fframes::SyncVideoFrameInput {
     start_from: 0.,
     looping: false,
+    speed: 1.5, // 1.5x from start_from on; 0.5 for slow motion, default 1.0
     editor_fallback_image: ctx.get_image("clip_poster.jpg"),
 }) else { return Svgr::empty() };
 let image = video_frame.into_image(); // <image href={image.href()} .../>
+
+// A part of a file (footage): seconds 19.2..24.7 of the file (`0.0..` to its end), from
+// second 1.2 of the scene (`.at`, default 0). `.speed(1.5)`, `.reverse()`, `.looping()`. Each clip has its own decoder,
+// so a clip and a picture in picture of the same file do not slow each other down. Store clips
+// in the scene, `duration` = `clip.duration()`. The clip gives an image of the current frame:
+// draw it with your own size, crop, transform, filter, mask, or pass it to a shader.
+let plan = fframes::Clip::new("screen.mov", 19.2..24.7).at(1.2).editor_fallback_image(ctx.get_image("poster.jpg"));
+let pip = plan.image_at_width(&frame, ctx, 440).map(|image| svgr!( // decoded at the shown size
+    <image href={image.href()} x="580" y="1180" width="440" height="660" preserveAspectRatio="xMidYMid slice" />
+)); // `{pip}` in svgr!: an Option<Svgr> is nothing when None
+// One frame of a file (a freeze frame): seconds of the file, not of the timeline.
+let still = frame.video_frame_at(ctx, "IMG_0926.mov", 21.0, None);
 
 // Audio spectrum for the current frame (see examples/audio-announce).
 let bars = frame.visualize_audio_frame(fframes::VisualizeFrameInput {
@@ -517,6 +518,9 @@ fframes::svgr!(<image href={layer.href()} x="0" y="0" width="1920" height="1080"
 - SkSL follows GLSL ES 2: constant loop bounds, no `while`, no dynamic array indexing, no
   preprocessor. `Shader::shadertoy` expands object-like `#define`s and drops `precision`;
   function-like macros and `texture()` must be rewritten.
+- `uniform shader uBackdrop;` with no image bound samples what is already painted under the
+  element, in its own coordinates (`uBackdrop.eval(coord + offset)` refracts the content
+  beneath). It is transparent inside isolated layers (group opacity, masks, filters).
 - Compile errors are logged once and the layer is skipped. Catch them in a test with
   `fframes_skia_renderer::render::compile_shader(&shader)`.
 - Only the Skia backend (GPU, or `SkiaCpuCtx`) executes shaders. The tiny-skia CPU backend
@@ -537,7 +541,7 @@ Two renderers draw the same picture:
 - The CPU rasterizer runs everywhere, also in the editor (at half size there).
 - With `fframes = { features = ["3d", "wgpu"] }` the renderer uses wgpu (Vulkan, Metal, DX12).
   A frame differs from the CPU frame by less than one 8-bit step on average. Without a GPU
-  it falls back to the CPU. `Renderer::cpu()` forces the CPU.
+  it falls back to the CPU. `Renderer::new(w, h).cpu()` forces the CPU.
 - With `fframes_skia_renderer = { features = ["vulkan", "wgpu"] }` as well, the 3D stays on
   the GPU: Skia draws the wgpu texture in place and converts the frame for the encoder.
   Nothing is read back. Other backends (the CPU backend, Metal, the editor) get pixels.
@@ -770,7 +774,7 @@ let video = MyVideo { media: &media, title: &args.app.title.clone() };
 cli::new(&video, options).args(args).run()
 ```
 
-See `examples/teej-podcast/src/main.rs`; `cargo fframes new` generates the same setup.
+See `examples/teej-podcast/src/main.rs`.
 
 | command | what |
 | --- | --- |
@@ -782,10 +786,34 @@ See `examples/teej-podcast/src/main.rs`; `cargo fframes new` generates the same 
 | `timeline` | size, fps, scenes with frame and second ranges, audio tracks |
 | `inspect [RANGE] [--every 0.25s] [--pops]` | missing media/fonts/glyphs, text cut by the canvas edge, NaN transforms, panics; exit code 2 on errors. `--pops` also renders every frame small and warns about pops: parts that change in one frame between still frames (an element appearing, vanishing or jumping in front of another) |
 | `audio render/analyze/at` | WAV of the mix, loudness report and waveform, tracks playing at a time |
-| `preview [TIME] [--paused] [--mute]` | real-time GPU window (`fframes_native_player`), blocks until closed |
+| `preview [TIME] [--paused] [--mute] [--json]` | real-time GPU window (`fframes_native_player`), blocks until closed |
 
-Global flags: `--json` (one JSON document on stdout, JSON progress events on stderr),
-`--scale 0.5`, `--renderer cpu|skia-cpu|gpu` (another backend for this run, see below).
+Always open the native preview with audio for the first cut and each revised video unless
+the user opts out. Start just before the change, even if the previous window has closed.
+For [live review](skills/fframes-video/SKILL.md#follow-live-preview-comments), run
+`just preview <example-name> --json`. Follow stdout while the user reviews the video.
+Handle each `fframes.review` line as it arrives and read the remaining output on exit.
+
+Global flags: `--json` (one JSON document on stdout, one line per review for `preview`, JSON progress events on stderr),
+`--scale 0.5`, `--renderer cpu|skia-cpu|gpu` (another backend for this run, see below),
+`-v` (the debug log of fframes on stderr: encoder options, fallbacks), `-vv` (also the info
+log of libav), `-vvv` (traces).
+
+Log:
+
+- Warnings and errors of fframes and its dependencies, and errors of libav, go to stderr as
+  `WARN  fframes::frame: message`. A repeated one is printed once. With `--json` a record is
+  `{"event":"log","level":..,"target":..,"message":..}`.
+- `RUST_LOG` sets levels per target in the form of `env_logger`
+  (`RUST_LOG=fframes=debug,libav=info,wgpu_core=info`). `FFRAMES_LOG=debug` is `-v`.
+- In code use `fframes::log::{error!, warn!, info!, debug!, trace!}`, not `println!`: stdout is
+  the result of the command. `fframes::log!` is `info!`, shown with `-v`. In the editor the
+  records go to the browser console.
+- A failed encoder names the error line of libav. The encoder warns about each option it does
+  not have (`crf` for `hevc_videotoolbox`): give an encoder its own options.
+- `fframes = { features = ["tracing"] }` sends the records to the `tracing` crate. fframes
+  prints nothing, and the subscriber of the application filters. The flags and variables
+  still set what libav and the crates that use `log` produce.
 Times: frames `120`, `3.2s`, `1:05`, `50%`, `start`/`end`, scenes `Intro` (`IntroScene` also
 matches), `#3`, `Intro[1]`, `Intro@1.5s`/`@50%`/`@end`; ranges `a..b`, `a..`, `..b`, `all` or
 a scene name.
@@ -806,6 +834,25 @@ a scene name.
      the converted planes are read back;
   3. RGBA readback and conversion on the CPU for every other pixel format
      (`SkiaFrameExport::CpuConversion` forces it). The CPU backend always converts this way.
+
+  With `vulkan-video` and a hardware encoder, call `.gpu_video_frames(true)` on
+  the renderer to let Vulkan decoders share the device Skia and the encoder use.
+  The decoder keeps eligible NV12 frames in FFmpeg's pool.
+  Skia copies their planes into GPU textures and samples them as YUVA. This avoids a
+  download, conversion in swscale and upload for each source frame.
+
+  - The decoder retains single-image 8-bit NV12 with square pixels and concurrent
+    queue sharing. Other frames use CPU conversion. Shaders that need pixels can
+    download them with `GpuVideoFrame::pixels()`.
+  - Retained frames share a budget of 25% of device-local memory, capped at 2 GiB.
+    Each decoder reserves space for queued frames and frames being drawn. If the
+    budget or the pool fills up, new frames use CPU conversion until space is free.
+  - Skia uses centered bilinear chroma sampling. Sharp color edges can differ from
+    swscale's output. CPU conversion of decoded frames remains the default and
+    works with hardware encoding.
+  - Run `cargo test -p fframes_skia_renderer --features vulkan-video --test frame_export_vulkan_decode -- --nocapture`
+    to compare both paths. The tests report a skip without Vulkan Video H.264
+    encoding and decoding.
 
   A backend of your own implements
   `FFramesRenderBackend::negotiate_encoder_input` (a software format or

@@ -1,6 +1,6 @@
 //! Real-time native preview of an fframes [`Video`] in a desktop window, rendered by the
 //! Skia backend. The GPU backends draw into the swapchain of the window (a `CAMetalLayer`
-//! drawable or a Vulkan swapchain image) and no frame is read back.
+//! drawable or a Vulkan swapchain image). Only sending an annotated review reads pixels back.
 //!
 //! ```rust,ignore
 //! fn main() {
@@ -20,8 +20,25 @@
 //! - `h`/`l` or `←`/`→`: seek one second back/forward
 //! - `j`/`k` or `↓`/`↑` (also `,`/`.`): step one frame back/forward, pauses
 //! - `g`/`G` or `Home`/`End`: first/last frame, `0`-`9`: jump to 0-90%
-//! - the control bar (shown while paused or when the pointer moves): back, play/pause,
-//!   forward, a seek slider, looping and full screen, `b` hides it
+//! - the studio under the video: playback controls, the time ruler, scenes, a film strip
+//!   and the audio lanes. In windowed mode, `Shift+T` shows the video
+//!   alone with a floating dock while paused or on pointer activity; `b` hides the dock.
+//! - hover the ruler to inspect a frame, click a scene to jump to its start, or drag to scrub
+//! - drag the top edge of the bottom timeline to resize it, double-click to restore automatic sizing
+//! - the buttons beside play step by one frame in wide windows. The curved arrows seek one second
+//! - `[` / `]`: previous/next scene start, `t`: restore the timeline
+//! - Right-click to comment or right-drag to draw. Shift-drag selects a rectangle.
+//!   Left-drag to draw. Cmd/Ctrl+Z undoes text and marks, Cmd/Ctrl+Shift+Z redoes them.
+//!   Click away to discard a blank draft. Option+Delete and Ctrl+W delete a word.
+//! - Enter sends, Shift+Enter or Option+Enter adds a line, Esc closes and discards an unsent draft.
+//!   A terminal displays each review as a note. Piping stdout or passing `--json`
+//!   flushes one `fframes.review` JSON line per submission. Copy all above the
+//!   timeline or Cmd/Ctrl+Shift+C copies every sent JSON line in submission order.
+//!   Drawings and selections include an `image_path` to the annotated PNG in the
+//!   temporary review directory. Comments and marks fade within five seconds of their
+//!   frame, limited to the scene. Click a card or timeline marker to read the full
+//!   comment and seek to its frame. Space resumes playback from a sent comment.
+//! - scroll the audio lanes to browse overlapping clips
 //! - `r`: toggle looping, `f`: full screen, `q`/`Esc`: quit
 //!
 //! [`play`] must be called from the main thread and only once per process (a winit
@@ -33,9 +50,12 @@ mod audio;
 mod controls;
 mod error;
 mod icons;
+mod motion;
 mod options;
 mod presenter;
+mod review;
 mod scheduler;
+mod studio;
 
 pub use error::*;
 pub use options::*;
@@ -43,14 +63,12 @@ pub use options::*;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use fframes::{
-    FFramesContext, FFramesRendererRuntime, TimeBase, Video, VideoDecodersWorker, VideoSize, usvgr,
-};
+use fframes::{FFramesContext, FFramesRendererRuntime, TimeBase, Video, VideoSize, usvgr};
 use winit::dpi::LogicalSize;
 use winit::event_loop::EventLoop;
 
 use crate::app::{App, AppConfig, FrameReady};
-use crate::scheduler::Scheduler;
+use crate::scheduler::{Scheduler, WorkerKind};
 
 /// Opens a window and plays `video` in real time until the window is closed.
 ///
@@ -60,35 +78,46 @@ pub fn play<'a, 'media: 'a, TVideo: Video + Sync>(
     video: &'a TVideo,
     options: &PlayerOptions<'a, 'media>,
 ) -> PlayerResult<()> {
+    play_with_output(video, options, review::OutputFormat::stdout(false))
+}
+
+fn play_with_output<'a, 'media: 'a, TVideo: Video + Sync>(
+    video: &'a TVideo,
+    options: &PlayerOptions<'a, 'media>,
+    review_output: review::OutputFormat,
+) -> PlayerResult<()> {
+    // Warnings on stderr, unless `fframes::log::init` or the application set the log up.
+    fframes::log::ensure_init();
     let event_loop = EventLoop::<FrameReady>::with_user_event().build()?;
 
     #[cfg(feature = "audio")]
-    let audio = options
-        .audio
-        .then(|| {
-            crate::audio::AudioOutput::new()
-                .inspect_err(|err| eprintln!("fframes player: audio disabled ({err})"))
-                .ok()
-        })
-        .flatten();
-    #[cfg(feature = "audio")]
-    let sample_rate = audio.as_ref().map_or(44100, |audio| audio.sample_rate);
-    #[cfg(not(feature = "audio"))]
-    let sample_rate = 44100;
-
+    let mut audio = None;
+    let audio_sample_rate = || {
+        #[cfg(feature = "audio")]
+        if options.audio {
+            audio = crate::audio::AudioOutput::new()
+                .inspect_err(|err| fframes::log::warn!("audio disabled ({err})"))
+                .ok();
+            if let Some(output) = &audio {
+                return output.sample_rate;
+            }
+        }
+        44100
+    };
     let scenes = video.define_scenes();
     let FFramesRendererRuntime {
         time_base,
         timeline,
         mut font_source,
-    } = FFramesRendererRuntime::new(
+    } = FFramesRendererRuntime::with_audio_sample_rate(
         TimeBase {
             fps: TVideo::FPS,
-            sample_rate,
+            sample_rate: 44100,
         },
         video,
         &scenes,
         options.media,
+        audio_sample_rate,
     )?;
 
     if options.load_system_fonts {
@@ -125,25 +154,47 @@ pub fn play<'a, 'media: 'a, TVideo: Video + Sync>(
     // The window owns the Skia context, so the trees of `render_svgr` render on the CPU.
     let svgr_images = fframes::SvgrImages::new(Some(Box::new(fframes::cpu::CpuSvgrRasterizer)));
 
+    let window_size = initial_window_size::<TVideo>(options);
+    let aspect = TVideo::WIDTH as f32 / TVideo::HEIGHT.max(1) as f32;
+    let tiles = if aspect < 1. {
+        window_size.height as f32 / 60.
+    } else {
+        window_size.width as f32 / (60. * aspect)
+    };
+    let thumbnail_count = (tiles.ceil() as usize)
+        .clamp(1, 32)
+        .min(timeline.duration_in_frames);
     let scheduler = Scheduler::new(
         timeline.duration_in_frames,
-        options.prefetch_frames,
+        options.lookahead(),
         options.looping,
+        thumbnail_count,
+        options.software_decode,
     );
     let proxy = Mutex::new(event_loop.create_proxy());
-    let notify_frame_ready = || {
+    let notify_frame_ready = |event| {
         let _ = proxy
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .send_event(FrameReady);
+            .send_event(event);
     };
 
     let mut app = App::new(
         AppConfig {
+            review_output,
             title: options.title,
-            window_size: initial_window_size::<TVideo>(options),
+            video_size: (TVideo::WIDTH as u32, TVideo::HEIGHT as u32),
+            window_size,
+            fit_to_screen: options.window_size.is_none(),
             backend: options.backend,
             vsync: options.vsync,
+            studio: studio::Studio::new(
+                time_base,
+                &timeline,
+                options.media,
+                thumbnail_count,
+                aspect,
+            ),
             fps: TVideo::FPS,
             duration_in_frames: timeline.duration_in_frames,
             background: TVideo::BACKGROUND_COLOR,
@@ -156,24 +207,17 @@ pub fn play<'a, 'media: 'a, TVideo: Video + Sync>(
         audio.as_ref(),
     );
 
+    let run_worker = |kind| {
+        let db = font_source.as_db_ref();
+        svgr_images.enter(&usvg_options, db, || {
+            scheduler.run_worker(video, &ctx, &usvg_options, db, kind, &notify_frame_ready);
+        });
+    };
     let result = std::thread::scope(|scope| {
         for _ in 0..options.render_threads() {
-            scope.spawn(|| {
-                let db = font_source.as_db_ref();
-                svgr_images.enter(&usvg_options, db, || {
-                    scheduler.run_worker(
-                        video,
-                        &ctx,
-                        &usvg_options,
-                        db,
-                        // Decoders hand out their current frame buffer, which is recycled by
-                        // the next decode, so they must not be shared between threads.
-                        VideoDecodersWorker::new(options.prefetch_frames.max(1) * 2),
-                        &notify_frame_ready,
-                    );
-                });
-            });
+            scope.spawn(|| run_worker(WorkerKind::Playback));
         }
+        scope.spawn(|| run_worker(WorkerKind::Thumbnails));
 
         #[cfg(feature = "audio")]
         if let (Some(audio), Some(audio_map)) = (audio.as_ref(), timeline.audio_map.as_ref()) {
@@ -241,7 +285,7 @@ pub fn cli_preview<'a, 'media: 'a, TVideo: Video + Sync>(
         })
         .unwrap_or_else(|| "fframes".to_owned());
 
-    play(
+    play_with_output(
         video,
         &PlayerOptions {
             media: options.media,
@@ -253,9 +297,14 @@ pub fn cli_preview<'a, 'media: 'a, TVideo: Video + Sync>(
             looping: request.looping,
             start_frame: request.start_frame,
             audio: request.audio,
+            software_decode: request.software_decode,
             audio_mix: options.audio_mix,
             ..Default::default()
         },
+        review::OutputFormat::stdout(matches!(
+            options.logger,
+            fframes::FFramesLoggerVariant::Json
+        )),
     )
     .map_err(|err| err.to_string())
 }
@@ -266,6 +315,15 @@ fn initial_window_size<TVideo: Video>(options: &PlayerOptions) -> LogicalSize<u3
     }
 
     let (width, height) = (TVideo::WIDTH as f64, TVideo::HEIGHT as f64);
-    let scale = (1280. / width).min(720. / height).min(1.);
-    LogicalSize::new((width * scale) as u32, (height * scale) as u32)
+    let max_height = if width < height { 960. } else { 720. };
+    let scale = (1280. / width).min(max_height / height).min(1.);
+    let sidebar = if width < height {
+        studio::PORTRAIT_SIDEBAR_WIDTH
+    } else {
+        0.
+    };
+    LogicalSize::new(
+        (width * scale + f64::from(sidebar)) as u32,
+        (height * scale) as u32,
+    )
 }

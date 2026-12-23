@@ -23,6 +23,53 @@ unsafe impl Send for AvBuffer {}
 unsafe impl Sync for AvBuffer {}
 
 impl AvBuffer {
+    /// Wraps external storage in a libav buffer. On success, libav calls `free` with a
+    /// null opaque pointer when the last reference is dropped. On failure the caller
+    /// retains ownership of the storage.
+    ///
+    /// # Safety
+    /// `data` must remain valid for `size` bytes until `free` is called.
+    /// The callback must be safe to run on whichever thread drops the final reference.
+    #[inline(never)]
+    pub unsafe fn from_external(
+        data: *mut u8,
+        size: usize,
+        free: unsafe extern "C" fn(*mut std::ffi::c_void, *mut u8),
+    ) -> Option<Self> {
+        unsafe {
+            Self::from_raw(av_buffer_create(
+                data,
+                size,
+                Some(free),
+                std::ptr::null_mut(),
+                0,
+            ))
+        }
+    }
+
+    /// Transfers this reference to a libav owner, such as an `AVFrame::buf` slot.
+    pub fn into_raw(self) -> *mut AVBufferRef {
+        std::mem::ManuallyDrop::new(self).as_ptr()
+    }
+
+    // The generic hardware_frames caller can live in the video executable. Keep
+    // libav's native calls inside the engine that links libav.
+    #[inline(never)]
+    fn allocate_hw_frames(&self) -> RenderEncodingResult<Self> {
+        unsafe { Self::from_raw(av_hwframe_ctx_alloc(self.as_ptr())) }
+            .ok_or_else(|| RenderEncodingError::CantAllocate("hardware frames".to_owned()))
+    }
+
+    #[inline(never)]
+    fn init_hw_frames(&self) -> RenderEncodingResult<()> {
+        let status = unsafe { av_hwframe_ctx_init(self.as_ptr()) };
+        if status < 0 {
+            Err(ffmpeg_error(status))
+        } else {
+            Ok(())
+        }
+    }
+
     /// Takes ownership of `buffer`, `None` when it is null.
     ///
     /// # Safety
@@ -259,9 +306,18 @@ impl<'a> VideoEncoderInfo<'a> {
         }
     }
 
-    /// The encoder runs on dedicated hardware (`AV_CODEC_CAP_HARDWARE`), e.g. `h264_videotoolbox`.
+    /// The encoder runs on dedicated hardware, e.g. `hevc_videotoolbox` or `h264_nvenc`.
+    ///
+    /// libav marks such encoders in three ways, and no release uses one of them for all:
+    /// `AV_CODEC_CAP_HARDWARE` (NVENC, VAAPI, AMF, Vulkan), `AV_CODEC_CAP_HYBRID` for the
+    /// ones that may fall back to software inside their API (QSV, Media Foundation, and
+    /// `VideoToolbox` since `FFmpeg` 9), and the hardware configurations they take frames
+    /// from (`h264_videotoolbox` has neither flag in `FFmpeg` 8).
     pub fn is_hardware(&self) -> bool {
-        unsafe { (*self.codec).capabilities & AV_CODEC_CAP_HARDWARE as i32 != 0 }
+        unsafe {
+            (*self.codec).capabilities & (AV_CODEC_CAP_HARDWARE | AV_CODEC_CAP_HYBRID) as i32 != 0
+                || !avcodec_get_hw_config(self.codec, 0).is_null()
+        }
     }
 
     /// `EncoderOptions::pixel_format`: what the user asked the video to be stored in.
@@ -378,8 +434,7 @@ impl EncoderInput {
         configure: impl FnOnce(&mut AVHWFramesContext),
     ) -> RenderEncodingResult<Self> {
         unsafe {
-            let frames = AvBuffer::from_raw(av_hwframe_ctx_alloc(device.as_ptr()))
-                .ok_or_else(|| RenderEncodingError::CantAllocate("hardware frames".to_owned()))?;
+            let frames = device.allocate_hw_frames()?;
 
             let context = &mut *frames.data::<AVHWFramesContext>();
             context.format = format;
@@ -388,10 +443,7 @@ impl EncoderInput {
             context.height = height;
             configure(context);
 
-            let status = av_hwframe_ctx_init(frames.as_ptr());
-            if status < 0 {
-                return Err(ffmpeg_error(status));
-            }
+            frames.init_hw_frames()?;
 
             Ok(Self {
                 pixel_format: format,
@@ -427,6 +479,25 @@ pub fn hardware_device(device_type: AVHWDeviceType) -> RenderEncodingResult<AvBu
             std::ptr::null_mut(),
             0,
         );
+        if status < 0 {
+            return Err(ffmpeg_error(status));
+        }
+
+        AvBuffer::from_raw(device)
+            .ok_or_else(|| RenderEncodingError::CantAllocate("hardware device".to_owned()))
+    }
+}
+
+/// The Vulkan device of the process, shared by the video decoders of a render that draws
+/// their frames on the GPU ([`VideoDecodersWorker::with_gpu_frames`](crate::VideoDecodersWorker::with_gpu_frames)),
+/// the rendering backend and the encoder (feature `vulkan`). Opens it on first use and
+/// keeps it for the life of the process: libav devices opened by several threads at the
+/// same time crash some drivers (NVIDIA's `vkCreateDevice`).
+#[cfg(feature = "vulkan")]
+pub fn shared_vulkan_device() -> RenderEncodingResult<AvBuffer> {
+    unsafe {
+        let mut device = std::ptr::null_mut();
+        let status = crate::media::shared_vulkan_device(&raw mut device);
         if status < 0 {
             return Err(ffmpeg_error(status));
         }
@@ -667,17 +738,7 @@ impl RgbaFrameConverter {
         // swscale reads RGBA as straight colors. Only undo premultiplication when the
         // destination retains alpha, using scratch storage so the caller's pixels survive.
         let rgba = if premultiplied && let Some(straight) = &mut self.straight_rgba {
-            straight.clear();
-            straight.extend_from_slice(&rgba[..byte_len]);
-            for pixel in straight.as_chunks_mut::<4>().0 {
-                let alpha = u32::from(pixel[3]);
-                if alpha != 0 && alpha != 255 {
-                    for channel in &mut pixel[..3] {
-                        *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
-                    }
-                }
-            }
-            straight.as_slice()
+            super::pix_fmt::straight_rgba(&rgba[..byte_len], straight)
         } else {
             rgba
         };
@@ -829,5 +890,57 @@ impl<R: FrameRenderer> EncoderFrameRenderer for RgbaEncoderFrameRenderer<R> {
             // FrameRenderer already returns straight RGBA, unlike the native rasterizers.
             .convert_pixels(&frame.pixels, false)
             .map_err(|err| FFramesRendererError::from_chunk(0, err))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_releases_external_storage_after_its_last_reference() {
+        unsafe extern "C" fn release(_opaque: *mut std::ffi::c_void, data: *mut u8) {
+            unsafe { *data += 1 };
+        }
+        let mut releases = 0_u8;
+        let buffer = unsafe { AvBuffer::from_external(&raw mut releases, 1, release) }.unwrap();
+        let frame = VideoFrame::empty().unwrap();
+        unsafe { (*frame.as_ptr()).buf[0] = buffer.clone().into_raw() };
+        drop(buffer);
+        assert_eq!(releases, 0);
+        drop(frame);
+        assert_eq!(releases, 1);
+    }
+
+    fn is_hardware(encoder: &str) -> bool {
+        let options = EncoderOptions {
+            preferred_encoder: Some(encoder),
+            ..Default::default()
+        };
+        VideoEncoderInfo::for_output(Path::new("out.mp4"), (64, 64, 30), &options)
+            .unwrap_or_else(|err| panic!("{encoder}: {err}"))
+            .is_hardware()
+    }
+
+    #[test]
+    fn software_encoders_are_not_hardware() {
+        assert!(!is_hardware("mpeg4"));
+        #[cfg(feature = "h264")]
+        assert!(!is_hardware("libx264"));
+        #[cfg(feature = "h265")]
+        assert!(!is_hardware("libx265"));
+    }
+
+    // `FFmpeg` 9 marks them `AV_CODEC_CAP_HYBRID`, `FFmpeg` 8 gave `h264_videotoolbox` no flag
+    #[cfg(all(target_os = "macos", feature = "videotoolbox"))]
+    #[test]
+    fn videotoolbox_encoders_are_hardware() {
+        for encoder in [
+            "h264_videotoolbox",
+            "hevc_videotoolbox",
+            "prores_videotoolbox",
+        ] {
+            assert!(is_hardware(encoder), "{encoder}");
+        }
     }
 }

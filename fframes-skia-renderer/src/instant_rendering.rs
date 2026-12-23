@@ -180,11 +180,11 @@ impl<TBackend: SkiaBackend> SkiaFFramesRenderer<'_, TBackend> {
                 background.g,
                 background.b,
             ));
-        crate::render::render_tree(
+        crate::render::try_render_tree(
             &tree,
             native_ctx.surface.canvas(),
             &mut native_ctx.render_cache,
-        );
+        )?;
         let _queue = crate::lock_queue(native_ctx.queue_lock.as_ref());
         native_ctx.gpu_context.flush_and_submit();
 

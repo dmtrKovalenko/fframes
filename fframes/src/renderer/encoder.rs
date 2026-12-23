@@ -31,10 +31,11 @@ pub const fn FFMPEG_AVERROR(e: std::os::raw::c_int) -> std::os::raw::c_int {
 /// the file when the trailer is written) so browsers and NLEs can start
 /// playback before the whole file is downloaded.
 pub(crate) unsafe fn write_header(
-    oc: *mut AVFormatContext,
+    encoder: &mut Encoder,
     faststart: bool,
 ) -> Result<(), renderer_error::RenderEncodingError> {
     unsafe {
+        let oc = encoder.oc;
         let format_name_ptr = (*(*oc).oformat).name;
         let format_name = if format_name_ptr.is_null() {
             std::borrow::Cow::Borrowed("")
@@ -53,18 +54,31 @@ pub(crate) unsafe fn write_header(
             av_dict_set(&raw mut opts, key.as_ptr(), value.as_ptr(), 0);
         }
 
+        crate::media::libav_log::clear_last_error();
         let status = avformat_write_header(oc, &raw mut opts);
         av_dict_free(&raw mut opts);
 
         if status < 0 {
-            return Err(renderer_error::RenderEncodingError::FFmpegError(
-                status,
-                av_error_to_string(status),
-            ));
+            return Err(ffmpeg_error_with_cause(status));
         }
 
+        encoder.header_written = true;
         Ok(())
     }
+}
+
+/// The error of a failed libav call: what the code means and the last error line libav
+/// logged on this thread, which names the cause (an option, a size, a missing device).
+/// Call `libav_log::clear_last_error` before the libav call, or the line is of another call.
+pub(crate) fn ffmpeg_error_with_cause(code: i32) -> RenderEncodingError {
+    let description = av_error_to_string(code);
+    RenderEncodingError::FFmpegError(
+        code,
+        match crate::media::libav_log::take_last_error() {
+            Some(cause) => format!("{description}: {cause}"),
+            None => description,
+        },
+    )
 }
 
 pub fn av_error_to_string(errnum: i32) -> String {
@@ -152,6 +166,16 @@ pub struct EncoderOptions<'a> {
     /// Size of group of picture
     /// @default 12
     pub gop_size: i32,
+    /// The shortest part of the video encoded as a separate encoder run (see
+    /// [`EncoderOptions::min_segment_frames`]). `None` keeps parts at most a second long so
+    /// they encode in parallel.
+    ///
+    /// Every part is a fresh encoder: rate control that spans frames, such as an x264
+    /// bitrate cap (`maxrate` + `bufsize`), starts over in each one, so a cap holds only
+    /// within a part. Set this to the video's length in frames (or more) to encode it in
+    /// one run when a cap must hold across the whole file.
+    /// @default `None`
+    pub segment_frames: Option<usize>,
     /// Specify the resulting sample rate of the audio stream (ignored for video streams)
     /// @default 44100
     pub sample_rate: usize,
@@ -193,9 +217,12 @@ impl EncoderOptions<'_> {
     /// to make sure that individual chunks are never less than 2xGOP size.
     /// The shortest part of a video the renderers encode separately. Every part starts
     /// with a keyframe, so it is never shorter than a GOP or than a second of video,
-    /// whichever is smaller.
+    /// whichever is smaller, unless [`EncoderOptions::segment_frames`] sets it.
     pub fn min_segment_frames(&self, fps: usize) -> usize {
-        (self.gop_size.max(1) as usize).min(fps.max(1))
+        match self.segment_frames {
+            Some(frames) => frames.max(1),
+            None => (self.gop_size.max(1) as usize).min(fps.max(1)),
+        }
     }
 
     pub fn split_gop_chunks(
@@ -241,6 +268,7 @@ impl Default for EncoderOptions<'_> {
             color_matrix: YuvMatrix::Bt601,
             codec_params: None,
             gop_size: 24,
+            segment_frames: None,
             max_qdiff: 4,
             pixel_format: AVPixelFormat::AV_PIX_FMT_YUV420P,
             preferred_encoder: None,
@@ -258,6 +286,7 @@ pub struct Encoder {
     pub video_stream: stream::Stream,
     pub audio_stream: Option<stream::Stream>,
     pub(crate) oc: *mut AVFormatContext,
+    pub(crate) header_written: bool,
 }
 
 impl Drop for Encoder {
@@ -268,7 +297,11 @@ impl Drop for Encoder {
                 // `flush_stream` already wrote every packet of a finished stream, and for an
                 // unfinished one (a render that failed) libx264 would encode its whole
                 // lookahead only to throw it away.
-                av_write_trailer(self.oc);
+                // An encoder can fail after the device session opened. Release
+                // it on every exit, but never write a trailer without a header.
+                if self.header_written {
+                    av_write_trailer(self.oc);
+                }
                 self.video_stream.free();
 
                 if let Some(mut audio_stream) = self.audio_stream.take() {
@@ -336,9 +369,11 @@ impl Encoder {
         input: &EncoderInput,
         logger: &Arc<dyn FFramesLogger>,
     ) -> RenderEncodingResult<Self> {
+        crate::media::libav_log::install();
+        crate::log::raise_libav_level(crate::media::libav_log::level_filter(
+            logger.get_libav_log_level(),
+        ));
         unsafe {
-            av_log_set_level(logger.get_libav_log_level());
-
             let c_filename = CString::new(filename.to_string_lossy().as_ref())
                 .map_err(RenderEncodingError::CStringError)?;
             let mut oc: *mut AVFormatContext = std::ptr::null_mut();
@@ -363,27 +398,31 @@ impl Encoder {
                 // Segments already encode in parallel. Letting each encoder auto-size
                 // its own thread pool multiplies both threads and buffered frames.
                 i32::from(matches!(output, EncoderOutput::IntermediateChunk)),
-            )?;
-            if logger.should_dump_format_info() {
+            )
+            .inspect_err(|_| avformat_free_context(oc))?;
+            if logger.should_dump_format_info() || av_log_get_level() >= AV_LOG_INFO {
                 av_dump_format(oc, 0, c_filename.as_ptr(), 1);
             }
 
+            let mut encoder = Encoder {
+                video_stream,
+                audio_stream: None,
+                oc,
+                header_written: false,
+            };
             ffmpeg_action!(
-                avio_open(&raw mut (*oc).pb, c_filename.as_ptr(), 2),
+                avio_open(&raw mut (*oc).pb, c_filename.as_ptr(), AVIO_FLAG_WRITE),
                 RenderEncodingError::CantOpenFile(filename.to_owned())
             );
 
-            let audio_stream = matches!(output, EncoderOutput::Final { with_audio: true })
-                .then(|| Stream::make_audio(oc, &render_options.audio_encoder_options))
-                .transpose()?;
-
-            write_header(oc, matches!(output, EncoderOutput::Final { .. }))?;
-
-            Ok(Encoder {
-                video_stream,
-                audio_stream,
-                oc,
-            })
+            if matches!(output, EncoderOutput::Final { with_audio: true }) {
+                encoder.audio_stream = Some(Stream::make_audio(
+                    oc,
+                    &render_options.audio_encoder_options,
+                )?);
+            }
+            write_header(&mut encoder, matches!(output, EncoderOutput::Final { .. }))?;
+            Ok(encoder)
         }
     }
 

@@ -74,6 +74,7 @@ pub(crate) struct Pipeline<'p, 'a, 'media, TVideo: Video + Sync + Send, TBackend
     pub(crate) output: &'p Path,
     pub(crate) pipeline_config: SkiaPipelineConfig,
     pub(crate) frame_export: SkiaFrameExport,
+    pub(crate) gpu_video_frames: bool,
     pub(crate) skia: &'p TBackend,
     pub(crate) timeline: &'a ResolvedRenderingTimeline<'a, AudioTimelineSamples>,
     pub(crate) usvg_options: &'a usvgr::Options<'a>,
@@ -130,6 +131,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
         output,
         pipeline_config,
         frame_export,
+        gpu_video_frames,
         skia,
         timeline,
         usvg_options,
@@ -163,16 +165,16 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
         render_options,
         &logger,
     );
-    let (encoder_input, hardware_encoder) = writer
+    let encoder_input = writer
         .encoder_info()
-        .and_then(|encoder| {
-            crate::frame_export::negotiate(skia, frame_export, &encoder)
-                .map(|input| (input, encoder.is_hardware()))
-        })
+        .and_then(|encoder| crate::frame_export::negotiate(skia, frame_export, &encoder))
         .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
+    let hardware_encoder = writer.is_hardware_encoder();
 
     // Generators own the segments, so their count also caps how many segments encode at
-    // once. Half of the threads keeps the GPU fed and is enough for hardware encoders. A
+    // once. Half of the threads keeps the GPU fed and is enough for hardware encoders: they
+    // encode on the device, and every one is a session of which the device allows only so
+    // many (`SegmentWriter::ensure_encoder` makes the segments above that number wait). A
     // software encoder runs each segment on one thread and uses almost all the CPU of a
     // render, so we start more segments than threads: while some encoders wait for a frame,
     // the rest keep the cores busy. With 1.5x the threads, the 1080p60 x264 fframes-intro
@@ -200,10 +202,25 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
             .video_encoder_options
             .min_segment_frames(ctx.time_base.fps),
     );
+    // Each generator has its own decoders. Stealing a single frame can require
+    // decoding a whole source GOP again. The GPU contexts still draw in parallel.
+    let scheduler = if ctx
+        .media_source
+        .is_some_and(fframes::MediaProvider::has_video_sources)
+    {
+        scheduler.keep_segments_together()
+    } else {
+        scheduler
+    };
+    let gpu_video_frames = gpu_video_frames && skia.shares_device_with_decoders(&encoder_input);
     let writer = writer.with_encoder_input(encoder_input);
 
     #[cfg(feature = "debug")]
-    let metrics = crate::metrics::PipelineMetrics::new(generators, gpu_contexts, workers);
+    let metrics = crate::metrics::PipelineMetrics::new(
+        scheduler.workers(),
+        gpu_contexts,
+        scheduler.workers(),
+    );
 
     let failed = AtomicBool::new(false);
     let buffers = BufferPool::default();
@@ -233,6 +250,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
         for worker in 0..scheduler.workers() {
             let tree_sender = tree_sender.clone();
             let (scheduler, failed, svgr_images) = (&scheduler, &failed, &svgr_images);
+            let writer = &writer;
             #[cfg(feature = "debug")]
             let metrics = metrics.generator_metrics.clone();
             handles.push(scope.spawn(move || {
@@ -241,11 +259,14 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
                         worker,
                         video,
                         scheduler,
+                        writer,
                         frame_offset,
                         usvg_options,
                         font_db,
                         tree_sender,
-                        queue_size,
+                        // A decoder can fill the tree queue while each GPU context
+                        // draws a frame and the generator prepares the next one.
+                        gpu_video_frames.then_some(queue_size + gpu_contexts + 1),
                         pipeline_config.cache.text_capacity,
                         ctx,
                         failed,
@@ -313,6 +334,10 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
             .collect::<Vec<_>>()
     });
 
+    if gpu_video_frames {
+        fframes::media::release_unused_gpu_frames();
+    }
+
     // report the error that stopped the pipeline rather than the ones it caused
     if let Some(err) = results.into_iter().filter_map(Result::err).min_by_key(
         |err| matches!(err, FFramesRendererError::Custom(message) if message.contains("closed")),
@@ -348,11 +373,12 @@ fn generate_frames<'a, 'media: 'a, TVideo: Video + Sync + Send>(
     worker: usize,
     video: &'a TVideo,
     scheduler: &FrameScheduler,
+    writer: &SegmentWriter,
     frame_offset: usize,
     usvg_options: &'a usvgr::Options<'a>,
     font_db: &'a usvgr::fontdb::Database,
     tree_sender: SyncSender<(FrameClaim, usvgr::Tree)>,
-    queue_size: usize,
+    gpu_frame_limit: Option<usize>,
     text_cache_capacity: usize,
     ctx: &'a FFramesContext<'a, 'media>,
     failed: &AtomicBool,
@@ -360,10 +386,20 @@ fn generate_frames<'a, 'media: 'a, TVideo: Video + Sync + Send>(
 ) -> FFramesRendererResult<()> {
     let break_lines_cache = TextCache::new(10);
     let mut converter_cache = usvgr::Cache::new_with_text_cache(text_cache_capacity);
-    // x2 because sometimes we might need to decode 2 frames at once
-    let video_decoders_worker = VideoDecodersWorker::new(queue_size * 2);
+    // Trees in flight own their image pixels. Each decoder only needs its latest frame.
+    let video_decoders_worker = VideoDecodersWorker::default();
+    let video_decoders_worker = if let Some(limit) = gpu_frame_limit {
+        video_decoders_worker.with_gpu_frames(limit)
+    } else {
+        video_decoders_worker
+    };
 
     while let Some(claim) = scheduler.claim(worker) {
+        // blocks while the device has no session for the encoder of the segment
+        writer
+            .ensure_encoder(claim, failed)
+            .map_err(|err| FFramesRendererError::RenderChunkError(claim.segment, err))?;
+
         #[cfg(feature = "debug")]
         let start = Instant::now();
 

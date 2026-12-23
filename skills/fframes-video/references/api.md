@@ -1,5 +1,9 @@
 # fframes API cheat sheet
 
+For VTT/JSON subtitles, typed word metadata, reusable highlights and caching, see
+[captions.md](captions.md). The `captions` feature adds SVG rendering; subtitle parsing
+and media loading remain available without it.
+
 Examples in the fframes repository worth reading: [beta](https://github.com/dmtrKovalenko/fframes/tree/main/examples/beta) (scenes, images), [audio-announce](https://github.com/dmtrKovalenko/fframes/tree/main/examples/audio-announce)
 (audio visualisation, video sources), [teej-podcast](https://github.com/dmtrKovalenko/fframes/tree/main/examples/teej-podcast) (Skia backend, stereo
 media loaded at runtime), [shaders](https://github.com/dmtrKovalenko/fframes/tree/main/examples/shaders) and [neon-triangle](https://github.com/dmtrKovalenko/fframes/tree/main/examples/neon-triangle) (GPU
@@ -7,8 +11,10 @@ shaders).
 
 ## svgr!
 
-SVG markup with Rust in braces. Attributes and text children take strings, numbers, `Color`,
-`Transform`, another `Svgr`, or a `Vec<Svgr>` / iterator collected to a `Vec`.
+SVG markup with Rust in braces. An attribute takes a string, a number, a `Color`, a
+`Transform` or an image `href()`. A child takes a `String` or `&str`, another `Svgr`, an
+`Option<Svgr>` or a `Vec<Svgr>` (an iterator collected to a `Vec`). A number as a child does
+not compile: write `{count.to_string()}`.
 
 ```rust
 fframes::svgr!(
@@ -25,11 +31,13 @@ fframes::svgr!(
 
 - Literal text children are quoted strings. `Svgr::empty()` renders nothing.
 - Subtrees without `{}` are hashed at compile time and cached by the renderers: keep static
-  decoration static, wrap animated values around it.
+  decoration static, wrap an animated opacity around it. What sits under a `transform={..}`
+  moves with it and is not cached, also when it comes from another `svgr!`.
 - Gradients, clip paths, masks, filters go into `<defs>` like normal SVG and are referenced
   with `url(#id)`. Give ids unique names per component instance if repeated.
-- Images: `href={self.media.logo_png.href()}` (field named after the file in `media/`) or
-  `ctx.get_image("logo.png").map(|i| i.href())`.
+- Images: `href={self.media.logo_png.href()}` (field named after the file in `media/`), or
+  `let Some(logo) = ctx.get_image("logo.png") else { return Svgr::empty() };` and
+  `href={logo.href()}`. An attribute does not take an `Option`.
 
 ## Video and Scene
 
@@ -119,8 +127,9 @@ fframes::svgr!(
   caps the natural settle time; omit the end in `timeline!` to let the spring settle.
 - For precomputed geometry, motion-blur subframes or a custom clock,
   `runtime.solve(&elapsed_seconds)` evaluates the same easing
-  directly. Handle times before the start and after `get_duration()` explicitly: `solve`
-  does not clamp them. Use a custom curve only when the required motion is not represented
+  directly. Handle times before the start and after `get_duration()` explicitly: `Linear`,
+  `Spring` and a diagonal `CubicBezier` (`x1 == y1` and `x2 == y2`) do not clamp them; the
+  other bezier easings do. Use a custom curve only when the required motion is not represented
   by the available easings.
 - Easing: `Linear`, `EaseIn`, `EaseOut`, `EaseInOut`, `CubicBezier(x1, y1, x2, y2)`, `Spring {..}`.
   Use the named ones and `Spring`; `design.md` says which fits where.
@@ -172,8 +181,23 @@ family, size and weight in the `<text>` attributes. `text-anchor="middle"` cente
   `include_media_dir!(pub struct MyMedia, "media", stereo)` keeps stereo files stereo.
 - Large or stereo files: `let dir = MediaDirectory::read_folder("assets")?; let media = dir.process_media_source()?;`
   and combine providers with `CombinedMediaProvider::from([&static_media as &dyn MediaProvider, &media])`.
-- Video frames: `frame.get_synced_video_frame(ctx, "clip.mp4", &SyncVideoFrameInput { start_from, looping, editor_fallback_image })`
-  then `<image href={video_frame.href()} .../>` (needs the `compile-time-svgtree` feature).
+- Video frames: `frame.get_synced_video_frame(ctx, "clip.mp4", &SyncVideoFrameInput { start_from, looping, speed, editor_fallback_image })`
+  (`speed: 2.0` plays twice as fast, `..Default::default()` keeps 1.0)
+  returns an `Option`: `let Some(video_frame) = .. else { return Svgr::empty() };` then
+  `let image = video_frame.into_image();` and `<image href={image.href()} .../>` (needs the
+  `compile-time-svgtree` feature). The video frame itself has no `href()`, and its methods
+  need `use fframes::FFramesSyncedVideoFrame;`.
+  `start_from` is when the video starts on the timeline, not a position in the file.
+- Footage: `Clip::new("IMG_0926.mov", 19.2..24.7)` is seconds 19.2 to 24.7 of the file,
+  `Clip::new("cam.mp4", 0.0..)` the whole file (`.at(1.2)` starts it at 1.2 s of the scene, `.speed(1.5)`, `.reverse()`, `.looping()`).
+  In a scene, `fn duration` returns `self.face.duration()` and `render_frame` takes
+  `self.face.image(&frame, ctx)` (or `image_at_width(&frame, ctx, 440)` for a small picture in
+  picture), an `Option<ImageData>` drawn as `<image href={image.href()} ...>` with any
+  transform, filter, mask or shader. `{option_of_svgr}` in `svgr!` draws nothing for `None`.
+  Put the voice of the clip into the scene's `audio` with `.offset(...)` into the audio file,
+  so it moves with the scene. Cut a phrase by splitting the clip into two clips, never by
+  cutting the file.
+- One frame of a file: `frame.video_frame_at(ctx, "IMG_0926.mov", 21.0, None)` (seconds of the file).
 - Subtitles: `ctx.get_subtitles("subs.vtt").and_then(|s| frame.get_subtitle_phrase(s))`.
 - Audio spectrum: `frame.visualize_audio_frame(VisualizeFrameInput { audio, sample_size: SampleSize::S256, smooth_level: 4, window: Some(WindowFunction::Hann) })`.
 
@@ -233,7 +257,7 @@ fframes::svgr!(<image href={layer.href()} x="0" y="0" width="1920" height="1080"
   green-screen key (bind the `SyncVideoFrameInput` to a variable first, the frame borrows it):
 
 ```rust
-let input = SyncVideoFrameInput { start_from: 0., looping: false, editor_fallback_image: None };
+let input = SyncVideoFrameInput { start_from: 0., looping: false, ..Default::default() };
 let Some(clip) = frame.get_synced_video_frame(ctx, "clip.mp4", &input) else { return Svgr::empty() };
 let layer = self.chroma.draw(&frame, ShaderUniforms::new()
     .image("uSrc", &clip.into_image())
@@ -255,7 +279,8 @@ half4 main(float2 coord) {
   `fframes_skia_renderer::render::compile_shader(&shader)` when needed; do not add a test
   suite or test module for it.
 - `inspect` checks the SVG tree without executing shaders. Also compile the effects, look
-  at rendered frames, and check runtime logs for unset uniforms; a clean inspection alone
+  at rendered frames, and check stderr for `fframes_skia_renderer` lines (a compile error, an
+  unset uniform); a clean inspection alone
   does not establish that a shader ran correctly.
 - Both Skia GPU and `SkiaCpuCtx` execute runtime shaders. The separate tiny-skia CPU backend
   draws nothing in their place. Use the GPU backend for the native preview and GPU validation.
@@ -285,13 +310,19 @@ let problems = previewer.inspect(frame)?.diagnostics;
 Skia: `SkiaFFramesRenderer::new_metal(&SkiaMetalCtx::new(W, H)?, SkiaPipelineConfig::default())`
 (`fframes_skia_renderer` feature `metal`) or `new_vulkan` with `SkiaVulkanCtx` (feature
 `vulkan`). `backend.frame_renderer()`
-returns a renderer for single frames that matches the backend (Skia on the GPU for Skia).
+returns an `Option` of a renderer for single frames that matches the backend (Skia on the
+GPU for Skia); `None` means the built-in CPU renderer.
 
 The Skia backend picks the fastest way to hand frames to the encoder on its own: hardware
 frames (`*_videotoolbox` encoders with `new_metal`; `h264_vulkan`/`hevc_vulkan` with
 `SkiaVulkanCtx::new_shared_with_encoder` and the `vulkan-video` feature), else conversion to
 the encoder's YUV format on the GPU, else on the CPU. `.frame_export(SkiaFrameExport::CpuConversion)`
 on the renderer turns that off.
+
+With `h264_vulkan` or `hevc_vulkan` hardware frames, call `.gpu_video_frames(true)`
+on the renderer to let Skia draw eligible 8-bit NV12 frames without downloading
+them. This is off by default because centered chroma sampling can change sharp
+color edges. Unsupported formats and frames over budget still use CPU conversion.
 
 ## The project's command line
 
@@ -320,4 +351,5 @@ fframes::cli::new(&video, options)
 - Heavy filters (`feGaussianBlur`, `feDropShadow`) on animated subtrees are slow on the CPU
   backend: keep them static or use Skia.
 - Durations from audio (`Duration::FromAudio`, `Eof`) need the file in the media provider;
-  missing files fail early with `RequiredAudioNotFound`.
+  a missing file fails early with `CanNotProcessAudioDuration` (`RequiredAudioNotFound` when
+  `RenderOptions::media` is `None`).

@@ -81,6 +81,7 @@
 //! - `cpu_renderer` (default): the tiny-skia based [`cpu::CpuRenderingBackend`] and the encoding
 //!   pipeline. Disable it for a `wasm32` build.
 //! - `cli`: the [`cli`] module and its `clap` dependency.
+//! - `captions`: [`captions`], per-word SVG rendering over the media subtitles API.
 //! - `compile-time-svgtree`: [`svgr!`] builds the SVG tree at compile time and hashes static
 //!   subtrees. Required by the Skia backend and by [`Shader`].
 //! - `exif`: EXIF orientation of loaded images.
@@ -93,6 +94,8 @@
 //!   `libav-agree-version3`, which state that you accept the corresponding `FFmpeg` license terms.
 //! - Hardware acceleration `videotoolbox`, `audiotoolbox`, `vaapi`, `nvidia`, `qsv`, `vulkan`,
 //!   `mediacodec`: enable the platform encoders and decoders in `FFmpeg`.
+//!   With `vulkan` and the Skia Vulkan backend (`vulkan-video`), decoded video frames stay on the
+//!   GPU, see [`media::GpuVideoFrame`].
 //!
 //! # `FFmpeg`
 //!
@@ -110,6 +113,7 @@ mod audio_effects;
 mod audio_map;
 mod audio_mix;
 mod audio_window_functions;
+mod clip;
 mod color;
 mod duration;
 mod fframes_context;
@@ -125,6 +129,7 @@ mod svgr;
 #[cfg(not(target_arch = "wasm32"))]
 mod svgr_image;
 mod text;
+mod time_base;
 mod time_spec;
 mod video;
 
@@ -135,6 +140,8 @@ pub use renderer::*;
 
 // Methods that we are not pub use ::* should be declared here:
 pub mod animation;
+#[cfg(feature = "captions")]
+pub mod captions;
 pub mod diagnostics;
 pub mod error;
 pub mod log;
@@ -150,6 +157,7 @@ pub use audio_effects::*;
 pub use audio_map::*;
 pub use audio_mix::*;
 pub use audio_window_functions::*;
+pub use clip::*;
 pub use color::*;
 pub use duration::*;
 pub use fframes_context::*;
@@ -170,6 +178,7 @@ pub use svgr::*;
 pub use svgr_image::*;
 pub use svgr_macro::*;
 pub use text::*;
+pub use time_base::TimeBase;
 pub use time_spec::*;
 pub use transform::*;
 pub use video::*;

@@ -112,7 +112,7 @@ impl<'a, B: SkiaBackend> SkiaSvgrRasterizer<'a, B> {
                 cache: RenderCache::with_config(self.cache_config).for_backend(self.backend),
             }),
             Err(e) => {
-                eprintln!("fframes: render_svgr can not create a Skia context: {e}");
+                fframes::log::warn!("render_svgr can not create a Skia context: {e}");
                 lock(&self.pool).created -= 1;
                 self.available.notify_one();
                 None
@@ -152,7 +152,7 @@ impl<'a, B: SkiaBackend> SkiaSvgrRasterizer<'a, B> {
             ),
             None => surfaces::raster(&info, None, None),
         }?;
-        draw(surface.canvas(), tree, width, height, &mut context.cache);
+        draw(surface.canvas(), tree, width, height, &mut context.cache)?;
         let mut pixels = vec![0; width as usize * height as usize * 4];
         // the readback submits the drawing to the queue and waits for it
         let read = {
@@ -164,12 +164,21 @@ impl<'a, B: SkiaBackend> SkiaSvgrRasterizer<'a, B> {
 }
 
 /// Clears the canvas and draws `tree` scaled to `width` x `height`.
-fn draw(canvas: &Canvas, tree: &usvgr::Tree, width: u32, height: u32, cache: &mut RenderCache) {
+fn draw(
+    canvas: &Canvas,
+    tree: &usvgr::Tree,
+    width: u32,
+    height: u32,
+    cache: &mut RenderCache,
+) -> Option<()> {
     canvas.clear(skia_safe::Color::TRANSPARENT);
     canvas.save();
     crate::apply_fit(canvas, tree, width as i32, height as i32);
-    crate::render::render_tree(tree, canvas, cache);
+    let result = crate::render::try_render_tree(tree, canvas, cache);
     canvas.restore();
+    result
+        .inspect_err(|err| fframes::log::error!("Rendering video frame failed: {err}"))
+        .ok()
 }
 
 impl<B: SkiaBackend> fframes::SvgrRasterizer for SkiaSvgrRasterizer<'_, B> {
@@ -290,7 +299,7 @@ impl<B: SkiaBackend> SkiaSvgrRasterizer<'_, B> {
             None,
             None,
         )?;
-        draw(surface.canvas(), tree, width, height, &mut context.cache);
+        draw(surface.canvas(), tree, width, height, &mut context.cache)?;
         let state = gpu::vk::mutable_texture_states::new_vulkan(
             ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
             ash::vk::QUEUE_FAMILY_IGNORED,

@@ -8,8 +8,9 @@ pub enum Overlap {
     None,
 }
 
+/// The number of whole frames in `seconds` at `fps`.
 pub fn seconds_to_frames(seconds: &f32, fps: usize) -> usize {
-    (seconds * fps as f32) as usize
+    crate::time_base::seconds_to_frames(f64::from(*seconds), fps)
 }
 
 impl Overlap {

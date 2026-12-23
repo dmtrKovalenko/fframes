@@ -30,14 +30,7 @@ impl std::fmt::Debug for RgbaFrame {
 impl RgbaFrame {
     /// Wraps premultiplied RGBA pixels (what tiny-skia and Skia produce).
     pub fn from_premultiplied(width: u32, height: u32, mut pixels: Vec<u8>) -> Self {
-        for px in pixels.as_chunks_mut::<4>().0 {
-            let a = px[3];
-            if a != 255 && a != 0 {
-                for c in &mut px[..3] {
-                    *c = ((u32::from(*c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8;
-                }
-            }
-        }
+        super::pix_fmt::unpremultiply_rgba(&mut pixels);
 
         Self {
             width,
@@ -136,7 +129,6 @@ pub fn fit_transform(tree: &usvgr::Tree, width: u32, height: u32) -> usvgr::Tran
 /// The built-in tiny-skia rasterizer as a `FrameRenderer`.
 #[cfg(feature = "cpu_renderer")]
 pub struct CpuFrameRenderer {
-    pixmap: Option<svgr::tiny_skia::Pixmap>,
     cache: svgr::SvgrCache,
     pixmap_pool: svgr::PixmapPool,
 }
@@ -146,7 +138,6 @@ impl CpuFrameRenderer {
     /// `cache_capacity` is the number of static subtrees kept rasterized between frames.
     pub fn new(cache_capacity: usize) -> Self {
         Self {
-            pixmap: None,
             cache: svgr::SvgrCache::new(cache_capacity),
             pixmap_pool: svgr::PixmapPool::new(),
         }
@@ -171,22 +162,18 @@ impl FrameRenderer for CpuFrameRenderer {
     ) -> FFramesRendererResult<RgbaFrame> {
         use svgr::tiny_skia;
 
-        let pixmap = match self.pixmap.take() {
-            Some(pixmap) if pixmap.width() == width && pixmap.height() == height => pixmap,
-            _ => tiny_skia::Pixmap::new(width, height).ok_or_else(|| {
-                FFramesRendererError::Internal(format!(
-                    "can not allocate a {width}x{height} pixmap"
-                ))
-            })?,
-        };
-        let mut pixmap = pixmap;
-
-        pixmap.fill(tiny_skia::Color::from_rgba8(
-            background.r,
-            background.g,
-            background.b,
-            background.a,
-        ));
+        // Draw into the allocation returned to the caller. A new pixmap is transparent.
+        let mut pixmap = tiny_skia::Pixmap::new(width, height).ok_or_else(|| {
+            FFramesRendererError::Internal(format!("can not allocate a {width}x{height} pixmap"))
+        })?;
+        if background.a != 0 {
+            pixmap.fill(tiny_skia::Color::from_rgba8(
+                background.r,
+                background.g,
+                background.b,
+                background.a,
+            ));
+        }
 
         let ctx = svgr::Context::new_from_pixmap_unsafe(&pixmap);
         svgr::render(
@@ -198,9 +185,7 @@ impl FrameRenderer for CpuFrameRenderer {
             &ctx,
         );
 
-        let frame = RgbaFrame::from_premultiplied(width, height, pixmap.data().to_vec());
-        self.pixmap = Some(pixmap);
-        Ok(frame)
+        Ok(RgbaFrame::from_premultiplied(width, height, pixmap.take()))
     }
 }
 
@@ -211,6 +196,7 @@ pub struct PreviewRequest {
     pub autoplay: bool,
     pub looping: bool,
     pub audio: bool,
+    pub software_decode: bool,
     /// `auto`, `metal`, `vulkan` or `cpu`.
     pub backend: String,
 }
@@ -305,7 +291,7 @@ impl<'a, 'media: 'a, TVideo: Video> Previewer<'a, 'media, TVideo> {
         let scenes = video.define_scenes();
         let mut runtime = FFramesRendererRuntime::new(
             TimeBase {
-                fps: TVideo::FPS,
+                fps: options.fps(TVideo::FPS)?,
                 sample_rate: options.audio_encoder_options.sample_rate,
             },
             video,
@@ -314,7 +300,7 @@ impl<'a, 'media: 'a, TVideo: Video> Previewer<'a, 'media, TVideo> {
         )?;
 
         if options.load_system_fonts {
-            runtime.font_source.fontdb.load_system_fonts();
+            runtime.font_source.load_system_fonts();
         }
 
         let mut image_source = HashMap::new();
@@ -323,7 +309,7 @@ impl<'a, 'media: 'a, TVideo: Video> Previewer<'a, 'media, TVideo> {
         }
 
         let timeline_index = TimelineIndex::new(
-            TVideo::FPS,
+            runtime.time_base.fps,
             runtime.timeline.duration_in_frames,
             runtime.timeline.scenes.as_ref(),
         );
@@ -370,7 +356,7 @@ impl<'a, 'media: 'a, TVideo: Video> Previewer<'a, 'media, TVideo> {
         let index = &self.timeline_index;
         let time_base = self.runtime.time_base;
         TimelineReport {
-            fps: TVideo::FPS,
+            fps: time_base.fps,
             width: TVideo::WIDTH,
             height: TVideo::HEIGHT,
             duration_frames: index.duration_in_frames,
@@ -393,7 +379,7 @@ impl<'a, 'media: 'a, TVideo: Video> Previewer<'a, 'media, TVideo> {
                 .timeline
                 .audio_map
                 .as_ref()
-                .map(|map| {
+                .map_or_default(|map| {
                     use crate::AudioTimelineUnit;
                     map.tracks()
                         .iter()
@@ -404,8 +390,7 @@ impl<'a, 'media: 'a, TVideo: Video> Previewer<'a, 'media, TVideo> {
                             mix: track.mix.clone(),
                         })
                         .collect()
-                })
-                .unwrap_or_default(),
+                }),
         }
     }
 
@@ -757,7 +742,7 @@ impl<'p, 'media: 'p, TVideo: Video> Conversion<'p, 'media, TVideo> {
                 Frame::__internal_make_for_renderer(
                     frame,
                     frame,
-                    TVideo::FPS,
+                    self.ctx.time_base.fps,
                     worker.text_cache.clone(),
                     worker.decoders.clone(),
                 ),
@@ -973,6 +958,58 @@ mod batch_tests {
                 </svg>
             )
         }
+    }
+
+    #[test]
+    fn previewer_follows_override_fps() {
+        let video = Changing { panic_at: None };
+        let options = RenderOptions {
+            override_fps: Some(20),
+            ..Default::default()
+        };
+        let previewer = Previewer::new(&video, &options).unwrap();
+        assert_eq!(
+            previewer.timeline().resolve_range("0.5s..1s").unwrap(),
+            10..20
+        );
+
+        let zero = RenderOptions {
+            override_fps: Some(0),
+            ..Default::default()
+        };
+        assert!(Previewer::new(&video, &zero).is_err());
+    }
+
+    #[cfg(feature = "cli")]
+    #[test]
+    fn native_preview_resolves_the_start_without_an_export_backend() {
+        use crate::cli::{self, clap::Parser};
+
+        let video = Changing { panic_at: None };
+        let args = cli::Cli::<cli::NoArgs>::parse_from([
+            "video",
+            "--renderer",
+            "gpu",
+            "preview",
+            "1s",
+            "--backend",
+            "cpu",
+            "--paused",
+            "--mute",
+        ]);
+        let mut opened = false;
+        let result = cli::new(&video, RenderOptions::default())
+            .args(args)
+            .preview(|_, _, request| {
+                assert_eq!(request.start_frame, 10);
+                assert_eq!(request.backend, "cpu");
+                assert!(!request.autoplay && !request.audio);
+                opened = true;
+                Ok(())
+            })
+            .run();
+        assert_eq!(result, std::process::ExitCode::SUCCESS);
+        assert!(opened);
     }
 
     /// Out of order, with a repeated frame.

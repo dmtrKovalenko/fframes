@@ -210,8 +210,8 @@ pub fn wgpu_layer(gpu: &SharedGpu, texture: &wgpu::Texture) -> ImageData<'static
         || texture.format() != WGPU_LAYER_FORMAT
         || !texture.usage().contains(WGPU_LAYER_USAGE)
     {
-        log::warn!(
-            "fframes: a wgpu layer needs a 2D {WGPU_LAYER_FORMAT:?} texture with one layer, one sample and {WGPU_LAYER_USAGE:?}, got a {:?} {:?} texture with {} layers, {} samples and {:?}",
+        crate::log::warn!(
+            "a wgpu layer needs a 2D {WGPU_LAYER_FORMAT:?} texture with one layer, one sample and {WGPU_LAYER_USAGE:?}, got a {:?} {:?} texture with {} layers, {} samples and {:?}",
             texture.dimension(),
             texture.format(),
             texture.depth_or_array_layers(),

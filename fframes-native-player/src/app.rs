@@ -1,27 +1,66 @@
-use std::fmt::Write as _;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use fframes::usvgr;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
-use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
+use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Fullscreen, Window, WindowId};
 
-use crate::controls::{Control, ControlsState, format_time};
+use crate::controls::{Control, ControlsState};
 use crate::error::PlayerError;
+use crate::motion::{Intent, Motion, Timing};
 use crate::options::PlayerBackend;
 use crate::presenter::Presenter;
+use crate::review::{Action, OutputFormat, Review};
 use crate::scheduler::Scheduler;
+use crate::studio::{Studio, StudioLayout, StudioScroll};
+use fframes_skia_renderer::skia_safe::{Contains, Point};
 
-/// The control bar hides after this long without pointer movement while playing.
+/// The focus dock hides after this long without pointer movement while playing.
 const CONTROLS_IDLE_TIMEOUT: Duration = Duration::from_millis(2500);
+/// Redraw interval while something of the chrome is moving.
+const MOTION_FRAME: Duration = Duration::from_micros(8333);
 
-/// Sent by the frame workers whenever a frame becomes available.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct FrameReady;
+#[derive(Default)]
+struct TimelineDivider {
+    last_press: Option<(Instant, Point)>,
+    /// Height + pointer Y keeps the picked point under the cursor throughout a drag.
+    anchor: f32,
+}
+
+impl TimelineDivider {
+    /// Two clicks in place restore automatic sizing. A drag cancels the first click.
+    fn press(&mut self, point: Point, height: f32, now: Instant) -> bool {
+        if let Some((at, start)) = self.last_press.take()
+            && now.duration_since(at) <= Duration::from_millis(450)
+            && (point - start).length() <= 5.
+        {
+            return true;
+        }
+        self.last_press = Some((now, point));
+        self.anchor = height + point.y;
+        false
+    }
+
+    fn drag(&mut self, point: Point) -> Option<f32> {
+        if let Some((_, start)) = self.last_press
+            && (point.y - start.y).abs() < 2.
+        {
+            return None;
+        }
+        self.last_press = None;
+        Some(self.anchor - point.y)
+    }
+}
+
+/// A frame worker finished a playback or filmstrip job.
+pub(crate) enum FrameReady {
+    Playback,
+    Failed { position: u64, epoch: u64 },
+    Thumbnail(usize, fframes_skia_renderer::skia_safe::Image),
+}
 
 /// Playback clock in player positions (see `scheduler`), driven by wall time.
 struct Clock {
@@ -61,8 +100,12 @@ impl Clock {
 }
 
 pub(crate) struct AppConfig<'a> {
+    pub review_output: OutputFormat,
+    pub studio: Studio,
     pub title: &'a str,
+    pub video_size: (u32, u32),
     pub window_size: LogicalSize<u32>,
+    pub fit_to_screen: bool,
     pub backend: PlayerBackend,
     pub vsync: bool,
     pub fps: usize,
@@ -80,22 +123,40 @@ pub(crate) struct App<'s> {
     audio: Option<&'s crate::audio::AudioOutput>,
 
     window: Option<Rc<Window>>,
+    /// The tree on screen. Skia copies its video frames to the GPU during the flush.
+    current: Option<(u64, fframes::usvgr::Tree)>,
     presenter: Option<Presenter>,
+    redraw_pending: bool,
     pub(crate) error: Option<PlayerError>,
 
     clock: Clock,
     looping: bool,
-    current: Option<(u64, usvgr::Tree)>,
     /// Toggled with `b`.
     controls_enabled: bool,
     controls_visible: bool,
+    motion: Motion,
+    /// Something of the chrome moved at the last check: one more frame then draws the
+    /// settled values, even when that frame was late.
+    was_animating: bool,
     needs_redraw: bool,
 
     cursor: PhysicalPosition<f64>,
     cursor_inside: bool,
+    /// The pointer is hidden with the dock while the video plays in the focus view.
+    cursor_hidden: bool,
     last_pointer_activity: Instant,
     hovered: Option<Control>,
-    seeking_with_mouse: bool,
+    /// The button under a held pointer.
+    pressed: Option<Control>,
+    drag: Option<Control>,
+    scene_press_axis: f32,
+    divider: TimelineDivider,
+    /// The newest destination under the pointer while a native frame is being prepared.
+    scrub_target: Option<usize>,
+    studio_open: bool,
+    scroll: StudioScroll,
+    review: Review,
+    modifiers: ModifiersState,
 
     stats_since: Instant,
     /// New frames drawn into the window since `stats_since`. Frames taken from the
@@ -104,7 +165,6 @@ pub(crate) struct App<'s> {
     /// The position of the frame last drawn into the window.
     presented: Option<u64>,
     shown_fps: f64,
-    title_updated_at: Instant,
 }
 
 impl<'s> App<'s> {
@@ -127,22 +187,44 @@ impl<'s> App<'s> {
             audio,
             window: None,
             presenter: None,
+            redraw_pending: false,
             error: None,
             clock,
             current: None,
             controls_enabled: true,
             controls_visible: true,
+            motion: Motion::new(
+                Intent {
+                    studio: true,
+                    dock: false,
+                    playing: config.autoplay,
+                    looping: config.looping,
+                    hovered: None,
+                    pressed: None,
+                },
+                Timing::DEFAULT,
+                now,
+            ),
+            was_animating: false,
             needs_redraw: true,
             cursor: PhysicalPosition::default(),
             cursor_inside: false,
+            cursor_hidden: false,
             last_pointer_activity: now,
             hovered: None,
-            seeking_with_mouse: false,
+            pressed: None,
+            drag: None,
+            scene_press_axis: 0.,
+            divider: TimelineDivider::default(),
+            scrub_target: None,
+            studio_open: true,
+            scroll: StudioScroll::default(),
+            review: Review::new(now).with_output(config.review_output),
+            modifiers: ModifiersState::default(),
             stats_since: now,
             frames_shown: 0,
             presented: None,
             shown_fps: 0.,
-            title_updated_at: now,
             config,
         };
 
@@ -164,15 +246,25 @@ impl<'s> App<'s> {
         self.scheduler.frame_of(position, self.looping)
     }
 
-    /// Restarts playback at `position`, all the prepared frames are discarded.
+    /// Seeks to `position`, reusing prepared scenes when possible.
     fn seek_to(&mut self, position: u64, playing: bool) {
-        self.clock.set(position, playing);
-        self.scheduler.seek(position, self.looping);
+        self.scrub_target = None;
+        if !self.scheduler.seek_buffered(position, self.looping) {
+            self.scheduler.seek(position, self.looping);
+        }
+        self.set_playback(position, playing);
+    }
 
+    fn set_playback(&mut self, position: u64, playing: bool) {
+        self.clock.set(position, playing);
         #[cfg(feature = "audio")]
         if let Some(audio) = self.audio {
             audio.reset(position, self.config.fps, playing, self.looping);
         }
+    }
+
+    fn playhead(&self) -> usize {
+        self.scrub_target.unwrap_or_else(|| self.current_frame())
     }
 
     fn seek_to_frame(&mut self, frame: i64) {
@@ -181,18 +273,24 @@ impl<'s> App<'s> {
     }
 
     fn toggle_play(&mut self) {
-        let frame = self.current_frame();
-        if self.clock.is_playing() {
-            self.seek_to(frame as u64, false);
-        } else if !self.looping && frame >= self.last_frame() {
+        let frame = self.playhead();
+        let playing = !self.clock.is_playing();
+        let position = self.clock.position();
+        if playing && !self.looping && frame >= self.last_frame() {
             self.seek_to(0, true);
+        } else if self.scrub_target.is_none()
+            && self.scheduler.frame_of(position, self.looping) == frame
+        {
+            // The workers have already prepared frames ahead of this position.
+            self.set_playback(position, playing);
         } else {
-            self.seek_to(frame as u64, true);
+            self.seek_to(frame as u64, playing);
         }
     }
 
     /// Advances the clock and picks up the frame that should be on screen now.
     fn tick(&mut self) {
+        self.needs_redraw |= self.review.expire_feedback(Instant::now());
         let mut position = self.clock.position();
 
         if !self.looping && position >= self.last_frame() as u64 {
@@ -203,8 +301,10 @@ impl<'s> App<'s> {
         }
 
         if let Some(frame) = self.scheduler.take(position) {
+            let next_frame = self.scheduler.frame_of(frame.0, self.looping);
             self.current = Some(frame);
             self.needs_redraw = true;
+            self.finish_scrub(next_frame);
         }
 
         let controls_visible = self.controls_should_be_visible();
@@ -212,18 +312,47 @@ impl<'s> App<'s> {
             self.controls_visible = controls_visible;
             self.needs_redraw = true;
         }
+        self.follow_motion();
 
         if self.needs_redraw {
             self.needs_redraw = false;
             if let Some(window) = &self.window {
+                self.redraw_pending = true;
                 window.request_redraw();
             }
         }
 
-        self.update_title();
+        self.update_stats();
     }
 
-    fn update_title(&mut self) {
+    fn finish_scrub(&mut self, frame: usize) {
+        if let Some(target) = self.scrub_target.take() {
+            if target != frame {
+                self.seek_to(target as u64, false);
+                self.scrub_target = Some(target);
+            }
+            self.needs_redraw = true;
+        }
+    }
+
+    fn frame_ready(&mut self, event: FrameReady) {
+        match event {
+            FrameReady::Thumbnail(slot, image) => {
+                self.config
+                    .studio
+                    .set_thumbnail(slot, image, Instant::now());
+                self.needs_redraw = true;
+            }
+            FrameReady::Failed { position, epoch }
+                if self.scheduler.is_current_seek(position, epoch) =>
+            {
+                self.finish_scrub(self.scheduler.frame_of(position, self.looping));
+            }
+            FrameReady::Playback | FrameReady::Failed { .. } => {}
+        }
+    }
+
+    fn update_stats(&mut self) {
         let now = Instant::now();
         let stats_elapsed = now.duration_since(self.stats_since).as_secs_f64();
         if stats_elapsed >= 1. {
@@ -231,37 +360,52 @@ impl<'s> App<'s> {
             self.frames_shown = 0;
             self.stats_since = now;
         }
+    }
 
-        if now.duration_since(self.title_updated_at) < Duration::from_millis(250) {
-            return;
+    fn review_action(&mut self, action: Action) {
+        let editing = self.review.editing();
+        match action {
+            Action::New => {
+                // Pin the frame that was actually presented, even if playback is behind.
+                let frame = self.presented.map_or_else(
+                    || self.current_frame(),
+                    |p| self.scheduler.frame_of(p, self.looping),
+                );
+                self.seek_to(frame as u64, false);
+                self.review.begin(
+                    self.config.title,
+                    self.config.video_size,
+                    frame,
+                    &self.config.studio.index,
+                    self.pointer(),
+                );
+            }
+            Action::View(index) => {
+                if let Some(frame) = self.review.view(index) {
+                    self.seek_to(frame as u64, false);
+                }
+            }
+            Action::Send => {
+                let frame = self.current_frame();
+                self.review.submit(
+                    frame,
+                    self.current.as_ref().map(|(_, tree)| tree),
+                    self.presenter.as_mut(),
+                );
+            }
+            Action::Close => self.review.close(),
+            _ => self.review.act(action),
         }
-        self.title_updated_at = now;
-
-        let Some(window) = &self.window else { return };
-        let fps = self.config.fps;
-        let frame = self.current_frame();
-        let mut title = format!(
-            "{} | {} / {} | frame {}/{}",
-            self.config.title,
-            format_time(frame, fps),
-            format_time(self.config.duration_in_frames, fps),
-            frame,
-            self.last_frame(),
-        );
-
-        if self.clock.is_playing() {
-            let _ = write!(title, " | {:.1}/{fps} fps", self.shown_fps);
-        } else {
-            title += " | paused";
+        self.set_drag(None);
+        self.hovered = None;
+        self.pressed = None;
+        if let Some(window) = &self.window {
+            if self.review.editing() != editing {
+                window.set_ime_allowed(self.review.editing());
+            }
+            window.set_cursor(self.review.cursor(self.pointer()));
         }
-        if self.looping {
-            title += " | loop";
-        }
-        if self.presenter.as_ref().is_some_and(|p| !p.is_gpu()) {
-            title += " | cpu";
-        }
-
-        window.set_title(&title);
+        self.needs_redraw = true;
     }
 
     fn handle_key(&mut self, event_loop: &ActiveEventLoop, event: KeyEvent) {
@@ -269,10 +413,28 @@ impl<'s> App<'s> {
             return;
         }
 
-        let frame = self.current_frame() as i64;
+        let copy_shortcut = (self.modifiers.control_key() || self.modifiers.super_key())
+            && matches!(event.logical_key.as_ref(), Key::Character("c" | "C"));
+        if self.review.is_open() || copy_shortcut {
+            if !self.review.editing() && event.logical_key == Key::Named(NamedKey::Space) {
+                self.review_action(Action::Close);
+                self.toggle_play();
+                return;
+            }
+            if let Some(action) = self.review.key(
+                event.logical_key.as_ref(),
+                event.text.as_deref(),
+                self.modifiers,
+            ) {
+                self.review_action(action);
+            }
+            self.needs_redraw = true;
+            return;
+        }
+        let frame = self.playhead() as i64;
         let second = self.config.fps as i64;
         match event.logical_key.as_ref() {
-            Key::Named(NamedKey::Space) => self.toggle_play(),
+            Key::Named(NamedKey::Space) => self.toggle_play_with_flash(),
             Key::Named(NamedKey::Escape) | Key::Character("q") => event_loop.exit(),
             Key::Named(NamedKey::ArrowLeft) | Key::Character("h") => {
                 self.seek_to_frame(frame - second);
@@ -295,6 +457,15 @@ impl<'s> App<'s> {
                 self.controls_enabled = !self.controls_enabled;
                 self.needs_redraw = true;
             }
+            Key::Character("t" | "T") if !event.repeat => {
+                self.set_studio(!self.modifiers.shift_key() || self.is_fullscreen());
+            }
+            Key::Character("[" | "]") => {
+                let next = event.logical_key == Key::Character("]".into());
+                if let Some(target) = self.config.studio.adjacent_scene(frame as usize, next) {
+                    self.seek_to_frame(target as i64);
+                }
+            }
             Key::Character("f") => self.toggle_fullscreen(),
             Key::Character(digit) if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
                 let tenth = i64::from(digit.as_bytes()[0] - b'0');
@@ -310,7 +481,41 @@ impl<'s> App<'s> {
         self.seek_to(frame, false);
     }
 
+    fn studio_layout(&self) -> Option<&StudioLayout> {
+        self.presenter.as_ref()?.studio_layout.as_ref()
+    }
+
+    fn pointer(&self) -> Point {
+        let scale = self.window.as_ref().map_or(1., |w| w.scale_factor());
+        let pos = self.cursor.to_logical::<f32>(scale);
+        Point::new(pos.x, pos.y)
+    }
+
+    fn invalidate_view(&mut self) {
+        self.needs_redraw = true;
+    }
+
+    /// A drag along the timeline or the seek slider turns lookahead off: the workers
+    /// prepare only the frame under the pointer until the button is released.
+    fn set_drag(&mut self, drag: Option<Control>) {
+        self.drag = drag;
+        self.scheduler
+            .set_scrubbing(matches!(drag, Some(Control::Seek | Control::Timeline)));
+    }
+
+    fn set_studio(&mut self, visible: bool) {
+        if self.studio_open == visible {
+            return;
+        }
+        self.studio_open = visible;
+        self.set_drag(None);
+        self.hovered = None;
+        self.last_pointer_activity = Instant::now();
+        self.needs_redraw = true;
+    }
+
     fn toggle_fullscreen(&mut self) {
+        self.set_studio(true);
         let Some(window) = &self.window else { return };
         let fullscreen = match window.fullscreen() {
             Some(_) => None,
@@ -325,31 +530,140 @@ impl<'s> App<'s> {
             .is_some_and(|window| window.fullscreen().is_some())
     }
 
+    /// What the chrome should show; the motion follows it.
+    fn intent(&self) -> Intent {
+        Intent {
+            studio: self.studio_open,
+            dock: self.controls_visible && !self.studio_open,
+            playing: self.clock.is_playing(),
+            looping: self.looping,
+            // A slider drag keeps its thumb lit when the pointer leaves the track
+            hovered: if matches!(self.drag, Some(Control::Seek | Control::ResizeTimeline)) {
+                self.drag
+            } else {
+                self.hovered
+            },
+            pressed: self.pressed,
+        }
+    }
+
+    /// Points every motion of the chrome at the current state, hides the pointer with
+    /// the dock, and keeps redrawing while something moves.
+    fn follow_motion(&mut self) {
+        let now = Instant::now();
+        self.motion.follow(self.intent(), now);
+        let animating = self.is_animating(now);
+        if animating || self.was_animating {
+            self.needs_redraw = true;
+        }
+        self.was_animating = animating;
+
+        let hide_cursor = !self.review.is_open()
+            && !self.studio_open
+            && !self.controls_visible
+            && self.cursor_inside;
+        if hide_cursor != self.cursor_hidden {
+            self.cursor_hidden = hide_cursor;
+            if let Some(window) = &self.window {
+                window.set_cursor_visible(!hide_cursor);
+            }
+        }
+    }
+
+    /// Whether another frame is needed: a motion of the chrome, or a thumbnail that is
+    /// still fading in (its fade is kept by the studio, not by the motion).
+    fn is_animating(&self, now: Instant) -> bool {
+        self.review.animating(now)
+            || self.motion.is_moving(now)
+            || self
+                .config
+                .studio
+                .is_fading_in(now, self.motion.thumbnail_fade())
+    }
+
+    /// Playback toggled on the video itself (a click, the space key): flash the new state
+    /// in the middle of the picture, where the eye is.
+    fn toggle_play_with_flash(&mut self) {
+        self.toggle_play();
+        self.motion.flash(self.clock.is_playing(), Instant::now());
+        self.needs_redraw = true;
+    }
+
     /// Always shown while paused, while playing only after recent pointer activity.
     fn controls_should_be_visible(&self) -> bool {
         self.controls_enabled
             && (!self.clock.is_playing()
-                || self.seeking_with_mouse
+                || self.drag.is_some()
                 || (self.cursor_inside && self.hovered.is_some())
                 || self.last_pointer_activity.elapsed() < CONTROLS_IDLE_TIMEOUT)
     }
 
+    fn over_copy_button(&self, point: Point) -> bool {
+        self.studio_open
+            && !self.review.panel_contains(point)
+            && self
+                .studio_layout()
+                .and_then(|layout| layout.copy_button(&self.review))
+                .is_some_and(|rect| rect.contains(point))
+    }
+
     fn control_under_cursor(&self) -> Option<Control> {
-        if !self.controls_visible {
+        let point = self.pointer();
+        if self.review.is_open() && self.review.panel_contains(point) {
             return None;
         }
-
-        self.presenter.as_ref().and_then(|presenter| {
-            presenter
+        if self.over_copy_button(point) {
+            return Some(Control::CopyAll);
+        }
+        if let Some(i) = self.review.card_at(point) {
+            return Some(Control::Review(i));
+        }
+        if self.studio_open
+            && let Some(layout) = self.studio_layout()
+        {
+            if let Some(i) = layout.review_at(&self.review, point, self.config.duration_in_frames) {
+                return Some(Control::Review(i));
+            }
+            return layout.hit(point, &self.config.studio);
+        }
+        if self.controls_visible
+            && let Some(control) = self
+                .presenter
+                .as_ref()?
                 .controls_layout()
                 .hit(self.cursor.x as f32, self.cursor.y as f32)
-        })
+        {
+            return Some(control);
+        }
+        let layout = self.studio_layout()?;
+        (self.controls_visible && layout.focus_hit(point)).then_some(Control::Focus)
     }
 
     fn seek_to_cursor(&mut self) {
         let Some(presenter) = &self.presenter else {
             return;
         };
+        if self.drag == Some(Control::Timeline) {
+            if let Some(ui) = self.studio_layout() {
+                let frame =
+                    ui.frame_at(ui.time_axis(self.pointer()), self.config.duration_in_frames);
+                // Finish the in-flight frame before requesting the newest pointer
+                // position. Starting a fresh generation on every move can starve it.
+                if self.scrub_target.is_none() {
+                    if !self.clock.is_playing()
+                        && self.current.is_some()
+                        && frame == self.current_frame()
+                        && self.clock.position() == frame as u64
+                    {
+                        return;
+                    }
+                    self.seek_to(frame as u64, false);
+                }
+                self.scrub_target = Some(frame);
+                self.needs_redraw = true;
+            }
+            return;
+        }
         let progress = f64::from(
             presenter
                 .controls_layout()
@@ -364,11 +678,55 @@ impl<'s> App<'s> {
         self.cursor_inside = true;
         self.last_pointer_activity = Instant::now();
 
-        if self.seeking_with_mouse {
+        if self.drag == Some(Control::ResizeTimeline) {
+            if let Some(height) = self.divider.drag(self.pointer())
+                && let Some(presenter) = &mut self.presenter
+            {
+                presenter.set_timeline_height(Some(height));
+                self.needs_redraw = true;
+            }
+            return;
+        }
+
+        if self.review.is_open() {
+            let point = self.pointer();
+            self.review.move_to(Some(point));
+            let copy = self.over_copy_button(point);
+            let divider = self.studio_open
+                && !self.review.panel_contains(point)
+                && self.studio_layout().is_some_and(|ui| ui.on_divider(point));
+            self.hovered = if divider {
+                Some(Control::ResizeTimeline)
+            } else {
+                copy.then_some(Control::CopyAll)
+            };
+            if let Some(window) = &self.window {
+                window.set_cursor(if divider {
+                    CursorIcon::NsResize
+                } else if copy {
+                    CursorIcon::Pointer
+                } else {
+                    self.review.cursor(point)
+                });
+            }
+            self.needs_redraw = true;
+            return;
+        }
+        if matches!(self.drag, Some(Control::Scene(_)))
+            && self.studio_layout().is_some_and(|ui| {
+                (ui.time_axis(self.pointer()) - self.scene_press_axis).abs() >= 3.
+            })
+        {
+            self.set_drag(Some(Control::Timeline));
+        }
+        if matches!(self.drag, Some(Control::Seek | Control::Timeline)) {
             self.seek_to_cursor();
         }
 
         let hovered = self.control_under_cursor();
+        if matches!(hovered, Some(Control::Timeline | Control::Scene(_))) {
+            self.needs_redraw = true;
+        }
         if hovered != self.hovered {
             self.hovered = hovered;
             self.needs_redraw = true;
@@ -376,6 +734,13 @@ impl<'s> App<'s> {
             if let Some(window) = &self.window {
                 window.set_cursor(match hovered {
                     None | Some(Control::Bar) => CursorIcon::Default,
+                    Some(Control::ResizeTimeline) => CursorIcon::NsResize,
+                    Some(Control::Timeline)
+                        if self.studio_layout().is_some_and(|ui| ui.portrait) =>
+                    {
+                        CursorIcon::NsResize
+                    }
+                    Some(Control::Timeline) => CursorIcon::EwResize,
                     Some(_) => CursorIcon::Pointer,
                 });
             }
@@ -386,6 +751,7 @@ impl<'s> App<'s> {
             self.controls_visible = true;
             self.needs_redraw = true;
         }
+        self.follow_motion();
         if self.needs_redraw
             && let Some(window) = &self.window
         {
@@ -393,44 +759,170 @@ impl<'s> App<'s> {
         }
     }
 
+    fn on_right_pressed(&mut self) {
+        let point = self.pointer();
+        if self.drag == Some(Control::ResizeTimeline)
+            || !self.cursor_inside
+            || !self.review.picture.contains(point)
+        {
+            return;
+        }
+        if !self.review.is_open() && self.control_under_cursor().is_none() {
+            self.review_action(Action::New);
+        }
+        self.review.right_press(point, self.modifiers.shift_key());
+        self.needs_redraw = true;
+    }
+
     fn on_pointer_pressed(&mut self) {
-        let frame = self.current_frame() as i64;
+        let control = self.control_under_cursor();
+        if control != Some(Control::ResizeTimeline) {
+            self.divider.last_press = None;
+        }
+        if self.review.is_open()
+            && !matches!(control, Some(Control::CopyAll | Control::ResizeTimeline))
+        {
+            if let Some(action) = self
+                .review
+                .press(self.pointer(), self.modifiers.shift_key())
+            {
+                self.review_action(action);
+            }
+            self.needs_redraw = true;
+            return;
+        }
+        let frame = self.playhead() as i64;
         let second = self.config.fps as i64;
 
-        match self.control_under_cursor() {
+        self.pressed = control.filter(|control| {
+            matches!(
+                control,
+                Control::PreviousFrame
+                    | Control::NextFrame
+                    | Control::Back
+                    | Control::PlayPause
+                    | Control::Forward
+                    | Control::Loop
+                    | Control::Fullscreen
+                    | Control::Focus
+            )
+        });
+        match control {
+            Some(Control::ResizeTimeline) => {
+                let point = self.pointer();
+                let Some(presenter) = &mut self.presenter else {
+                    return;
+                };
+                let Some(ui) = &presenter.studio_layout else {
+                    return;
+                };
+                if self.divider.press(point, ui.panel_height(), Instant::now()) {
+                    presenter.set_timeline_height(None);
+                    self.on_pointer_moved(self.cursor);
+                } else {
+                    self.set_drag(Some(Control::ResizeTimeline));
+                }
+            }
+            Some(Control::Review(i)) => self.review_action(Action::View(i)),
+            Some(Control::PreviousFrame) => self.step(frame - 1),
+            Some(Control::NextFrame) => self.step(frame + 1),
             Some(Control::Back) => self.seek_to_frame(frame - second),
             Some(Control::Forward) => self.seek_to_frame(frame + second),
-            Some(Control::Seek) => {
-                self.seeking_with_mouse = true;
+            Some(control @ (Control::Seek | Control::Timeline)) => {
+                self.set_drag(Some(control));
                 self.seek_to_cursor();
             }
+            Some(control @ Control::Scene(_)) => {
+                if let Some(ui) = self.studio_layout() {
+                    self.scene_press_axis = ui.time_axis(self.pointer());
+                }
+                self.set_drag(Some(control));
+            }
+            Some(Control::Focus) => self.set_studio(true),
             Some(Control::Loop) => {
                 self.looping = !self.looping;
                 let playing = self.clock.is_playing();
                 self.seek_to(frame as u64, playing);
             }
             Some(Control::Fullscreen) => self.toggle_fullscreen(),
+            Some(Control::CopyAll) => self.review.act(Action::CopyAll),
             Some(Control::Bar) => {}
+            Some(Control::PlayPause) => self.toggle_play(),
             // Clicking the video itself toggles playback too
-            Some(Control::PlayPause) | None => self.toggle_play(),
+            None => self.toggle_play_with_flash(),
         }
+        self.follow_motion();
         self.needs_redraw = true;
     }
 
+    fn on_pointer_released(&mut self, button: MouseButton) {
+        if button == MouseButton::Left && self.drag == Some(Control::ResizeTimeline) {
+            self.set_drag(None);
+            self.on_pointer_moved(self.cursor);
+            self.needs_redraw = true;
+            return;
+        }
+        if self.review.is_open() {
+            if let Some(action) = self.review.release(button) {
+                self.review_action(action);
+            }
+            self.needs_redraw = true;
+            return;
+        }
+        if button != MouseButton::Left {
+            return;
+        }
+        self.pressed = None;
+        let drag = self.drag;
+        self.set_drag(None);
+        if let Some(control @ Control::Scene(start)) = drag
+            && self.control_under_cursor() == Some(control)
+        {
+            self.step(start as i64);
+        }
+        self.follow_motion();
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
     fn redraw(&mut self) -> Result<(), PlayerError> {
+        self.redraw_pending = false;
         let controls = ControlsState {
-            visible: self.controls_visible,
-            frame: self.current_frame(),
+            frame: self.playhead(),
             duration_in_frames: self.config.duration_in_frames,
             fps: self.config.fps,
-            playing: self.clock.is_playing(),
-            looping: self.looping,
             fullscreen: self.is_fullscreen(),
-            hovered: self.hovered,
+            pointer: (!self.review.is_open()
+                && self.cursor_inside
+                && self.studio_open
+                && self.drag.is_none())
+            .then(|| self.pointer()),
+            shown_fps: self.clock.is_playing().then_some(self.shown_fps),
+            cpu: self.presenter.as_ref().is_some_and(|p| !p.is_gpu()),
+            motion: self.motion.sample(Instant::now()),
         };
 
+        // The scrub target can cross a cut before its frame is ready.
+        let displayed_frame = self.current_frame();
         if let Some(presenter) = self.presenter.as_mut() {
-            presenter.present(self.current.as_ref().map(|(_, tree)| tree), &controls)?;
+            presenter.present(
+                self.current.as_ref().map(|(_, tree)| tree),
+                displayed_frame,
+                &controls,
+                &self.config.studio,
+                &self.scroll,
+                &mut self.review,
+            )?;
+            if self.review.editing()
+                && let Some(window) = &self.window
+            {
+                let caret = self.review.caret();
+                window.set_ime_cursor_area(
+                    winit::dpi::LogicalPosition::new(caret.x, caret.y),
+                    LogicalSize::new(1., 18.),
+                );
+            }
 
             let position = self.current.as_ref().map(|(position, _)| *position);
             if position.is_some() && position != self.presented {
@@ -454,8 +946,40 @@ impl ApplicationHandler<FrameReady> for App<'_> {
             return;
         }
 
+        if self.config.fit_to_screen
+            && let Some(monitor) = event_loop
+                .primary_monitor()
+                .or_else(|| event_loop.available_monitors().next())
+        {
+            let screen = monitor.size().to_logical::<f64>(monitor.scale_factor());
+            // Leave room for the window decorations and desktop controls.
+            let available = (screen.height - 72.).max(1.);
+            let video_height = f64::from(self.config.window_size.height);
+            let aspect = f64::from(self.config.studio.video_aspect);
+            let (width, height) = if aspect < 1. {
+                let height = video_height.min(available);
+                (
+                    height * aspect + f64::from(crate::studio::PORTRAIT_SIDEBAR_WIDTH),
+                    height,
+                )
+            } else {
+                let height = StudioLayout::window_height(
+                    video_height as f32,
+                    available as f32,
+                    self.config.studio.audio_rows(),
+                );
+                (f64::from(self.config.window_size.width), f64::from(height))
+            };
+            self.config.window_size = LogicalSize::new(
+                width.min(screen.width - 24.).max(1.).round() as u32,
+                height.round() as u32,
+            );
+        }
+
         let attributes = Window::default_attributes()
             .with_title(self.config.title)
+            .with_theme(Some(winit::window::Theme::Dark))
+            .with_min_inner_size(LogicalSize::new(320, 240))
             .with_inner_size(self.config.window_size);
 
         let window = match event_loop.create_window(attributes) {
@@ -463,14 +987,7 @@ impl ApplicationHandler<FrameReady> for App<'_> {
             Err(err) => return self.fail(event_loop, err.into()),
         };
 
-        let duration_label = format_time(self.config.duration_in_frames, self.config.fps);
-        match Presenter::new(
-            window.clone(),
-            self.config.backend,
-            self.config.vsync,
-            self.config.background,
-            duration_label,
-        ) {
+        match Presenter::new(window.clone(), &self.config) {
             Ok(presenter) => self.presenter = Some(presenter),
             Err(err) => return self.fail(event_loop, err),
         }
@@ -479,7 +996,8 @@ impl ApplicationHandler<FrameReady> for App<'_> {
         self.needs_redraw = true;
     }
 
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: FrameReady) {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: FrameReady) {
+        self.frame_ready(event);
         self.tick();
     }
 
@@ -487,31 +1005,83 @@ impl ApplicationHandler<FrameReady> for App<'_> {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                // Native fullscreen also enters via the window manager.
+                if self.is_fullscreen() {
+                    self.set_studio(true);
+                }
                 if let Some(Err(err)) = self.presenter.as_mut().map(Presenter::resize) {
                     return self.fail(event_loop, err);
                 }
-                self.needs_redraw = true;
+                self.invalidate_view();
             }
             WindowEvent::RedrawRequested => {
                 if let Err(err) = self.redraw() {
                     self.fail(event_loop, err);
                 }
             }
+            WindowEvent::ModifiersChanged(mods) => self.modifiers = mods.state(),
+            WindowEvent::Ime(event) if self.review.editing() => {
+                match event {
+                    Ime::Preedit(text, _) => self.review.preedit(text),
+                    Ime::Commit(text) => self.review.commit(&text),
+                    Ime::Disabled => self.review.preedit(String::new()),
+                    Ime::Enabled => {}
+                }
+                self.needs_redraw = true;
+            }
             WindowEvent::KeyboardInput { event, .. } => self.handle_key(event_loop, event),
             WindowEvent::CursorMoved { position, .. } => self.on_pointer_moved(position),
+            WindowEvent::MouseWheel { delta, .. }
+                if self.cursor_inside && (self.studio_open || self.review.is_open()) =>
+            {
+                let point = self.pointer();
+                let dy = match delta {
+                    MouseScrollDelta::LineDelta(_, dy) => f64::from(dy),
+                    MouseScrollDelta::PixelDelta(delta) => delta.y,
+                };
+                if self.review.is_open() {
+                    self.review.scroll(dy);
+                    self.needs_redraw = true;
+                } else if let Some(ui) = self
+                    .presenter
+                    .as_ref()
+                    .and_then(|p| p.studio_layout.as_ref())
+                {
+                    ui.scroll(
+                        &self.config.studio,
+                        &mut self.scroll,
+                        point,
+                        isize::from(dy < 0.) - isize::from(dy > 0.),
+                    );
+                    self.hovered = self.control_under_cursor();
+                    self.needs_redraw = true;
+                }
+            }
+            WindowEvent::Focused(false) => {
+                self.divider.last_press = None;
+                self.set_drag(None);
+                if let Some(action) = self.review.focus_lost() {
+                    self.review_action(action);
+                }
+                self.needs_redraw = true;
+                self.modifiers = ModifiersState::default();
+            }
             WindowEvent::CursorLeft { .. } => {
+                self.review.move_to(None);
                 self.cursor_inside = false;
                 if self.hovered.take().is_some() {
                     self.needs_redraw = true;
                 }
+                self.follow_motion();
             }
             WindowEvent::MouseInput {
                 state,
-                button: MouseButton::Left,
+                button: button @ (MouseButton::Left | MouseButton::Right),
                 ..
             } => match state {
+                ElementState::Pressed if button == MouseButton::Right => self.on_right_pressed(),
                 ElementState::Pressed => self.on_pointer_pressed(),
-                ElementState::Released => self.seeking_with_mouse = false,
+                ElementState::Released => self.on_pointer_released(button),
             },
             _ => {}
         }
@@ -520,10 +1090,175 @@ impl ApplicationHandler<FrameReady> for App<'_> {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.tick();
 
-        event_loop.set_control_flow(match self.clock.next_frame_at() {
-            Some(next_frame) => ControlFlow::WaitUntil(next_frame),
-            // Paused: sleep until input or a worker delivers the requested frame.
-            None => ControlFlow::Wait,
+        let now = Instant::now();
+        let next_motion_frame = self.is_animating(now).then(|| now + MOTION_FRAME);
+        let next = [
+            self.clock.next_frame_at(),
+            next_motion_frame,
+            self.review.feedback_until(),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paused_app(scheduler: &Scheduler) -> App<'_> {
+        let timeline = fframes::ResolvedRenderingTimeline {
+            audio_map: None,
+            scenes: None,
+            duration_in_frames: 100,
+        };
+        let time = fframes::TimeBase {
+            fps: 30,
+            sample_rate: 44100,
+        };
+        App::new(
+            AppConfig {
+                review_output: OutputFormat::Json,
+                studio: Studio::new(time, &timeline, None, 0, 1.),
+                title: "test",
+                video_size: (1920, 1080),
+                window_size: LogicalSize::new(640, 480),
+                fit_to_screen: false,
+                backend: PlayerBackend::Cpu,
+                vsync: false,
+                fps: time.fps,
+                duration_in_frames: timeline.duration_in_frames,
+                background: fframes::Color::BLACK,
+                looping: false,
+                autoplay: false,
+                start_frame: 0,
+            },
+            scheduler,
+            #[cfg(feature = "audio")]
+            None,
+        )
+    }
+
+    #[test]
+    fn divider_drag_keeps_the_grab_offset_and_double_click_resets_only_in_place() {
+        let mut divider = TimelineDivider::default();
+        let now = Instant::now();
+        let start = Point::new(220., 606.);
+        let end = Point::new(220., 506.);
+        assert!(!divider.press(start, 228., now));
+        assert_eq!(divider.drag(Point::new(220., 605.)), None);
+        assert_eq!(divider.drag(end), Some(328.));
+        assert_eq!(divider.drag(start), Some(228.));
+        assert!(!divider.press(start, 228., now));
+        assert!(!divider.press(end, 328., now));
+        assert!(!divider.press(end, 328., now + Duration::from_secs(1)));
+        assert!(divider.press(end, 328., now + Duration::from_millis(1200)));
+        assert!(!divider.press(end, 328., now + Duration::from_millis(1300)));
+    }
+
+    #[test]
+    fn resizing_does_not_seek_or_suspend_lookahead() {
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        app.set_drag(Some(Control::ResizeTimeline));
+        app.on_pointer_moved(PhysicalPosition::new(80., 290.));
+        assert_eq!(app.intent().hovered, Some(Control::ResizeTimeline));
+        assert!(!scheduler.is_scrubbing());
+        app.on_pointer_released(MouseButton::Left);
+        assert_eq!(app.drag, None);
+        assert_eq!(app.playhead(), 0);
+        assert!(!app.clock.is_playing());
+    }
+
+    #[test]
+    fn fullscreen_restores_the_timeline_and_plain_restore_is_idempotent() {
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        assert!(app.intent().studio);
+        assert!(!app.intent().dock);
+        app.set_studio(false);
+        assert!(app.intent().dock);
+        app.toggle_fullscreen();
+        assert!(app.intent().studio);
+        assert!(!app.intent().dock);
+        app.set_studio(true);
+        assert!(app.intent().studio);
+        assert!(!app.intent().dock);
+    }
+
+    #[test]
+    fn right_drag_then_click_away_leaves_no_note_and_keeps_playback_paused() {
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        app.review.picture = fframes_skia_renderer::skia_safe::Rect::from_wh(640., 360.);
+        app.toggle_play();
+        app.on_pointer_moved(PhysicalPosition::new(90., 110.));
+        app.on_right_pressed();
+        assert!(!app.clock.is_playing());
+        app.on_pointer_moved(PhysicalPosition::new(300., 180.));
+        app.on_pointer_released(MouseButton::Right);
+        assert!(app.review.editing());
+        app.on_pointer_moved(PhysicalPosition::new(500., 140.));
+        app.on_pointer_pressed();
+        app.on_pointer_released(MouseButton::Left);
+        assert!(!app.review.is_open());
+        assert!(app.review.frames().next().is_none());
+        assert!(!app.clock.is_playing());
+    }
+
+    #[test]
+    fn resuming_keeps_prefetched_frames_unless_playback_restarts() {
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        app.seek_to(10, false);
+        app.toggle_play();
+        assert!(app.clock.is_playing());
+        assert!(scheduler.is_current_seek(10, 2));
+
+        app.seek_to(99, false);
+        app.toggle_play();
+        assert!(scheduler.is_current_seek(0, 4));
+    }
+
+    #[test]
+    fn failed_scrub_continues_at_the_latest_pointer_position() {
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        app.seek_to(10, false);
+        app.scrub_target = Some(20);
+        // A stale completion (even at the same position) and a failed lookahead
+        // frame must not advance the pending scrub.
+        for (position, epoch) in [(10, 1), (11, 2)] {
+            app.frame_ready(FrameReady::Failed { position, epoch });
+            assert_eq!(app.clock.position(), 10);
+            assert_eq!(app.scrub_target, Some(20));
+        }
+        app.frame_ready(FrameReady::Failed {
+            position: 10,
+            epoch: 2,
         });
+        assert_eq!(app.clock.position(), 20);
+        assert_eq!(app.scrub_target, Some(20));
+        app.frame_ready(FrameReady::Failed {
+            position: 20,
+            epoch: 3,
+        });
+        assert_eq!(app.scrub_target, None);
+        assert!(scheduler.is_current_seek(20, 3));
+    }
+
+    #[test]
+    fn a_timeline_drag_turns_lookahead_off_until_the_button_is_released() {
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        app.set_drag(Some(Control::Scene(0)));
+        assert!(!scheduler.is_scrubbing());
+        app.set_drag(Some(Control::Timeline));
+        assert!(scheduler.is_scrubbing());
+        app.on_pointer_released(MouseButton::Left);
+        assert!(!scheduler.is_scrubbing());
+        assert_eq!(app.drag, None);
     }
 }

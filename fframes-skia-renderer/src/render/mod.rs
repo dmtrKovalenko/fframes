@@ -10,6 +10,7 @@
 mod convert;
 mod filters;
 mod fingerprint;
+pub(crate) mod gpu_video;
 mod image;
 mod occlusion;
 mod resources;
@@ -163,6 +164,10 @@ pub struct RenderCache {
     /// there are sampled in place, all others are read back.
     #[cfg_attr(not(feature = "wgpu"), allow(dead_code))]
     shared_gpu: Option<u64>,
+    /// Defer the first failure until the tree traversal has balanced its canvas saves.
+    video_error: Option<fframes::media::FFramesMediaError>,
+    /// Draws the video frames the decoders kept on the GPU, when the context can.
+    video_frames: Option<std::sync::Arc<std::sync::Mutex<dyn gpu_video::GpuVideoSource>>>,
 }
 
 struct FilteredLayer {
@@ -196,12 +201,46 @@ impl RenderCache {
         self
     }
 
+    /// Draws decoded video frames that stayed on the GPU with `source`, which belongs to the
+    /// context of this cache. Without a source their pixels are downloaded.
+    pub(crate) fn with_video_frames(
+        mut self,
+        source: Option<std::sync::Arc<std::sync::Mutex<dyn gpu_video::GpuVideoSource>>>,
+    ) -> Self {
+        self.video_frames = source;
+        self
+    }
+
     /// An empty cache with `config` for the same context as this cache.
     pub fn cleared(&self, config: crate::SkiaCacheConfig) -> Self {
         Self {
             shared_gpu: self.shared_gpu,
+            video_frames: self.video_frames.clone(),
             ..Self::with_config(config)
         }
+    }
+
+    fn video_pixels(
+        &mut self,
+        result: fframes::media::Result<Arc<usvgr::PreloadedImageData>>,
+    ) -> Option<Arc<usvgr::PreloadedImageData>> {
+        match result {
+            Ok(pixels) => Some(pixels),
+            Err(err) => {
+                self.video_error.get_or_insert(err);
+                None
+            }
+        }
+    }
+
+    fn finish_frame(&mut self) -> fframes::FFramesRendererResult<()> {
+        if let Some(err) = self.video_error.take() {
+            // Do not replay partially recorded draws on a retry.
+            self.pictures = Generational::default();
+            self.filtered_layers = Generational::default();
+            return Err(err.into());
+        }
+        Ok(())
     }
 
     fn begin_frame(&mut self) {
@@ -268,6 +307,17 @@ impl RenderCache {
 /// Pass a `RenderCache` that persists across frames to get cross-frame caching of
 /// Skia paths and image assets.
 pub fn render_tree(tree: &usvgr::Tree, canvas: &Canvas, cache: &mut RenderCache) {
+    if let Err(err) = try_render_tree(tree, canvas, cache) {
+        fframes::log::error!("Rendering video frame failed: {err}");
+    }
+}
+
+/// Like [`render_tree`], but returns a failed video download or conversion to the caller.
+pub fn try_render_tree(
+    tree: &usvgr::Tree,
+    canvas: &Canvas,
+    cache: &mut RenderCache,
+) -> fframes::FFramesRendererResult<()> {
     cache.begin_frame();
 
     let ts = tree.view_box().to_transform(tree.size());
@@ -276,6 +326,7 @@ pub fn render_tree(tree: &usvgr::Tree, canvas: &Canvas, cache: &mut RenderCache)
     canvas.concat(&to_matrix(ts));
     render_nodes(tree.root(), canvas, cache);
     canvas.restore();
+    cache.finish_frame()
 }
 
 fn render_nodes(parent: &usvgr::Group, canvas: &Canvas, cache: &mut RenderCache) {
@@ -794,8 +845,14 @@ fn build_clip_group(
                 // A clip-path on a clip child intersects that child's
                 // contribution before it joins the union.
                 match (sub, child_group.clip_path()) {
-                    (Some(sub), Some(nested)) => build_clip_path(nested, cache)
-                        .and_then(|nested| sub.op(&nested, skia_safe::PathOp::Intersect)),
+                    (Some(sub), Some(nested)) => {
+                        build_clip_path(nested, cache).and_then(|nested| {
+                            sub.op(
+                                &nested.make_transform(&combined),
+                                skia_safe::PathOp::Intersect,
+                            )
+                        })
+                    }
                     (sub, None) => sub,
                     (None, _) => None,
                 }
@@ -1148,14 +1205,62 @@ fn render_raster_image(
     cache: &mut RenderCache,
     alpha: f32,
 ) {
+    // a decoded frame that stayed on the GPU: drawn from there, or from its pixels
+    if let Some(video) = fframes::media::resolve_gpu_video_frame(img) {
+        let drawn = cache.video_frames.as_ref().and_then(|source| {
+            // The copied planes have no mipmaps. Decide before copying so a small
+            // picture uses the normal filtered resize and mipmapped pixel path.
+            if rendering_mode == usvgr::ImageRendering::OptimizeQuality
+                && video_needs_filtering(
+                    canvas.local_to_device_as_3x3(),
+                    view_box,
+                    video.picture_size(),
+                    video.display_size(),
+                )
+            {
+                return None;
+            }
+            let mut context = canvas.recording_context()?;
+            source
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .image(&mut context, &video)
+        });
+        if let Some(image) = drawn {
+            // the frame is shown at its display size, which a resize can change
+            draw_raster_image(
+                &image,
+                Some(video.display_size()),
+                view_box,
+                rendering_mode,
+                canvas,
+                alpha,
+                false,
+            );
+        } else if let Some(pixels) = cache.video_pixels(video.pixels())
+            && let Some(image) = cache.image(&pixels).map(SkiaImage::image)
+        {
+            draw_raster_image(image, None, view_box, rendering_mode, canvas, alpha, true);
+        }
+        return;
+    }
+
     #[cfg(feature = "wgpu")]
     if let Some(layer) = fframes::resolve_wgpu_layer(img) {
         if let Some(image) = wgpu_layer::image(&layer, canvas, cache.shared_gpu) {
-            draw_raster_image(&image, view_box, rendering_mode, canvas, alpha);
+            draw_raster_image(&image, None, view_box, rendering_mode, canvas, alpha, false);
         } else if let Some(pixels) = layer.pixels()
             && let Some(image) = SkiaImage::new(&pixels)
         {
-            draw_raster_image(image.image(), view_box, rendering_mode, canvas, alpha);
+            draw_raster_image(
+                image.image(),
+                None,
+                view_box,
+                rendering_mode,
+                canvas,
+                alpha,
+                false,
+            );
         }
         return;
     }
@@ -1163,38 +1268,85 @@ fn render_raster_image(
     let Some(sk_image) = cache.image(img).map(SkiaImage::image) else {
         return;
     };
-    draw_raster_image(sk_image, view_box, rendering_mode, canvas, alpha);
+    draw_raster_image(
+        sk_image,
+        None,
+        view_box,
+        rendering_mode,
+        canvas,
+        alpha,
+        true,
+    );
 }
 
-/// Draws `sk_image` into the `view_box` of an `<image>` element.
-fn draw_raster_image(
-    sk_image: &skia_safe::Image,
-    view_box: usvgr::ViewBox,
-    rendering_mode: usvgr::ImageRendering,
-    canvas: &Canvas,
-    alpha: f32,
-) {
-    let (width, height) = (sk_image.width(), sk_image.height());
-    let Some(img_size) = usvgr::Size::from_wh(width as f32, height as f32) else {
-        return;
-    };
+/// Images drawn below this scale are sampled from mipmaps. From half size up bilinear
+/// filtering reads every source pixel.
+const MIPMAP_SCALE: f32 = 0.5;
 
-    // Compute the content-to-element transform as a single matrix.
-    // ViewBox::to_transform maps from self.rect (content space) to the Size
-    // argument (viewport).  For a raster image the content space is the image's
-    // intrinsic dimensions at the origin and the viewport is the element's
-    // width × height.  The element's (x, y) position is folded in by offsetting
-    // the translation component, keeping this to a single canvas.concat() call.
-    let vb_rect = view_box.rect;
-    let Some(viewport_size) = usvgr::Size::from_wh(vb_rect.width(), vb_rect.height()) else {
-        return;
+/// Account for both an explicit resize and the final placement of the image,
+/// including any transforms on its ancestors. As for mipmaps, use the less reduced axis.
+fn video_needs_filtering(
+    mut device: Matrix,
+    view_box: usvgr::ViewBox,
+    picture: (u32, u32),
+    display: (u32, u32),
+) -> bool {
+    let Some(transform) = raster_transform(display, view_box) else {
+        return true;
     };
+    device.pre_concat(&transform).pre_scale(
+        (
+            display.0 as f32 / picture.0 as f32,
+            display.1 as f32 / picture.1 as f32,
+        ),
+        None,
+    );
+    device.max_scale() < MIPMAP_SCALE
+}
+
+fn raster_transform((width, height): (u32, u32), view_box: usvgr::ViewBox) -> Option<Matrix> {
+    let img_size = usvgr::Size::from_wh(width as f32, height as f32)?;
+    let vb_rect = view_box.rect;
+    let viewport_size = usvgr::Size::from_wh(vb_rect.width(), vb_rect.height())?;
     let content_vb = usvgr::ViewBox {
         rect: img_size.to_non_zero_rect(0.0, 0.0),
         aspect: view_box.aspect,
     };
     let ts = content_vb.to_transform(viewport_size);
+    // translate(x, y) * ts — left-multiplying a translate just offsets tx, ty.
+    Some(to_matrix(usvgr::Transform::from_row(
+        ts.sx,
+        ts.ky,
+        ts.kx,
+        ts.sy,
+        ts.tx + vb_rect.x(),
+        ts.ty + vb_rect.y(),
+    )))
+}
 
+/// Draws `sk_image` into the `view_box` of an `<image>` element. `size` is the size the image
+/// is laid out at when that is not its own (a video frame on the GPU is scaled to the size its
+/// pixels would have had).
+///
+/// With `mipmaps` an image drawn below half its size is sampled from mipmaps, which Skia
+/// builds when the image is first drawn like this. Bilinear filtering alone reads 2x2
+/// source pixels per sample and skips the rest, which shows as moire and shimmer. Pass
+/// `false` for an image backed by a texture without mipmaps: Skia would copy it into a
+/// new texture on every draw.
+fn draw_raster_image(
+    sk_image: &skia_safe::Image,
+    size: Option<(u32, u32)>,
+    view_box: usvgr::ViewBox,
+    rendering_mode: usvgr::ImageRendering,
+    canvas: &Canvas,
+    alpha: f32,
+    mipmaps: bool,
+) {
+    let (width, height) = size.unwrap_or((sk_image.width() as u32, sk_image.height() as u32));
+    let Some(transform) = raster_transform((width, height), view_box) else {
+        return;
+    };
+    let vb_rect = view_box.rect;
     canvas.save();
     // Clip to the element's viewport: with preserveAspectRatio="...slice" the
     // scaled content overflows the element rect and must not leak outside it.
@@ -1203,31 +1355,43 @@ fn draw_raster_image(
         skia_safe::ClipOp::Intersect,
         true,
     );
-    // translate(x, y) * ts — left-multiplying a translate just offsets tx, ty.
-    canvas.concat(&to_matrix(usvgr::Transform::from_row(
-        ts.sx,
-        ts.ky,
-        ts.kx,
-        ts.sy,
-        ts.tx + vb_rect.x(),
-        ts.ty + vb_rect.y(),
-    )));
+    canvas.concat(&transform);
 
+    // The less reduced axis decides, like in the CPU renderer.
+    let minified = mipmaps
+        && rendering_mode == usvgr::ImageRendering::OptimizeQuality
+        && canvas.local_to_device_as_3x3().max_scale() < MIPMAP_SCALE;
+    let mipmap_mode = if !minified {
+        skia_safe::MipmapMode::None
+    } else if canvas.recording_context().is_some() {
+        skia_safe::MipmapMode::Linear
+    } else {
+        // Skia's CPU rasterizer takes about three times as long to blend two levels. One
+        // level costs nothing: it is the level the image is at most halved from.
+        skia_safe::MipmapMode::Nearest
+    };
     let sampling = match rendering_mode {
-        usvgr::ImageRendering::OptimizeQuality => skia_safe::SamplingOptions::new(
-            skia_safe::FilterMode::Linear,
-            skia_safe::MipmapMode::None,
-        ),
+        usvgr::ImageRendering::OptimizeQuality => {
+            skia_safe::SamplingOptions::new(skia_safe::FilterMode::Linear, mipmap_mode)
+        }
         usvgr::ImageRendering::OptimizeSpeed => skia_safe::SamplingOptions::new(
             skia_safe::FilterMode::Nearest,
             skia_safe::MipmapMode::None,
         ),
     };
+    // Skia ignores mipmaps under a strict constraint. The source is the whole image, so
+    // no pixel outside of it is sampled either way.
+    let constraint = if minified {
+        skia_safe::canvas::SrcRectConstraint::Fast
+    } else {
+        skia_safe::canvas::SrcRectConstraint::Strict
+    };
 
     let rect = skia_safe::Rect::from_wh(width as f32, height as f32);
+    let source = skia_safe::Rect::from_wh(sk_image.width() as f32, sk_image.height() as f32);
     canvas.draw_image_rect_with_sampling_options(
         sk_image,
-        Some((&rect, skia_safe::canvas::SrcRectConstraint::Strict)),
+        Some((&source, constraint)),
         rect,
         sampling,
         &{
@@ -1277,4 +1441,47 @@ fn render_svg_image(
 /// Convert a usvgr Transform to a Skia Matrix.
 fn to_matrix(ts: usvgr::Transform) -> Matrix {
     Matrix::new_all(ts.sx, ts.kx, ts.tx, ts.ky, ts.sy, ts.ty, 0.0, 0.0, 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Matrix, RenderCache, usvgr, video_needs_filtering};
+
+    #[test]
+    fn filtering_uses_the_scale_from_decoded_picture_to_device() {
+        let picture = (640, 360);
+        let quarter = (160, 90);
+        let needs_filtering = |display, width, scale| {
+            let view_box = usvgr::ViewBox {
+                rect: usvgr::NonZeroRect::from_xywh(0., 0., width, width * 9. / 16.).unwrap(),
+                aspect: Default::default(),
+            };
+            video_needs_filtering(Matrix::scale((scale, scale)), view_box, picture, display)
+        };
+        assert!(!needs_filtering(picture, 320., 1.));
+        assert!(needs_filtering(picture, 160., 1.));
+        assert!(needs_filtering(quarter, 160., 1.));
+        assert!(!needs_filtering(quarter, 640., 1.));
+        assert!(needs_filtering(picture, 640., 0.25));
+    }
+
+    #[test]
+    fn failed_video_conversion_fails_only_the_affected_frame() {
+        use fframes::media::FFramesMediaError::LibAVAllocationError;
+        let mut cache = RenderCache::new();
+        cache.begin_frame();
+        assert!(
+            cache
+                .video_pixels(Err(LibAVAllocationError("frame")))
+                .is_none()
+        );
+        assert!(matches!(
+            cache.finish_frame(),
+            Err(fframes::FFramesRendererError::MediaError(
+                LibAVAllocationError("frame")
+            ))
+        ));
+        cache.begin_frame();
+        cache.finish_frame().unwrap();
+    }
 }

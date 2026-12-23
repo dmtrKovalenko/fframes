@@ -103,7 +103,13 @@ impl Scope<'_> {
 
         let tree = svgr
             .into_svg_tree(self.options, &mut usvgr::Cache::default(), self.font_db)
-            .inspect_err(|e| log::warn!("fframes: render_svgr can not convert the tree: {e}"))
+            .inspect_err(|e| {
+                let message = format!("render_svgr can not convert the tree: {e}");
+                crate::log::warn!("{message}");
+                crate::diagnostics::report(crate::diagnostics::Diagnostic::RendererWarning {
+                    message,
+                });
+            })
             .ok()?;
         let image = rasterizer.rasterize(&tree, width, height)?;
         if let Some(key) = key {

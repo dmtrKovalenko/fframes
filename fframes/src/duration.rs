@@ -89,9 +89,12 @@ impl<'a> Duration<'a> {
     ) -> crate::error::Result<usize> {
         match self {
             Duration::FromAudio(audio) | Duration::FromVideo(audio) => Ok(
-                crate::audio_map::seconds_to_frames_floor(resolve_audio_duration(audio)?, fps),
+                crate::time_base::seconds_to_frames(resolve_audio_duration(audio)?, fps),
             ),
-            Duration::Seconds(seconds) => Ok((seconds * fps as f32) as usize),
+            Duration::Seconds(seconds) => Ok(crate::time_base::seconds_to_frames(
+                f64::from(*seconds),
+                fps,
+            )),
             Duration::Frames(frames) => Ok(*frames),
             Duration::Auto => {
                 let resolved_audio_map = related_audio_map

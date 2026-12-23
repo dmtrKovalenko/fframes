@@ -1,93 +1,37 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="landing/brand/fframes-wordmark-dark.svg" />
-    <img alt="fframes" src="landing/brand/fframes-wordmark.svg" width="360" />
-  </picture>
+    <img alt="fframes" src="landing/brand/fframes-wordmark.svg" width="290" align="bottom" />
+  </picture>&emsp;&emsp;<a href="https://trendshift.io/repositories/266160?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-266160" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/266160" alt="fframes on Trendshift" width="180" align="bottom" /></a>
 </p>
 
 <p align="center">
-  <b>Video vibe coding framework that is actually fast.</b><br />
-  Write your video in Rust and SVG, render it on the GPU.
+  <b>Video vibe coding framework that is actually fast.</b>
 </p>
 
 <p align="center">
   <a href="https://crates.io/crates/fframes"><img alt="crates.io" src="https://img.shields.io/crates/v/fframes.svg" /></a>
   <a href="https://docs.rs/fframes"><img alt="docs.rs" src="https://img.shields.io/docsrs/fframes" /></a>
-  <a href="./LICENSE.txt"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue.svg" /></a>
   <a href="https://x.com/fframes_rust"><img alt="@fframes_rust on X" src="https://img.shields.io/badge/X-@fframes__rust-black.svg" /></a>
 </p>
 
 https://github.com/user-attachments/assets/9fdfd7b6-121b-4b49-bbf4-6f34d240f3a5
 
-<p align="center">
-  <sub>This 128 second video was <a href="https://x.com/neogoose_btw/status/2104432561200279774">vibed in 48 minutes and rendered in 36 seconds</a>.<br />
-  It is an fframes project: <a href="examples/fframes-intro">examples/fframes-intro</a>.</sub>
-</p>
-
 ---
 
-## Ask your agent for a video
+## What is it for 
 
-fframes ships a skill for coding agents. Add it once:
+fframes is a framework for rendering videos from code. Assuming you are not going to write the thousands lines of code for a video yourself our goal is **quick and efficient** iteration speed for your AI agent, **great and useful real time preview for you**, and **fastest in industry rendering speed** (we are over 30x faster than remotion).
+
+## Get started 
+
+Start with a skill and ask your favorite AI agent to make something you want. Then iterate.
 
 ```sh
 npx skills add https://fframes.studio
 ```
 
-Then tell the agent what video you want. The skill walks it from an empty folder to a rendered `.mp4`: install
-fframes, create a project, design the motion, place the sound, check the result.
-
-The fframes API is explicit and verbose, which is [why it stayed unreleased for years](https://x.com/neogoose_btw/status/2104432563146444994).
-An agent with a good skill file writes that kind of code without complaint.
-
-## Your agent cannot watch the video
-
-A coding agent cannot play a video or listen to a soundtrack, so every generated project comes with a command line
-that turns the video into PNGs and text.
-
-<table>
-  <tr>
-    <th width="50%">Your agent</th>
-    <th width="50%">You</th>
-  </tr>
-  <tr>
-    <td valign="top">
-      <code>inspect</code> checks every frame without rendering pixels. It reports missing fonts or images, text cut off by the canvas, invalid SVG and panics, each with its time and scene.<br /><br />
-      <code>strip</code> lays evenly spaced frames out on one contact sheet, <code>onion</code> blends frames to show the path and easing of a movement, <code>frame</code> writes full-size PNGs.<br /><br />
-      <code>audio analyze</code> reports loudness (LUFS), true peak, clipping and silence per scene.
-    </td>
-    <td valign="top">
-      <code>preview</code> opens a GPU window with sound to play, pause, seek and step frame by frame.<br /><br />
-      The editor runs the video compiled to WebAssembly in the browser, with a timeline to scrub.<br /><br />
-      <code>render</code> writes the final file. <code>render --draft</code> encodes one scene at half size in about a second.
-    </td>
-  </tr>
-</table>
-
-Every command runs as `cargo run --release -- <command>` inside the project:
-
-| command | output |
-| --- | --- |
-| `timeline` | the scenes with their frame and second ranges, and every audio track with its mix settings |
-| `inspect` | problems in a frame every 0.25 s and the first and last frame of every scene; exit code 2 on errors |
-| `strip <scene> -n 12` | `strip.png`, a labelled contact sheet |
-| `frame <scene>@end,<scene>@50%` | full-size PNGs in `frames/` |
-| `onion "<scene>@0..<scene>@1s" -n 6` | `onion.png`, the blended movement |
-| `audio analyze --waveform w.png` | the loudness report and a waveform with scene lines and cue ticks |
-| `preview` | the real-time window, for a human |
-| `render [--draft]` | the video, or a part of it |
-
-`<scene>` is the name of a scene struct in your video. Times read as `120` (frame), `3.2s`, `50%`, `<scene>@1.2s`, and
-ranges like `<scene>@0..<scene>@1s`. Add `--json` to parse the output.
-
-## Why it is fast
-
-- The Skia backend draws on the GPU, Metal on macOS and Vulkan on Linux and Windows, about 10x faster than the built-in CPU backend.
-- Parts of a frame without `{expressions}` are hashed at compile time, so the renderers draw them once and reuse them.
-- fframes links ffmpeg's libav libraries instead of piping frames to a separate process.
-- When SVG is not enough, SkSL or pasted Shadertoy GLSL runs as a layer of any frame.
-
-## What your agent writes
+## Here is how your videos composed in the code 
 
 Every frame is an SVG tree returned by a Rust function, written with the `svgr!` macro. From
 [examples/hello-world](examples/hello-world/src/hello_world.rs), shortened: a square moves along a timeline and a line
@@ -149,11 +93,6 @@ impl Video for HelloWorldVideo<'_> {
 
 </details>
 
-The skill's guides are plain Markdown, so you can read them too:
-[the workflow](skills/fframes-video/SKILL.md), [the API cheat sheet](skills/fframes-video/references/api.md),
-[design](skills/fframes-video/references/design.md) and [sound](skills/fframes-video/references/audio.md).
-The full API reference is on [docs.rs/fframes](https://docs.rs/fframes).
-
 ## Native preview
 
 Play your project with `cargo run --release -- preview`. Click the video to pause, then use
@@ -165,6 +104,8 @@ Play your project with `cargo run --release -- preview`. Click the video to paus
 
 <!-- After editing this gallery, run `node scripts/build-examples-index.mjs` to update examples/README.md. -->
 
+<a name="inspiration"></a>
+
 ## Examples
 
 Select a poster to watch the video or a project name to browse the source.
@@ -174,8 +115,7 @@ Select a poster to watch the video or a project name to browse the source.
 - [Audio and video](#audio-and-video)
 - [Animation and rendering](#animation-and-rendering)
 
-From the repository root, try `just run podcast` to preview it in the editor or
-`just render podcast` to export it. See each project's README for setup and supported commands.
+From the repository root, use `just preview podcast` for the native player, `just run podcast` for the web editor, or `just render podcast` to export. Replace `podcast` with a project name below.
 
 <!-- Keep previews stacked so the gallery fits narrow screens on GitHub. -->
 
@@ -183,7 +123,7 @@ From the repository root, try `just run podcast` to preview it in the editor or
 
 #### [fframes-intro](examples/fframes-intro)
 
-The 128-second [launch video](https://x.com/neogoose_btw/status/2104432561200279774) syncs the animation to the beat of the soundtrack.
+The 128-second [launch video](https://x.com/0xfflock/status/2104432561200279774) syncs the animation to the beat of the soundtrack.
 
 <a href="https://github.com/user-attachments/assets/9fdfd7b6-121b-4b49-bbf4-6f34d240f3a5">
   <img alt="Watch fframes-intro" src="examples/_previews/fframes-intro.jpg" width="640" />
@@ -215,7 +155,7 @@ Our beta announcement video combines multiple scenes.
 
 #### [marketing](examples/marketing)
 
-Our marketing video.
+Our 2021 announcement video with audio visualization.
 
 <a href="https://github.com/user-attachments/assets/963e7f80-e13a-44a2-95de-63684e175006">
   <img alt="Watch marketing" src="examples/_previews/marketing.jpg" width="640" />
@@ -267,9 +207,17 @@ A rotating 3D monitor displays an SVG interface with a 3D cube and an SVG logo. 
 
 ### Audio and video
 
+#### [captions](examples/captions)
+
+Caption presets and custom word highlights using the `Captions` module.
+
+<a href="examples/_previews/captions.png">
+  <img alt="Caption presets and custom word highlights" src="examples/_previews/captions.png" width="640" />
+</a>
+
 #### [audio-announce](examples/audio-announce)
 
-An automated workflow to create audio visualisation with automated subtitles.
+Animated sound waves and automatic subtitles.
 
 <a href="https://github.com/user-attachments/assets/2b6706b8-562d-41fe-97aa-cc8198980001">
   <img alt="Watch audio-announce" src="examples/_previews/audio-announce.jpg" width="640" />
@@ -285,7 +233,7 @@ An audio visualization for a podcast placeholder video.
 
 #### [teej-podcast](examples/teej-podcast)
 
-Teej's podcast with video and chapters visualization.
+A two-speaker podcast with video and chapter markers.
 
 <a href="https://github.com/user-attachments/assets/fb57ae04-f908-4787-9ef0-bd440d36b1a4">
   <img alt="Watch teej-podcast" src="examples/_previews/teej-podcast.jpg" width="640" />
@@ -299,7 +247,7 @@ Decode a clip with non-square pixels at its intended display size. [View the ren
 
 #### [hello-world](examples/hello-world)
 
-A simple "hello world" video.
+A minimal video to start with if you want to read the code.
 
 <a href="https://github.com/user-attachments/assets/4731c533-c120-44d0-8022-e09600d0c52f">
   <img alt="Watch hello-world" src="examples/_previews/hello-world.jpg" width="640" />
@@ -307,7 +255,7 @@ A simple "hello world" video.
 
 #### [tiktok](examples/tiktok)
 
-A TikTok-like vertical video.
+A vertical video with audio visualization.
 
 <a href="https://github.com/user-attachments/assets/20dda3c9-8c44-4ea9-9663-860527d635be">
   <img alt="Watch tiktok" src="examples/_previews/tiktok.jpg" width="240" />
@@ -337,6 +285,14 @@ Animal illustrations with thousands of polygons stress-test the renderer.
   <img alt="Watch low-poly-art" src="examples/_previews/low-poly-art.jpg" width="640" />
 </a>
 
+#### [ripple](examples/ripple)
+
+Two butterfly koi circle a pond. A falling petal reveals the Bézier handles that shape the fish, and a second petal brings the color back.
+
+<a href="examples/ripple">
+  <img alt="Red and gold koi swimming among water lilies" src="e2e/snapshots/ripple/0.png" width="320" />
+</a>
+
 #### [pixel-memory](examples/pixel-memory)
 
 My dog's memorial video generator (totally randomized).
@@ -353,11 +309,93 @@ cargo fframes new my-video
 cd my-video && cargo run --release -- preview
 ```
 
+From this repository, preview any example with `just preview <example>`:
+
+```sh
+just preview hello-world
+just preview teej-podcast --software-decode
+```
+
+The preview timeline sits below landscape and square videos and to the left of portrait videos.
+The bottom timeline grows into extra vertical space. Hover over its top edge to reveal
+the resize handle. Drag to resize the filmstrip and waveforms, or double-click the
+edge to restore automatic sizing.
+Drag the filmstrip to scrub, or click a scene marker to pause on its first frame. Use `[` and `]`
+to jump between scenes and `,` and `.` to step one frame. Press `Space` to play or pause.
+Fullscreen keeps the timeline visible. In a window, press `Shift+T` to hide the timeline and
+`T` to bring it back.
+
+Right-click the picture to pause and comment, or hold the right button and drag to
+draw freehand. Release to type at the starting point. Drag with either button to add
+more strokes. Hold Shift while dragging for a rectangle. Click outside the input
+before typing to discard the draft and its marks.
+Use `Cmd/Ctrl+Z` to undo text edits and marks in order, and `Cmd/Ctrl+Shift+Z` to redo.
+On macOS, use Option with the arrow keys to move by word or paragraph and Command
+to move to the ends of lines or the draft. Hold Shift to select as you move.
+`Option+Delete` and `Ctrl+W` delete the preceding word. `Cmd+Delete` deletes to
+the start of the displayed line and `Ctrl+U` deletes to the previous line break.
+Use `Shift+Enter` or `Option+Enter` for a new line. Press `Enter`
+or click the arrow to send. The picture stays paused. Press `Esc` to discard a draft.
+
+The JSON field `anchor` holds the original right-click position as `[x, y]` in video
+pixels. Drawing and undoing marks leave the anchor in place.
+
+During playback and scrubbing, comments and their marks fade in and out within five
+seconds on either side of the annotated frame. The window ends at scene boundaries.
+A comment made during a crossfade appears only while both scenes overlap. Click a
+comment card or an orange timeline marker to open the full note and jump to its frame.
+The left and right arrow keys browse sent comments, including multiple comments on
+the same frame. Press `Space` to resume playback.
+
+In a terminal, each send shows the note and frame first, followed by the video,
+scene, timecode, pin and any annotated PNG. Set `NO_COLOR=1` for plain text. Pipe stdout or use
+`preview --json` to receive one flushed JSON line per submission, even while the
+window is open. The event starts with `"event":"fframes.review"`, `text` and `frame`.
+If present, `image_path` comes next so the agent can open the drawing right away.
+
+After the first submission, click **Copy all** above the timeline or use
+`Cmd/Ctrl+Shift+C` to copy every submitted comment for an agent. The clipboard
+always contains the JSON lines in submission order, including marks and comments from
+other scenes. Unsent drafts stay out of the export.
+Comments live in memory until the window closes. An agent running a [live review](skills/fframes-video/SKILL.md#follow-live-preview-comments)
+should keep reading stdout until the preview exits and process the last lines on exit.
+Submitting a comment does not start a new agent turn.
+Each event includes the video title, zero-based frame,
+FPS, seconds, timecode, overlapping scenes and their local frames, text and annotations.
+Anchors, rectangles and freehand stroke `bounds` use video pixels from the top left,
+independent of the window size. Bounds give the sampled stroke's `x`, `y`, `width`
+and `height`. Inspect the PNG for the shape and direction of a drawing.
+
+Submitting a drawing or selection saves a full-resolution PNG of the frame with that
+comment’s marks. Both stdout and **Copy all** include the absolute `image_path`, e.g.
+`/tmp/fframes-review/1797216000123456789.png` on Unix. Other platforms use the system
+temporary directory. The image stays local after the preview closes. An agent on a
+different machine needs a copy of the file. Text-only comments omit `image_path`.
+Freehand points stay in memory for playback. The rendered video is unchanged.
+
+On macOS the studio tries VideoToolbox for supported source videos and falls back to software
+for unsupported formats. `preview --software-decode` uses the CPU for decoding while keeping
+the selected drawing backend. Playback and filmstrip workers release idle source decoders.
+The GPU preview draws each scene through Skia directly into the window drawable or swapchain.
+The default buffer holds up to four prepared scene trees, and only the frame under the pointer
+is prepared while you drag the timeline. Decoders reuse the pixel buffers of frames that no
+scene tree holds any more. The native player can also draw through Skia on the CPU, directly
+into the window buffer. This is separate from the tiny-skia project backend selected by
+`cargo fframes new --backend cpu`.
+
 `cargo fframes new` takes `--template single-scene|multi-scene`, `--format landscape|portrait|square|uhd`, `--fps`,
 `--title` and `--backend`. On macOS and Linux (arm64, x86_64) the first build downloads prebuilt Skia and ffmpeg
 libraries and takes under a minute on a fast machine; other targets and feature combinations
-compile them from source (up to ~20 minutes). Later builds take seconds. `--backend cpu` skips Skia (no preview window, slower renders). To track `main`, install with
+compile them from source (up to ~20 minutes). Later builds take seconds. To track `main`, install with
 `--git https://github.com/dmtrKovalenko/fframes`.
+
+A project generated with `--backend cpu` skips Skia and does not include the `preview` command.
+To inspect a frame without the preview window, run:
+
+```sh
+cargo fframes new my-cpu-video --backend cpu --yes
+cd my-cpu-video && cargo run --release -- frame 1s
+```
 
 ## Requirements
 
@@ -419,13 +457,14 @@ nix-shell
 <summary><b>Windows</b></summary>
 
 On Windows ffmpeg is not compiled from source. Instead fframes links a prebuilt **FFmpeg 9.0** shared build
-(for example `ffmpeg-n9.0-latest-win64-gpl-shared-9.0.zip` from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases/tag/latest))
+(for example [`ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0.zip`](https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59/ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0.zip)
+from the month-end [BtbN/FFmpeg-Builds `autobuild-2026-10-31-12-59` release](https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-10-31-12-59), the same archive Windows CI uses; the `latest` release no longer has FFmpeg 9.0 builds)
 and needs LLVM for bindgen:
 
 ```powershell
 winget install LLVM.LLVM
 # unzip the ffmpeg build somewhere, then point the build to it:
-$env:FFMPEG_DIR = "C:\ffmpeg-n9.0-latest-win64-gpl-shared-9.0"
+$env:FFMPEG_DIR = "C:\ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0"
 $env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"
 # the ffmpeg DLLs must be reachable when building (proc macros load them) and running
 $env:PATH = "$env:FFMPEG_DIR\bin;$env:PATH"
