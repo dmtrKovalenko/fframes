@@ -16,3 +16,8 @@ ffmpeg -hide_banner -loglevel warning -y -i ../why.mp4 \
   -hls_segment_filename 'assets/hls/%v/segment-%03d.m4s' \
   -var_stream_map 'v:0,a:0,name:1080p v:1,a:1,name:720p' \
   -master_pl_name master.m3u8 'assets/hls/%v/index.m3u8'
+
+# Both outputs above run at 60 fps. FFmpeg omits this HLS attribute.
+awk '/^#EXT-X-STREAM-INF:/ && !/FRAME-RATE=/ { $0=$0 ",FRAME-RATE=60.000" } NF' \
+  assets/hls/master.m3u8 > assets/hls/master.tmp
+mv assets/hls/master.tmp assets/hls/master.m3u8

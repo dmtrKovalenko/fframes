@@ -4,8 +4,8 @@ A 20 second promo with pixel objects, a perspective carousel, thermal shaders an
 
 https://github.com/user-attachments/assets/3c51ccae-3541-4c79-817c-f544cf83e415
 
-From the repository root, `just run made-of-motion` opens it in the editor with live reload and
-`just render made-of-motion` writes the full video to a file.
+From the repository root, use `just preview made-of-motion` to watch in the native player
+or `just render made-of-motion` to export the video.
 
 ## Credits
 

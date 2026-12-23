@@ -93,54 +93,61 @@ impl Video for HelloWorldVideo<'_> {
 
 </details>
 
-## Inspiration
+## Native preview
 
-Here is a list of some of the examples we store in the repo. Feel free to ~~inspire~~ steal them for your videos. Click an example name to browse its source, or a poster for a preview.
+Play your project with `cargo run --release -- preview`. Click the video to pause, then use
+`,` and `.` to step one frame at a time. [See the native player and its controls](fframes-native-player/).
+
+<a href="fframes-native-player/">
+  <img src="fframes-native-player/screenshots/fframes-intro.webp" width="800" alt="Native player paused on the GPU scene, above a filmstrip and three audio lanes" />
+</a>
+
+<!-- After editing this gallery, run `node scripts/build-examples-index.mjs` to update examples/README.md. -->
+
+<a name="inspiration"></a>
+
+## Examples
+
+Select a poster to watch the video or a project name to browse the source.
+
+- [Motion and launch videos](#motion-and-launch-videos)
+- [Shaders and 3D](#shaders-and-3d)
+- [Audio and video](#audio-and-video)
+- [Animation and rendering](#animation-and-rendering)
+
+From the repository root, use `just preview podcast` for the native player or `just render podcast` to export. For projects with an `editor/editor-bridge` directory, `just run podcast` opens the web editor. Replace `podcast` with a project name below.
+
+<!-- Keep previews stacked so the gallery fits narrow screens on GitHub. -->
+
+### Motion and launch videos
 
 #### [fframes-intro](examples/fframes-intro)
 
-The 128 second [launch video](https://x.com/0xfflock/status/2104432561200279774), everything placed on the beat grid of its soundtrack.
+The 128-second [launch video](https://x.com/0xfflock/status/2104432561200279774) syncs the animation to the beat of the soundtrack.
 
 <a href="https://github.com/user-attachments/assets/9fdfd7b6-121b-4b49-bbf4-6f34d240f3a5">
   <img alt="Watch fframes-intro" src="examples/_previews/fframes-intro.jpg" width="640" />
 </a>
 
-#### [made-of-motion](examples/made-of-motion)
-
-A 20 second promo with pixel objects, a perspective carousel, thermal shaders and per-exposure vector ink, an adaptation of a reference film.
-
-<a href="https://github.com/user-attachments/assets/3c51ccae-3541-4c79-817c-f544cf83e415">
-  <img alt="Watch made-of-motion" src="examples/_previews/made-of-motion.jpg" width="480" />
-</a>
-
-#### [hello-world](examples/hello-world)
-
-A simple "hello world" video. A good start if you want to really read the code.
-
-<a href="https://github.com/user-attachments/assets/4731c533-c120-44d0-8022-e09600d0c52f">
-  <img alt="Watch hello-world" src="examples/_previews/hello-world.jpg" width="640" />
-</a>
-
-#### [arm](examples/arm)
-
-An animated robo arm movement video using 3D capabilities.
-
-<a href="https://github.com/user-attachments/assets/f752ebc6-6d7c-4304-abb6-27becc64801c">
-  <img alt="Watch arm" src="examples/_previews/arm.jpg" width="640" />
-</a>
-
 #### [signal-lab](examples/signal-lab)
 
-A 24 second motion study: product UI, data storytelling and a technical explainer.
+A 24-second motion study with animated product UI, charts and a technical explainer.
 
 <a href="https://github.com/user-attachments/assets/d03e5fe7-4782-4a67-9571-e435ed367477">
   <img alt="Watch signal-lab" src="examples/_previews/signal-lab.jpg" width="640" />
 </a>
 
+#### [made-of-motion](examples/made-of-motion)
+
+A 20-second adaptation of a reference film with pixel art, a perspective carousel, thermal shaders and vector ink.
+
+<a href="https://github.com/user-attachments/assets/3c51ccae-3541-4c79-817c-f544cf83e415">
+  <img alt="Watch made-of-motion" src="examples/_previews/made-of-motion.jpg" width="480" />
+</a>
 
 #### [beta](examples/beta)
 
-A complicated multi-scene example (our beta announce video).
+Our beta announcement video combines multiple scenes.
 
 <a href="https://github.com/user-attachments/assets/fee736cc-e6e4-4ad6-b2a8-ca2ad287ab53">
   <img alt="Watch beta" src="examples/_previews/beta.jpg" width="640" />
@@ -148,15 +155,17 @@ A complicated multi-scene example (our beta announce video).
 
 #### [marketing](examples/marketing)
 
-Our announcement video from 2021. With audio visualization.
+Our 2021 announcement video with audio visualization.
 
 <a href="https://github.com/user-attachments/assets/963e7f80-e13a-44a2-95de-63684e175006">
   <img alt="Watch marketing" src="examples/_previews/marketing.jpg" width="640" />
 </a>
 
+### Shaders and 3D
+
 #### [shaders](examples/shaders)
 
-GPU shader layers composed with SVG: an SkSL background and a Shadertoy raymarcher clipped into a card.
+SVG clips a Shadertoy raymarcher into a card over an SkSL background.
 
 <a href="https://github.com/user-attachments/assets/2a97f8d0-abb9-4b24-9149-cde560b1efcb">
   <img alt="Watch shaders" src="examples/_previews/shaders.jpg" width="640" />
@@ -166,7 +175,7 @@ GPU shader layers composed with SVG: an SkSL background and a Shadertoy raymarch
 
 A 31-second shader promo with reference audio, a moving panel wall, native preview footage and 18 GPU shader programs, rendered with Skia on Metal or Vulkan.
 
-The preview is silent: its soundtrack is not in the repository.
+The preview is silent because the repository omits the soundtrack.
 
 <a href="https://github.com/user-attachments/assets/53bed61f-6478-471b-81c1-125a3054ee18">
   <img alt="Watch shader-mode" src="examples/_previews/shader-mode.jpg" width="640" />
@@ -180,18 +189,27 @@ A minimal shader clip built to make banding and motion artifacts easy to spot.
   <img alt="Watch neon-triangle" src="examples/_previews/neon-triangle.jpg" width="640" />
 </a>
 
+#### [arm](examples/arm)
+
+In this 37-second GPU-rendered 3D short, a robot spells fframes, drops a letter and picks it up again.
+
+<a href="https://github.com/user-attachments/assets/f752ebc6-6d7c-4304-abb6-27becc64801c">
+  <img alt="Watch arm" src="examples/_previews/arm.jpg" width="640" />
+</a>
 
 #### [svg-in-3d](examples/svg-in-3d)
 
-An svgr UI on the screen of a turning 3D monitor, showing a 3D cube with the svgr logo: four nested levels of SVG and 3D that never leave the GPU.
+A rotating 3D monitor displays an SVG interface with a 3D cube and an SVG logo. All four layers stay on the GPU.
 
 <a href="https://github.com/user-attachments/assets/09432a37-4bd9-42ac-b068-ce92f59695af">
   <img alt="Watch svg-in-3d" src="examples/_previews/svg-in-3d.jpg" width="640" />
 </a>
 
+### Audio and video
+
 #### [captions](examples/captions)
 
-A showcase of different effects available for `Captions` module in fframes
+Caption presets and custom word highlights using the `Captions` module.
 
 <a href="examples/_previews/captions.png">
   <img alt="Caption presets and custom word highlights" src="examples/_previews/captions.png" width="640" />
@@ -199,7 +217,7 @@ A showcase of different effects available for `Captions` module in fframes
 
 #### [audio-announce](examples/audio-announce)
 
-Beautiful sound waves audio visualization + subtitles for your video.
+Animated sound waves and automatic subtitles.
 
 <a href="https://github.com/user-attachments/assets/2b6706b8-562d-41fe-97aa-cc8198980001">
   <img alt="Watch audio-announce" src="examples/_previews/audio-announce.jpg" width="640" />
@@ -215,16 +233,29 @@ An audio visualization for a podcast placeholder video.
 
 #### [teej-podcast](examples/teej-podcast)
 
-Teej's podcast with 2 speakers video and chapters visualization.
+A two-speaker podcast with video and chapter markers.
 
 <a href="https://github.com/user-attachments/assets/fb57ae04-f908-4787-9ef0-bd440d36b1a4">
   <img alt="Watch teej-podcast" src="examples/_previews/teej-podcast.jpg" width="640" />
 </a>
 
+#### [anamorphic-video](examples/anamorphic-video)
+
+Decode a clip with non-square pixels at its intended display size. [View the rendered frame](e2e/snapshots/anamorphic-video/50p.png).
+
+### Animation and rendering
+
+#### [hello-world](examples/hello-world)
+
+A minimal video to start with if you want to read the code.
+
+<a href="https://github.com/user-attachments/assets/4731c533-c120-44d0-8022-e09600d0c52f">
+  <img alt="Watch hello-world" src="examples/_previews/hello-world.jpg" width="640" />
+</a>
 
 #### [tiktok](examples/tiktok)
 
-A TikTok-like vertical video with audio visualization 
+A vertical video with audio visualization.
 
 <a href="https://github.com/user-attachments/assets/20dda3c9-8c44-4ea9-9663-860527d635be">
   <img alt="Watch tiktok" src="examples/_previews/tiktok.jpg" width="240" />
@@ -232,7 +263,7 @@ A TikTok-like vertical video with audio visualization
 
 #### [lottie](examples/lottie)
 
-An 18 second vertical launch video for Lottie support: every animation is a Lottie file and the music is synthesized in Rust.
+An 18-second vertical video with Lottie animations and music synthesized in Rust.
 
 <a href="https://github.com/user-attachments/assets/3736d334-624b-42b5-870d-0afd39cfe3ff">
   <img alt="Watch lottie" src="examples/_previews/lottie.jpg" width="240" />
@@ -248,7 +279,7 @@ One splash screen per conference talk, rendered in batch.
 
 #### [low-poly-art](examples/low-poly-art)
 
-A renderer stress test: animal art with a lot of polygons.
+Animal illustrations with thousands of polygons stress-test the renderer.
 
 <a href="https://github.com/user-attachments/assets/71f0b506-e37b-4e56-8064-b9bbc57cdfad">
   <img alt="Watch low-poly-art" src="examples/_previews/low-poly-art.jpg" width="640" />

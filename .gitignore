@@ -5,6 +5,7 @@ bin/out
 out*.mp4
 out*.webm
 out*.mov
+landing/why.mp4
 .bsb.lock
 test_render/
 .merlin

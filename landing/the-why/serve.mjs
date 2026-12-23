@@ -4,13 +4,15 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 const root = path.resolve(process.argv[2] || fileURLToPath(new URL('.', import.meta.url))) + path.sep;
 const port = Number(process.argv[3] || 4173);
-const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.jpg': 'image/jpeg', '.mp4': 'video/mp4', '.vtt': 'text/vtt', '.m3u8': 'application/vnd.apple.mpegurl', '.m4s': 'video/mp4', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };
+const types = { '.html': 'text/html', '.xml': 'application/xml', '.txt': 'text/plain', '.json': 'application/json', '.css': 'text/css', '.js': 'text/javascript', '.rs': 'text/plain; charset=utf-8', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.mp4': 'video/mp4', '.vtt': 'text/vtt', '.m3u8': 'application/vnd.apple.mpegurl', '.m4s': 'video/mp4', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };
 http.createServer((req, res) => {
   try {
     const pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
     let file = path.resolve(root, '.' + pathname);
     if (file !== root.slice(0, -1) && !file.startsWith(root)) { res.writeHead(403).end(); return; }
-    if (statSync(file).isDirectory()) file = path.join(file, 'index.html');
+    const entry = statSync(file, { throwIfNoEntry: false });
+    if (entry?.isDirectory()) file = path.join(file, 'index.html');
+    else if (!entry && !path.extname(file)) file += '.html';
     const stat = statSync(file);
     if (!stat.isFile()) throw new Error('Not a file');
     const headers = { 'Content-Type': types[path.extname(file)] || 'application/octet-stream', 'Accept-Ranges': 'bytes' };

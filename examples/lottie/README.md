@@ -4,8 +4,8 @@ An 18 second vertical launch video for Lottie support: every animation is a Lott
 
 https://github.com/user-attachments/assets/3736d334-624b-42b5-870d-0afd39cfe3ff
 
-From the repository root, `just run lottie` opens it in the editor with live reload and
-`just render lottie` writes the full video to a file.
+From the repository root, use `just preview lottie` to watch in the native player
+or `just render lottie` to export the video.
 
 ## Credits
 
