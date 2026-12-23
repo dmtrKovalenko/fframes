@@ -14,6 +14,17 @@ function loadHls() {
   return hlsLibrary;
 }
 
+// The default 5 Mbps ceiling starts a large player at 720p. Let the first
+// segment fill the display, then adapt to measured download speeds as usual.
+function initialBandwidth(video) {
+  const connection = navigator.connection;
+  if (connection?.saveData) return 1e6;
+  const height =
+    (video.clientHeight || video.parentElement.clientHeight) * devicePixelRatio;
+  const mbps = height > 720 ? 10 : height > 480 ? 5 : 1.8;
+  return Math.min(mbps, connection?.downlink || mbps) * 1e6;
+}
+
 const counted = new Set();
 function filmGoals(video, file, from, automatic, signal) {
   const film = new URL(file, document.baseURI).pathname.slice(1, -4);
@@ -138,6 +149,7 @@ export function attachFilm(
     if (!Hls?.isSupported()) return native ? useSource(stream, mp4) : mp4();
     hls = new Hls({
       capLevelToPlayerSize: true,
+      abrEwmaDefaultEstimateMax: initialBandwidth(video),
       maxBufferLength: 12,
       maxMaxBufferLength: 20,
       backBufferLength: 12,
