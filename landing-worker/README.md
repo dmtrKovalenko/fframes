@@ -49,7 +49,7 @@ These are the homepage events.
 
 | Event | What it counts |
 | --- | --- |
-| `GitHub click` | Repository links, with `placement` set to `header`, `hero` or `star`. A click does not confirm a GitHub star. |
+| `GitHub click` | Repository links, with `placement` set to `header`, `hero`, `star` or `footer`. A click does not confirm a GitHub star. |
 | `Outbound click` | Other external links, including Docs, Sources and Benchmark. Includes `location`, `host` and `path`. |
 | `Copy command` | A successful clipboard write. The `command` is `skill` or `cargo`. |
 | `Film play` | Requested playback. Muted autoplay and hover previews are excluded. |

@@ -21,13 +21,7 @@ function trackLink(event) {
   const area = link.closest("header, section, footer, dialog");
   const placement = area?.id || area?.localName || "hero";
   if (link.href === "https://github.com/dmtrKovalenko/fframes") {
-    track("GitHub click", {
-      placement: link.matches(".star-link")
-        ? "star"
-        : link.matches(".repo")
-          ? "header"
-          : "hero",
-    });
+    track("GitHub click", { placement });
   } else {
     track("Outbound click", {
       location: placement,

@@ -30,9 +30,12 @@ for (const query of [
     html,
     /<link rel="canonical" href="https:\/\/fframes\.studio\/"/
   );
+  const repository = 'href="https://github.com/dmtrKovalenko/fframes"';
   const header = html.match(/<header[\s\S]*?<\/header>/)?.[0];
+  const footer = html.match(/<footer[\s\S]*?<\/footer>/)?.[0];
   assert.ok(header?.includes('href="https://docs.rs/fframes"'));
-  assert.ok(header.includes('href="https://github.com/dmtrKovalenko/fframes"'));
+  assert.ok(header.includes(repository));
+  assert.ok(footer?.includes(`${repository}>GitHub</a>`));
   assert.ok(
     html.includes(
       'href="https://docs.rs/fframes/latest/fframes/#minimal-video"'
