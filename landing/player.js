@@ -331,14 +331,16 @@ for (const take of [motion, crane]) {
   const { video, fps, last } = take;
   take.button.onclick = () => selectFilm(take);
   // A cached film can briefly lose decoded data when reset to frame zero.
-  // In that case the browser fires seeked without a second loadeddata.
-  video.onloadeddata = video.onseeked = event => {
+  // The seek can then finish without another loadeddata event.
+  function revealFrame(afterSeek) {
     if (take !== current || video.readyState < 2) return;
-    if (event.type === "seeked" && video.paused)
+    if (afterSeek && video.paused)
       showFrame(Math.floor(video.currentTime * fps));
     video.hidden = false;
     expand.disabled = false;
-  };
+  }
+  video.onloadeddata = () => revealFrame(false);
+  video.onseeked = () => revealFrame(true);
   video.onplaying = () => {
     if (take !== current) return video.pause();
     stopFollowing();
