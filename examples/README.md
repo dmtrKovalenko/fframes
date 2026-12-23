@@ -9,7 +9,7 @@ Select a poster to watch the video or a project name to browse the source.
 - [Audio and video](#audio-and-video)
 - [Animation and rendering](#animation-and-rendering)
 
-From the repository root, use `just preview podcast` for the native player, `just run podcast` for the web editor, or `just render podcast` to export. Replace `podcast` with a project name below.
+From the repository root, use `just preview podcast` for the native player or `just render podcast` to export. For projects with an `editor/editor-bridge` directory, `just run podcast` opens the web editor. Replace `podcast` with a project name below.
 
 <!-- Keep previews stacked so the gallery fits narrow screens on GitHub. -->
 
