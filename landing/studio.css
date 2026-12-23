@@ -467,14 +467,14 @@ h3 {
 .program {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--count), minmax(0, 1fr));
   border-block: 1px solid var(--line);
 }
 .program::after {
   content: "";
   position: absolute;
   bottom: -1px;
-  width: 25%;
+  width: calc(100% / var(--count));
   height: 2px;
   background: var(--orange);
   transform: translateX(calc(var(--film, 0) * 100%));
@@ -501,6 +501,9 @@ h3 {
   border-radius: 4px;
   opacity: 0.7;
   transition: opacity 0.22s;
+}
+#choose-ripple::before {
+  background-position: center 8%;
 }
 .distant .program button::before {
   background: none;
@@ -753,6 +756,58 @@ h3 {
 }
 .gallery:not(.distant) .strip button {
   background-image: url(strips.webp);
+}
+/* Give the portrait cut the same stage as the widescreen films. The SVG
+   drawings fill only the margins, behind the complete 4:5 picture. */
+#ripple .film {
+  isolation: isolate;
+  background: radial-gradient(ellipse at 43% 78%, #13535a, #071824 80%);
+}
+#ripple .film :is(img, video) {
+  object-fit: contain;
+}
+#ripple .inline-film:not(:fullscreen) {
+  background: transparent;
+}
+.gallery:not(.distant) #ripple .strip button {
+  background-image: url(preview/ripple.webp);
+  background-size: 600% 100%;
+  aspect-ratio: 1;
+}
+@media (min-width: 631px), (orientation: landscape) {
+  .gallery:not(.distant) #ripple .film::before,
+  .gallery:not(.distant) #ripple .film::after {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    background: center / contain no-repeat;
+  }
+  #ripple .film::before {
+    width: 40%;
+    right: -6%;
+    aspect-ratio: 854/674;
+    rotate: -106deg;
+    opacity: 0.62;
+  }
+  #ripple .film::after {
+    width: 37%;
+    left: -9%;
+    top: -6%;
+    aspect-ratio: 53/35;
+    rotate: 11deg;
+    opacity: 0.82;
+  }
+  .gallery:not(.distant) #ripple .film::before {
+    background-image: url(preview/ripple-ink.svg);
+  }
+  .gallery:not(.distant) #ripple .film::after {
+    background-image: url(preview/ripple-lily.svg);
+  }
+}
+@media (max-width: 630px) and (orientation: portrait) {
+  #ripple .film {
+    aspect-ratio: 4/5;
+  }
 }
 .strip button:is(:hover, :focus-visible) {
   outline: 2px solid var(--orange);
@@ -1278,6 +1333,9 @@ dialog {
 }
 dialog::backdrop {
   background: #100f0ef7;
+}
+dialog:has([poster$="/ripple.webp"]) {
+  --ratio: 4 / 5;
 }
 body:has(dialog[open]) {
   overflow: hidden;

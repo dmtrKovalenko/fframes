@@ -1,3 +1,5 @@
+import { filmGoals } from "./film-goals.js";
+
 // All full films on the homepage share one lazy copy of hls.js.
 let hlsLibrary;
 function loadHls() {
@@ -25,58 +27,24 @@ function initialBandwidth(video) {
   return Math.min(mbps, connection?.downlink || mbps) * 1e6;
 }
 
-const counted = new Set();
-function filmGoals(video, file, from, automatic, signal) {
-  const film = new URL(file, document.baseURI).pathname.slice(1, -4);
-  const intro = film === "made-of-motion" || film === "fframes-demo";
-  function once(name, extra, interactive = true) {
-    const key = [name, from, film].join("/");
-    if (counted.has(key)) return;
-    counted.add(key);
-    window.plausible?.(name, { props: { film, from, ...extra }, interactive });
-  }
-  function played() {
-    if (video.paused || video.readyState < 2) return;
-    if (!automatic()) once("Film play");
-    if (intro && !video.muted && video.volume > 0) once("Intro unmuted");
-  }
-  // Capture ended before teardown. Reaching the end from a chapter counts
-  // as a finish, but use played ranges to distinguish a full view.
-  const options = { signal, capture: true };
-  video.addEventListener("volumechange", played, options);
-  video.addEventListener("playing", played, options);
-  video.addEventListener(
-    "ended",
-    () => {
-      if (!video.ended) return;
-      const ranges = video.played;
-      let seconds = 0;
-      for (let i = 0; i < ranges.length; i++)
-        seconds += ranges.end(i) - ranges.start(i);
-      const auto = automatic();
-      once(
-        intro ? "Intro finished" : "Film finished",
-        {
-          playback: auto ? "autoplay" : "manual",
-          watched: seconds >= 0.95 * video.duration ? "95%+" : "partial",
-        },
-        !auto
-      );
-    },
-    options
-  );
-  return () => once("Film error", { reason: "playback failed" }, false);
-}
-
 // A session belongs to one video and one selection. Abort it on switch or
 // close, even if the library or an MP4 fallback is still on the way.
 export function attachFilm(
   video,
-  { file, stream, from, start, onAttach, onError, automatic = () => false }
+  {
+    file,
+    stream,
+    from,
+    test,
+    start,
+    onAttach,
+    onError,
+    automatic = () => false,
+  }
 ) {
   const session = new AbortController();
   const { signal } = session;
-  const reportError = filmGoals(video, file, from, automatic, signal);
+  const goals = filmGoals(video, file, from, automatic, signal, test);
   let hls, blob;
   let pending = start;
   let playing = true;
@@ -93,7 +61,7 @@ export function attachFilm(
 
   function failed() {
     if (signal.aborted) return;
-    reportError();
+    goals.error();
     onError?.();
   }
   function metadata(progressive = false) {
@@ -121,6 +89,7 @@ export function attachFilm(
     // at frame zero matters. A queued seek wins over the previous source.
     if (video.src) playing = !video.paused;
     pending ??= video.currentTime;
+    goals.remember();
   }
   // Hosts without byte ranges cannot seek until they have the entire MP4.
   async function buffer() {

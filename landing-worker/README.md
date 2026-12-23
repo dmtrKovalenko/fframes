@@ -38,11 +38,58 @@ These are the homepage events.
 | `Intro finished` | Either of those two films reached the end. |
 | `Film finished` | Another film reached the end. |
 | `Film error` | Playback failed after trying the stream and MP4. |
+| `Default film shown` | The visitor saw the randomly assigned film in a player. |
+| `Default film watched` | That film reached the end with at least 95% played. |
 
 Film goals count once per film and player per page load. Filter by `film` and `from`
 (`review` or `showcase`). Finishes include `playback` (`manual` or `autoplay`) and
 `watched` (`95%+` or `partial`), based on the browser's played ranges.
-Autoplay finishes and errors are non-interactive. There is no intro experiment or visitor assignment.
+Autoplay finishes, errors and both default film events are non-interactive.
 
 [The Why](../landing/the-why/app.js) also tracks `Film progress` at 25%, 50% and 75% watched,
 `Film replay`, `Scene play`, `Fact preview` and `Share`.
+
+### Compare default films
+
+1. In the Plausible site settings for `fframes.studio`, open **Goals** and add two
+   **Custom Event** goals named `Default film shown` and `Default film watched`.
+   Keep their display names identical to the event names.
+2. In [Custom properties](https://plausible.io/docs/custom-props/props-dashboard),
+   add `variant`. Optionally add `playback` to split finishes by manual playback and autoplay.
+3. Select a fixed date range. Filter by each goal in turn, then open **Properties**,
+   select `variant` and read **Visitors**. For each row, divide visitors who watched
+   by visitors shown that same variant. Multiply by 100 for a percentage.
+   [Plausible's CR column](https://plausible.io/docs/ab-testing) uses all site visitors.
+
+For a table of counts and rates, set `PLAUSIBLE_API_KEY` in your local environment
+to a [read-only Stats API key](https://plausible.io/docs/stats-api). Run
+`node landing-worker/film-report.mjs` for the last 30 days or pass a start and
+end date in `YYYY-MM-DD` format. No key is needed in Cloudflare or the browser.
+
+| Player | Film | Variant |
+| --- | --- | --- |
+| Floating | Made of Motion | `review-v1/made-of-motion` |
+| Floating | After the Ray Trace | `review-v1/after-the-rain` |
+| Showcase | fframes launch video | `showcase-v1/fframes-demo` |
+| Showcase | After the Ray Trace | `showcase-v1/after-the-rain` |
+| Showcase | Shader Mode | `showcase-v1/shader-mode` |
+| Showcase | Arm 3D | `showcase-v1/arm` |
+| Showcase | Ripple (Koi) | `showcase-v1/ripple` |
+
+Each player independently draws one film with equal odds. The tabs keep their order.
+Local storage holds only the two film names. Shared links bypass the test for the
+specified player. Switching films ends that player's test for this page view.
+Blocked storage leaves the original defaults in place without tracking a variant.
+The Why has a separate watch page. Bump the affected experiment version in
+[film-goals.js](../landing/film-goals.js) when changing its lineup or cuts.
+Set a player's experiment to `null` to restore its first tab as the default.
+
+An exposure requires a visible tab and at least 45% of the player in view, or an
+explicit play request. Only the assigned film can convert. Playback must cover the
+opening, at least 95% of distinct film time and the final half-second, then reach
+the end in a visible tab. Skipped time and repeat loops add no extra credit.
+The homepage queues events locally on preview hosts.
+
+Compare films **within each player**. The floating player can autoplay and the
+showcase requires a click. Shorter clips have an advantage. Playback cannot
+confirm attention. Use the counts alongside the rates before choosing a default.

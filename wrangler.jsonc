@@ -13,7 +13,7 @@
   "assets": {
     "directory": "./landing",
     "binding": "ASSETS",
-    "run_worker_first": ["/", "/index.html", "/after-the-rain.mp4", "/shader-mode.mp4", "/arm.mp4", "/made-of-motion.mp4", "/fframes-demo.mp4"]
+    "run_worker_first": ["/", "/index.html", "/after-the-rain.mp4", "/shader-mode.mp4", "/arm.mp4", "/made-of-motion.mp4", "/fframes-demo.mp4", "/ripple.mp4"]
   },
   "previews": {}
 }

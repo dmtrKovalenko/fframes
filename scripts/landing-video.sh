@@ -9,8 +9,8 @@
 # landing/<name>.mp4              H.264 with faststart for fallback playback and download
 #
 # name defaults to fframes-demo, the Introducing fframes film in the showcase.
-# Renditions keep the aspect ratio of the input and
-# its frame rate. Segments are 4 seconds long and every one starts with a keyframe, so the
+# Renditions keep the input aspect ratio and frame rate. Scale the short side
+# so a 1080-wide portrait stays native. Each 4-second segment starts with a keyframe, so the
 # player can switch quality and seek on any segment boundary. Cloudflare serves files of at
 # most 25 MiB; the segments are far below that, which is why the stream can use more bits
 # than a single progressive file could.
@@ -37,13 +37,16 @@ else
   streams='v:0,name:1080p v:1,name:720p v:2,name:480p'
   sound=(-an)
 fi
+scale_to() {
+  echo "scale='if(lt(iw,ih),min($1,iw),-2)':'if(lt(iw,ih),-2,min($1,ih))':flags=lanczos"
+}
 # Signed composition offsets keep frame zero at time zero in native HLS and
 # Media Source Extensions, even when H.264 reorders frames.
 ffmpeg -hide_banner -loglevel warning -y -i "$input" \
   -filter_complex "[0:v]split=3[a][b][c];\
-[a]scale=-2:'min(1080,ih)':flags=lanczos[v1080];\
-[b]scale=-2:'min(720,ih)':flags=lanczos[v720];\
-[c]scale=-2:'min(480,ih)':flags=lanczos[v480]" \
+[a]$(scale_to 1080)[v1080];\
+[b]$(scale_to 720)[v720];\
+[c]$(scale_to 480)[v480]" \
   -map '[v1080]' -map '0:a:0?' -map '[v720]' -map '0:a:0?' -map '[v480]' -map '0:a:0?' \
   -c:v libx264 -preset slow -pix_fmt yuv420p -profile:v high -level:v 4.2 \
   -crf:v:0 20 -maxrate:v:0 7000k -bufsize:v:0 14000k \
@@ -78,7 +81,7 @@ else
     k = 22 * 1024 * 1024 * 8 / 1000 * 0.97 / duration - 96
     print int(k < 2500 ? k : 2500)
   }')
-  fallback=(-vf "scale=-2:'min(720,ih)':flags=lanczos" -c:v libx264 -preset slow -crf 24
+  fallback=(-vf "$(scale_to 720)" -c:v libx264 -preset slow -crf 24
     -maxrate "${kbps}k" -bufsize "$((kbps * 2))k" -profile:v high -level:v 4.1
     -pix_fmt yuv420p -c:a aac -b:a 96k)
 fi

@@ -97,13 +97,17 @@
         function () {
           (window.plausible.q = window.plausible.q || []).push(arguments);
         };
+      // Previews exercise the same events without sending test traffic.
+      if (
+        ["fframes.studio", "www.fframes.studio"].includes(location.hostname)
+      ) {
+        const tracker = document.createElement("script");
+        tracker.fetchPriority = "low";
+        tracker.dataset.domain = "fframes.studio";
+        tracker.src = "https://plausible.io/js/script.js";
+        document.head.append(tracker);
+      }
     </script>
-    <script
-      async
-      fetchpriority="low"
-      data-domain="fframes.studio"
-      src="https://plausible.io/js/script.js"
-    ></script>
   </head>
   <body id="top">
     <svg
@@ -675,6 +679,41 @@
                 <a
                   href="https://github.com/dmtrKovalenko/fframes/tree/main/examples/arm"
                   aria-label="Arm 3D sources"
+                  >Sources
+                  <svg class="out" aria-hidden="true">
+                    <use href="#external" />
+                  </svg>
+                </a>
+              </div>
+            </div>
+          </div>
+          <div class="premiere" id="ripple">
+            <div class="screening">
+              <a
+                class="film"
+                href="ripple.mp4"
+                data-tab-title="Ripple (Koi)"
+                data-stream="hls/ripple/master.m3u8"
+                data-chapters="Pond Petal Ripple Ink Bloom Return"
+                data-loop
+                aria-label="Play Ripple (Koi)"
+              >
+                <img src="ripple.webp" alt="" loading="lazy" />
+                <i data-duration="00:12">
+                  <svg class="glyph" aria-hidden="true" viewBox="0 0 17 16">
+                    <use href="#play-icon" />
+                  </svg>
+                </i>
+              </a>
+            </div>
+            <div class="credits">
+              <span class="mono">48 FPS</span>
+              <h3><em>Ripple</em></h3>
+              <div class="film-info">
+                <span>SVG + audio</span>
+                <a
+                  href="https://github.com/dmtrKovalenko/fframes/tree/main/examples/ripple"
+                  aria-label="Ripple sources"
                   >Sources
                   <svg class="out" aria-hidden="true">
                     <use href="#external" />

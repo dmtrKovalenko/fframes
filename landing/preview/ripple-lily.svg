@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-246 -180 530 350" stroke-linejoin="round">
+<defs>
+<linearGradient id="leaf" x2=".3" y2="1"><stop stop-color="#5cac83"/><stop offset=".5" stop-color="#11716d"/><stop offset="1" stop-color="#003944"/></linearGradient>
+<linearGradient id="bloom" x2=".3" y2="1"><stop stop-color="#fff4c6"/><stop offset=".55" stop-color="#ffadb4"/><stop offset="1" stop-color="#f54c72"/></linearGradient>
+<g id="pad"><path id="blade" d="M98 10 100 16 98 22 91 26 89 32 90 38 87 43 85 49 85 56 81 61 74 63 70 67 66 71 59 73 56 78 54 86 48 88 42 89 37 93 31 92 24 90 19 94 14 98 8 98 2 100 -4 102 -10 98 -15 93 -21 94 -27 93 -32 90 -39 92 -46 92 -50 86 -54 81 -59 78 -62 72 -65 67 -73 66 -78 64 -81 58 -85 53 -88 48 -86 40 -87 35 -92 30 -94 25 -96 19 -101 14 -102 8 -97 1 -96 -4 -96 -10 -93 -16 -94 -22 -97 -29 -95 -35 -90 -39 -89 -45 -84 -49 -78 -52 -76 -58 -75 -65 -71 -69 -67 -74 -64 -80 -57 -81 -50 -80 -46 -84 -41 -88 -35 -89 -31 -94 -26 -100 -19 -98 -13 -96 -7 -98 -1 -96 5 -93 11 -97 17 -100 23 -97 29 -95 35 -94 38 -88 42 -83 49 -84 55 -82 60 -78 66 -77 71 -73 72 -65 74 -59 79 -56 81 -50 84 -45 92 -42 95 -37 94 -30 95 -24 96 -19 93 -12Q42-3 8 0Z" fill="url(#leaf)" stroke="#a6ecbd" stroke-width=".75"/>
+<path d="M0 0Q55 24 95 24M51 18Q61 33 90 36M0 0Q46 43 85 57M44 36Q49 54 72 63M0 0Q27 51 57 76M27 45Q26 62 49 88M0 0Q8 58 28 91M10 52Q4 68 17 96M0 0Q-12 61 -4 102M-8 56Q-20 70 -16 93M0 0Q-30 51 -36 90M-25 47Q-40 56 -49 88M0 0Q-44 37 -62 71M-38 35Q-55 38 -75 66M0 0Q-58 21 -88 49M-51 22Q-69 19 -87 35M0 0Q-61 1 -98 17M-54 4Q-70 -5 -99 4M0 0Q-55 -19 -93 -16M-50 -14Q-62 -27 -97 -30M0 0Q-47 -37 -87 -48M-45 -31Q-52 -48 -76 -56M0 0Q-33 -52 -66 -75M-32 -45Q-33 -63 -54 -80M0 0Q-13 -57 -36 -89M-15 -51Q-10 -67 -26 -100M0 0Q7 -59 -4 -97M3 -53Q14 -68 8 -96M0 0Q27 -55 29 -95M21 -51Q36 -61 39 -86M0 0Q43 -42 58 -78M36 -40Q53 -44 71 -74M0 0Q54 -25 80 -54M47 -25Q65 -24 88 -44M0 0Q60 -6 95 -25M54 -8Q70 -1 93 -11" fill="none" stroke="#ffefcf" opacity=".34" stroke-width=".65"/>
+<circle cx="-28" cy="18" r="5" fill="#c3fae5" opacity=".38"/><circle cx="-30" cy="16" r="1" fill="#fff"/><circle cx="-38" cy="23" r="2" fill="#c3fae5"/></g>
+<g id="p"><path d="M0 0C-44-36-18-65 0-100 17-77 42-31 0 0" fill="url(#bloom)" stroke="#ffefd9" stroke-width="1.8"/><path d="M0-1Q-13-37-1-91-29-48 0-1" fill="#fff6ce" opacity=".32"/></g>
+<g id="row"><use href="#p" transform="rotate(3) scale(1.08)"/><use href="#p" transform="rotate(41) scale(1.08)"/><use href="#p" transform="rotate(81) scale(1.02)"/><use href="#p" transform="rotate(121) scale(1.02)"/><use href="#p" transform="rotate(164) scale(1.04)"/><use href="#p" transform="rotate(204) scale(1.01)"/><use href="#p" transform="rotate(243) scale(1.03)"/><use href="#p" transform="rotate(285) scale(1.01)"/><use href="#p" transform="rotate(324) scale(1.09)"/></g>
+<path id="flake" d="M-24 0C-10-3 9-22 24-7L20-2 26 0C12 20-13 13-24 0" fill="url(#bloom)" stroke="#fff6ce"/>
+</defs>
+<g fill="none" stroke="#99dddf">
+<circle cx="190" cy="-89" r="41" opacity=".24"/><circle cx="190" cy="-89" r="36" opacity=".32"/>
+</g>
+<use href="#flake" transform="translate(190 -89) rotate(-17) scale(.58)"/>
+<use href="#flake" transform="translate(257 11) rotate(43) scale(.26)"/>
+<use href="#pad" transform="translate(-107 28) rotate(-49) scale(1.31)"/>
+<use href="#pad" transform="translate(59 57) rotate(-47) scale(.83)"/>
+<circle cx="9" cy="15" r="80" fill="#021929" opacity=".44"/>
+<use href="#row"/><use href="#row" transform="rotate(21) scale(.74)"/><use href="#row" transform="rotate(42) scale(.47)"/>
+<circle r="19" fill="#f69c20"/><path fill="none" stroke="#fff6ce" stroke-width="3.9" stroke-linecap="round" d="M0 0h.1M-2 2h.1M0 -4h.1M3 4h.1M-6 -1h.1M6 -4h.1M-2 7h.1M-4 -7h.1M8 3h.1M-8 3h.1M4 -9h.1M3 9h.1M-9 -5h.1M11 -2h.1M-6 9h.1M-1 -12h.1M9 8h.1M-12 1h.1M9 -9h.1M-1 13h.1M-9 -10h.1M14 2h.1M-12 8h.1M3 -14h.1M7 13h.1M-14 -5h.1M14 -6h.1M-6 14h.1M-5 -15h.1M14 8h.1M-16 4h.1M9 -14h.1M3 17h.1M-14 -11h.1M17 -1h.1M-12 13h.1M0 -18h.1M12 14h.1M-18 -2h.1M15 -11h.1M-3 19h.1M-10 -16h.1M19 5h.1M-18 9h.1M7 -19h.1M8 19h.1M-18 -9h.1M20 -6h.1"/>
+</svg>

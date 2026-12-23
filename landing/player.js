@@ -1,7 +1,7 @@
 import { attachFilm } from "./stream.js";
+import { defaultFilm } from "./film-goals.js";
 
-// The floating window plays one complete film at a time. Keep both video
-// elements mounted: moving one in the DOM can invalidate WebKit seeks.
+// Keep the videos mounted. Moving one in the DOM can invalidate WebKit seeks.
 const scene = document.querySelector("#review");
 const $ = selector => scene.querySelector(selector);
 const choices = $(".takes");
@@ -17,8 +17,11 @@ const status = $("#film-status");
 const source = $(".chrome a");
 const dialog = document.querySelector("dialog");
 
+const [motionButton, craneButton] = choices.children;
 const motion = {
-  button: choices.firstElementChild,
+  name: "motion",
+  heading: ["Made of", "motion"],
+  button: motionButton,
   file: movie.href,
   stream: movie.dataset.stream,
   source: source.href,
@@ -30,7 +33,9 @@ const motion = {
 };
 const craneLink = document.querySelector("#after-the-rain .film");
 const crane = {
-  button: choices.lastElementChild,
+  name: "crane",
+  heading: ["After the", "Ray Trace"],
+  button: craneButton,
   file: craneLink.href,
   stream: craneLink.dataset.stream,
   source: document.querySelector("#after-the-rain .film-info a").href,
@@ -43,6 +48,18 @@ const crane = {
 crane.video.id = "crane-film";
 crane.video.setAttribute("aria-label", crane.button.title);
 motion.video.after(crane.video);
+const takes = [motion, crane];
+function linkedTake() {
+  const name = new URLSearchParams(location.search).get("review");
+  return takes.find(take => take.name === name);
+}
+let test = linkedTake()
+  ? null
+  : defaultFilm(
+      "review",
+      takes.map(take => take.file)
+    );
+const initialTake = takes[test?.index ?? 0];
 
 let current,
   visible = false,
@@ -51,8 +68,11 @@ let current,
   request;
 const frame = () => range.valueAsNumber;
 const two = n => String(n).padStart(2, "0");
-const time = n =>
-  [Math.floor(n / 1440), Math.floor(n / 24) % 60, n % 24].map(two).join(":");
+function time(n) {
+  const fps = Math.round(current.fps);
+  const seconds = Math.floor(n / fps);
+  return [Math.floor(seconds / 60), seconds % 60, n % fps].map(two).join(":");
+}
 const position = $("#position");
 const orbit = $(".orbit");
 
@@ -98,27 +118,29 @@ function showFrame(n) {
   position.textContent = time(n);
 }
 
-function selectFilm(take) {
+function selectFilm(take, updateUrl = true) {
   const previous = current;
   if (previous) {
+    if (previous !== take) test = null;
     stopFollowing();
     playback?.abort();
     playback = null;
     previous.video.hidden = true;
     previous.button.setAttribute("aria-pressed", "false");
+    scene.classList.remove(previous.name);
+  }
+  if (updateUrl) {
     const url = new URL(location.href);
-    if (take === crane) url.searchParams.set("review", "crane");
-    else url.searchParams.delete("review");
+    url.searchParams.set("review", take.name);
     url.hash = "review";
     history.replaceState(history.state, "", url);
   }
   current = take;
   take.button.setAttribute("aria-pressed", "true");
-  scene.classList.toggle("crane", take === crane);
+  scene.classList.add(take.name);
   const title = $("#motion-title");
-  title.firstChild.textContent = take === crane ? "After the" : "Made of";
-  title.querySelector("em").firstChild.textContent =
-    take === crane ? "Ray Trace" : "motion";
+  title.firstChild.textContent = take.heading[0];
+  title.querySelector("em").firstChild.textContent = take.heading[1];
   $(".chrome span").textContent = take.button.title;
   source.href = take.source;
   source.setAttribute("aria-label", take.button.title + " sources");
@@ -215,6 +237,7 @@ function load() {
     file: take.file,
     stream: take.stream,
     from: "review",
+    test,
     start: frameTime(),
     automatic: () => intent === "auto",
     onAttach: playIfVisible,
@@ -245,6 +268,7 @@ function playIfVisible() {
 
 function sync() {
   const { video } = current;
+  if (visible && !dialog.open) test?.show();
   if (shouldPlay()) {
     if (!playback) load();
     else if (video.src) playIfVisible();
@@ -321,7 +345,7 @@ expand.onclick = async () => {
     video.webkitEnterFullscreen?.();
   }
 };
-for (const take of [motion, crane]) {
+for (const take of takes) {
   const { video, fps, last } = take;
   take.button.onclick = () => selectFilm(take);
   // A cached film can briefly lose decoded data when reset to frame zero.
@@ -437,8 +461,9 @@ schedule();
 choices.hidden = false;
 $(".dock").hidden = false;
 motion.button.setAttribute("aria-pressed", "false");
-selectFilm(
-  new URLSearchParams(location.search).get("review") === "crane"
-    ? crane
-    : motion
-);
+function fromLocation() {
+  const take = linkedTake() ?? initialTake;
+  if (current !== take) selectFilm(take, false);
+}
+fromLocation();
+addEventListener("popstate", fromLocation);

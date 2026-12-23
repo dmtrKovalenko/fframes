@@ -11,6 +11,7 @@ const get = (path, headers) => fetch(new URL(path, base), { headers });
 for (const query of [
   "",
   "?review=crane",
+  "?film=ripple",
   "?film=arm",
   "?intro=a",
   "?intro=b",
@@ -46,6 +47,7 @@ for (const query of [
   assert.ok(html.includes('aria-label="Play Arm 3D"'));
   assert.ok(html.includes('aria-label="Play After the Ray Trace"'));
   assert.ok(html.includes('href="made-of-motion.mp4"'));
+  assert.ok(html.includes('href="ripple.mp4"'));
   assert.ok(
     html.includes(
       'href="https://github.com/dmtrKovalenko/fframes/tree/main/render-bench/vs-remotion"'

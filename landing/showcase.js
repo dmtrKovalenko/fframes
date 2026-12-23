@@ -1,4 +1,5 @@
 import { attachFilm } from "./stream.js";
+import { defaultFilm } from "./film-goals.js";
 
 const $ = selector => document.querySelector(selector);
 const dialog = $("dialog");
@@ -17,6 +18,7 @@ function playMovie(video, link, start, onError) {
     file: link.href,
     stream: link.dataset.stream,
     from: "showcase",
+    test,
     start,
     onAttach(playing) {
       // Leave the controls available when the browser requires another tap.
@@ -29,6 +31,18 @@ function playMovie(video, link, start, onError) {
   });
 }
 
+// Native loop skips the ended event. Let the first pass count, then replay
+// a seamless cut only while its player remains on screen.
+function replayLoop(video, link) {
+  if (!link.hasAttribute("data-loop") || document.hidden || !video.ended)
+    return false;
+  const bounds = video.getBoundingClientRect();
+  if (bounds.top >= innerHeight || bounds.bottom <= 0) return false;
+  video.currentTime = 0;
+  video.play().catch(() => {});
+  return true;
+}
+
 function openMobile(link, start) {
   $("#title").textContent = titleOf(selected);
   $("#download").href = link.href;
@@ -39,21 +53,26 @@ function openMobile(link, start) {
   dialog.showModal();
   $("#close animateTransform").beginElement?.();
   feature.poster = link.querySelector("img").src;
+  feature.onended = () => {
+    if (dialog.open) replayLoop(feature, link);
+  };
   playMovie(feature, link, start, () => {
     $("#feature-error").hidden = false;
   });
 }
 
-// Each row of strips.webp and its silent preview use these six source times.
+// Six source times and the row of the contact sheet. Ripple has its own
+// square thumbnails because the film is portrait.
 const strips = [
-  ["arm.mp4", [3.9, 9, 12, 17.6, 25, 31]],
-  ["shader-mode.mp4", [2, 5, 10.5, 13, 19, 23.5]],
-  ["after-the-rain.mp4", [0, 12, 26.25, 34, 45.75, 55.5]],
-  ["fframes-demo.mp4", [4, 24, 38, 54, 70, 114]],
+  ["arm.mp4", [3.9, 9, 12, 17.6, 25, 31], 0],
+  ["shader-mode.mp4", [2, 5, 10.5, 13, 19, 23.5], 1],
+  ["after-the-rain.mp4", [0, 12, 26.25, 34, 45.75, 55.5], 2],
+  ["fframes-demo.mp4", [4, 24, 38, 54, 70, 114], 3],
+  ["ripple.mp4", [0, 2.5, 4, 6, 8, 10.5], 0],
 ];
 
 function addStrips() {
-  strips.forEach(([file, shots], row) => {
+  strips.forEach(([file, shots, row]) => {
     const link = $(`.film[href="${file}"]`);
     const strip = document.createElement("div");
     strip.className = "strip";
@@ -197,10 +216,14 @@ $("#close").onclick = () => dialog.close();
 dialog.addEventListener("close", () => {
   if (!dialog.open && !inline) playback?.abort();
 });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && dialog.open) feature.pause();
+});
 // Keep the tabs in a fixed order when changing the featured film.
-// With scripting off, all four posters remain ordinary playable links.
+// With scripting off, the posters remain ordinary playable links.
 const program = $(".program");
 const panels = Array.from(document.querySelectorAll(".premiere"));
+program.style.setProperty("--count", panels.length);
 const titleOf = panel =>
   panel.querySelector("h3").textContent.trim().replace(/\s+/g, " ");
 const tabs = panels.map((panel, index) => {
@@ -242,11 +265,34 @@ const tabs = panels.map((panel, index) => {
   program.append(tab);
   return tab;
 });
-let selected;
+function linkedPanel() {
+  const url = new URL(location.href);
+  return (
+    panels.find(p => p.id === url.hash.slice(1)) ??
+    panels.find(p => p.id === url.searchParams.get("film"))
+  );
+}
+let test = linkedPanel()
+  ? null
+  : defaultFilm(
+      "showcase",
+      panels.map(p => p.querySelector(".film").href)
+    );
+const initialPanel = panels[test?.index ?? 0];
+let selected, exposure;
 function select(index, updateUrl = true) {
   const next = panels[index];
+  if (updateUrl) {
+    const url = new URL(location.href);
+    url.searchParams.set("film", next.id);
+    url.hash = "showcase";
+    history.replaceState(history.state, "", url);
+  }
   if (selected === next) return;
   if (selected) {
+    test = null;
+    exposure?.disconnect();
+    if (dialog.open) dialog.close();
     selected.dispatchEvent(new Event("stoppreview"));
     inline?.close();
   }
@@ -267,25 +313,35 @@ function select(index, updateUrl = true) {
     );
   }
   selected = next;
-  if (updateUrl) {
-    const url = new URL(location.href);
-    if (index) url.searchParams.set("film", next.id);
-    else url.searchParams.delete("film");
-    url.hash = "showcase";
-    history.replaceState(history.state, "", url);
-  }
 }
 function fromLocation() {
-  const url = new URL(location.href);
-  const panel =
-    panels.find(p => p.id === url.hash.slice(1)) ??
-    panels.find(p => p.id === url.searchParams.get("film"));
-  select(panel ? panels.indexOf(panel) : 0, false);
+  select(panels.indexOf(linkedPanel() ?? initialPanel), false);
 }
 fromLocation();
 addEventListener("popstate", fromLocation);
 program.hidden = false;
 addStrips();
+
+// Count the default poster even if nobody presses Play. A page load or a
+// thumbnail further down the page is not an exposure.
+if (test) {
+  const screen = selected.querySelector(".screening");
+  exposure = new IntersectionObserver(
+    ([entry]) => {
+      if (entry.intersectionRatio < 0.45 || document.hidden) return;
+      test?.show();
+      exposure.disconnect();
+      exposure = null;
+    },
+    { threshold: 0.45 }
+  );
+  function observeScreen() {
+    exposure?.disconnect();
+    if (test && !document.hidden) exposure?.observe(screen);
+  }
+  document.addEventListener("visibilitychange", observeScreen);
+  observeScreen();
+}
 
 // On reload, restore the fragment after the browser restores its saved scroll
 // offset. Leave Back and Forward alone so visitors return to their own place.
@@ -306,6 +362,8 @@ if (location.hash === "#showcase") {
 }
 
 function openFilm(link, start) {
+  // A play request can precede the observer callback, especially on mobile.
+  test?.show();
   selected.dispatchEvent(new Event("stoppreview"));
   if (inline) {
     if (start === undefined) inline.toggle();
@@ -450,6 +508,7 @@ function playInline(link, start) {
   video.ondurationchange = video.onseeked = video.ontimeupdate = update;
   video.onloadeddata = () => wrap.classList.add("started");
   video.onended = () => {
+    if (replayLoop(video, link)) return;
     const focus = tools.contains(document.activeElement);
     close();
     if (focus) link.focus({ preventScroll: true });
