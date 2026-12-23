@@ -3,8 +3,8 @@ import { attachFilm } from "./stream.js";
 const $ = selector => document.querySelector(selector);
 const dialog = $("dialog");
 const feature = $("#feature");
-const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 const mobile = matchMedia("(pointer: coarse) and (max-width: 900px)");
+const canHover = matchMedia("(hover: hover)");
 const stamp = seconds =>
   new Date(Math.floor(seconds) * 1000).toISOString().slice(14, 19);
 let inline;
@@ -37,7 +37,7 @@ function openMobile(link, start) {
     selected.querySelector(".film-info a").cloneNode(true)
   );
   dialog.showModal();
-  if (!reduced.matches) $("#close animateTransform").beginElement?.();
+  $("#close animateTransform").beginElement?.();
   feature.poster = link.querySelector("img").src;
   playMovie(feature, link, start, () => {
     $("#feature-error").hidden = false;
@@ -107,9 +107,6 @@ previewShots($(".wide"), "the-why.mp4");
 // A filmstrip preview packs six 36-frame cuts at 24 fps. Download only
 // on hover or keyboard focus. The full film starts at the source time.
 function previewShots(link, file, strip) {
-  const allowed = matchMedia(
-    "(hover:hover) and (prefers-reduced-motion:no-preference)"
-  );
   const video = document.createElement("video");
   video.muted = video.playsInline = true;
   video.setAttribute("aria-hidden", "true");
@@ -159,7 +156,7 @@ function previewShots(link, file, strip) {
   function hover(target, start, duration) {
     function enter(event) {
       if (
-        !allowed.matches ||
+        !canHover.matches ||
         navigator.connection?.saveData ||
         (strip && inline) ||
         dialog.open
@@ -190,7 +187,7 @@ function previewShots(link, file, strip) {
   if (!strip) hover(link, 0);
   if (strip)
     Array.from(strip.children).forEach((shot, i) => hover(shot, 1.5 * i, 1.5));
-  allowed.addEventListener("change", stop);
+  canHover.addEventListener("change", stop);
   dialog.addEventListener("beforetoggle", stop);
   link.closest(".premiere, .panorama").addEventListener("stoppreview", stop);
   document.addEventListener("visibilitychange", stop);
@@ -259,7 +256,7 @@ function select(index, updateUrl = true) {
     tabs[i].setAttribute("aria-selected", String(!panel.hidden));
   });
   program.style.setProperty("--film", index);
-  if (selected && !reduced.matches) {
+  if (selected) {
     const direction = index > panels.indexOf(selected) ? 1 : -1;
     next.animate(
       [

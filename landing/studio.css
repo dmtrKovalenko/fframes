@@ -677,19 +677,17 @@ h3 {
   font-size: clamp(29px, 5vw, 95px);
 }
 @supports (animation-timeline: view()) {
-  @media (prefers-reduced-motion: no-preference) {
-    .panorama .film {
-      animation: aperture linear both;
-      animation-timeline: view();
-      animation-range: entry 0% entry 100%;
+  .panorama .film {
+    animation: aperture linear both;
+    animation-timeline: view();
+    animation-range: entry 0% entry 100%;
+  }
+  @keyframes aperture {
+    from {
+      clip-path: inset(0 30%);
     }
-    @keyframes aperture {
-      from {
-        clip-path: inset(0 30%);
-      }
-      to {
-        clip-path: inset(0);
-      }
+    to {
+      clip-path: inset(0);
     }
   }
 }
@@ -1341,7 +1339,7 @@ figcaption a {
 }
 
 /* Hover and compact layouts */
-@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+@media (hover: hover) {
   .strip button:is(:hover, :focus-visible) {
     transform: translateY(-5px);
   }
@@ -1350,8 +1348,6 @@ figcaption a {
     position: absolute;
     inset: 100% 0 -5px;
   }
-}
-@media (hover: hover) {
   .section-heading a:hover,
   nav a:hover,
   .credits a:hover,
@@ -2129,28 +2125,5 @@ figcaption a {
 @container (max-width: 248px) {
   .chrome .out {
     display: none;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .trace,
-  .keyframe {
-    display: none;
-  }
-  .thumb {
-    cy: 38px;
-  }
-  :root {
-    scroll-behavior: auto;
-  }
-  *,
-  *::before,
-  *::after {
-    transition: none !important;
-    animation: none !important;
-  }
-  .window,
-  .dock {
-    transform: none;
   }
 }

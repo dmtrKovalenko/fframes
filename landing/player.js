@@ -4,7 +4,6 @@ import { attachFilm } from "./stream.js";
 // elements mounted: moving one in the DOM can invalidate WebKit seeks.
 const scene = document.querySelector("#review");
 const $ = selector => scene.querySelector(selector);
-const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 const choices = $(".takes");
 const watch = $("#watch-motion");
 const viewer = $(".viewer");
@@ -62,7 +61,7 @@ const orbit = $(".orbit");
 function showProgress() {
   const percent = (100 * frame()) / current.last;
   range.parentElement.style.setProperty("--progress", percent + "%");
-  if (!reduced.matches) orbit.setCurrentTime?.(percent);
+  orbit.setCurrentTime?.(percent);
 }
 function fitOrbit() {
   const w = scene.clientWidth,
@@ -91,7 +90,6 @@ function fitOrbit() {
 if (orbit.pauseAnimations) {
   orbit.pauseAnimations();
   new ResizeObserver(fitOrbit).observe(scene);
-  reduced.addEventListener("change", showProgress);
 }
 function showFrame(n) {
   n = Math.max(0, Math.min(n, current.last));
@@ -135,11 +133,8 @@ function selectFilm(take) {
   status.hidden = true;
   expand.disabled = true;
   take.video.muted = previous ? previous.video.muted : true;
-  intent =
-    previous && !reduced.matches && !navigator.connection?.saveData
-      ? "play"
-      : "auto";
-  if (previous && previous !== take && !reduced.matches) {
+  intent = previous && !navigator.connection?.saveData ? "play" : "auto";
+  if (previous && previous !== take) {
     for (const pane of [$(".window"), title])
       pane.animate(
         [
@@ -228,8 +223,7 @@ function load() {
 }
 
 function shouldPlay() {
-  const auto =
-    intent === "auto" && !reduced.matches && !navigator.connection?.saveData;
+  const auto = intent === "auto" && !navigator.connection?.saveData;
   return (
     visible &&
     !document.hidden &&
@@ -378,7 +372,6 @@ new IntersectionObserver(
   },
   { threshold: [0.1, 0.45] }
 ).observe($(".window"));
-reduced.addEventListener("change", sync);
 document.addEventListener("visibilitychange", sync);
 dialog.addEventListener("toggle", sync);
 document.addEventListener(
@@ -394,10 +387,6 @@ let drift = 0,
   target = 0;
 function moveLayers() {
   scrollFrame = 0;
-  if (reduced.matches) {
-    scene.removeAttribute("style");
-    return;
-  }
   const rect = scene.getBoundingClientRect();
   if (rect.top > innerHeight || rect.bottom < 0) return;
   // Settle once the entire scene fits on screen. On shorter screens
@@ -418,7 +407,7 @@ function schedule() {
   if (!scrollFrame) scrollFrame = requestAnimationFrame(moveLayers);
 }
 scene.onpointermove = event => {
-  if (reduced.matches || event.pointerType !== "mouse") return;
+  if (event.pointerType !== "mouse") return;
   // Keep the player controls still while a visitor is using them.
   target = event.target.closest(".viewer, .film-tools")
     ? drift
@@ -431,7 +420,6 @@ scene.onpointerleave = () => {
 };
 addEventListener("scroll", schedule, { passive: true });
 addEventListener("resize", schedule);
-reduced.addEventListener("change", schedule);
 schedule();
 
 choices.hidden = false;

@@ -1,12 +1,10 @@
 const $ = selector => document.querySelector(selector);
 const track = (name, props) => window.plausible?.(name, { props });
 const dialog = $("dialog");
-const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 
 function animateSvg(root) {
-  if (!reduced.matches)
-    for (const effect of root.querySelectorAll("animate, animateTransform"))
-      effect.beginElement?.();
+  for (const effect of root.querySelectorAll("animate, animateTransform"))
+    effect.beginElement?.();
 }
 for (const link of document.querySelectorAll(
   ".primary, .explore, .star-link"
@@ -14,12 +12,6 @@ for (const link of document.querySelectorAll(
   link.addEventListener("pointerenter", () => animateSvg(link));
   link.addEventListener("focus", () => animateSvg(link));
 }
-reduced.addEventListener("change", () => {
-  if (!reduced.matches) return;
-  for (const effect of document.querySelectorAll('svg [begin="indefinite"]'))
-    effect.endElement?.();
-});
-
 // Listen on the document so the mobile dialog and the changing Sources
 // link use their current destination. Only repository visits count as the CTA.
 function trackLink(event) {
@@ -248,10 +240,9 @@ function setupInkFall() {
 
   let visible = false;
   function sync() {
-    if (visible && !document.hidden && !reduced.matches)
-      ink.unpauseAnimations();
+    if (visible && !document.hidden) ink.unpauseAnimations();
     else ink.pauseAnimations();
-    if (reduced.matches || !visible) ink.setCurrentTime(0.35 * duration);
+    if (!visible) ink.setCurrentTime(0.35 * duration);
   }
   ink.removeAttribute("hidden");
   ink.pauseAnimations();
@@ -260,7 +251,6 @@ function setupInkFall() {
     visible = entry.isIntersecting;
     sync();
   }).observe(ink);
-  reduced.addEventListener("change", sync);
   document.addEventListener("visibilitychange", sync);
   sync();
 }
@@ -292,9 +282,7 @@ function connectStars() {
 
   function draw() {
     const bottom = innerHeight - area.getBoundingClientRect().top;
-    const progress = reduced.matches
-      ? 1
-      : Math.max(0, Math.min(1, (bottom - start) / (end - start)));
+    const progress = Math.max(0, Math.min(1, (bottom - start) / (end - start)));
     stroke.style.strokeDashoffset = 1 - progress;
     stroke.style.visibility = progress ? "visible" : "hidden";
   }
@@ -339,7 +327,6 @@ function connectStars() {
   }
 
   new ResizeObserver(measure).observe(area);
-  reduced.addEventListener("change", draw);
   new IntersectionObserver(([entry]) => {
     if (entry.isIntersecting) {
       measure();
@@ -419,7 +406,6 @@ function setupRuler(seek, fps) {
 
   function paint() {
     if (!width) return;
-    const still = reduced.matches;
     let pose = `translate(${(width * frame) / last})`;
     if (rise !== 1) {
       // Stretch in flight, shrink into the ticks, then squash at the apex.
@@ -435,7 +421,7 @@ function setupRuler(seek, fps) {
       // A bell curve grows and fans the ticks. Its shoulders dip just
       // below the baseline, like the ruler in the fframes motion studies.
       const d = (mark.frame - frame) / (2.7 * step);
-      const active = !still && Math.abs(d) < 4;
+      const active = Math.abs(d) < 4;
       if (!active && !mark.active) continue;
       mark.active = active;
       const lift = active ? wave * Math.exp(-0.5 * d * d) : 0;
@@ -481,8 +467,7 @@ function setupRuler(seek, fps) {
   }).observe(seek.parentElement);
   return (position, time) => {
     frame = position;
-    rise =
-      time === undefined || reduced.matches ? 1 : loopHeight(time, seconds);
+    rise = time === undefined ? 1 : loopHeight(time, seconds);
     paint();
   };
 }
@@ -504,9 +489,8 @@ async function sculpture() {
   const drawRuler = setupRuler(seek, fps);
   const toggle = $("#toggle");
   const clock = $("#time");
-  let wantsPlay = true;
   let frame = 0;
-  let playing = !reduced.matches;
+  let playing = true;
   let visible = true;
   let request;
   const two = n => String(n).padStart(2, "0");
@@ -548,7 +532,7 @@ async function sculpture() {
     if (playing) request = requestAnimationFrame(tick);
   }
   toggle.onclick = () => {
-    wantsPlay = playing = !playing;
+    playing = !playing;
     sync();
     // Stop the SVG on the exact frame shown by the timecode and export.
     if (!playing) {
@@ -556,14 +540,9 @@ async function sculpture() {
       draw();
     }
   };
-  reduced.onchange = () => {
-    playing = !reduced.matches && wantsPlay;
-    sync();
-    draw();
-  };
   seek.oninput = () => {
     frame = seek.valueAsNumber;
-    wantsPlay = playing = false;
+    playing = false;
     sync();
     draw();
   };
@@ -585,7 +564,6 @@ async function sculpture() {
     const distance = event.clientX - drag.x;
     if (Math.abs(distance) < 5 && !drag.active) return;
     drag.active = true;
-    wantsPlay = false;
     if (playing) {
       playing = false;
       sync();
@@ -618,7 +596,6 @@ function footerMark(paths) {
   );
   $(".footer-mark img").hidden = true;
   svg.removeAttribute("hidden");
-  if (reduced.matches) return;
   svg.pauseAnimations();
   svg.setCurrentTime(0);
   animateSvg(svg);
