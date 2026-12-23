@@ -41,7 +41,9 @@ function setupTerminal() {
   const url = $(".prompt span");
   url.textContent = " (" + $(".prompt a").href + ")";
   let timeout;
+  let revision = 0;
   function reset() {
+    revision++;
     clearTimeout(timeout);
     delete copy.dataset.copied;
     label.textContent = "Copy";
@@ -58,16 +60,17 @@ function setupTerminal() {
       line.textContent.trim().replace(/\s+/g, " ")
     ).join("\n");
     reset();
+    const request = revision;
     try {
       await navigator.clipboard.writeText(text);
       track("Copy command", { command: method.value });
-      if (!method.checked) return;
+      if (request !== revision) return;
       url.hidden = true;
       copy.dataset.copied = "";
       label.textContent = "Copied";
       animateSvg(copy);
     } catch {
-      if (!method.checked) return;
+      if (request !== revision) return;
       url.hidden = method.value !== "prompt";
       window.getSelection().selectAllChildren(lines);
       label.textContent = "Selected";

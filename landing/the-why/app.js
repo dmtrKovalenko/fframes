@@ -61,6 +61,11 @@ function createPlayback(video, report) {
   video.addEventListener('loadedmetadata', () => {
     if (pendingTime !== null) { video.currentTime = pendingTime; pendingTime = null; }
   });
+  function startPlayback(current) {
+    video.play().catch(error => {
+      if (current === request && error.name !== 'AbortError') report('Press play in the video controls to start.');
+    });
+  }
   async function initialize(current) {
     if (initialized) return true;
     if (!nativeHls) {
@@ -82,8 +87,17 @@ function createPlayback(video, report) {
       let recoveries = 0;
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (!data.fatal) return;
-        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && recoveries++ < 1) hls.recoverMediaError();
-        else {
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && recoveries++ < 1) {
+          hls.recoverMediaError();
+        } else if (supportsNative) {
+          const resume = !video.paused;
+          pendingTime ??= video.currentTime;
+          hls.destroy();
+          hls = null;
+          video.src = playlist;
+          if (resume) startPlayback(request);
+          else video.load();
+        } else {
           report('Playback interrupted. Close this preview and try again.');
           track('Film error', { reason: data.details });
         }
@@ -111,9 +125,7 @@ function createPlayback(video, report) {
       pendingTime = time;
       if (video.readyState >= 1) { video.currentTime = time; pendingTime = null; }
       hls?.startLoad(time);
-      video.play().catch(error => {
-        if (current === request && error.name !== 'AbortError') report('Press play in the video controls to start.');
-      });
+      startPlayback(current);
     },
     pause() {
       request++;
