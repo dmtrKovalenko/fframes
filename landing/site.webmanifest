@@ -1,7 +1,7 @@
 {
   "name": "fframes",
   "short_name": "fframes",
-  "description": "fframes is a Rust framework for vibe coding videos with AI agents. Fast GPU-accelerated rendering based on SVG, shaders and 3D. By Dmitriy Kovalenko.",
+  "description": "fframes is a Rust framework for efficient vibe coding of videos with AI agents. Fast GPU rendering based on SVG, shaders and 3D. By Dmitriy Kovalenko.",
   "lang": "en",
   "start_url": "./",
   "display": "standalone",
