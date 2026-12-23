@@ -77,24 +77,17 @@ awk -v rate="$rate" '/^#EXT-X-STREAM-INF:/ && !/FRAME-RATE=/ { $0=$0 ",FRAME-RAT
   "$tmp/hls/master.m3u8" > "$tmp/master.m3u8"
 mv "$tmp/master.m3u8" "$tmp/hls/"
 
-# Preserve web-ready source frames if they already fit. Budget 22 MiB for
-# larger masters to leave room for container overhead and variable bitrate.
-video=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,pix_fmt -of csv=p=0 "$input")
-if [[ "$video" == h264,yuv420p && ( "$audio" == aac || -z "$audio" ) ]] &&
-  (( $(wc -c <"$input") <= 22 * 1024 * 1024 )); then
-  fallback=(-c copy)
-else
-  duration=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$input")
-  kbps=$(awk -v duration="$duration" 'BEGIN {
-    k = 22 * 1024 * 1024 * 8 / 1000 * 0.97 / duration - 96
-    print int(k < 2500 ? k : 2500)
-  }')
-  fallback=(-vf "$(scale_to 720)" -c:v libx264 -preset slow -crf 24
-    -maxrate "${kbps}k" -bufsize "$((kbps * 2))k" -profile:v high -level:v 4.1
-    -pix_fmt yuv420p -c:a aac -b:a 96k)
-fi
+# Even a small master can require a newer decoder. Encode a 720p fallback
+# at H.264 level 4.1 and budget 22 MiB to leave room for bitrate variation.
+duration=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$input")
+kbps=$(awk -v duration="$duration" 'BEGIN {
+  k = 22 * 1024 * 1024 * 8 / 1000 * 0.97 / duration - 128
+  print int(k < 3500 ? k : 3500)
+}')
 ffmpeg -hide_banner -loglevel error -y -i "$input" -map 0:v:0 -map '0:a:0?' \
-  "${fallback[@]}" -movflags +faststart "$tmp/$name.mp4"
+  -vf "$(scale_to 720)" -c:v libx264 -preset slow -crf 21 -pix_fmt yuv420p \
+  -profile:v high -level:v 4.1 -maxrate "${kbps}k" -bufsize "$((kbps * 2))k" \
+  "${sound[@]}" -movflags +faststart "$tmp/$name.mp4"
 
 limit=$((25 * 1024 * 1024))
 while IFS= read -r file; do

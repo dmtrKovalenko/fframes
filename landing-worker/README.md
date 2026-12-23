@@ -12,7 +12,8 @@ scripts/landing-video.sh /path/to/master.mp4 arm
 npm run build:landing
 ```
 
-The encoder replaces the named film's HLS renditions and faststart MP4.
+The encoder replaces the named film's adaptive HLS stream (up to 1080p) and
+its faststart MP4 (up to 720p, H.264 High Profile at Level 4.1).
 Only one encode per film can run in a checkout. If a killed process leaves
 `target/landing-video/<name>` behind, confirm the encode has stopped before clearing it.
 
