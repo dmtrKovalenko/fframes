@@ -345,8 +345,8 @@ mod tests {
         KeyFrame {
             start,
             end,
-            from,
             to,
+            from,
             easing,
         }
     }
