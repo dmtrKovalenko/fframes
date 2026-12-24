@@ -1,4 +1,4 @@
-const REST_THRESHOLD: f32 = f32::EPSILON / 4.0;
+const REST_THRESHOLD: f32 = f32::EPSILON / 8.0;
 const CRITICALLY_DAMPED_REST: f32 = 20.5;
 
 #[derive(Clone, Copy, Debug)]
@@ -53,7 +53,9 @@ impl SpringRuntime {
 
     /// Seconds until the spring rests at its target, infinite for a spring without damping.
     pub fn get_duration(&self) -> f32 {
-        if self.m_zeta < 1.0 {
+        if self.m_zeta <= 0.0 {
+            f32::INFINITY
+        } else if self.m_zeta < 1.0 {
             let amplitude = libm::hypotf(self.a, self.b);
             libm::logf(amplitude / REST_THRESHOLD) / (self.m_zeta * self.w0)
         } else {
@@ -76,6 +78,7 @@ mod tests {
             (1.0, 100.0, 19.999),
             (1.0, 100.0, 20.0),
             (1.0, 100.0, 40.0),
+            (1.0, 6682.8057, 53.126_278),
         ] {
             let spring = SpringRuntime::new(mass, stiffness, damping);
             let duration = spring.get_duration();
@@ -93,9 +96,11 @@ mod tests {
 
     #[test]
     fn undamped_spring_never_rests() {
-        assert_eq!(
-            SpringRuntime::new(1.0, 100.0, 0.0).get_duration(),
-            f32::INFINITY
-        );
+        for damping in [0.0, -0.0] {
+            assert_eq!(
+                SpringRuntime::new(1.0, 100.0, damping).get_duration(),
+                f32::INFINITY
+            );
+        }
     }
 }
