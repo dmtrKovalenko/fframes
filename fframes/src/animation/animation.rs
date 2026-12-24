@@ -257,10 +257,11 @@ impl<T: Animatable + Copy + Default> KeyFramesAnimation<T> {
             );
         }
 
-        // this duplicates the logic. The last keyframe end is required, if not provided the
-        // keyframe is ignored and we end at the start of the last keyframe.
         let last_tween = tweens.last().unwrap();
-        let total_duration = last_tween.end.unwrap_or(last_tween.start) - tweens[0].start;
+        let total_duration = last_tween
+            .end
+            .or_else(|| keyframes.last().map(|keyframe| keyframe.seconds_range.end))
+            .unwrap_or(last_tween.start);
 
         KeyFramesAnimation {
             keyframes,
@@ -319,4 +320,109 @@ macro_rules! option_literal {
     ($e:expr) => {
         Some($e)
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Frame;
+    use approx::assert_relative_eq;
+
+    const FPS: usize = 60;
+
+    fn looped(animation: &KeyFramesAnimation<f32>, seconds: f32) -> f32 {
+        let index = (seconds * FPS as f32).round() as usize;
+        Frame::new(index, index, FPS).animate_loop(animation)
+    }
+
+    fn keyframe(
+        start: f32,
+        end: Option<f32>,
+        from: f32,
+        to: f32,
+        easing: &Easing,
+    ) -> KeyFrame<'_, f32> {
+        KeyFrame {
+            start,
+            end,
+            from,
+            to,
+            easing,
+        }
+    }
+
+    #[test]
+    fn loop_plays_an_animation_that_starts_late() {
+        let animation =
+            KeyFramesAnimation::new(vec![keyframe(1.0, Some(2.0), 0.0, 100.0, &Easing::Linear)]);
+
+        assert_relative_eq!(animation.total_duration, 2.0);
+        for cycle in [0.0, 2.0, 4.0] {
+            assert_relative_eq!(looped(&animation, cycle + 0.5), 0.0);
+            assert_relative_eq!(looped(&animation, cycle + 1.5), 50.0, epsilon = 1e-3);
+            assert_relative_eq!(looped(&animation, cycle + 1.75), 75.0, epsilon = 1e-3);
+        }
+    }
+
+    #[test]
+    fn loop_reaches_the_end_of_the_last_keyframe() {
+        let animation = KeyFramesAnimation::new(vec![
+            keyframe(1.0, Some(2.0), 0.0, 100.0, &Easing::Linear),
+            keyframe(3.0, Some(4.0), 100.0, 0.0, &Easing::Linear),
+        ]);
+
+        assert_relative_eq!(animation.total_duration, 4.0);
+        assert_relative_eq!(looped(&animation, 3.5), 50.0, epsilon = 1e-3);
+        assert_relative_eq!(looped(&animation, 7.5), 50.0, epsilon = 1e-3);
+    }
+
+    #[test]
+    fn loop_plays_a_spring_without_an_end() {
+        let spring = Easing::Spring {
+            mass: 1.0,
+            stiffness: 180.0,
+            damping: 20.0,
+        };
+        let settle = AnimationRuntime::new(f32::MAX, &spring).get_duration();
+
+        for start in [0.0, 0.5] {
+            let animation =
+                KeyFramesAnimation::new(vec![keyframe(start, None, 0.0, 100.0, &spring)]);
+
+            assert_relative_eq!(animation.total_duration, start + settle);
+            assert_relative_eq!(looped(&animation, start), 0.0, epsilon = 1e-3);
+            let moving = looped(&animation, start + 0.1);
+            assert!(moving > 1.0 && moving < 99.0, "{moving} at start {start}");
+        }
+    }
+
+    #[test]
+    fn slow_spring_does_not_jump_at_its_end() {
+        let spring = Easing::Spring {
+            mass: 1.0,
+            stiffness: 4.0,
+            damping: 0.5,
+        };
+        let animation = KeyFramesAnimation::new(vec![keyframe(0.0, None, 0.0, 1000.0, &spring)]);
+        let end = (animation.keyframes[0].seconds_range.end * FPS as f32) as usize;
+
+        let value = |index| Frame::new(index, index, FPS).animate(&animation);
+        assert_relative_eq!(value(end), value(end + 1), epsilon = 1e-2);
+    }
+
+    #[test]
+    fn undamped_spring_oscillates_forever() {
+        let spring = Easing::Spring {
+            mass: 1.0,
+            stiffness: 100.0,
+            damping: 0.0,
+        };
+        let animation = KeyFramesAnimation::new(vec![keyframe(0.0, None, 0.0, 100.0, &spring)]);
+
+        let values: Vec<f32> = (3600..3720)
+            .map(|index| Frame::new(index, index, FPS).animate(&animation))
+            .collect();
+        assert!(values.iter().any(|value| *value < 10.0));
+        assert!(values.iter().any(|value| *value > 190.0));
+    }
 }

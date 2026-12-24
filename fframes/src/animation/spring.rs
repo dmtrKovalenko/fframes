@@ -1,3 +1,6 @@
+const REST_THRESHOLD: f32 = f32::EPSILON / 4.0;
+const CRITICALLY_DAMPED_REST: f32 = 20.5;
+
 #[derive(Clone, Copy, Debug)]
 pub struct SpringRuntime {
     pub(crate) m_zeta: f32,
@@ -48,28 +51,51 @@ impl SpringRuntime {
         1.0 - progress
     }
 
-    /// The dumbest way to calculate spring duration taken from animejs <https://github.com/juliangarnier/anime/blob/master/src/index.js#L100>
-    /// Not the best, but it looks there is no formula for precise calculation of spring dumping timing.
-    /// Must be called in compile time
+    /// Seconds until the spring rests at its target, infinite for a spring without damping.
     pub fn get_duration(&self) -> f32 {
-        let frame_duration = 0.166_667; // for 60 fps
+        if self.m_zeta < 1.0 {
+            let amplitude = libm::hypotf(self.a, self.b);
+            libm::logf(amplitude / REST_THRESHOLD) / (self.m_zeta * self.w0)
+        } else {
+            CRITICALLY_DAMPED_REST / self.w0
+        }
+    }
+}
 
-        let mut elapsed = 0.0;
-        let mut not_animating_frames_count = 0u8;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-        loop {
-            elapsed += frame_duration;
-            if self.solve(&elapsed) == 1.0 {
-                not_animating_frames_count += 1;
+    #[test]
+    fn spring_rests_at_its_duration() {
+        for (mass, stiffness, damping) in [
+            (1.0, 180.0, 20.0),
+            (1.85, 130.0, 16.0),
+            (1.0, 4.0, 0.5),
+            (1.0, 10.0, 1.0),
+            (1.0, 100.0, 19.999),
+            (1.0, 100.0, 20.0),
+            (1.0, 100.0, 40.0),
+        ] {
+            let spring = SpringRuntime::new(mass, stiffness, damping);
+            let duration = spring.get_duration();
 
-                if not_animating_frames_count >= 128 {
-                    break;
-                }
-            } else {
-                not_animating_frames_count = 0;
+            for step in 0..100 {
+                let seconds = duration * (1.0 + step as f32 / 100.0);
+                assert_eq!(
+                    spring.solve(&seconds),
+                    1.0,
+                    "mass={mass}, stiffness={stiffness}, damping={damping}, seconds={seconds}"
+                );
             }
         }
+    }
 
-        elapsed * frame_duration
+    #[test]
+    fn undamped_spring_never_rests() {
+        assert_eq!(
+            SpringRuntime::new(1.0, 100.0, 0.0).get_duration(),
+            f32::INFINITY
+        );
     }
 }
