@@ -137,13 +137,20 @@
         </div>
       </figure>
       <article>
-        <h2>What the 29.1× gap means</h2>
+        <h2 id="ratios">Why do both 29× and 32× appear?</h2>
         <p>
-          Remotion with FFmpeg took 29.1 times as long as fframes with Skia GPU
-          to export this scene. Both used Apple’s VideoToolbox hardware encoder.
-          The difference includes all the work each pipeline does to turn the
-          scene into a finished MP4. This test can’t isolate the cost of
-          rendering SVG from the cost of moving frames to the encoder.
+          The two numbers come from different Remotion exports. Divide each time
+          by the same fframes GPU result of 4,074.223 milliseconds. Remotion
+          with FFmpeg took <strong>29.13×</strong> as long. Remotion with
+          MediaBunny took <strong>32.31×</strong> as long. Both ratios use the
+          unrounded measurements in the CSV.
+        </p>
+        <p>
+          Within fframes itself, the CPU export took 19.92× as long as the GPU
+          export. That switch changed both drawing and encoding. The fframes GPU
+          and Remotion FFmpeg runs used the same VideoToolbox encoder, but the
+          time includes every step from drawing to writing the MP4. We can’t
+          attribute the gap to a programming language alone.
         </p>
         <p>
           The scene deliberately stresses SVG drawing. Each frame contains
@@ -151,6 +158,28 @@
           Every circle moves and changes color, and 10,000 also change radius.
           Remotion uses a keyed React component per element and a memoized
           parent tree. fframes builds an SVG tree in Rust.
+        </p>
+        <h2 id="other-scenes">How much does the scene matter?</h2>
+        <p>
+          In
+          <a
+            href="https://github.com/voyager-so/vork/blob/7d71975b74af1fa1dc1c154baa15ff995889c856/benchmarks/vs-2d/README.md"
+            >Vork’s 1080p comparison</a
+          >, a 150-frame “Hello World” clip on an Apple M4 took 0.834 seconds
+          with fframes and 1.707 seconds with Remotion. That’s a 2.05× gap. Vork
+          reports medians of three warm exports at the fastest settings it found
+          for each tool. The scene, hardware and timing method all differ from
+          our 4K test.
+        </p>
+        <p>
+          The browser drawing API matters too. In a
+          <a
+            href="https://github.com/Vanilagy/fframes-mediabunny-benchmark/tree/f252eca7cd281722fd36677d356bf9f748a67dde"
+            >separate 1080p test of the circles scene</a
+          >, Canvas 2D with MediaBunny finished in 13.6 to 14.0 seconds, ahead
+          of fframes at 17.7 to 18.7 seconds. That test draws directly to a
+          canvas and writes to memory. Our MediaBunny row includes Remotion
+          rendering the SVG scene and writing a browser file.
         </p>
         <p>
           If your videos mostly combine camera footage, captions and audio, run
