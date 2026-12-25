@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>fframes vs Remotion | 4K video rendering benchmark</title>
+    <meta
+      name="description"
+      content="Compare four ways to export a 4K SVG animation on an Apple M4 Max. Get the MP4 timings, file sizes, raw measurements and code to run the benchmark yourself."
+    />
+    <link rel="canonical" href="https://fframes.studio/fframes-vs-remotion/" />
+    <link rel="icon" href="/brand/fframes-mark.svg" type="image/svg+xml" />
+    <meta name="theme-color" content="#f2f1eb" />
+    <meta name="robots" content="max-image-preview:large" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="fframes" />
+    <meta
+      property="og:url"
+      content="https://fframes.studio/fframes-vs-remotion/"
+    />
+    <meta
+      property="og:title"
+      content="fframes vs Remotion | 4K video rendering benchmark"
+    />
+    <meta
+      property="og:description"
+      content="100,000 SVG elements. Four MP4 exports on one M4 Max. Compare the timings and file sizes, then run the scene on your hardware."
+    />
+    <meta
+      property="og:image"
+      content="https://fframes.studio/fframes-vs-remotion/m4-max.png"
+    />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="M4 Max export times for the SVG test range from 4.07 seconds with fframes GPU to 131.64 seconds with Remotion and MediaBunny."
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:site" content="@fframes_rust" />
+    <link rel="stylesheet" href="benchmark.css" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "Dataset",
+        "name": "fframes vs Remotion 4K SVG export benchmark on Apple M4 Max",
+        "description": "MP4 export times and file sizes for four pipelines rendering a 300-frame SVG animation at 3840 × 2160. One run per pipeline on the same Apple M4 Max.",
+        "url": "https://fframes.studio/fframes-vs-remotion/",
+        "variableMeasured": [
+          "Export time in milliseconds",
+          "MP4 file size in bytes"
+        ],
+        "isBasedOn": "https://github.com/dmtrKovalenko/fframes/blob/5a062f9a5ff783ef30f8a47344eb3b45b4df9754/render-bench/vs-remotion/measurements/m4-max-skia-fast-shapes.json",
+        "distribution": {
+          "@type": "DataDownload",
+          "encodingFormat": "text/csv",
+          "contentUrl": "https://fframes.studio/fframes-vs-remotion/m4-max.csv"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <header>
+      <a href="/"
+        ><img
+          src="/brand/fframes-wordmark.svg"
+          width="106"
+          height="27"
+          alt="fframes home"
+      /></a>
+      <a href="#run">Run the benchmark ↓</a>
+    </header>
+    <main>
+      <p class="label">4K video rendering benchmark</p>
+      <h1>fframes <em>vs</em> Remotion<span>.</span></h1>
+      <p class="lead">
+        How long does it take to export 300 frames with 100,000 animated SVG
+        elements? On one Apple M4 Max, fframes with Skia GPU finished in
+        <strong>4.07 seconds</strong>. Remotion with FFmpeg took
+        <strong>118.68 seconds</strong>.
+      </p>
+      <figure id="results">
+        <figcaption>
+          <strong>Time to export a 10-second MP4</strong>
+          <span>One run per pipeline · Lower is better</span>
+        </figcaption>
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Pipeline</th>
+              <th scope="col">Time</th>
+              <th scope="col">File size</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr style="--bar: 3.095%">
+              <th scope="row">fframes <span>Skia GPU</span></th>
+              <td>4.07 s</td>
+              <td>75.60 MB</td>
+            </tr>
+            <tr style="--bar: 61.64%">
+              <th scope="row">fframes <span>CPU</span></th>
+              <td>81.14 s</td>
+              <td>31.44 MB</td>
+            </tr>
+            <tr style="--bar: 90.16%">
+              <th scope="row">Remotion <span>FFmpeg</span></th>
+              <td>118.68 s</td>
+              <td>73.29 MB</td>
+            </tr>
+            <tr style="--bar: 100%">
+              <th scope="row">Remotion <span>MediaBunny</span></th>
+              <td>131.64 s</td>
+              <td>66.63 MB</td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="links">
+          <a href="m4-max.png" download>Download chart</a>
+          <a href="m4-max.csv" download>CSV</a>
+          <a
+            href="https://github.com/dmtrKovalenko/fframes/blob/5a062f9a5ff783ef30f8a47344eb3b45b4df9754/render-bench/vs-remotion/measurements/m4-max-skia-fast-shapes.json"
+            >Raw JSON ↗</a
+          >
+        </div>
+      </figure>
+      <article>
+        <h2>What the 29.1× gap means</h2>
+        <p>
+          Remotion with FFmpeg took 29.1 times as long as fframes with Skia GPU
+          to export this scene. Both used Apple’s VideoToolbox hardware encoder.
+          The difference includes all the work each pipeline does to turn the
+          scene into a finished MP4. This test can’t isolate the cost of
+          rendering SVG from the cost of moving frames to the encoder.
+        </p>
+        <p>
+          The scene deliberately stresses SVG drawing. Each frame contains
+          99,000 overlapping circles and 1,000 changing digits across 20 panels.
+          Every circle moves and changes color, and 10,000 also change radius.
+          Remotion uses a keyed React component per element and a memoized
+          parent tree. fframes builds an SVG tree in Rust.
+        </p>
+        <p>
+          If your videos mostly combine camera footage, captions and audio, run
+          a representative clip before deciding to switch. This scene has no
+          video decoding or audio mixing. It also leaves out the time it would
+          take to rewrite a React composition in Rust.
+        </p>
+        <h2>What we measured</h2>
+        <p>
+          We ran all four exports on the same M4 Max with 16 logical cores and
+          64 GiB of memory. Each run produced 10 seconds of H.264 video at 3840
+          × 2160 and 30 fps. We timed rendering, conversion, encoder setup,
+          encoding, muxing and writing the file.
+        </p>
+        <ul>
+          <li>
+            We excluded builds, bundling, browser startup, media preparation,
+            three warm-up frames and output checks.
+          </li>
+          <li>
+            fframes used Skia on Metal with VideoToolbox or tiny-skia on the CPU
+            with the x264 medium preset.
+          </li>
+          <li>
+            Remotion 4.0.529 used 16 concurrent tabs with FFmpeg. The MediaBunny
+            run used WebCodecs with a preference for hardware encoding. Timing
+            ended at the browser file write, before the copy to the host.
+          </li>
+        </ul>
+        <p>
+          <strong>Why show file size?</strong> All four pipelines targeted 8
+          Mbps, yet the files ranged from 31.44 to 75.60 MB. A shared target
+          didn’t produce the same bitrate or establish equal visual quality. We
+          measured one export per pipeline, so we can’t estimate run-to-run
+          variability.
+        </p>
+        <h2 id="run">Run the benchmark</h2>
+        <p>
+          Install Rust, Node.js with npm, ffprobe and Chrome with H.264
+          WebCodecs support. Follow the
+          <a
+            href="https://github.com/dmtrKovalenko/fframes/tree/main/render-bench/vs-remotion"
+            >benchmark setup</a
+          >
+          for platform requirements and encoder settings.
+        </p>
+        <pre><code>git clone https://github.com/dmtrKovalenko/fframes.git
+cd fframes
+./render-bench/vs-remotion/run.sh</code></pre>
+        <p>
+          This runs the current code. The original measurement records a
+          modified working tree, so a checkout of the recorded commit alone
+          won’t recreate the exact binary. Save your <code>results.json</code>,
+          note the hardware and compare several runs at different concurrency
+          settings. Remotion’s
+          <a href="https://www.remotion.dev/docs/cli/benchmark"
+            >benchmark CLI</a
+          >
+          can also sweep concurrency values on your own composition.
+        </p>
+      </article>
+    </main>
+    <footer>
+      <a href="/#start">Get started with fframes →</a
+      ><a href="/#showcase">Watch examples</a>
+    </footer>
+  </body>
+</html>
