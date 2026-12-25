@@ -28,11 +28,27 @@ assert.ok(footer?.includes(`${repository}>GitHub</a>`));
 assert.ok(
   html.includes('href="https://docs.rs/fframes/latest/fframes/#minimal-video"')
 );
+const benchmark = "/fframes-vs-remotion/";
+assert.ok(html.includes(`href="${benchmark}"`));
+const comparison = await (await get(benchmark)).text();
 assert.ok(
-  html.includes(
+  comparison.includes(
     'href="https://github.com/dmtrKovalenko/fframes/tree/main/render-bench/vs-remotion"'
   )
 );
+const dataset = JSON.parse(
+  comparison.match(
+    /<script type="application\/ld\+json">([\s\S]*?)<\/script>/
+  )[1]
+);
+assert.equal(dataset["@type"], "Dataset");
+assert.equal(dataset.url, `https://fframes.studio${benchmark}`);
+const csv = new URL(dataset.distribution.contentUrl);
+assert.equal(csv.href, `${dataset.url}m4-max.csv`);
+assert.ok(comparison.includes('href="m4-max.csv"'));
+const download = await get(csv.pathname);
+assert.equal(download.status, 200);
+assert.equal((await download.text()).trim().split("\n").length, 5);
 
 // The cover must still move before the timeline script has loaded.
 const art = await get("echo.svg");
@@ -49,6 +65,7 @@ assert.equal((await get("benchmark-fable.mp4")).status, 404);
 const sitemap = await (await get("sitemap.xml")).text();
 const urls = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(m => m[1]);
 assert.ok(urls.includes("https://fframes.studio/"));
+assert.ok(urls.includes(dataset.url));
 for (const url of urls) {
   const page = await get(new URL(url).pathname);
   assert.equal(page.status, 200, url);

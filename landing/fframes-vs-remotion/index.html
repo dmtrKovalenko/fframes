@@ -58,6 +58,18 @@
         }
       }
     </script>
+    <script>
+      // Keep preview traffic out of production analytics.
+      if (
+        ["fframes.studio", "www.fframes.studio"].includes(location.hostname)
+      ) {
+        const tracker = document.createElement("script");
+        tracker.fetchPriority = "low";
+        tracker.dataset.domain = "fframes.studio";
+        tracker.src = "https://plausible.io/js/script.js";
+        document.head.append(tracker);
+      }
+    </script>
   </head>
   <body>
     <header>
