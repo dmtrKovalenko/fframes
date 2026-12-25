@@ -1,0 +1,392 @@
+use approx::assert_abs_diff_eq;
+use fframes::{
+    AnimateRuntimeInput, Color, Frame, Transform,
+    animation::{AnimationRuntime, Easing, KeyFrame, KeyFramesAnimation, SpringRuntime},
+    timeline,
+};
+use rand::{Rng, SeedableRng, rngs::StdRng};
+
+const SLOW: Easing = Easing::Spring {
+    mass: 1.0,
+    stiffness: 4.0,
+    damping: 0.5,
+};
+
+const FRAME_RATES: [usize; 12] = [1, 12, 23, 24, 25, 30, 48, 50, 59, 60, 120, 240];
+
+#[test]
+fn decimal_loop_restarts_at_frame_54() {
+    let animation = timeline!(at 0.1 => 0.3, animate 0.0_f32 => 100.0, Easing::Linear);
+    assert!(Frame::new(53, 53, 60).animate_loop(&animation) > 90.0);
+    assert_eq!(Frame::new(54, 54, 60).animate_loop(&animation), 0.0);
+}
+
+#[test]
+fn a_cached_fraction_tracks_edits_to_the_public_period() {
+    let mut animation = timeline!(at 0.0 => 0.3, animate 0.0_f32 => 1.0, Easing::Linear);
+    let frame = Frame::new(24, 24, 24);
+    assert_abs_diff_eq!(frame.animate_loop(&animation), 1.0 / 3.0, epsilon = 1e-6);
+    animation.total_duration = 0.1;
+    assert_eq!(frame.animate_loop(&animation), 0.0);
+}
+
+#[test]
+fn non_scalar_values_hold_and_restart_at_scene_boundaries() {
+    let from = Transform::translate(30, 120);
+    let to = Transform::translate(-90, 0);
+    for easing in [Easing::Linear, Easing::EaseInOut, SLOW] {
+        let position = timeline!(at 0.1 => 0.3, animate from => to, easing);
+        let color = timeline!(at 0.1 => 0.3, animate Color::BLACK => Color::WHITE, easing);
+        let frame = Frame::new(54, 154, 60);
+        assert_eq!(frame.animate_loop(&position), from);
+        assert_eq!(frame.animate_loop(&color), Color::BLACK);
+        assert_eq!(frame.animate(&position), to);
+        assert_eq!(frame.animate(&color), Color::WHITE);
+    }
+}
+
+#[test]
+fn a_spring_at_rest_returns_the_exact_target_before_its_scheduled_end() {
+    // Computing from + (to - from) loses the 1.0 here, even at progress 1.
+    let spring = Easing::Spring {
+        mass: 1.0,
+        stiffness: 100.0,
+        damping: 20.0,
+    };
+    let animation = timeline!(at 0.0 => 10.0, animate 1e10_f32 => 1.0, spring);
+    let runtime = AnimationRuntime::new(10.0, &spring);
+    let mut frame = Frame::new(0, 0, 1000);
+    // This critically damped curve first rounds to 1 before the conservative bound.
+    for index in 2049..=2100 {
+        frame.index = index;
+        assert_eq!(frame.animate(&animation), 1.0);
+        assert_eq!(
+            frame.animate_runtime(AnimateRuntimeInput {
+                on_second: 0.0,
+                from: 1e10_f32,
+                to: 1.0,
+                animation_runtime: &runtime,
+            }),
+            1.0
+        );
+    }
+}
+
+#[test]
+fn whole_frame_periods_repeat_exactly_even_in_long_scenes() {
+    for fps in FRAME_RATES {
+        let mut frame = Frame::new(0, 97, fps);
+        for length in 1..=2400 {
+            let end = frame.frame_to_second(length);
+            let animation = timeline!(at 0.0 => end, animate 0.0_f32 => 1.0, Easing::Linear);
+            for offset in [0, length / 2, length - 1] {
+                frame.index = offset;
+                let expected = frame.animate(&animation);
+                for cycle in [1, 3, 17, 1000, 100_000] {
+                    frame.index = cycle * length + offset;
+                    assert_eq!(
+                        frame.animate_loop(&animation),
+                        expected,
+                        "fps={fps} length={length} frame={}",
+                        frame.index
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn fractional_periods_match_the_source_clock_at_other_frame_rates() {
+    for fps in FRAME_RATES {
+        let mut frame = Frame::new(0, 0, fps);
+        for rate in [3, 23, 24, 25, 30, 59, 60, 120, 1000] {
+            for length in (1..=2000).chain([2100, 4350, 28_700]) {
+                let end = length as f32 / rate as f32;
+                let animation = timeline!(at 0.0 => end, animate 0.0_f32 => 1.0, Easing::Linear);
+                let ticks = length * fps;
+                for index in [1, 5, 36, ticks - 1, ticks, ticks + 1, 1_000_003] {
+                    frame.index = index;
+                    let expected =
+                        (index as u64 * rate as u64 % ticks as u64) as f32 / ticks as f32;
+                    let actual = frame.animate_loop(&animation);
+                    assert!(
+                        (actual - expected).abs() < 2e-7,
+                        "fps={fps} period={length}/{rate} frame={index}: {actual} != {expected}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn empty_and_instant_transitions_have_no_loop_period() {
+    let empty = KeyFramesAnimation::<f32>::new(vec![]);
+    let instant = timeline!(at 0.0, duration 0.0, animate 1.0_f32 => 2.0, Easing::Linear);
+    let frame = Frame::new(0, 0, 60);
+    assert_eq!(frame.animate_loop(&empty), 0.0);
+    assert_eq!(frame.animate_loop(&instant), 2.0);
+    assert_eq!(
+        frame.animate_runtime(AnimateRuntimeInput {
+            on_second: 0.0,
+            from: 1.0,
+            to: 2.0,
+            animation_runtime: &AnimationRuntime::new(0.0, &Easing::Linear),
+        }),
+        2.0
+    );
+}
+
+#[test]
+fn implicit_ends_cut_oscillation_and_explicit_ends_hold_a_settled_spring() {
+    let oscillate = Easing::Spring {
+        mass: 1.0,
+        stiffness: 100.0,
+        damping: -0.0,
+    };
+    let open = timeline!(at 0.5, animate 0.0_f32 => 1.0, oscillate);
+    let cut = timeline!(
+        at 0.5, animate 0.0_f32 => 1.0, oscillate,
+        at 1.0 => 2.0, animate 2.0 => 3.0, Easing::Linear,
+    );
+    assert_eq!(open.total_duration, f32::MAX);
+    for index in [0, 31, 59, 60, 120, 36_001] {
+        let frame = Frame::new(index, index, 60);
+        assert_eq!(frame.animate_loop(&open), frame.animate(&open));
+        if index < 60 {
+            assert_eq!(frame.animate(&cut), frame.animate(&open));
+        }
+    }
+    assert_eq!(Frame::new(60, 60, 60).animate(&cut), 2.0);
+    assert_eq!(Frame::new(120, 120, 60).animate_loop(&cut), 0.0);
+
+    let spring = Easing::Spring {
+        mass: 1.0,
+        stiffness: 180.0,
+        damping: 20.0,
+    };
+    let held = timeline!(at 0.5, duration 4.0, animate 0.0_f32 => 1.0, spring);
+    assert_eq!(held.total_duration, 4.5);
+    assert_eq!(Frame::new(269, 269, 60).animate_loop(&held), 1.0);
+    assert_eq!(Frame::new(270, 270, 60).animate_loop(&held), 0.0);
+}
+
+#[test]
+fn a_slow_spring_cannot_hide_a_later_tween() {
+    let animation = timeline!(
+        at 0.0 => 30.0, animate 0.0_f32 => 1000.0, SLOW,
+        at 20.0 => 21.0, animate 10.0 => 20.0, Easing::Linear,
+    );
+    let spring = timeline!(at 0.0 => 30.0, animate 0.0_f32 => 1000.0, SLOW);
+    for index in 1200..1260 {
+        let frame = Frame::new(index, index, 60);
+        assert_abs_diff_eq!(
+            frame.animate(&animation),
+            10.0 + (index - 1200) as f32 / 6.0,
+            epsilon = 2e-5
+        );
+        assert_eq!(frame.animate_loop(&animation), frame.animate(&animation));
+    }
+    for index in [1199, 1260, 1799, 1800] {
+        let frame = Frame::new(index, index, 60);
+        assert_eq!(frame.animate(&animation), frame.animate(&spring));
+    }
+}
+
+#[test]
+fn nested_tweens_use_the_outer_end_and_resume_on_the_original_clock() {
+    let animation = timeline!(
+        at 1.0 => 2.0, animate 50.0_f32 => 100.0, Easing::Linear,
+        at 0.0 => 5.0, animate 0.0 => 5.0, Easing::Linear,
+    );
+    assert_eq!(animation.total_duration, 5.0);
+    assert_eq!(animation.final_value, 5.0);
+    for (index, value) in [
+        (0, 0.0),
+        (2, 50.0),
+        (3, 75.0),
+        (4, 2.0),
+        (9, 4.5),
+        (10, 0.0),
+    ] {
+        assert_eq!(Frame::new(index, index, 2).animate_loop(&animation), value);
+    }
+}
+
+#[test]
+fn negative_damping_is_undamped() {
+    let undamped = SpringRuntime::new(1.0, 100.0, 0.0);
+    for damping in [-0.0, -0.5, -20.0, -40.0] {
+        let spring = SpringRuntime::new(1.0, 100.0, damping);
+        assert_eq!(spring.get_duration(), f32::INFINITY);
+        for seconds in [0.0, 0.1, 1.0, 1e6] {
+            assert_eq!(
+                spring.solve(&seconds),
+                undamped.solve(&seconds),
+                "{damping} at {seconds}"
+            );
+        }
+    }
+}
+
+// Encode the tween number and its elapsed ticks in the value. Resolve each
+// point independently of the runtime's sorting and gap filling.
+fn reference_value(ranges: &[(usize, usize); 3], time: f32) -> f32 {
+    let intervals = ranges.iter().copied().enumerate();
+    if let Some((i, (start, _))) = intervals
+        .clone()
+        .filter(|(_, (start, end))| *start as f32 <= time && time < *end as f32)
+        .max_by_key(|(_, (start, _))| *start)
+    {
+        return (10 * i) as f32 + time - start as f32;
+    }
+    if let Some((i, (start, end))) = intervals
+        .clone()
+        .filter(|(_, (_, end))| *end as f32 <= time)
+        .max_by_key(|(_, (start, end))| (*end, *start))
+    {
+        return (10 * i + end - start) as f32;
+    }
+    let first = intervals.min_by_key(|(_, (start, _))| *start).unwrap().0;
+    (10 * first) as f32
+}
+
+fn check_schedule(ranges: [(usize, usize); 3], frame: &mut Frame) {
+    let animation = KeyFramesAnimation::new(
+        ranges
+            .iter()
+            .enumerate()
+            .map(|(i, &(start, end))| KeyFrame {
+                start: start as f32,
+                end: Some(end as f32),
+                to: (10 * i + end - start) as f32,
+                from: (10 * i) as f32,
+                easing: &Easing::Linear,
+            })
+            .collect(),
+    );
+    let period = ranges.iter().map(|range| range.1).max().unwrap();
+    assert_eq!(animation.total_duration, period as f32);
+    for index in 0..=2 * period {
+        frame.index = index;
+        let time = frame.seconds();
+        let expected = reference_value(&ranges, time);
+        assert_eq!(frame.animate(&animation), expected, "{ranges:?} at {time}");
+        if index < 2 * period {
+            frame.index += 2 * period;
+            assert_eq!(
+                frame.animate_loop(&animation),
+                expected,
+                "{ranges:?} at {time}"
+            );
+        }
+    }
+}
+
+#[test]
+fn all_three_tween_schedules_on_an_eight_tick_grid() {
+    let intervals: Vec<_> = (0..8)
+        .flat_map(|a| (a + 1..=8).map(move |b| (a, b)))
+        .collect();
+    let mut frame = Frame::new(0, 0, 2);
+    for &a in &intervals {
+        for &b in &intervals {
+            for &c in &intervals {
+                check_schedule([a, b, c], &mut frame);
+            }
+        }
+    }
+}
+
+#[test]
+fn extreme_spring_inputs_do_not_overflow() {
+    let values = [
+        f32::from_bits(1),
+        f32::MIN_POSITIVE,
+        1e-20,
+        1.0,
+        1e20,
+        f32::MAX,
+    ];
+    for mass in values {
+        for stiffness in values {
+            for damping in values {
+                let spring = SpringRuntime::new(mass, stiffness, damping);
+                let duration = spring.get_duration();
+                assert!(duration > 0.0);
+                assert_eq!(spring.solve(&0.0), 0.0);
+                for t in values {
+                    assert!(spring.solve(&t).is_finite(), "{spring:?} at {t}");
+                }
+                assert_eq!(spring.solve(&duration), 1.0, "{spring:?} at {duration}");
+            }
+        }
+    }
+    for bad in [-1.0, 0.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+        for spring in [
+            SpringRuntime::new(bad, 1.0, 1.0),
+            SpringRuntime::new(1.0, bad, 1.0),
+        ] {
+            assert_eq!(spring.get_duration(), 0.0);
+            assert_eq!(spring.solve(&0.0), 1.0);
+        }
+    }
+    for damping in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+        let spring = SpringRuntime::new(1.0, 100.0, damping);
+        assert_eq!(spring.get_duration(), 0.0);
+        assert_eq!(spring.solve(&0.0), 1.0);
+    }
+}
+
+fn check_springs(count: usize, samples: usize) {
+    let mut rng = StdRng::seed_from_u64(362);
+    for i in 0..count {
+        let mass = 10.0_f32.powf(rng.random_range(-6.0..6.0));
+        let stiffness = 10.0_f32.powf(rng.random_range(-8.0..8.0));
+        let critical = 2.0 * (mass * stiffness).sqrt();
+        let damping = match i % 5 {
+            0 => critical.next_down(),
+            1 => critical.next_up(),
+            2 => critical * 10.0_f32.powf(rng.random_range(-6.0..2.0)),
+            _ => critical * rng.random_range(0.001..1.0),
+        };
+        let spring = SpringRuntime::new(mass, stiffness, damping);
+        let duration = spring.get_duration();
+        assert!(duration.is_finite() && duration > 0.0);
+        let omega = (f64::from(stiffness) / f64::from(mass)).sqrt();
+        let ratio = (f64::from(damping) / (2.0 * f64::from(mass) * omega)).min(1.0);
+        // Independent phase-shift form of the unit step response during motion.
+        let t = (rng.random_range(0.0..12.0) / omega) as f32;
+        let x = omega * f64::from(t);
+        let phase = ratio.acos();
+        let displacement = if phase < 1e-6 {
+            1.0 + x
+        } else {
+            (x * phase.sin() + phase).sin() / phase.sin()
+        };
+        let expected = 1.0 - displacement * (-ratio * x).exp();
+        assert_abs_diff_eq!(spring.solve(&t), expected as f32, epsilon = 2e-7);
+        // Guard against passing the rest check just by picking a very large duration.
+        assert!((17.32..=20.501).contains(&(omega * ratio * f64::from(duration))));
+        for step in 0..samples {
+            let t = duration * (1.0 + step as f32 / samples as f32);
+            assert_eq!(
+                spring.solve(&t),
+                1.0,
+                "case {i}: {mass} {stiffness} {damping} at {t}"
+            );
+        }
+    }
+}
+
+#[test]
+fn spring_motion_and_rest_corpus() {
+    check_springs(10_000, 20);
+}
+
+#[test]
+#[ignore = "large sweep: cargo test -p fframes --release --test animation -- --ignored"]
+fn spring_motion_and_rest_stress() {
+    check_springs(10_000_000, 200);
+}

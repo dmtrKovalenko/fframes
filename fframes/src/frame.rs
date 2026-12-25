@@ -108,21 +108,17 @@ impl Frame {
         crate::time_base::seconds_to_frames(f64::from(second), self.fps)
     }
 
-    /// Calculates animation in runtime.
-    /// Unlike `frame.animate(fframes::timeline`!()) you can pass dynamic value in the start/from/to properties.
-    /// But it is required to prepare easing function in advance.
-    ///
-    /// Use frame.animate! if possible.
-    ///
-    /// # Examples
+    /// Samples a precomputed easing with a dynamic start time or endpoints.
     ///
     /// ```rust
-    /// use fframes::{animation, AnimationRuntime, AnimateRuntimeInput, Frame};
+    /// use fframes::{animation::{AnimationRuntime, Easing}, AnimateRuntimeInput, Frame};
     ///
-    /// let frame = Frame { index: 0, global_index: 0, fps: 60, ..Default::default() };
-    /// let runtime = AnimationRuntime::from_easing(&animation::Easing::Linear(2.0));
-    ///
-    /// let value = frame.animate_runtime(AnimateRuntimeInput {  on: 3.2, from: 1000., to: 2000., animation_runtime: &runtime }); assert_eq!(value, 1000.);
+    /// let frame = Frame::new(0, 0, 60);
+    /// let runtime = AnimationRuntime::new(2.0, &Easing::Linear);
+    /// let value = frame.animate_runtime(AnimateRuntimeInput {
+    ///     on_second: 3.2, from: 1000., to: 2000., animation_runtime: &runtime,
+    /// });
+    /// assert_eq!(value, 1000.);
     /// ```
     pub fn animate_runtime<TValue: animation::Animatable>(
         &self,
@@ -133,81 +129,105 @@ impl Frame {
             animation_runtime,
         }: AnimateRuntimeInput<TValue>,
     ) -> TValue {
-        let duration = animation_runtime.get_duration();
-
-        match &self.seconds() {
-            second if second < &on_second => from,
-            second if second > &(on_second + duration) => to,
-            second => {
-                let progress = animation_runtime.solve(&(second - on_second));
-
-                from.apply_progress(&to, progress)
-            }
+        let second = self.seconds();
+        if second < on_second {
+            from
+        } else if second >= on_second + animation_runtime.get_duration() {
+            to
+        } else {
+            animation_runtime.interpolate(from, to, second - on_second)
         }
     }
 
-    fn animate_impl<T: crate::animation::Animatable + Copy + Default + std::fmt::Debug>(
-        &self,
+    fn animate_impl<T: animation::Animatable + Default>(
         animation: &animation::KeyFramesAnimation<T>,
-        current_second: &f32,
+        second: f32,
     ) -> T {
-        let keyframe = animation
+        let started = animation
             .keyframes
+            .partition_point(|k| k.seconds_range.start <= second);
+        let Some(keyframe) = animation.keyframes[..started]
             .iter()
-            .find(|keyframe| keyframe.seconds_range.contains(current_second));
+            .rev()
+            .find(|keyframe| second < keyframe.seconds_range.end)
+        else {
+            return animation.final_value;
+        };
 
-        match keyframe {
-            None => animation.final_value,
-            Some(keyframe) => {
-                let progress = keyframe
-                    .animation_runtime
-                    .solve(&(current_second - keyframe.seconds_range.start));
-
-                keyframe.from.apply_progress(&keyframe.to, progress)
-            }
+        let elapsed = second - keyframe.seconds_range.start;
+        let runtime = &keyframe.animation_runtime;
+        if elapsed >= runtime.get_duration() {
+            return keyframe.to;
         }
+        runtime.interpolate(keyframe.from, keyframe.to, elapsed)
     }
 
-    /// Returns the current value of the animation at the current second.
+    /// Samples a timeline at the current scene time. Holds the first `from`
+    /// before the animation and the most recently completed `to` in gaps.
+    /// During overlaps, the latest active keyframe takes precedence.
     ///
-    /// Timeline is defined using `fframes::timeline`! macros. All the gaps between frames are filled automatically.
+    /// ```rust
+    /// use fframes::{Frame, animation::Easing, timeline};
     ///
-    /// ## Example
-    ///
-    /// In this example we have the 2 transition and 5 states. Value based on seconds:
-    /// * from 0 to 2.3 -> 1400
-    /// * from 2.3 to 2.9 -> transition from 1400 to 770 (duration calculates based on spring duration)
-    /// * from 2.9 to 4.8 -> 770
-    /// * from 4.8 to 5.4 -> transition from 770 to 1400 (duration calculates based on spring duration)
-    /// * from 5.4 to end of file -> 1400
-    ///
-    /// ```no_run
-    /// use crate::fframes::{ Frame, svgr, Svgr, animation::Easing};
-    /// let frame = fframes::Frame { index: 0, global_index: 0, fps: 60, ..Default::default() };
-    ///
-    /// fframes::svgr!(
-    ///   <rect
-    ///     y={frame.animate(fframes::timeline!(
-    ///         on 2.3, val 1400. => 770., Easing::Spring { mass: 1.85, stiffness: 130.0, damping: 16.0 },
-    ///         on 4.8, val 770. => 1400., Easing::Spring { mass: 1.85, stiffness: 130.0, damping: 16.0 }
-    ///     ))}
-    ///   />
-    /// );
+    /// let animation = timeline!(at 1.0 => 2.0, animate 0.0_f32 => 100.0, Easing::Linear);
+    /// assert_eq!(Frame::new(90, 90, 60).animate(&animation), 50.0);
     /// ```
     pub fn animate<T: crate::animation::Animatable + Copy + Default + std::fmt::Debug>(
         &self,
         animation: &animation::KeyFramesAnimation<T>,
     ) -> T {
-        let current_second = &self.seconds();
-        self.animate_impl(animation, current_second)
+        Self::animate_impl(animation, self.seconds())
     }
 
+    /// Repeats a timeline from zero to its latest end, including any initial delay.
+    ///
+    /// A final spring without an end counts its full settling time. This can be
+    /// much longer than the visible motion, especially for soft springs. Give it
+    /// an explicit `=> end` to set the period. An open undamped spring never repeats.
+    ///
+    /// ```rust
+    /// use fframes::{Frame, animation::Easing, timeline};
+    ///
+    /// let animation = timeline!(at 0.1 => 0.3, animate 0.0_f32 => 1.0, Easing::Linear);
+    /// // Each cycle includes the first 0.1 seconds at zero.
+    /// assert_eq!(Frame::new(54, 54, 60).animate_loop(&animation), 0.0);
+    /// ```
     pub fn animate_loop<T: crate::animation::Animatable + Copy + Default + std::fmt::Debug>(
         &self,
         animation: &animation::KeyFramesAnimation<T>,
     ) -> T {
-        let current_second = self.seconds() % animation.total_duration;
-        self.animate_impl(animation, &current_second)
+        let duration = animation.total_duration;
+        if duration <= 0.0 || self.fps == 0 {
+            return animation.final_value;
+        }
+        let second = self.loop_seconds(animation);
+        Self::animate_impl(animation, second)
+    }
+
+    fn loop_seconds<T: animation::Animatable + Default>(
+        &self,
+        animation: &animation::KeyFramesAnimation<T>,
+    ) -> f32 {
+        let period = f64::from(animation.total_duration) * self.fps as f64;
+        // Reduce the scene index before converting it to seconds. For example,
+        // frame 54 at 60 fps starts cycle four of a 0.3 s loop, but 0.9 % 0.3
+        // in f32 is almost 0.3.
+        let frames = period.round();
+        if frames > self.index as f64 {
+            return self.seconds();
+        }
+        if frames >= 1.0 && (period - frames).abs() <= period * f64::from(f32::EPSILON) {
+            return self.frame_to_second(self.index % frames as usize);
+        }
+
+        // A period may span fractional frames (0.3 s at 24 fps, 1/3 s at 25 fps).
+        // Recover the source clock only if the fraction round-trips to our f32.
+        if let Some((length, rate)) = animation.fractional_period() {
+            let ticks = self.index as u128 * u128::from(rate);
+            let phase = ticks % (self.fps as u128 * u128::from(length));
+            return (phase as f64 / (self.fps as f64 * f64::from(rate))) as f32;
+        }
+        ((self.index as f64 % period) / self.fps as f64) as f32
     }
 
     pub fn visualize_audio_frame(&self, input: VisualizeFrameInput) -> Vec<f32> {
