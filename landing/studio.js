@@ -562,13 +562,20 @@ async function sculpture() {
   art.onpointerdown = event => {
     if (!event.isPrimary || event.button !== 0) return;
     art.setPointerCapture(event.pointerId);
-    drag = { x: event.clientX, frame };
+    drag = { x: event.clientX, y: event.clientY, frame };
   };
   art.onpointermove = event => {
     if (!art.hasPointerCapture(event.pointerId) || !drag) return;
     const distance = event.clientX - drag.x;
-    if (Math.abs(distance) < 5 && !drag.active) return;
-    drag.active = true;
+    if (!drag.active) {
+      // A finger can drift sideways before the browser takes over a scroll.
+      const threshold =
+        event.pointerType === "touch"
+          ? Math.max(10, Math.abs(event.clientY - drag.y))
+          : 5;
+      if (Math.abs(distance) < threshold) return;
+      drag.active = true;
+    }
     if (playing) {
       playing = false;
       sync();

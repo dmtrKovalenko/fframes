@@ -193,7 +193,15 @@
       <section id="hero" class="cover">
         <header class="bar">
           <a class="brand" href="#top" aria-label="fframes, back to top">
-            <img src="brand/fframes-mark.svg" alt="" width="40" height="40" />
+            <picture>
+              <source
+                media="(max-width: 630px), (pointer: coarse) and (max-height: 520px)"
+                srcset="brand/fframes-wordmark.svg"
+                width="392"
+                height="99"
+              />
+              <img src="brand/fframes-mark.svg" alt="" width="40" height="40" />
+            </picture>
           </a>
           <nav aria-label="Main">
             <a href="#review">Player</a><a href="#showcase">Showcase</a>
@@ -263,7 +271,12 @@
                 </g>
                 <g></g>
               </svg>
-              A framework for <em>fast</em> video making from code.
+              <span class="long-pitch"
+                >A framework for <em>fast</em> video making from code.</span
+              >
+              <span class="short-pitch"
+                >Make videos in Rust.<br />Render them <em>fast</em>.</span
+              >
             </h1>
             <p>SVG, Rust, and 3D = stunning videos.</p>
             <div class="actions">
@@ -288,6 +301,12 @@
                   <use href="#github-mark" fill="currentColor" />
                 </svg>
                 GitHub
+              </a>
+              <a class="show-films" href="#showcase">
+                Showcase
+                <svg class="direction" viewBox="0 0 28 24" aria-hidden="true">
+                  <use href="#arrows" />
+                </svg>
               </a>
             </div>
           </div>
@@ -357,7 +376,8 @@
             <svg class="out" aria-hidden="true"><use href="#external" /></svg
           ></a>
           <h2 id="motion-title">
-            Made of<br /><em>motion<span>.</span></em>
+            Made of<br />
+            <em>motion<span>.</span></em>
           </h2>
           <div class="film-tools">
             <a id="watch-motion" class="play" href="made-of-motion.mp4">
@@ -383,6 +403,7 @@
               </button>
             </div>
           </div>
+          <select id="review-film" aria-label="Select a film" hidden></select>
         </div>
         <div class="viewer" role="group" aria-label="Desktop player">
           <div class="window">
@@ -420,17 +441,23 @@
           </div>
           <div class="dock" hidden>
             <div class="tools">
-              <div class="counter" aria-hidden="true">
-                <span
+              <div class="counter">
+                <span aria-hidden="true"
                   ><span id="position">00:00</span><span id="length"></span
                 ></span>
-                <span class="frames">
+                <span class="frames" aria-hidden="true">
                   <svg viewBox="-5 106 249 300">
                     <use href="brand/fframes-mark.svg#f" fill="#fb6a22" />
                     <use href="brand/fframes-mark.svg#f" x="96" fill="white" />
                   </svg>
                   <span id="current-frame">0</span><span id="last-frame"></span>
                 </span>
+                <button
+                  id="timeline-details"
+                  aria-label="Timeline details"
+                  aria-controls="review-scenes"
+                  aria-expanded="false"
+                ></button>
               </div>
               <div class="transport-buttons">
                 <button
@@ -533,7 +560,12 @@
             </div>
             <div class="tracks">
               <div class="timecodes" aria-hidden="true"></div>
-              <div class="cuts" role="toolbar" aria-label="Film scenes"></div>
+              <div
+                id="review-scenes"
+                class="cuts"
+                role="toolbar"
+                aria-label="Film scenes"
+              ></div>
               <div class="lanes" aria-hidden="true">
                 <picture>
                   <source
