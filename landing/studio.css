@@ -243,6 +243,10 @@ h1 em {
   color: var(--focus);
   line-height: 1;
 }
+.short-pitch,
+.show-films {
+  display: none;
+}
 h1 :is(img, svg) {
   display: block;
   width: 100%;
@@ -1527,22 +1531,22 @@ figcaption a {
   }
   .pitch {
     width: auto;
-    font-size: clamp(19px, 6.4vw, 28px);
+    font-size: 4.4vw;
   }
   h1 :is(img, svg) {
     width: 90vw;
-    margin: 4vw 0 5vw -1vw;
+    margin: 4vw 0 3vw -1vw;
   }
   .actions {
-    gap: 6vw;
-    margin-top: 20px;
+    gap: 3vw;
+    margin-top: 3vw;
   }
   .art {
     position: relative;
     width: auto;
     min-height: 0;
     flex: 1 0 min(65vw, 30svh, 316px);
-    max-height: 94vw;
+    max-height: 78vw;
     align-self: center;
     transform: none;
     left: auto;
@@ -1555,73 +1559,134 @@ figcaption a {
     gap: 4vw;
   }
 }
-@media (min-width: 590px) and (max-width: 1100px) and (orientation: portrait) {
-  .pitch {
-    font-size: 4.4vw;
+/* On phones the wordmark lives in the masthead, leaving the stage to the f. */
+@media (max-width: 630px), (pointer: coarse) and (max-height: 520px) {
+  .cover {
+    min-height: min(100svh, 225vw, 950px);
+    padding-inline: var(--pad);
   }
-  h1 :is(img, svg) {
-    margin-bottom: 3vw;
-  }
-  .actions {
-    gap: 3vw;
-    margin-top: 3vw;
-  }
-  .art {
-    max-height: 78vw;
-  }
-}
-@media (max-width: 590px) {
   header.bar {
     display: flex;
+    min-height: clamp(68px, 10svh, 90px);
+    margin-right: -12px;
   }
-  #save-svg {
-    gap: 3px;
+  header .brand img {
+    width: min(34vw, 150px);
+  }
+  header nav,
+  header .docs,
+  .stage::before,
+  .stage::after,
+  .pitch :is(.mono, p, .github, .long-pitch),
+  h1 :is(img, svg),
+  .controls:not([hidden]) + .explore,
+  #time {
+    display: none;
+  }
+  header .brand {
+    min-height: 44px;
+  }
+  .project-links {
+    gap: 0;
+  }
+  header .social {
     width: 44px;
   }
+  .project-links .social svg,
   #save-svg svg {
-    width: 18px;
-    height: 18px;
+    width: 20px;
+    height: 20px;
   }
-  header .docs {
-    padding: 8px min(10px, 2.8vw);
+  .stage {
+    justify-content: space-evenly;
+    padding-block: clamp(20px, 4svh, 44px) 0;
+    gap: 20px;
+    border: none;
   }
-  header nav {
-    margin: auto;
+  .pitch {
+    text-align: center;
+    font-size: min(9vw, 48px);
   }
-}
-@media (max-width: 360px) {
-  header nav a[href="#engine"] {
-    display: none;
-  }
-}
-@media (max-width: 435px) {
-  header.bar {
-    font-size: 13px;
-  }
-  header .brand img,
-  header .social {
-    width: 30px;
-  }
-  .project-links .social svg {
-    width: 21px;
-    height: 21px;
-  }
-  header .docs {
-    padding-inline: 8px;
-  }
-  .docs .out {
-    display: none;
-  }
-}
-@media (max-width: 500px) and (max-height: 685px) {
-  .pitch .mono {
-    display: none;
-  }
-  h1 :is(img, svg) {
-    margin-top: 0;
+  .short-pitch {
+    display: block;
+    line-height: 1.04;
+    letter-spacing: -0.055em;
   }
   .actions {
-    margin-top: 12px;
+    justify-content: center;
+    gap: 6vw;
+    margin-top: clamp(18px, 3.3svh, 28px);
+    font-size: 15px;
+  }
+  .show-films {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 44px;
+  }
+  .show-films svg {
+    width: 19px;
+    transform: rotate(90deg);
+  }
+  .art {
+    flex: 1 0 min(80vw, 38svh, 420px);
+    max-height: min(100vw, 500px);
+  }
+  .transport {
+    min-height: 76px;
+    padding-bottom: min(4svh, 32px);
+  }
+  .controls {
+    gap: 13px;
+  }
+  #toggle,
+  #save-svg {
+    width: 44px;
+    height: 44px;
+    color: var(--ink);
+    background: none;
+  }
+  #save-svg {
+    justify-content: center;
+    font-size: 0;
+  }
+  .scale {
+    height: 44px;
+  }
+  @media (orientation: landscape) and (min-width: 540px) {
+    header.bar,
+    .transport {
+      min-height: 52px;
+      padding-block: 0;
+    }
+    header .brand img {
+      width: 116px;
+    }
+    .stage {
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0;
+      gap: 0;
+      min-height: 0;
+    }
+    .pitch {
+      width: auto;
+      font-size: min(4.8vw, 10svh);
+      text-align: left;
+    }
+    .actions {
+      gap: 3vw;
+      justify-content: start;
+      font-size: 14px;
+    }
+    .art {
+      position: relative;
+      inset: auto;
+      transform: none;
+      flex: 0 1 min(41vw, 100svh - 104px);
+      margin-inline: auto;
+    }
   }
 }
 @media (max-width: 800px) {
@@ -1713,6 +1778,168 @@ figcaption a {
   }
 }
 
+@media (max-width: 630px), (pointer: coarse) and (max-height: 520px) {
+  #showcase {
+    padding-top: min(6svh, 48px);
+  }
+  #showcase .section-heading {
+    margin-bottom: 16px;
+    align-items: center;
+  }
+  .section-heading h2 {
+    font-size: min(10vw, 8.7svh);
+  }
+  .section-heading a {
+    padding-block: 14px;
+  }
+  /* Reserve thumbnails for the selected film's chapters. */
+  .program {
+    border-top: none;
+  }
+  .program button {
+    font-size: clamp(12px, 3.4vw, 16px);
+    min-height: 44px;
+    justify-content: center;
+  }
+  .program button::before {
+    display: none;
+  }
+  .gallery .film {
+    border-radius: 8px;
+  }
+  .strip {
+    margin-top: 6px;
+  }
+  .strip button:not([aria-current], :focus-visible) {
+    opacity: 0.76;
+  }
+  @media (orientation: portrait), (max-width: 539px) {
+    /* Extend the hit area without stretching the frames in the sprite. */
+    .strip button::after {
+      content: "";
+      position: absolute;
+      inset: -6px 0 -12px;
+    }
+    .premiere .credits {
+      grid-template-columns: max-content minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 0 0.75em;
+      padding-block: 12px 0;
+    }
+    .premiere h3,
+    #fframes-intro h3 {
+      grid-area: 1 / 1 / 2 / 3;
+      font-size: min(6.3vw, 34px);
+    }
+    .premiere .credits > span {
+      grid-area: 2 / 2 / 3 / 4;
+      font-size: 13px;
+      color: #c5c2b9;
+      padding-left: 0.8em;
+      border-left: 1px solid var(--line);
+    }
+    .credits .mono {
+      font-family: inherit;
+      letter-spacing: 0;
+      text-transform: none;
+    }
+    .film-info {
+      display: contents;
+    }
+    .film-info span {
+      grid-area: 2 / 1;
+      font-size: 13px;
+    }
+    .film-info a {
+      grid-area: 1 / 3;
+      padding-block: 14px;
+    }
+  }
+  @media (orientation: landscape) and (min-width: 540px) {
+    #showcase .section-heading {
+      margin-bottom: 0;
+    }
+    .program button {
+      font-size: 13px;
+    }
+    .premiere {
+      display: grid;
+      grid-template: 1fr auto / 1.55fr minmax(184px, 1fr);
+      column-gap: 3vw;
+    }
+    .premiere .screening {
+      grid-row: 1 / 3;
+    }
+    .premiere .credits {
+      grid-area: 1 / 2;
+      display: flex;
+      gap: 6px;
+      padding: 0;
+    }
+    .premiere h3,
+    #fframes-intro h3 {
+      font-size: min(3.2vw, 35px);
+    }
+    .premiere h3 em {
+      display: inline;
+    }
+    .film-info {
+      width: 100%;
+      gap: 6px;
+      justify-content: space-between;
+    }
+    .film-info a,
+    .film-info span {
+      padding-block: 6px;
+      font-size: 12px;
+    }
+    .premiere .strip {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    #ripple .strip {
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+    }
+  }
+  .panorama {
+    margin-top: 32px;
+  }
+  .wide {
+    aspect-ratio: 3;
+  }
+  .wide div {
+    padding: 36px 14px 12px 52px;
+    background: linear-gradient(transparent, #080501be);
+  }
+  .wide h3 {
+    font-size: 24px;
+  }
+  .wide i {
+    z-index: 2;
+    left: 14px;
+    bottom: 12px;
+    width: 28px;
+    height: 28px;
+  }
+  .comparison {
+    gap: clamp(46px, 14vw, 68px);
+  }
+  .comparison p strong {
+    display: block;
+  }
+  .export-chart {
+    row-gap: 28px;
+  }
+  .chart {
+    gap: 20px;
+  }
+  .chart svg {
+    height: 5px;
+    margin-top: 7px;
+    box-shadow: none;
+    background: #17171515;
+  }
+}
+
 /* The hand, portrait and two panes occupy separate scroll planes. */
 #review {
   --depth: 0;
@@ -1789,6 +2016,10 @@ figcaption a {
 }
 .feature-title .mono {
   color: #ff8952;
+}
+#review-film,
+#timeline-details {
+  display: none;
 }
 .feature-title h2 {
   font-size: min(7.2vw, 12svh);
@@ -2433,5 +2664,212 @@ figcaption a {
 @container (max-width: 248px) {
   .chrome .out {
     display: none;
+  }
+}
+
+/* A level, joined player on phones. Tap the title to pick a film and
+   the timecode to reveal the native player's frame and scene controls. */
+@media (max-width: 630px), (pointer: coarse) and (max-height: 520px) {
+  #review {
+    gap: 24px;
+    padding-block: 42px 70px;
+    overflow-anchor: auto;
+  }
+  .profile,
+  .crane::before {
+    opacity: 0.22;
+    transform: none;
+  }
+  .profile {
+    left: 66%;
+  }
+  .gesture,
+  .crane::after,
+  .orbit > path,
+  .takes,
+  .feature-title br,
+  .chrome span {
+    display: none;
+  }
+  .orbit,
+  .window,
+  .dock,
+  .feature-title {
+    transform: none;
+  }
+  .orbit .ribbon {
+    stroke: #fff2;
+  }
+  .feature-title {
+    display: grid;
+    position: static;
+    width: 100%;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    row-gap: 8px;
+  }
+  .feature-title a {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    gap: 5px;
+  }
+  #watch-motion {
+    font-weight: 500;
+  }
+  #watch-motion i {
+    width: 16px;
+    background: none;
+    color: currentColor;
+  }
+  .feature-title h2,
+  #review-film {
+    grid-area: 2 / 1 / 3 / -1;
+    margin: 0;
+    min-height: 44px;
+  }
+  .feature-title h2 {
+    position: relative;
+    padding-right: 23px;
+    font-size: min(10.2vw, 55px);
+    line-height: 1;
+    letter-spacing: -0.055em;
+  }
+  .crane .feature-title h2 {
+    font-size: min(8.9vw, 50px);
+  }
+  #review-film {
+    display: block;
+    align-self: stretch;
+    width: 100%;
+    opacity: 0;
+    font-size: 16px;
+    cursor: pointer;
+  }
+  .feature-title:has(#review-film:focus-visible) h2 {
+    outline: 2px solid var(--focus);
+    outline-offset: 4px;
+  }
+  .feature-title:has(#review-film:not([hidden])) h2::after,
+  #timeline-details::after {
+    content: "";
+    position: absolute;
+    right: 5px;
+    top: 50%;
+    width: 10px;
+    height: 10px;
+    border: solid currentColor;
+    border-width: 0 2px 2px 0;
+    transform: translateY(-70%) rotate(45deg);
+  }
+  .viewer,
+  .dock {
+    width: 100%;
+    margin: 0;
+  }
+  .viewer:has(.dock:not([hidden])) .window {
+    padding-bottom: 0;
+  }
+  .chrome {
+    height: 40px;
+    font-size: 13px;
+  }
+  .chrome a:last-child {
+    right: 12px;
+  }
+  .dock .tools {
+    background: none;
+  }
+  .counter {
+    position: relative;
+    justify-content: center;
+    width: fit-content;
+    min-height: 44px;
+    padding-right: 18px;
+  }
+  .dock #timeline-details {
+    display: block;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    aspect-ratio: auto;
+    background: none;
+    border-radius: 4px;
+  }
+  #timeline-details::after {
+    width: 5px;
+    height: 5px;
+    border-width: 0 1.5px 1.5px 0;
+  }
+  #timeline-details[aria-expanded="true"]::after {
+    transform: translateY(-30%) rotate(225deg);
+  }
+  .dock:has(#timeline-details[aria-expanded="false"])
+    :is(
+      .frames,
+      .timecodes,
+      .cuts,
+      .audio-name,
+      .transport-buttons button:not(#playMovie)
+    ),
+  .lanes::before,
+  .lanes::after,
+  .cuts::before {
+    display: none;
+  }
+  .dock:has(#timeline-details[aria-expanded="false"]) .marker {
+    top: 0;
+  }
+  .dock:has(#timeline-details[aria-expanded="false"])
+    .tools
+    button:not(#timeline-details) {
+    width: clamp(36px, 12cqi, 44px);
+  }
+  .dock .tracks {
+    margin: 9px 12px 14px;
+  }
+  @media (orientation: portrait), (max-width: 539px) {
+    .viewer:has(.dock:not([hidden])) .window {
+      border-radius: 13px 13px 0 0;
+      border-bottom: none;
+    }
+    .dock {
+      border-radius: 0 0 13px 13px;
+      border-top: none;
+    }
+  }
+  /* Beside the picture the controls stay visible on a short screen. */
+  @media (orientation: landscape) and (min-width: 540px) {
+    #review {
+      display: grid;
+      grid-template-columns: minmax(246px, 0.85fr) 1fr;
+      align-content: center;
+      padding: 20px var(--pad) 36px;
+      gap: 12px 4vw;
+    }
+    .feature-title {
+      align-self: end;
+      row-gap: 0;
+    }
+    #review h2 {
+      font-size: min(4.2vw, 40px);
+      line-height: 1.25;
+    }
+    #review.crane h2 {
+      font-size: min(3.85vw, 36px);
+    }
+    .viewer {
+      display: contents;
+    }
+    .window {
+      grid-area: 1 / 2 / 3 / 3;
+      align-self: center;
+      justify-self: center;
+      width: min(100%, 133svh - 130px);
+    }
+    .dock {
+      align-self: start;
+    }
   }
 }

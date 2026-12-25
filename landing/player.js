@@ -4,12 +4,17 @@ import { attachFilm } from "./stream.js";
 const scene = document.querySelector("#review");
 const $ = selector => scene.querySelector(selector);
 const choices = $(".takes");
+const picker = $("#review-film");
+const compact = matchMedia(
+  "(max-width: 630px), (pointer: coarse) and (max-height: 520px)"
+);
 const watch = $("#watch-motion");
 const viewer = $(".viewer");
 const poster = $("#movie img");
 const movie = $("#movie");
 const play = $("#playMovie");
 const range = $("#frame");
+const details = $("#timeline-details");
 const loop = $("#loopMovie");
 const cuts = $(".cuts");
 const mute = $("#mute");
@@ -157,10 +162,11 @@ function fitOrbit() {
   const w = scene.clientWidth,
     h = scene.clientHeight;
   const p = (x, y) => `${x * w} ${y * h}`;
-  const stacked = viewer.offsetWidth > w * 0.6;
+  const stacked = compact.matches || viewer.offsetWidth > w * 0.6;
   const bottom = 1 - Math.min(0.05, 36 / h);
   const start = p(0.05, stacked ? bottom : 0.64);
-  const finish = p(0.82, 0.081);
+  // On phones the film picker spans the heading. Keep the diamond outside it.
+  const finish = p(compact.matches ? 0.965 : 0.82, 0.081);
   // Keep the moving part of the orbit clear of the image and the controls.
   const arc = stacked
     ? `C${p(0.57, bottom + 0.02)} ${p(0.964, bottom + 0.01)} ${p(0.967, 1 - 75 / h)}
@@ -222,6 +228,7 @@ function selectFilm(take, updateUrl = true) {
     history.replaceState(history.state, "", url);
   }
   current = take;
+  picker.value = take.name;
   take.button.setAttribute("aria-pressed", "true");
   scene.classList.add(take.name);
   const title = $("#motion-title");
@@ -401,6 +408,9 @@ watch.onclick = event => {
   start();
 };
 range.oninput = () => seekTo(frame());
+details.onclick = () => {
+  details.ariaExpanded = String(details.ariaExpanded === "false");
+};
 $("#back").onclick = () => pauseAt(frame() - 1);
 $("#forward").onclick = () => pauseAt(frame() + 1);
 $("#rewind").onclick = () => seekTo(frame() - Math.round(current.fps));
@@ -440,6 +450,7 @@ expand.onclick = async () => {
 };
 for (const take of takes) {
   const { video, fps, last } = take;
+  picker.add(new Option(take.button.title, take.name));
   take.button.onclick = () => selectFilm(take);
   // A cached film can briefly lose decoded data when reset to frame zero.
   // The seek can then finish without another loadeddata event.
@@ -539,7 +550,8 @@ function moveLayers() {
   if (Math.abs(target - drift) > 0.003) schedule();
 }
 function schedule() {
-  if (!scrollFrame) scrollFrame = requestAnimationFrame(moveLayers);
+  if (!scrollFrame && !compact.matches)
+    scrollFrame = requestAnimationFrame(moveLayers);
 }
 scene.onpointermove = event => {
   if (event.pointerType !== "mouse") return;
@@ -558,6 +570,8 @@ addEventListener("resize", schedule);
 schedule();
 
 choices.hidden = false;
+picker.onchange = () => selectFilm(takes[picker.selectedIndex]);
+picker.hidden = false;
 $(".dock").hidden = false;
 motion.button.setAttribute("aria-pressed", "false");
 function fromLocation() {
