@@ -76,11 +76,13 @@ h2 {
   margin: 0;
 }
 h1 {
-  font-size: clamp(2rem, 9.1vw, 6.3rem);
+  font-size: clamp(1.5rem, 7.7vw, 5.25rem);
 }
 h1 em {
   font-family: Georgia, serif;
   font-weight: 400;
+  letter-spacing: -0.055em;
+  white-space: nowrap;
 }
 h1 span {
   color: var(--orange);
@@ -89,9 +91,37 @@ h1 span {
   font-size: clamp(1.15rem, 2.3vw, 1.55rem);
   line-height: 1.35;
   letter-spacing: -0.025em;
+  max-width: 56ch;
+}
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 1.2em 1.75em;
+  flex-wrap: wrap;
+  font-size: clamp(0.95rem, 1.7vw, 1.12rem);
+}
+.primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 1.2em;
+  font-weight: 600;
+  background: var(--orange);
+  padding: 0.75em 1.35em;
+  border-radius: 2em;
+  text-decoration: none;
+}
+.primary:hover,
+.primary:focus-visible {
+  background: var(--ink);
+  color: var(--paper);
+}
+.scene {
   max-width: 62ch;
+  color: #d6d6ce;
+  margin: 0.8em 0 0;
 }
 figure {
+  scroll-margin-top: 1rem;
   margin: 2.4rem 0 0;
   padding: clamp(1rem, 4vw, 2.5rem);
   background: var(--ink);
@@ -136,6 +166,10 @@ tbody tr {
 tbody tr:first-child {
   --color: var(--orange);
 }
+tbody tr:first-child td:nth-child(2) {
+  color: var(--orange);
+  font-weight: bold;
+}
 tbody th,
 td {
   font-size: clamp(0.92rem, 2.1vw, 1.25rem);
@@ -168,11 +202,20 @@ h2 {
   margin-top: 1.65em;
   scroll-margin-top: 1em;
 }
-ul {
-  padding-left: 1.2em;
+details {
+  border-top: 1px solid var(--line);
+  padding: 1em 0;
+  scroll-margin-top: 1rem;
 }
-li + li {
-  margin-top: 0.5em;
+details:first-of-type {
+  margin-top: 2.25em;
+}
+summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+summary::marker {
+  color: #ab3700;
 }
 pre {
   padding: 1.25em;
@@ -187,6 +230,18 @@ footer {
   padding: 1.5rem 0 3rem;
 }
 @media (max-width: 540px) {
+  .actions {
+    gap: 1em;
+  }
+  .actions a:last-child {
+    max-width: 16ch;
+  }
+  figure {
+    margin-top: 1.8rem;
+  }
+  .scene {
+    font-size: 0.95rem;
+  }
   tbody span {
     display: block;
     font-size: 0.9em;
