@@ -21,7 +21,9 @@ https://github.com/user-attachments/assets/9fdfd7b6-121b-4b49-bbf4-6f34d240f3a5
 
 ## What is it for 
 
-fframes is a framework for rendering videos from code. Assuming you are not going to write the thousands lines of code for a video yourself our goal is **quick and efficient** iteration speed for your AI agent, **great and useful real time preview for you**, and **fastest in industry rendering speed** (we are over 30x faster than remotion).
+[fframes](https://fframes.studio/) is a Rust framework for rendering videos from code. You can work with an AI agent, preview changes in real time and export the finished video on the GPU.
+
+In our [4K SVG export benchmark](https://fframes.studio/fframes-vs-remotion/), fframes with Skia GPU exported a 10-second animation in 4.07 seconds. Remotion with FFmpeg took 118.68 seconds on the same M4 Max. Each pipeline ran once on this scene.
 
 ## Get started 
 
