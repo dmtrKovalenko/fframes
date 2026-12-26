@@ -69,10 +69,21 @@ impl AnimationRuntime {
         }
     }
 
-    pub(crate) fn interpolate<T: Animatable>(&self, from: T, to: T, elapsed: f32) -> T {
-        // An oscillating spring can cross either endpoint during motion.
-        // Let the value type preserve metadata such as the rotation origin.
-        from.apply_progress(&to, self.solve(&elapsed))
+    pub(crate) fn sample<T: Animatable>(&self, from: T, to: T, start: f32, second: f32) -> T {
+        if second < start {
+            return from;
+        }
+        // A positive duration includes its start even if start + duration
+        // rounds back to start. A zero-duration transition is instantaneous.
+        let duration = self.get_duration();
+        let progress = if duration > 0.0 && (second == start || second < start + duration) {
+            self.solve(&(second - start))
+        } else {
+            1.0
+        };
+        // Keep the interpolated endpoint (including its rotation origin) when
+        // a spring settles before the keyframe ends.
+        from.apply_progress(&to, progress)
     }
 }
 
@@ -120,6 +131,8 @@ pub struct KeyFrame<'a, T: Animatable> {
 }
 
 pub trait Animatable: Copy {
+    /// Interpolate the value, including any metadata shared by the endpoints.
+    /// The value at progress 1 is also held after the tween finishes.
     fn apply_progress(&self, to: &Self, progress: f32) -> Self;
 }
 
@@ -187,6 +200,7 @@ pub struct KeyFramesAnimation<T: Animatable + Copy + Default> {
     /// Time from zero to the latest end, including initial delays and holds.
     /// An open undamped spring uses `f32::MAX`.
     pub total_duration: f32,
+    /// Interpolated endpoint of the last keyframe to finish.
     pub final_value: T,
     pub(crate) keyframes: Vec<Tween<T>>,
     // Most animations never loop. Recover the source clock only on first use.
@@ -260,7 +274,7 @@ impl<T: Animatable + Copy + Default> KeyFramesAnimation<T> {
             }
             if end >= total_duration {
                 total_duration = end;
-                final_value = tween.to;
+                final_value = tween.from.apply_progress(&tween.to, 1.0);
             }
         }
 
@@ -288,28 +302,31 @@ impl<T: Animatable + Copy + Default> KeyFramesAnimation<T> {
 }
 
 fn source_period(duration: f32) -> Option<Ratio<u32>> {
-    let ratio = Ratio::<u32>::approximate_float_unsigned(duration)?;
-    // A u32 can lose bits when cast to f32. Round only the quotient.
-    let rate = f64::from(*ratio.denom());
-    let seconds = f64::from(*ratio.numer()) / rate;
+    // Fractions that round to duration lie between the two midpoints.
+    // Round the quotient once to settle ties at the ends of the interval.
+    let seconds = f64::from(duration);
+    let lower = seconds.midpoint(f64::from(duration.next_down()));
+    let upper = seconds.midpoint(f64::from(duration.next_up()));
+    let periods_at = |rate: u32| {
+        let first = (lower * f64::from(rate)).ceil() as u32;
+        let last = (upper * f64::from(rate)).floor() as u32;
+        (first..=last)
+            .filter(move |&ticks| {
+                ticks > 0 && (f64::from(ticks) / f64::from(rate)) as f32 == duration
+            })
+            .map(move |ticks| Ratio::new(ticks, rate))
+    };
 
-    // Distinct fractions with denominators <= rate differ by at least 1/rate².
-    // Accept the candidate only if it is the sole such fraction between the
-    // adjacent floats. Otherwise keep the authored binary period.
-    let span = f64::from(duration.next_up()) - f64::from(duration.next_down());
-    let reliable = seconds > 0.0 && seconds as f32 == duration && span * rate * rate < 1.0;
-
-    // Several clocks can round to the same f32. Prefer common video rates
-    // through 120 fps, then timestamps that fit in f32's six reliable decimal
-    // digits of milliseconds (16.013 s also fits 14780/923).
-    if !reliable || rate > 120.0 {
-        const MILLIS_LIMIT: f64 = 10_u32.pow(f32::DIGITS) as f64;
-        let millis = (f64::from(duration) * 1000.0).round();
-        if (1.0..MILLIS_LIMIT).contains(&millis) && (millis / 1000.0) as f32 == duration {
-            return Some(Ratio::new(millis as u32, 1000));
+    // Prefer video rates, then milliseconds, then faster video rates.
+    // Equivalent periods (1/24 = 5/120) agree. Distinct matches are
+    // ambiguous, so keep the binary duration.
+    for rates in [1..=120, 1000..=1000, 121..=999] {
+        let mut periods = rates.flat_map(periods_at);
+        if let Some(first) = periods.next() {
+            return periods.all(|other| other == first).then_some(first);
         }
     }
-    reliable.then_some(ratio)
+    None
 }
 
 #[macro_export]
@@ -365,11 +382,37 @@ macro_rules! option_literal {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
     use crate::Frame;
     use approx::assert_relative_eq;
 
     const FPS: usize = 60;
+
+    #[test]
+    fn recover_only_unambiguous_frame_periods() {
+        // Build the inverse independently by rounding every frame timestamp
+        // forward. Float spacing doubles at each power of two.
+        for second in [0, 511, 512, 1024, 2048, 4096, 8192, 16_384] {
+            let mut periods = BTreeMap::new();
+            for rate in 1..=120 {
+                for offset in 1..rate {
+                    let ticks = second * rate + offset;
+                    let time = ticks as f32 / rate as f32;
+                    let period = Ratio::new(ticks, rate);
+                    let entry = periods.entry(time.to_bits()).or_insert(Some(period));
+                    if *entry != Some(period) {
+                        *entry = None;
+                    }
+                }
+            }
+            for (bits, expected) in periods {
+                let duration = f32::from_bits(bits);
+                assert_eq!(source_period(duration), expected, "duration={duration}");
+            }
+        }
+    }
 
     fn looped(animation: &KeyFramesAnimation<f32>, seconds: f32) -> f32 {
         let index = (seconds * FPS as f32).round() as usize;

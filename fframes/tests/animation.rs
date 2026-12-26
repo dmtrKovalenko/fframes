@@ -32,15 +32,21 @@ fn exact_binary_loop_restarts_after_512_cycles() {
 }
 
 #[test]
+fn a_half_frame_period_restarts_after_two_cycles() {
+    let period = 61_441.0 / 120.0;
+    let animation = timeline!(at 0.0 => period, animate 0.0_f32 => 1.0, Easing::Linear);
+    assert_eq!(Frame::new(61_441, 61_441, 60).animate_loop(&animation), 0.0);
+}
+
+#[test]
 fn exact_binary_periods_keep_their_boundaries_across_frame_rates() {
     // Some other fractions round to the same f32 even with f64 division,
     // e.g. 12428/7079 for 7191/4096 and 2732/2731 for 8195/8192.
-    for fps in FRAME_RATES {
-        let mut frame = Frame::new(0, 0, fps);
-        for ticks in 1..16384 {
-            let period = ticks as f32 / 8192.0;
-            let animation = timeline!(at 0.0 => period, animate 0.0_f32 => 1.0, Easing::Linear);
-            frame.index = ticks * fps;
+    for ticks in 1..16384 {
+        let period = ticks as f32 / 8192.0;
+        let animation = timeline!(at 0.0 => period, animate 0.0_f32 => 1.0, Easing::Linear);
+        for fps in FRAME_RATES {
+            let frame = Frame::new(ticks * fps, ticks * fps, fps);
             assert_eq!(
                 frame.animate_loop(&animation),
                 0.0,
@@ -48,6 +54,16 @@ fn exact_binary_periods_keep_their_boundaries_across_frame_rates() {
             );
         }
     }
+}
+
+#[test]
+fn ambiguous_milliseconds_keep_the_binary_loop_period() {
+    let period = 16_384.0_f32 + 1.0 / 256.0;
+    assert_eq!(16_384_003.0_f32 / 1000.0, period);
+    assert_eq!(16_384_004.0_f32 / 1000.0, period);
+    let animation = timeline!(at 0.0 => period, animate 0.0_f32 => 1.0, Easing::Linear);
+    let index = 16_384 * 256 + 1;
+    assert_eq!(Frame::new(index, index, 1).animate_loop(&animation), 0.0);
 }
 
 #[test]
@@ -120,43 +136,88 @@ fn non_scalar_values_hold_and_restart_at_scene_boundaries() {
 }
 
 #[test]
-fn a_spring_crossing_its_target_keeps_the_rotation_origin() {
+fn spring_rotation_keeps_its_origin_through_the_crossing_and_hold() {
     let spring = Easing::Spring {
         mass: 1.0,
         stiffness: 190.0,
         damping: 14.0,
     };
-    let runtime = AnimationRuntime::new(5.0, &spring);
+    let runtime = AnimationRuntime::new(3.0, &spring);
     let origin = Some((960.0, 540.0));
     let from = Transform::rotate(Rotate { angle: 0.0, origin });
     let to = Transform::rotate(90.0);
-    let animation = timeline!(at 0.0, animate from => to, spring);
+    let animation = timeline!(at 0.0 => 3.0, animate from => to, spring);
+    // The spring crosses 1 at frame 90 and settles between frames 155 and 156.
     assert_eq!(runtime.solve(&1.5), 1.0);
-    assert!(runtime.get_duration() > 1.5);
-    for index in [89, 90, 91] {
+    assert!((155.0..156.0).contains(&(runtime.get_duration() * 60.0)));
+    for index in 0..180 {
         let frame = Frame::new(index, index, 60);
-        assert_eq!(
-            frame.animate(&animation).rotate.origin,
+        let expected = Transform::rotate(Rotate {
+            angle: 90.0 * f64::from(runtime.solve(&frame.seconds())),
             origin,
-            "frame {index}"
-        );
-        assert_eq!(
-            frame.animate_loop(&animation).rotate.origin,
-            origin,
-            "frame {index}"
-        );
+        });
+        assert_eq!(frame.animate(&animation), expected, "frame {index}");
+        assert_eq!(frame.animate_loop(&animation), expected, "frame {index}");
         let rotation = frame.animate_runtime(AnimateRuntimeInput {
             on_second: 0.0,
             from,
             to,
             animation_runtime: &runtime,
         });
-        assert_eq!(rotation.rotate.origin, origin, "frame {index}");
+        assert_eq!(rotation, expected, "frame {index}");
+    }
+
+    let held = Frame::new(179, 179, 60).animate(&animation);
+    let next = Frame::new(180, 180, 60);
+    assert_eq!(next.animate_loop(&animation), from);
+    assert_eq!(next.animate(&animation), held);
+    let with_gap = timeline!(
+        at 0.0 => 3.0, animate from => to, spring,
+        at 4.0 => 5.0, animate from => to, Easing::Linear,
+    );
+    assert_eq!(next.animate(&with_gap), held);
+    assert_eq!(Frame::new(240, 240, 60).animate(&with_gap), from);
+}
+
+#[test]
+fn a_delayed_spring_starts_at_zero_elapsed_time() {
+    let spring = Easing::Spring {
+        mass: 1.0,
+        stiffness: 1e12,
+        damping: 2e6,
+    };
+    let runtime = AnimationRuntime::new(1.0, &spring);
+    // At this offset, adding the positive settle time rounds back to the start.
+    let start = 1000.0;
+    assert_eq!(start + runtime.get_duration(), start);
+    let animation = timeline!(at start => 1001.0, animate 0.0_f32 => 1.0, spring);
+    for (index, expected) in [(59_999, 0.0), (60_000, 0.0), (60_001, 1.0)] {
+        let frame = Frame::new(index, index, 60);
+        assert_eq!(frame.animate(&animation), expected);
+        assert_eq!(
+            frame.animate_runtime(AnimateRuntimeInput {
+                on_second: start,
+                from: 0.0_f32,
+                to: 1.0,
+                animation_runtime: &runtime,
+            }),
+            expected
+        );
     }
 }
 
 #[test]
 fn exact_progress_preserves_both_scalar_values_and_transform_metadata() {
+    // 0.9 - 0.7 rounds below 0.2, even though this is exactly the end frame.
+    let linear = AnimationRuntime::new(0.2, &Easing::Linear);
+    let value = Frame::new(54, 54, 60).animate_runtime(AnimateRuntimeInput {
+        on_second: 0.7,
+        from: 1e30_f32,
+        to: 1.0,
+        animation_runtime: &linear,
+    });
+    assert_eq!(value, 1.0);
+
     let origin = Some((10.0, -20.0));
     let from = Transform::rotate(45.0);
     let to = Transform::rotate(Rotate {
@@ -237,12 +298,12 @@ fn whole_frame_periods_repeat_exactly_even_in_long_scenes() {
 
 #[test]
 fn fractional_periods_match_the_source_clock_at_other_frame_rates() {
-    for fps in FRAME_RATES {
-        let mut frame = Frame::new(0, 0, fps);
-        for rate in [3, 23, 24, 25, 30, 59, 60, 120, 1000] {
-            for length in (1..=2000).chain([2100, 4350, 11_778, 15_124, 28_700]) {
-                let end = length as f32 / rate as f32;
-                let animation = timeline!(at 0.0 => end, animate 0.0_f32 => 1.0, Easing::Linear);
+    for rate in [3, 23, 24, 25, 30, 59, 60, 120, 144, 240, 480, 1000] {
+        for length in (1..=2000).chain([2100, 4350, 11_778, 15_124, 28_700]) {
+            let end = length as f32 / rate as f32;
+            let animation = timeline!(at 0.0 => end, animate 0.0_f32 => 1.0, Easing::Linear);
+            for fps in FRAME_RATES {
+                let mut frame = Frame::new(0, 0, fps);
                 let ticks = length * fps;
                 for index in [1, 5, 36, ticks - 1, ticks, ticks + 1, 1_000_003] {
                     frame.index = index;

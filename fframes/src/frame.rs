@@ -109,6 +109,7 @@ impl Frame {
     }
 
     /// Samples a precomputed easing with a dynamic start time or endpoints.
+    /// Holds the value at progress 1 once the easing finishes.
     ///
     /// ```rust
     /// use fframes::{animation::{AnimationRuntime, Easing}, AnimateRuntimeInput, Frame};
@@ -129,14 +130,7 @@ impl Frame {
             animation_runtime,
         }: AnimateRuntimeInput<TValue>,
     ) -> TValue {
-        let second = self.seconds();
-        if second < on_second {
-            from
-        } else if second >= on_second + animation_runtime.get_duration() {
-            to
-        } else {
-            animation_runtime.interpolate(from, to, second - on_second)
-        }
+        animation_runtime.sample(from, to, on_second, self.seconds())
     }
 
     fn animate_impl<T: animation::Animatable + Default>(
@@ -154,16 +148,16 @@ impl Frame {
             return animation.final_value;
         };
 
-        let elapsed = second - keyframe.seconds_range.start;
-        let runtime = &keyframe.animation_runtime;
-        if elapsed >= runtime.get_duration() {
-            return keyframe.to;
-        }
-        runtime.interpolate(keyframe.from, keyframe.to, elapsed)
+        keyframe.animation_runtime.sample(
+            keyframe.from,
+            keyframe.to,
+            keyframe.seconds_range.start,
+            second,
+        )
     }
 
     /// Samples a timeline at the current scene time. Holds the first `from`
-    /// before the animation and the most recently completed `to` in gaps.
+    /// before the animation and the last interpolated endpoint in gaps.
     /// During overlaps, the latest active keyframe takes precedence.
     ///
     /// ```rust
@@ -187,8 +181,9 @@ impl Frame {
     ///
     /// For a loop of exactly `n` frames, set the end to `frame.frame_to_second(n)`.
     /// Adding individual frame durations can round to a different period.
-    /// If a fractional period matches several clocks, common video rates
-    /// through 120 fps take priority over millisecond timestamps.
+    /// For fractional frames, try integer rates through 120 fps, then
+    /// milliseconds, then rates up to 1000 fps. If the first matching group
+    /// gives different periods, use the stored seconds exactly.
     ///
     /// ```rust
     /// use fframes::{Frame, animation::Easing, timeline};
