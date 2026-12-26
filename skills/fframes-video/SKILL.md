@@ -194,7 +194,7 @@ times with commas.
 | command | use it to |
 | --- | --- |
 | `timeline` | see scenes, durations, audio tracks and their mix settings |
-| `inspect [RANGE] [--every 0.1s \| --all-frames] [--fail-on warning] [--pops]` | find problems without rendering pixels; `--pops` also finds elements that pop in or out |
+| `inspect [RANGE] [--every 0.1s \| --all-frames] [--fail-on warning] [--extended] [--pops]` | check layout and media. `--pops` also renders small frames to find sudden changes |
 | `strip [RANGE \| TIMES] -n N [--columns 4] [--width 480] [--crop x,y,w,h]` | review flow and motion in one image |
 | `frame TIMES [-o dir] [--svg] [--crop x,y,w,h] [--zoom N] [--ids]` | full-size PNGs (and the laid-out SVG) of chosen frames, sharp crops, labelled elements |
 | `onion RANGE -n N` | see a movement's trajectory and easing |
@@ -204,6 +204,15 @@ times with commas.
 | `audio analyze [RANGE] [--waveform w.png]` | loudness (LUFS), true peak, clipping, silence, per scene |
 | `audio at TIMES` | which sounds play at a moment, where in their file and how loud |
 | `audio render [RANGE] -o a.wav` | the mix as a WAV file |
+
+Run `F inspect Intro --extended --json` to check each frame in a range. The report groups
+consecutive warnings and gives the first frame's boxes in pixels. Check flagged frames
+with `F frame TIME --ids`. Overlapping word boxes can be intentional. Contrast checks need
+opaque text on a solid background. They skip images, gradients and masked groups.
+
+Use stable SVG IDs to catch position jumps, sudden opacity changes and one-frame jitter.
+Motion checks reset at scene boundaries. Use `--pops` as well for objects that disappear
+entirely or have no ID.
 
 ### Browser editor
 
