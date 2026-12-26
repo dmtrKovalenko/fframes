@@ -70,12 +70,11 @@ fn ambiguous_milliseconds_keep_the_binary_loop_period() {
 fn millisecond_loops_restart_on_their_frame() {
     // At 24 fps, 125 loops of N milliseconds take exactly 3N frames.
     let mut frame = Frame::new(0, 0, 24);
-    for millis in 1..=60_000 {
+    for millis in 1..=120_000 {
         let period = millis as f32 / 1000.0;
         let animation = timeline!(at 0.0 => period, animate 0.0_f32 => 1.0, Easing::Linear);
         frame.index = 3 * millis;
-        let frames = frame.animate_loop(&animation) * period * 24.0;
-        assert!(frames < 0.1, "{millis} ms: {frames} frames late");
+        assert_eq!(frame.animate_loop(&animation), 0.0, "{millis} ms");
     }
 }
 
@@ -290,11 +289,11 @@ fn delayed_loops_with_a_duration_restart_on_their_frame() {
                 );
                 // Ten cycles always take a whole number of frames.
                 let index = (start + length) * fps;
-                for cycles in [index, 12 * index] {
-                    let value = Frame::new(cycles, cycles, fps).animate_loop(&animation);
-                    assert!(
-                        value < 1.01,
-                        "fps={fps} start={start} length={length} frame={cycles}: {value}"
+                for frame in [index, 12 * index] {
+                    assert_eq!(
+                        Frame::new(frame, frame, fps).animate_loop(&animation),
+                        1.0,
+                        "fps={fps} start={start} length={length} frame={frame}"
                     );
                 }
             }
@@ -326,18 +325,13 @@ fn loops_follow_exact_time_for_two_hours() {
                     if index > two_hours {
                         continue;
                     }
-                    let exact = (index * rate % ticks) as f64 / rate as f64;
-                    let period = ticks as f64 / rate as f64;
-                    let value = Frame::new(index, index, fps).animate_loop(&animation);
-                    let actual = f64::from(value) * period;
-                    let mut error = (actual - exact).abs();
-                    if exact > 0.0 {
-                        // Just before the end it may already show the start.
-                        error = error.min(period - error);
-                    }
+                    // A ramp jumps from 1 to 0 at the restart. Compare its value
+                    // directly so a sample just before the end cannot wrap early.
+                    let expected = (index * rate % ticks) as f64 / ticks as f64;
+                    let actual = Frame::new(index, index, fps).animate_loop(&animation);
                     assert!(
-                        error / (fps as f64) < 0.002,
-                        "fps={fps} period={length}/{rate} frame={index}: {actual} != {exact}"
+                        (f64::from(actual) - expected).abs() < 2e-7,
+                        "fps={fps} period={length}/{rate} frame={index}: {actual} != {expected}"
                     );
                 }
             }
