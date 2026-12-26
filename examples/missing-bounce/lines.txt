@@ -1,0 +1,52 @@
+0 0.12 2.98 Here is how the most popular~animation engines
+0 3.04 5.54 all suck in spring animation.
+0 5.65 7.04 Take Remotion.
+0 7.29 9.86 Here is the animation you define.
+0 9.97 13.75 Use Remotion’s own estimate~for the duration,
+0 13.91 15.56 and look what happens.
+0 15.76 20.17 It simply cuts off a twelve-pixel bounce!
+0 20.36 22.6 The limit was five.
+0 22.96 24.26 How did it miss that?
+1 0.77 2.04 Here’s the actual code.
+1 2.28 6.06 Remotion finds a frame that’s close enough,~then looks ahead.
+1 7.2 10.56 In this example,~twenty more frames pass the test.
+1 10.78 12.38 And on the very next one?
+1 13.22 14.48 Out it goes.
+1 14.72 17.33 Anime.js uses a similar loop.
+1 17.55 20.3 It checks for a fifth of a second.
+2 4.55 7.35 But how long would you have~to watch to be sure?
+2 8.24 11.65 In fframes, we can work that out~before the spring even moves.
+2 11.79 12.84 Let me show you.
+2 13.6 15.71 Imagine this dot a weight on a spring.
+3 0.55 4.59 Pull it twice as far,~and the spring pulls back twice as hard.
+3 4.69 5.65 Let go.
+3 5.84 9.6 It picks up speed,~so it sails straight past the target.
+3 9.72 11.61 Damping acts like a brake.
+3 11.8 14.67 The faster you go,~the harder it pushes back.
+3 14.94 17.6 Add those forces and divide by the mass.
+3 18.05 19.42 That’s the acceleration.
+4 0.8 3.28 Now trace the dot as time goes by.
+4 3.48 6.27 Each swing’s smaller. Looks still, right?
+4 6.61 9.1 Zoom in. There it is again!
+4 9.74 12.7 Mathematically, that wobble goes on forever.
+4 12.91 15.45 So how big could the next swing possibly be?
+5 2.49 5.67 Here’s the lovely bit.~The distance from the target has two parts.
+5 5.73 9.14 This wave swings between minus one and one.
+5 9.44 11.16 This number shrinks with time.
+5 11.33 12.95 Multiply them together,
+5 12.98 16.22 and the shrinking number~tells us the biggest wobble.
+6 1.93 4.62 Draw it above the target,~and again below.
+6 4.8 7.32 Now the dot has to stay~between those two curves.
+6 7.45 9.85 See what happens at frame 400?
+6 10.48 12.29 There’s still room to escape.
+6 12.46 16.41 But once both curves~fit inside the yellow band,
+6 16.66 18.72 the dot stays in there for good.
+7 3.43 5.88 So when does that shrinking number~reach five?
+7 5.92 8.9 The logarithm just runs~the shrinking rule backwards.
+7 9.66 11.53 We get nine seconds.
+7 12.96 16.72 That’s a safe time.~The dot might be settled sooner.
+8 0.61 4.02 By default, fframes~uses a much tighter limit.
+8 4.26 7.31 Tiny enough that progress~always rounds to one.
+8 7.46 10.27 For this slow spring,~that’s thirty seconds.
+8 10.81 13.77 Want a shorter loop? Set an end time.
+8 13.95 19.58 The trick is knowing~how far the dot can still go.

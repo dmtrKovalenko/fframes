@@ -1,0 +1,17 @@
+[package]
+name = "missing-bounce"
+edition = "2024"
+version = "0.1.0"
+
+[workspace]
+
+[dependencies]
+fframes = {path="../../fframes", features=["cli","compile-time-svgtree","build-portable","h264","libav-agree-gpl"]}
+fframes_native_player = {path="../../fframes-native-player",default-features=false,optional=true,features=["metal","audio"]}
+
+[features]
+preview = ["dep:fframes_native_player"]
+
+[profile.release]
+incremental = true
+codegen-units = 16

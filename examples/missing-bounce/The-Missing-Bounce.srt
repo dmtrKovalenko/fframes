@@ -1,0 +1,228 @@
+1
+00:00:00,140 --> 00:00:03,000
+Here is how the most popular
+animation engines
+
+2
+00:00:03,060 --> 00:00:05,560
+all suck in spring animation.
+
+3
+00:00:05,670 --> 00:00:07,060
+Take Remotion.
+
+4
+00:00:07,310 --> 00:00:09,880
+Here is the animation you define.
+
+5
+00:00:09,990 --> 00:00:13,770
+Use Remotion’s own estimate
+for the duration,
+
+6
+00:00:13,930 --> 00:00:15,580
+and look what happens.
+
+7
+00:00:15,780 --> 00:00:20,190
+It simply cuts off a twelve-pixel bounce!
+
+8
+00:00:20,380 --> 00:00:22,620
+The limit was five.
+
+9
+00:00:22,980 --> 00:00:24,280
+How did it miss that?
+
+10
+00:00:24,650 --> 00:00:25,920
+Here’s the actual code.
+
+11
+00:00:26,160 --> 00:00:29,940
+Remotion finds a frame that’s close enough,
+then looks ahead.
+
+12
+00:00:31,080 --> 00:00:34,440
+In this example,
+twenty more frames pass the test.
+
+13
+00:00:34,660 --> 00:00:36,260
+And on the very next one?
+
+14
+00:00:37,100 --> 00:00:38,360
+Out it goes.
+
+15
+00:00:38,600 --> 00:00:41,210
+Anime.js uses a similar loop.
+
+16
+00:00:41,430 --> 00:00:44,180
+It checks for a fifth of a second.
+
+17
+00:00:44,420 --> 00:00:47,220
+But how long would you have
+to watch to be sure?
+
+18
+00:00:48,110 --> 00:00:51,520
+In fframes, we can work that out
+before the spring even moves.
+
+19
+00:00:51,660 --> 00:00:52,710
+Let me show you.
+
+20
+00:00:53,470 --> 00:00:55,580
+Imagine this dot a weight on a spring.
+
+21
+00:00:55,880 --> 00:00:59,920
+Pull it twice as far,
+and the spring pulls back twice as hard.
+
+22
+00:01:00,020 --> 00:01:00,980
+Let go.
+
+23
+00:01:01,170 --> 00:01:04,930
+It picks up speed,
+so it sails straight past the target.
+
+24
+00:01:05,050 --> 00:01:06,940
+Damping acts like a brake.
+
+25
+00:01:07,130 --> 00:01:10,000
+The faster you go,
+the harder it pushes back.
+
+26
+00:01:10,270 --> 00:01:12,930
+Add those forces and divide by the mass.
+
+27
+00:01:13,380 --> 00:01:14,750
+That’s the acceleration.
+
+28
+00:01:15,190 --> 00:01:17,670
+Now trace the dot as time goes by.
+
+29
+00:01:17,870 --> 00:01:20,660
+Each swing’s smaller. Looks still, right?
+
+30
+00:01:21,000 --> 00:01:23,490
+Zoom in. There it is again!
+
+31
+00:01:24,130 --> 00:01:27,090
+Mathematically, that wobble goes on forever.
+
+32
+00:01:27,300 --> 00:01:29,840
+So how big could the next swing possibly be?
+
+33
+00:01:30,240 --> 00:01:33,420
+Here’s the lovely bit.
+The distance from the target has two parts.
+
+34
+00:01:33,480 --> 00:01:36,890
+This wave swings between minus one and one.
+
+35
+00:01:37,190 --> 00:01:38,910
+This number shrinks with time.
+
+36
+00:01:39,080 --> 00:01:40,700
+Multiply them together,
+
+37
+00:01:40,730 --> 00:01:43,970
+and the shrinking number
+tells us the biggest wobble.
+
+38
+00:01:44,440 --> 00:01:47,130
+Draw it above the target,
+and again below.
+
+39
+00:01:47,310 --> 00:01:49,830
+Now the dot has to stay
+between those two curves.
+
+40
+00:01:49,960 --> 00:01:52,360
+See what happens at frame 400?
+
+41
+00:01:52,990 --> 00:01:54,800
+There’s still room to escape.
+
+42
+00:01:54,970 --> 00:01:58,920
+But once both curves
+fit inside the yellow band,
+
+43
+00:01:59,170 --> 00:02:01,230
+the dot stays in there for good.
+
+44
+00:02:01,750 --> 00:02:04,200
+So when does that shrinking number
+reach five?
+
+45
+00:02:04,240 --> 00:02:07,220
+The logarithm just runs
+the shrinking rule backwards.
+
+46
+00:02:07,980 --> 00:02:09,850
+We get nine seconds.
+
+47
+00:02:11,280 --> 00:02:15,040
+That’s a safe time.
+The dot might be settled sooner.
+
+48
+00:02:15,340 --> 00:02:18,750
+By default, fframes
+uses a much tighter limit.
+
+49
+00:02:18,990 --> 00:02:22,040
+Tiny enough that progress
+always rounds to one.
+
+50
+00:02:22,190 --> 00:02:25,000
+For this slow spring,
+that’s thirty seconds.
+
+51
+00:02:25,540 --> 00:02:28,500
+Want a shorter loop? Set an end time.
+
+52
+00:02:28,680 --> 00:02:34,310
+The trick is knowing
+how far the dot can still go.
