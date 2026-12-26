@@ -45,6 +45,8 @@ impl StaticFontFace {
 #[derive(Debug)]
 /// The fontdb implementation for wasm, which is a hashmap of the font options used in css queries (name, stretch, weight and style) to the raw font data coming from array buffer.
 pub struct WasmFontSource {
+    layout_fonts: std::sync::OnceLock<fframes::usvgr::fontdb::Database>,
+    layouts: fframes::TextLayouts,
     pub static_fonts: Vec<StaticFontFace>,
     pub data: HashMap<FaceInfo, Cow<'static, [u8]>>,
 }
@@ -53,6 +55,8 @@ impl WasmFontSource {
     pub fn new() -> Self {
         Self {
             static_fonts: vec![],
+            layout_fonts: std::sync::OnceLock::new(),
+            layouts: fframes::TextLayouts::default(),
             data: HashMap::new(),
         }
     }
@@ -81,6 +85,8 @@ impl WasmFontSource {
             })
         }
 
+        self.layout_fonts.take();
+        self.layouts.clear();
         self.data.insert(face_info.clone(), data);
         Some(face_info)
     }
@@ -114,6 +120,19 @@ impl<'a> fframes::FontFace<'a> for WasmFontFace<'a> {
 }
 
 impl<'a> fframes::FontSource<'a> for WasmFontSource {
+    fn text_layouts(&self) -> Option<(&fframes::usvgr::fontdb::Database, &fframes::TextLayouts)> {
+        let fonts = self.layout_fonts.get_or_init(|| {
+            let mut db = fframes::usvgr::fontdb::Database::new();
+            for data in self.data.values() {
+                db.load_font_source(fframes::usvgr::fontdb::Source::Binary(Arc::new(
+                    data.clone(),
+                )));
+            }
+            db
+        });
+        Some((fonts, &self.layouts))
+    }
+
     fn resolve_font(
         &'a self,
         font_name: &str,

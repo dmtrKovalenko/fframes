@@ -132,6 +132,7 @@ impl crate::FontFace<'_> for RendererFont {
 
 #[derive(Debug)]
 pub struct RendererFontSource {
+    layouts: crate::TextLayouts,
     fontdb: fontdb::Database,
     faces: RwLock<HashMap<fontdb::ID, Arc<LoadedFace>>>,
 }
@@ -140,6 +141,7 @@ impl RendererFontSource {
     pub(crate) fn new() -> Self {
         Self {
             fontdb: fontdb::Database::new(),
+            layouts: crate::TextLayouts::default(),
             faces: RwLock::new(HashMap::new()),
         }
     }
@@ -150,11 +152,13 @@ impl RendererFontSource {
 
     /// Read the fonts from the folder
     pub fn read_folder(&mut self, path: impl AsRef<Path>) {
+        self.layouts.clear();
         self.fontdb.load_fonts_dir(path);
     }
 
     /// Loads the fonts installed on the system (see `RenderOptions::load_system_fonts`).
     pub fn load_system_fonts(&mut self) {
+        self.layouts.clear();
         self.fontdb.load_system_fonts();
     }
 
@@ -177,6 +181,10 @@ impl RendererFontSource {
 }
 
 impl<'a> crate::FontSource<'a> for RendererFontSource {
+    fn text_layouts(&self) -> Option<(&fontdb::Database, &crate::TextLayouts)> {
+        Some((&self.fontdb, &self.layouts))
+    }
+
     fn resolve_font(
         &'a self,
         font_name: &str,
@@ -209,6 +217,7 @@ impl<'a> crate::FontSource<'a> for RendererFontSource {
     }
 
     fn add_font(&mut self, _filename: String, font_data: Arc<dyn AsRef<[u8]> + Sync + Send>) {
+        self.layouts.clear();
         self.fontdb
             .load_font_source(fontdb::Source::Binary(font_data));
     }
@@ -217,7 +226,7 @@ impl<'a> crate::FontSource<'a> for RendererFontSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::FontSource;
+    use crate::{FFramesContext, FFramesMode, FontSource, TimeBase, VideoSize, svgr};
 
     const MEDIA_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/hello-world/media");
     const DM_SANS_PATH: &str = concat!(
@@ -228,6 +237,150 @@ mod tests {
         env!("CARGO_MANIFEST_DIR"),
         "/../examples/hello-world/media/JetBrainsMono-Regular.ttf"
     );
+
+    fn text_context(fonts: &RendererFontSource) -> FFramesContext<'_, '_> {
+        FFramesContext {
+            time_base: TimeBase {
+                fps: 30,
+                sample_rate: 48_000,
+            },
+            current_video_size: VideoSize {
+                width: 480,
+                height: 200,
+            },
+            duration_in_frames: 30,
+            mode: FFramesMode::Renderer,
+            scenes: None,
+            media_source: None,
+            font_source: Some(fonts),
+            abort_signal: None,
+        }
+    }
+
+    #[test]
+    fn mapped_text_keeps_word_and_line_positions() {
+        let mut fonts = RendererFontSource::new();
+        fonts.read_folder(MEDIA_DIR);
+        let ctx = text_context(&fonts);
+        let title = svgr!(<text font-family="DM Sans" font-size="40">
+            <tspan x="30" y="60">"AV two"</tspan>
+            <tspan x="50" y="130">"Three"</tspan>
+        </text>);
+        let mut words = vec![];
+        title.clone().map_words(&ctx, |word, content| {
+            assert_eq!(word.index, words.len());
+            assert_eq!(word.count, 3);
+            assert!(word.width > 0. && word.height > 0.);
+            assert!((word.y + word.baseline - [60., 130.][word.line_index]).abs() < 0.1);
+            words.push((word.text.to_owned(), word.line_index, word.word_index));
+            content
+        });
+        assert_eq!(
+            words,
+            [
+                ("AV".into(), 0, 0),
+                ("two".into(), 0, 1),
+                ("Three".into(), 1, 2)
+            ]
+        );
+        let mut lines = vec![];
+        title.map_lines(&ctx, |line, content| {
+            lines.push(line.text.to_owned());
+            content
+        });
+        assert_eq!(lines, ["AV two", "Three"]);
+    }
+
+    #[test]
+    fn mapped_text_skips_unsupported_input_and_tracks_dynamic_text() {
+        let mut fonts = RendererFontSource::new();
+        let title =
+            |s: &str| svgr!(<text font-family="DM Sans" font-size="48">{s.to_owned()}</text>);
+        title("A").map_letters(&text_context(&fonts), |_, _| panic!("missing font"));
+        fonts.read_folder(MEDIA_DIR);
+        let ctx = text_context(&fonts);
+        svgr!(<text font-family="DM Sans"><tspan fill="red">"A"</tspan></text>)
+            .map_words(&ctx, |_, _| panic!("span paint"));
+        svgr!(<g><text font-family="DM Sans">"A"</text></g>)
+            .map_words(&ctx, |_, _| panic!("non-text root"));
+        title("A\u{10fffd}").map_letters(&ctx, |_, _| panic!("missing glyph"));
+        let mut clusters = Vec::new();
+        title("x\u{301}b").map_letters(&ctx, |letter, content| {
+            clusters.push(letter.text.to_owned());
+            content
+        });
+        assert_eq!(clusters, ["x\u{301}", "b"]);
+        for s in ["A V", "Café", "A V"] {
+            let mut letters = String::new();
+            title(s).map_letters(&ctx, |letter, content| {
+                letters.push_str(letter.text);
+                content
+            });
+            assert_eq!(letters, s.replace(' ', ""));
+        }
+    }
+
+    #[cfg(feature = "cpu_renderer")]
+    #[test]
+    fn mapped_outlines_and_masks_match_anchored_text() {
+        use crate::{Color, CpuFrameRenderer, FrameRenderer, Svgr};
+
+        let mut fonts = RendererFontSource::new();
+        fonts.read_folder(MEDIA_DIR);
+        let ctx = text_context(&fonts);
+        let render = |element: Svgr<'_>| {
+            let svg = svgr!(<svg xmlns="http://www.w3.org/2000/svg" width="480" height="200">{element}</svg>);
+            let tree = svg
+                .into_svg_tree(
+                    &usvgr::Options::default(),
+                    &mut usvgr::Cache::default(),
+                    fonts.as_db_ref(),
+                )
+                .unwrap();
+            CpuFrameRenderer::default()
+                .render_tree(&tree, Color::TRANSPARENT, 480, 200)
+                .unwrap()
+                .pixels
+        };
+        let title = svgr!(<text x="240" y="90" transform="translate(5,12)" text-anchor="middle"
+            font-family="DM Sans" font-size="52" fill="#dc3200">"AVATAR Rust"</text>);
+        let original = render(title.clone());
+        let first_word =
+            title.clone().map_words(
+                &ctx,
+                |word, path| {
+                    if word.index == 0 { path } else { Svgr::empty() }
+                },
+            );
+        let partial = render(first_word);
+        assert!(partial.iter().any(|&v| v != 0));
+        let has_second_word = |pixels: &[u8]| {
+            let (rows, _) = pixels.as_chunks::<{ 480 * 4 }>();
+            rows.iter()
+                .any(|row| row[300 * 4..].iter().any(|&v| v != 0))
+        };
+        assert!(has_second_word(&original));
+        assert!(!has_second_word(&partial));
+        let letters = title
+            .clone()
+            .map_letters(&ctx, |_, path| svgr!(<g>{path}</g>));
+        let masked = title.clone().map_words(&ctx, |word, _| {
+            word.mask_text(
+                svgr!(<rect x="-1" y="-1" width={word.width + 2.} height={word.height + 2.}/>),
+            )
+        });
+        let clipped = title.map_words(&ctx, |word, path| word.clip(path));
+        let ink: usize = original.iter().map(|&v| v as usize).sum();
+        assert!(ink > 100_000);
+        for layer in [letters, masked, clipped] {
+            let delta: usize = original
+                .iter()
+                .zip(render(layer))
+                .map(|(a, b)| a.abs_diff(b) as usize)
+                .sum();
+            assert!(delta < ink / 50, "difference {delta} of {ink}");
+        }
+    }
 
     #[test]
     fn binary_and_file_fonts_measure_identically() {

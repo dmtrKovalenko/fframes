@@ -91,6 +91,12 @@ pub trait FontFace<'a>: Sync + Send + std::fmt::Debug {
 }
 
 pub trait FontSource<'a>: Sync + Send + std::fmt::Debug {
+    /// Supply the SVG shaper with the same fonts used to render this video.
+    /// Sources without a database keep the original text when mapping fragments.
+    fn text_layouts(&self) -> Option<(&usvgr::fontdb::Database, &crate::TextLayouts)> {
+        None
+    }
+
     fn add_font(&mut self, filename: String, font_data: Arc<dyn AsRef<[u8]> + Sync + Send>);
 
     fn resolve_font(
