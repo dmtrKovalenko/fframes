@@ -2,7 +2,7 @@ use super::renderer_error::{FFramesRendererError, FFramesRendererResult};
 use crate::media::ffmpeg_sys_fframes::AV_LOG_FATAL;
 use colored::*;
 use core::fmt::Debug;
-use indicatif::ProgressBar;
+use indicatif::{ProgressBar, ProgressStyle};
 use once_cell::sync::OnceCell;
 use std::fmt::Write as _;
 use std::{
@@ -27,6 +27,12 @@ pub trait FFramesLogger: Sync + Send {
         Ok(())
     }
     fn log_frame(&self, index: usize, thread_number: usize) {}
+
+    /// Video segments committed so far, starting when all frames have been drawn.
+    /// The first count includes any segments that finished during drawing.
+    fn log_segment(&self, completed: usize, total: usize) {}
+    /// Clears the encoding indicator even if the render failed or was cancelled.
+    fn finish_segment_encoding(&self) {}
 
     /// Called once before audio encoding starts with the number of audio
     /// frames that will be reported through `log_audio_frame`.
@@ -63,6 +69,7 @@ pub struct CompactFFramesLogger {
     media_progress_bar: OnceCell<ProgressBar>,
     // Reset on every render so a logger instance can be reused.
     audio_progress_bar: Mutex<Option<ProgressBar>>,
+    segment_progress_bar: Mutex<Option<ProgressBar>>,
 }
 
 impl FFramesLogger for CompactFFramesLogger {
@@ -88,6 +95,27 @@ impl FFramesLogger for CompactFFramesLogger {
     fn log_frame(&self, _index: usize, _thread_number: usize) {
         if let Some(pb) = self.frames_progress_bar.get() {
             pb.inc(1);
+        }
+    }
+
+    fn log_segment(&self, completed: usize, total: usize) {
+        if let Ok(mut slot) = self.segment_progress_bar.lock() {
+            let bar = slot.get_or_insert_with(|| {
+                let style = ProgressStyle::with_template(
+                    "Encoding video segments [{wide_bar}] {pos}/{len}",
+                )
+                .expect("valid segment progress format");
+                ProgressBar::new(total as u64).with_style(style)
+            });
+            bar.set_position(completed as u64);
+        }
+    }
+
+    fn finish_segment_encoding(&self) {
+        if let Ok(mut slot) = self.segment_progress_bar.lock()
+            && let Some(bar) = slot.take()
+        {
+            bar.finish_and_clear();
         }
     }
 
@@ -199,6 +227,7 @@ pub fn make_logger(variant: FFramesLoggerVariant) -> Arc<dyn FFramesLogger> {
                 frames_progress_bar: OnceCell::new(),
                 media_progress_bar: OnceCell::new(),
                 audio_progress_bar: Mutex::new(None),
+                segment_progress_bar: Mutex::new(None),
             }) as Arc<dyn FFramesLogger>
         }
         FFramesLoggerVariant::Lines => Arc::new(LinesLogger::new(false)),
@@ -287,6 +316,17 @@ impl FFramesLogger for LinesLogger {
                     ("total", total.to_string()),
                     ("elapsed", format!("{elapsed:.3}")),
                 ],
+            );
+        }
+    }
+
+    fn log_segment(&self, completed: usize, total: usize) {
+        // Keep the existing JSON event protocol unchanged.
+        if !self.json {
+            self.emit(
+                "segment",
+                format!("encoding video segments {completed}/{total}"),
+                &[],
             );
         }
     }
