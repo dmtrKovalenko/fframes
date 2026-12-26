@@ -54,7 +54,10 @@ export function renderEditor(
   document.addEventListener(
     "focus",
     event => {
-      if (event.target instanceof HTMLElement) {
+      if (
+        event.target instanceof HTMLElement &&
+        !event.target.closest("[data-video-params]")
+      ) {
         const target = event.target;
         // if in 2 seconds focus still on the target element blur it to prevent stealing keystrokes from
         // the editor

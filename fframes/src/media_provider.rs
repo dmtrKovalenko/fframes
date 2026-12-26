@@ -127,7 +127,10 @@ pub struct DynamicMediaProvider<'media> {
 }
 
 impl<'media> DynamicMediaProvider<'media> {
-    #[deprecated(note = "use `DynamicMediaProvider::default()` and the `with_*` methods")]
+    #[deprecated(
+        since = "1.3.0",
+        note = "use `DynamicMediaProvider::default()` and the `with_*` methods"
+    )]
     pub fn new(
         audio: HashMap<String, AudioData<'media>>,
         images: HashMap<String, media::ImageData<'media>>,

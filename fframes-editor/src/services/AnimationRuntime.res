@@ -79,6 +79,8 @@ module AudioRuntime = {
 
   let startAnimation = (~onFrame, ~currentFrame, ~videoMeta) => {
     stop() // in case if other animation playing
+    // Silent videos also use the audio clock, which browsers suspend until Play.
+    ctx->AudioContext.resume->ignore
 
     playingSources := ctx->connectAudioFiles(videoMeta)
 
@@ -105,6 +107,6 @@ module AudioRuntime = {
       }
     })
 
-    Webapi.requestAnimationFrame(frame(~onFrame))
+    rafId := Some(Webapi.requestCancellableAnimationFrame(frame(~onFrame)))
   }
 }

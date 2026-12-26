@@ -25,6 +25,10 @@ var previewImageCache = {
   contents: undefined
 };
 
+var cacheVersion = {
+  contents: 0
+};
+
 function cleanupCache(param) {
   var currentSize = Belt_MapString.size(previewImageCache.contents);
   if (currentSize <= 500) {
@@ -197,19 +201,25 @@ function renderMainScene(ctx, size, editorContext) {
           }
           var cacheKey = String(frameNumber) + "_" + String(width) + "_" + String(120);
           var cachedImage = Belt_MapString.get(previewImageCache.contents, cacheKey);
+          var draw = function (image) {
+            var renderWidth = pixelsPerFrame > width ? pixelsPerFrame | 0 : width + 1 | 0;
+            return renderFrameWithClipping(ctx, image, previewX, renderWidth, frameNumber, i, videoEndX, endX, editorContext);
+          };
           if (cachedImage !== undefined) {
-            var baseRenderWidth = pixelsPerFrame > width ? pixelsPerFrame | 0 : width + 1 | 0;
-            return renderFrameWithClipping(ctx, Caml_option.valFromOption(cachedImage), previewX, baseRenderWidth, frameNumber, i, videoEndX, endX, editorContext);
+            return draw(Caml_option.valFromOption(cachedImage));
           }
           var svg = editorContext.wasmController.render_preview_frame(BigInt(frameNumber));
           var image = new Image(width, 120);
-          image.src = "data:image/svg+xml;base64,".concat(window.btoa(svg));
+          var version = cacheVersion.contents;
           image.onload = (function (param) {
-              previewImageCache.contents = Belt_MapString.set(previewImageCache.contents, cacheKey, image);
-              cleanupCache(undefined);
-              var baseRenderWidth = pixelsPerFrame > width ? pixelsPerFrame | 0 : width + 1 | 0;
-              return renderFrameWithClipping(ctx, image, previewX, baseRenderWidth, frameNumber, i, videoEndX, endX, editorContext);
+              if (version === cacheVersion.contents) {
+                previewImageCache.contents = Belt_MapString.set(previewImageCache.contents, cacheKey, image);
+                cleanupCache(undefined);
+                return draw(image);
+              }
+
             });
+          image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
           
         }));
   
@@ -376,6 +386,11 @@ function SceneMapCanvas(Props) {
   var setPosterVersion = match$2[1];
   CanvasSize.useCanvasScale(canvasRef, size);
   React.useEffect((function () {
+          cacheVersion.contents = cacheVersion.contents + 1 | 0;
+          previewImageCache.contents = undefined;
+
+        }), [editorContext.videoMeta]);
+  React.useEffect((function () {
           var handlePosterReady = function (param) {
             previewImageCache.contents = undefined;
             return Curry._1(setPosterVersion, (function (v) {
@@ -403,7 +418,8 @@ function SceneMapCanvas(Props) {
         }), [
         size,
         player.viewportOffset,
-        theme
+        theme,
+        editorContext.videoMeta
       ]);
   React.useEffect((function () {
           Belt_Option.map(Caml_option.nullable_to_opt(canvasRef.current), (function (element) {
@@ -415,7 +431,8 @@ function SceneMapCanvas(Props) {
         }), [
         size,
         match$1[0],
-        match$2[0]
+        match$2[0],
+        editorContext.videoMeta
       ]);
   return React.createElement("canvas", {
               ref: canvasRef,
@@ -442,6 +459,7 @@ export {
   Canvas2d ,
   DocumentEvent ,
   previewImageCache ,
+  cacheVersion ,
   maxCacheSize ,
   cleanupCache ,
   renderRoundedRect ,
