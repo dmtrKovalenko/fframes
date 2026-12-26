@@ -444,7 +444,7 @@ impl<'a, 'media: 'a, TVideo: Video> Previewer<'a, 'media, TVideo> {
         &mut self,
         frames: &[usize],
         batch: Batch,
-        keep: impl Fn(usvgr::Tree) -> T + Sync,
+        keep: impl Fn(usvgr::Tree, &usvgr::fontdb::Database) -> T + Sync,
         mut each: impl FnMut(
             usize,
             FFramesRendererResult<T>,
@@ -462,7 +462,12 @@ impl<'a, 'media: 'a, TVideo: Video> Previewer<'a, 'media, TVideo> {
         );
         let convert = |worker: &mut Worker, frame: usize| {
             if !batch.inspect {
-                return (conversion.convert(worker, frame).map(&keep), Vec::new());
+                return (
+                    conversion
+                        .convert(worker, frame)
+                        .map(|tree| keep(tree, conversion.font_db)),
+                    Vec::new(),
+                );
             }
             let (tree, mut found) = diagnostics::collect(|| conversion.convert(worker, frame));
             if let Ok(tree) = &tree {
@@ -472,7 +477,7 @@ impl<'a, 'media: 'a, TVideo: Video> Previewer<'a, 'media, TVideo> {
                     tree.size().height(),
                 ));
             }
-            (tree.map(&keep), found)
+            (tree.map(|tree| keep(tree, conversion.font_db)), found)
         };
 
         let threads = batch.threads.min(frames.len());
@@ -566,7 +571,7 @@ impl<'a, 'media: 'a, TVideo: Video> Previewer<'a, 'media, TVideo> {
         self.convert_each(
             frames,
             batch,
-            |tree| tree,
+            |tree, _| tree,
             |frame, tree, _| {
                 let pixels =
                     renderer.render_tree(&tree?, TVideo::BACKGROUND_COLOR, width, height)?;
@@ -605,7 +610,7 @@ impl<'a, 'media: 'a, TVideo: Video> Previewer<'a, 'media, TVideo> {
         self.convert_each(
             frames,
             batch,
-            |tree| tree,
+            |tree, _| tree,
             |frame, tree, found| {
                 let pixels =
                     renderer.render_tree(&tree?, TVideo::BACKGROUND_COLOR, width, height)?;
@@ -641,21 +646,38 @@ impl<'a, 'media: 'a, TVideo: Video> Previewer<'a, 'media, TVideo> {
         threads: usize,
         mut each: impl FnMut(FrameReport) -> FFramesRendererResult<()>,
     ) -> FFramesRendererResult<()> {
+        self.inspect_with(frames, threads, false, |_, _| (), |report, ()| each(report))
+    }
+
+    // Extract compact per-frame data on the conversion workers. The consumer sees
+    // frames in timeline order, even when several workers finish out of order.
+    pub(super) fn inspect_with<T: Send + Default>(
+        &mut self,
+        frames: &[usize],
+        threads: usize,
+        bounded: bool,
+        keep: impl Fn(usvgr::Tree, &usvgr::fontdb::Database) -> T + Sync,
+        mut each: impl FnMut(FrameReport, T) -> FFramesRendererResult<()>,
+    ) -> FFramesRendererResult<()> {
         let batch = Batch {
             fast_shapes: false,
             inspect: true,
             threads,
-            schedule: Schedule::Parts,
+            schedule: if bounded {
+                Schedule::Ahead
+            } else {
+                Schedule::Parts
+            },
         };
         let index = self.timeline_index.clone();
-        // Only the problems are needed, so the trees are dropped on the threads.
-        self.convert_each(frames, batch, drop, |frame, tree, found| {
-            match tree {
+        self.convert_each(frames, batch, keep, |frame, tree, found| {
+            let data = match tree {
                 // The panic is already reported as a diagnostic.
-                Ok(()) | Err(FFramesRendererError::FramePanicked(_)) => {}
+                Ok(data) => data,
+                Err(FFramesRendererError::FramePanicked(_)) => T::default(),
                 Err(err) => return Err(err),
-            }
-            each(report(&index, frame, found))
+            };
+            each(report(&index, frame, found), data)
         })
     }
 }
@@ -795,7 +817,7 @@ const AHEAD_PER_THREAD: usize = 2;
 /// The renderer draws one frame at a time, and two to four threads keep it busy. More
 /// threads only decode the video sources again: each thread has its own decoders, and with
 /// [`Schedule::Ahead`] they decode the frames of the other threads too.
-fn convert_threads() -> usize {
+pub(super) fn convert_threads() -> usize {
     (super::get_thread_count() / 4).clamp(1, 4)
 }
 
