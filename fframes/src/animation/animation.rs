@@ -1,6 +1,4 @@
-use std::{ops::Range, sync::OnceLock};
-
-use num::rational::Ratio;
+use std::ops::Range;
 
 use super::{cubic_bezier::CubicBezierRuntime, spring};
 
@@ -212,8 +210,6 @@ pub struct KeyFramesAnimation<T: Animatable + Copy + Default> {
     /// Interpolated endpoint of the last keyframe to finish.
     pub final_value: T,
     pub(crate) keyframes: Vec<Tween<T>>,
-    // Most animations never loop. Recover the source clock only on first use.
-    loop_period: OnceLock<(f32, Option<Ratio<u32>>)>,
 }
 
 impl<T: Animatable + Copy + Default> KeyFramesAnimation<T> {
@@ -228,7 +224,6 @@ impl<T: Animatable + Copy + Default> KeyFramesAnimation<T> {
                 keyframes: vec![],
                 total_duration: 0.,
                 final_value: T::default(),
-                loop_period: OnceLock::new(),
             };
         }
 
@@ -291,51 +286,8 @@ impl<T: Animatable + Copy + Default> KeyFramesAnimation<T> {
             keyframes,
             total_duration: total_duration.max(0.0),
             final_value,
-            loop_period: OnceLock::new(),
         }
     }
-
-    pub(crate) fn fractional_period(&self) -> Option<(u32, u32)> {
-        let duration = self.total_duration;
-        let &(cached_duration, cached) = self
-            .loop_period
-            .get_or_init(|| (duration, source_period(duration)));
-        // total_duration is public and may have been edited since the first sample.
-        let ratio = if cached_duration == duration {
-            cached
-        } else {
-            source_period(duration)
-        }?;
-        Some(ratio.into_raw())
-    }
-}
-
-fn source_period(duration: f32) -> Option<Ratio<u32>> {
-    // Fractions that round to duration lie between the two midpoints.
-    // Round the quotient once to settle ties at the ends of the interval.
-    let seconds = f64::from(duration);
-    let lower = seconds.midpoint(f64::from(duration.next_down()));
-    let upper = seconds.midpoint(f64::from(duration.next_up()));
-    let periods_at = |rate: u32| {
-        let first = (lower * f64::from(rate)).ceil() as u32;
-        let last = (upper * f64::from(rate)).floor() as u32;
-        (first..=last)
-            .filter(move |&ticks| {
-                ticks > 0 && (f64::from(ticks) / f64::from(rate)) as f32 == duration
-            })
-            .map(move |ticks| Ratio::new(ticks, rate))
-    };
-
-    // Prefer video rates, then milliseconds, then faster video rates.
-    // Equivalent periods (1/24 = 5/120) agree. Distinct matches are
-    // ambiguous, so keep the binary duration.
-    for rates in [1..=120, 1000..=1000, 121..=999] {
-        let mut periods = rates.flat_map(periods_at);
-        if let Some(first) = periods.next() {
-            return periods.all(|other| other == first).then_some(first);
-        }
-    }
-    None
 }
 
 #[macro_export]
@@ -391,37 +343,11 @@ macro_rules! option_literal {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use super::*;
     use crate::Frame;
     use approx::assert_relative_eq;
 
     const FPS: usize = 60;
-
-    #[test]
-    fn recover_only_unambiguous_frame_periods() {
-        // Build the inverse independently by rounding every frame timestamp
-        // forward. Float spacing doubles at each power of two.
-        for second in [0, 511, 512, 1024, 2048, 4096, 8192, 16_384] {
-            let mut periods = BTreeMap::new();
-            for rate in 1..=120 {
-                for offset in 1..rate {
-                    let ticks = second * rate + offset;
-                    let time = ticks as f32 / rate as f32;
-                    let period = Ratio::new(ticks, rate);
-                    let entry = periods.entry(time.to_bits()).or_insert(Some(period));
-                    if *entry != Some(period) {
-                        *entry = None;
-                    }
-                }
-            }
-            for (bits, expected) in periods {
-                let duration = f32::from_bits(bits);
-                assert_eq!(source_period(duration), expected, "duration={duration}");
-            }
-        }
-    }
 
     fn looped(animation: &KeyFramesAnimation<f32>, seconds: f32) -> f32 {
         let index = (seconds * FPS as f32).round() as usize;

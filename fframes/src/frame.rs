@@ -181,9 +181,6 @@ impl Frame {
     ///
     /// For a loop of exactly `n` frames, set the end to `frame.frame_to_second(n)`.
     /// Adding individual frame durations can round to a different period.
-    /// For fractional frames, try integer rates through 120 fps, then
-    /// milliseconds, then rates up to 1000 fps. If the first matching group
-    /// gives different periods, use the stored seconds exactly.
     ///
     /// ```rust
     /// use fframes::{Frame, animation::Easing, timeline};
@@ -200,35 +197,21 @@ impl Frame {
         if duration <= 0.0 || self.fps == 0 {
             return animation.final_value;
         }
-        let second = self.loop_seconds(animation);
+        let second = self.loop_seconds(duration);
         Self::animate_impl(animation, second)
     }
 
-    fn loop_seconds<T: animation::Animatable + Default>(
-        &self,
-        animation: &animation::KeyFramesAnimation<T>,
-    ) -> f32 {
-        let period = f64::from(animation.total_duration) * self.fps as f64;
-        // Reduce the scene index before converting it to seconds. For example,
-        // frame 54 at 60 fps starts cycle four of a 0.3 s loop, but 0.9 % 0.3
-        // in f32 is almost 0.3.
-        let frames = period.round();
-        if frames > self.index as f64 {
-            return self.seconds();
-        }
-        let frames = frames as usize;
-        if frames > 0 && self.frame_to_second(frames) == animation.total_duration {
-            return self.frame_to_second(self.index % frames);
-        }
-
-        // A period may span fractional frames (0.3 s at 24 fps, 1/3 s at 25 fps).
-        // Recover the source clock only if the fraction round-trips to our f32.
-        if let Some((length, rate)) = animation.fractional_period() {
-            let ticks = self.index as u128 * u128::from(rate);
-            let phase = ticks % (self.fps as u128 * u128::from(length));
-            return (phase as f64 / (self.fps as f64 * f64::from(rate))) as f32;
-        }
-        ((self.index as f64 % period) / self.fps as f64) as f32
+    /// The time inside the current cycle of a loop.
+    fn loop_seconds(&self, total_duration: f32) -> f32 {
+        // Wrap the frame index and not the seconds, which are rounded too: 0.9 % 0.3 is
+        // almost 0.3 in f32, and frame 54 at 60 fps would show the end of a 0.3 s loop.
+        let period = f64::from(total_duration) * self.fps as f64;
+        let index = self.index as f64;
+        // The period was rounded to f32. Up to this frame that moves the start of the cycle
+        // by at most `slack` frames, so a frame this close to the start is the start.
+        let slack = index * f64::from(f32::EPSILON) / 2.0;
+        let phase = ((index + slack) % period - slack).max(0.0);
+        (phase / self.fps as f64) as f32
     }
 
     pub fn visualize_audio_frame(&self, input: VisualizeFrameInput) -> Vec<f32> {

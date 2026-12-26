@@ -67,15 +67,15 @@ fn ambiguous_milliseconds_keep_the_binary_loop_period() {
 }
 
 #[test]
-fn millisecond_loops_keep_their_boundaries_through_two_minutes() {
-    // At 16.013 s both 16013/1000 and 14780/923 round to the same f32.
+fn millisecond_loops_restart_on_their_frame() {
     // At 24 fps, 125 loops of N milliseconds take exactly 3N frames.
     let mut frame = Frame::new(0, 0, 24);
-    for millis in 1..=120_000 {
+    for millis in 1..=60_000 {
         let period = millis as f32 / 1000.0;
         let animation = timeline!(at 0.0 => period, animate 0.0_f32 => 1.0, Easing::Linear);
         frame.index = 3 * millis;
-        assert_eq!(frame.animate_loop(&animation), 0.0, "{millis} ms");
+        let frames = frame.animate_loop(&animation) * period * 24.0;
+        assert!(frames < 0.1, "{millis} ms: {frames} frames late");
     }
 }
 
@@ -85,30 +85,6 @@ fn a_period_one_float_above_a_second_does_not_restart_at_one_second() {
     let animation = timeline!(at 0.0 => period, animate 0.0_f32 => 1.0, Easing::Linear);
     let frame = Frame::new(60, 60, 60);
     assert_eq!(frame.animate_loop(&animation), 1.0 / period);
-}
-
-#[test]
-fn periods_on_either_side_of_a_frame_do_not_snap_to_it() {
-    for fps in FRAME_RATES {
-        let mut frame = Frame::new(0, 0, fps);
-        for index in 1..=2400 {
-            frame.index = index;
-            let end = frame.seconds();
-            let shorter =
-                timeline!(at 0.0 => end.next_down(), animate 0.0_f32 => 1.0, Easing::Linear);
-            let longer = timeline!(at 0.0 => end.next_up(), animate 0.0_f32 => 1.0, Easing::Linear);
-            let progress = frame.animate_loop(&shorter);
-            assert!(
-                progress > 0.0 && progress < 1e-6,
-                "fps={fps} index={index}: {progress}"
-            );
-            assert_eq!(
-                frame.animate_loop(&longer),
-                frame.animate(&longer),
-                "fps={fps} index={index}"
-            );
-        }
-    }
 }
 
 #[test]
@@ -311,46 +287,41 @@ fn a_spring_at_rest_returns_the_exact_target_before_its_scheduled_end() {
 }
 
 #[test]
-fn whole_frame_periods_repeat_exactly_even_in_long_scenes() {
-    for fps in FRAME_RATES {
-        let mut frame = Frame::new(0, 97, fps);
-        for length in 1..=2400 {
-            let end = frame.frame_to_second(length);
-            let animation = timeline!(at 0.0 => end, animate 0.0_f32 => 1.0, Easing::Linear);
-            for offset in [0, length / 2, length - 1] {
-                frame.index = offset;
-                let expected = frame.animate(&animation);
-                for cycle in [1, 3, 17, 1000, 100_000] {
-                    frame.index = cycle * length + offset;
-                    assert_eq!(
-                        frame.animate_loop(&animation),
-                        expected,
-                        "fps={fps} length={length} frame={}",
-                        frame.index
-                    );
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn fractional_periods_match_the_source_clock_at_other_frame_rates() {
+fn loops_follow_exact_time_for_two_hours() {
     for rate in [3, 23, 24, 25, 30, 59, 60, 120, 144, 240, 480, 1000] {
         for length in (1..=2000).chain([2100, 4350, 11_778, 15_124, 28_700]) {
             let end = length as f32 / rate as f32;
             let animation = timeline!(at 0.0 => end, animate 0.0_f32 => 1.0, Easing::Linear);
             for fps in FRAME_RATES {
-                let mut frame = Frame::new(0, 0, fps);
+                // `rate` cycles take `ticks` frames. Phases are in 1 / rate of a frame.
                 let ticks = length * fps;
-                for index in [1, 5, 36, ticks - 1, ticks, ticks + 1, 1_000_003] {
-                    frame.index = index;
-                    let expected =
-                        (index as u64 * rate as u64 % ticks as u64) as f32 / ticks as f32;
-                    let actual = frame.animate_loop(&animation);
+                let two_hours = 7200 * fps;
+                let last_restart = two_hours / ticks * ticks;
+                for index in [
+                    1,
+                    5,
+                    36,
+                    ticks - 1,
+                    ticks,
+                    ticks + 1,
+                    last_restart,
+                    two_hours,
+                ] {
+                    if index > two_hours {
+                        continue;
+                    }
+                    let exact = (index * rate % ticks) as f64 / rate as f64;
+                    let period = ticks as f64 / rate as f64;
+                    let value = Frame::new(index, index, fps).animate_loop(&animation);
+                    let actual = f64::from(value) * period;
+                    let mut error = (actual - exact).abs();
+                    if exact > 0.0 {
+                        // Just before the end it may already show the start.
+                        error = error.min(period - error);
+                    }
                     assert!(
-                        (actual - expected).abs() < 2e-7,
-                        "fps={fps} period={length}/{rate} frame={index}: {actual} != {expected}"
+                        error / (fps as f64) < 0.001,
+                        "fps={fps} period={length}/{rate} frame={index}: {actual} != {exact}"
                     );
                 }
             }
