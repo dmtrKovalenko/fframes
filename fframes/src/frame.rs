@@ -185,6 +185,11 @@ impl Frame {
     /// much longer than the visible motion, especially for soft springs. Give it
     /// an explicit `=> end` to set the period. An open undamped spring never repeats.
     ///
+    /// For a loop of exactly `n` frames, set the end to `frame.frame_to_second(n)`.
+    /// Adding individual frame durations can round to a different period.
+    /// If a fractional period matches several clocks, common video rates
+    /// through 120 fps take priority over millisecond timestamps.
+    ///
     /// ```rust
     /// use fframes::{Frame, animation::Easing, timeline};
     ///
@@ -216,8 +221,9 @@ impl Frame {
         if frames > self.index as f64 {
             return self.seconds();
         }
-        if frames >= 1.0 && (period - frames).abs() <= period * f64::from(f32::EPSILON) {
-            return self.frame_to_second(self.index % frames as usize);
+        let frames = frames as usize;
+        if frames > 0 && self.frame_to_second(frames) == animation.total_duration {
+            return self.frame_to_second(self.index % frames);
         }
 
         // A period may span fractional frames (0.3 s at 24 fps, 1/3 s at 25 fps).

@@ -89,21 +89,18 @@ impl Transform {
 impl Animatable for Transform {
     fn apply_progress(&self, to: &Self, progress: f32) -> Self {
         Transform {
-            translate_x: self.translate_x
-                + (to.translate_x - self.translate_x) * f64::from(progress),
-            translate_y: self.translate_y
-                + (to.translate_y - self.translate_y) * f64::from(progress),
+            translate_x: self.translate_x.apply_progress(&to.translate_x, progress),
+            translate_y: self.translate_y.apply_progress(&to.translate_y, progress),
             rotate: Rotate {
-                angle: self.rotate.angle
-                    + (to.rotate.angle - self.rotate.angle) * f64::from(progress),
+                angle: self.rotate.angle.apply_progress(&to.rotate.angle, progress),
                 origin: self.rotate.origin.or(to.rotate.origin),
             },
             scale: Scale {
-                x: self.scale.x + (to.scale.x - self.scale.x) * f64::from(progress),
-                y: self.scale.y + (to.scale.y - self.scale.y) * f64::from(progress),
+                x: self.scale.x.apply_progress(&to.scale.x, progress),
+                y: self.scale.y.apply_progress(&to.scale.y, progress),
             },
-            skew_x: self.skew_x + (to.skew_x - self.skew_x) * f64::from(progress),
-            skew_y: self.skew_y + (to.skew_y - self.skew_y) * f64::from(progress),
+            skew_x: self.skew_x.apply_progress(&to.skew_x, progress),
+            skew_y: self.skew_y.apply_progress(&to.skew_y, progress),
         }
     }
 }

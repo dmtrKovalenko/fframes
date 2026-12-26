@@ -70,13 +70,9 @@ impl AnimationRuntime {
     }
 
     pub(crate) fn interpolate<T: Animatable>(&self, from: T, to: T, elapsed: f32) -> T {
-        // Preserve exact endpoints. Even at progress 1, from + (to - from)
-        // can lose the target when the two values differ greatly in magnitude.
-        match self.solve(&elapsed) {
-            0.0 => from,
-            1.0 => to,
-            progress => from.apply_progress(&to, progress),
-        }
+        // An oscillating spring can cross either endpoint during motion.
+        // Let the value type preserve metadata such as the rotation origin.
+        from.apply_progress(&to, self.solve(&elapsed))
     }
 }
 
@@ -129,17 +125,22 @@ pub trait Animatable: Copy {
 
 impl Animatable for f32 {
     fn apply_progress(&self, to: &Self, progress: f32) -> Self {
-        let animation_range = to - self;
-
-        self + animation_range * progress
+        // Adding the difference back can lose a small target to cancellation.
+        match progress {
+            0.0 => *self,
+            1.0 => *to,
+            _ => self + (to - self) * progress,
+        }
     }
 }
 
 impl Animatable for f64 {
     fn apply_progress(&self, to: &Self, progress: f32) -> Self {
-        let animation_range = to - self;
-
-        self + animation_range * f64::from(progress)
+        match progress {
+            0.0 => *self,
+            1.0 => *to,
+            _ => self + (to - self) * f64::from(progress),
+        }
     }
 }
 
@@ -275,16 +276,40 @@ impl<T: Animatable + Copy + Default> KeyFramesAnimation<T> {
         let duration = self.total_duration;
         let &(cached_duration, cached) = self
             .loop_period
-            .get_or_init(|| (duration, Ratio::approximate_float_unsigned(duration)));
+            .get_or_init(|| (duration, source_period(duration)));
         // total_duration is public and may have been edited since the first sample.
         let ratio = if cached_duration == duration {
             cached
         } else {
-            Ratio::approximate_float_unsigned(duration)
+            source_period(duration)
         }?;
-        let (length, rate) = ratio.into_raw();
-        (length > 0 && length as f32 / rate as f32 == duration).then_some((length, rate))
+        Some(ratio.into_raw())
     }
+}
+
+fn source_period(duration: f32) -> Option<Ratio<u32>> {
+    let ratio = Ratio::<u32>::approximate_float_unsigned(duration)?;
+    // A u32 can lose bits when cast to f32. Round only the quotient.
+    let rate = f64::from(*ratio.denom());
+    let seconds = f64::from(*ratio.numer()) / rate;
+
+    // Distinct fractions with denominators <= rate differ by at least 1/rate².
+    // Accept the candidate only if it is the sole such fraction between the
+    // adjacent floats. Otherwise keep the authored binary period.
+    let span = f64::from(duration.next_up()) - f64::from(duration.next_down());
+    let reliable = seconds > 0.0 && seconds as f32 == duration && span * rate * rate < 1.0;
+
+    // Several clocks can round to the same f32. Prefer common video rates
+    // through 120 fps, then timestamps that fit in f32's six reliable decimal
+    // digits of milliseconds (16.013 s also fits 14780/923).
+    if !reliable || rate > 120.0 {
+        const MILLIS_LIMIT: f64 = 10_u32.pow(f32::DIGITS) as f64;
+        let millis = (f64::from(duration) * 1000.0).round();
+        if (1.0..MILLIS_LIMIT).contains(&millis) && (millis / 1000.0) as f32 == duration {
+            return Some(Ratio::new(millis as u32, 1000));
+        }
+    }
+    reliable.then_some(ratio)
 }
 
 #[macro_export]

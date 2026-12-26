@@ -1,7 +1,9 @@
 use approx::assert_abs_diff_eq;
 use fframes::{
-    AnimateRuntimeInput, Color, Frame, Transform,
-    animation::{AnimationRuntime, Easing, KeyFrame, KeyFramesAnimation, SpringRuntime},
+    AnimateRuntimeInput, Color, Frame, Rotate, Transform,
+    animation::{
+        Animatable, AnimationRuntime, Easing, KeyFrame, KeyFramesAnimation, SpringRuntime,
+    },
     timeline,
 };
 use rand::{Rng, SeedableRng, rngs::StdRng};
@@ -19,6 +21,78 @@ fn decimal_loop_restarts_at_frame_54() {
     let animation = timeline!(at 0.1 => 0.3, animate 0.0_f32 => 100.0, Easing::Linear);
     assert!(Frame::new(53, 53, 60).animate_loop(&animation) > 90.0);
     assert_eq!(Frame::new(54, 54, 60).animate_loop(&animation), 0.0);
+}
+
+#[test]
+fn exact_binary_loop_restarts_after_512_cycles() {
+    let period = 3183.0 / 4096.0;
+    let animation = timeline!(at 0.0 => period, animate 0.0_f32 => 1.0, Easing::Linear);
+    // 512 periods at 24 fps are exactly 9549 frames.
+    assert_eq!(Frame::new(9549, 9549, 24).animate_loop(&animation), 0.0);
+}
+
+#[test]
+fn exact_binary_periods_keep_their_boundaries_across_frame_rates() {
+    // Some other fractions round to the same f32 even with f64 division,
+    // e.g. 12428/7079 for 7191/4096 and 2732/2731 for 8195/8192.
+    for fps in FRAME_RATES {
+        let mut frame = Frame::new(0, 0, fps);
+        for ticks in 1..16384 {
+            let period = ticks as f32 / 8192.0;
+            let animation = timeline!(at 0.0 => period, animate 0.0_f32 => 1.0, Easing::Linear);
+            frame.index = ticks * fps;
+            assert_eq!(
+                frame.animate_loop(&animation),
+                0.0,
+                "ticks={ticks} fps={fps}"
+            );
+        }
+    }
+}
+
+#[test]
+fn millisecond_loops_keep_their_boundaries_through_two_minutes() {
+    // At 16.013 s both 16013/1000 and 14780/923 round to the same f32.
+    // At 24 fps, 125 loops of N milliseconds take exactly 3N frames.
+    let mut frame = Frame::new(0, 0, 24);
+    for millis in 1..=120_000 {
+        let period = millis as f32 / 1000.0;
+        let animation = timeline!(at 0.0 => period, animate 0.0_f32 => 1.0, Easing::Linear);
+        frame.index = 3 * millis;
+        assert_eq!(frame.animate_loop(&animation), 0.0, "{millis} ms");
+    }
+}
+
+#[test]
+fn a_period_one_float_above_a_second_does_not_restart_at_one_second() {
+    let period = 1.0_f32.next_up();
+    let animation = timeline!(at 0.0 => period, animate 0.0_f32 => 1.0, Easing::Linear);
+    let frame = Frame::new(60, 60, 60);
+    assert_eq!(frame.animate_loop(&animation), 1.0 / period);
+}
+
+#[test]
+fn periods_on_either_side_of_a_frame_do_not_snap_to_it() {
+    for fps in FRAME_RATES {
+        let mut frame = Frame::new(0, 0, fps);
+        for index in 1..=2400 {
+            frame.index = index;
+            let end = frame.seconds();
+            let shorter =
+                timeline!(at 0.0 => end.next_down(), animate 0.0_f32 => 1.0, Easing::Linear);
+            let longer = timeline!(at 0.0 => end.next_up(), animate 0.0_f32 => 1.0, Easing::Linear);
+            let progress = frame.animate_loop(&shorter);
+            assert!(
+                progress > 0.0 && progress < 1e-6,
+                "fps={fps} index={index}: {progress}"
+            );
+            assert_eq!(
+                frame.animate_loop(&longer),
+                frame.animate(&longer),
+                "fps={fps} index={index}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -43,6 +117,71 @@ fn non_scalar_values_hold_and_restart_at_scene_boundaries() {
         assert_eq!(frame.animate(&position), to);
         assert_eq!(frame.animate(&color), Color::WHITE);
     }
+}
+
+#[test]
+fn a_spring_crossing_its_target_keeps_the_rotation_origin() {
+    let spring = Easing::Spring {
+        mass: 1.0,
+        stiffness: 190.0,
+        damping: 14.0,
+    };
+    let runtime = AnimationRuntime::new(5.0, &spring);
+    let origin = Some((960.0, 540.0));
+    let from = Transform::rotate(Rotate { angle: 0.0, origin });
+    let to = Transform::rotate(90.0);
+    let animation = timeline!(at 0.0, animate from => to, spring);
+    assert_eq!(runtime.solve(&1.5), 1.0);
+    assert!(runtime.get_duration() > 1.5);
+    for index in [89, 90, 91] {
+        let frame = Frame::new(index, index, 60);
+        assert_eq!(
+            frame.animate(&animation).rotate.origin,
+            origin,
+            "frame {index}"
+        );
+        assert_eq!(
+            frame.animate_loop(&animation).rotate.origin,
+            origin,
+            "frame {index}"
+        );
+        let rotation = frame.animate_runtime(AnimateRuntimeInput {
+            on_second: 0.0,
+            from,
+            to,
+            animation_runtime: &runtime,
+        });
+        assert_eq!(rotation.rotate.origin, origin, "frame {index}");
+    }
+}
+
+#[test]
+fn exact_progress_preserves_both_scalar_values_and_transform_metadata() {
+    let origin = Some((10.0, -20.0));
+    let from = Transform::rotate(45.0);
+    let to = Transform::rotate(Rotate {
+        angle: 90.0,
+        origin,
+    });
+    let animation = timeline!(at 0.0 => 1.0, animate from => to, Easing::Linear);
+    let start = Frame::new(0, 0, 60).animate(&animation);
+    assert_eq!(start.rotate.origin, origin);
+    assert_eq!(start.rotate.angle, 45.0);
+
+    let large = Transform::rotate(Rotate {
+        angle: 1e30,
+        origin,
+    });
+    let small = Transform::rotate(1.0);
+    let end = large.apply_progress(&small, 1.0);
+    assert_eq!(end.rotate.origin, origin);
+    assert_eq!(end.rotate.angle, 1.0);
+    assert_eq!(1e30_f64.apply_progress(&1.0, 1.0), 1.0);
+    assert_eq!(f32::MAX.apply_progress(&-f32::MAX, 0.0), f32::MAX);
+    assert_eq!(
+        (1e20_f32, -1e20).apply_progress(&(1.0, 2.0), 1.0),
+        (1.0, 2.0)
+    );
 }
 
 #[test]
@@ -101,7 +240,7 @@ fn fractional_periods_match_the_source_clock_at_other_frame_rates() {
     for fps in FRAME_RATES {
         let mut frame = Frame::new(0, 0, fps);
         for rate in [3, 23, 24, 25, 30, 59, 60, 120, 1000] {
-            for length in (1..=2000).chain([2100, 4350, 28_700]) {
+            for length in (1..=2000).chain([2100, 4350, 11_778, 15_124, 28_700]) {
                 let end = length as f32 / rate as f32;
                 let animation = timeline!(at 0.0 => end, animate 0.0_f32 => 1.0, Easing::Linear);
                 let ticks = length * fps;
