@@ -89,21 +89,24 @@ impl Transform {
 impl Animatable for Transform {
     fn apply_progress(&self, to: &Self, progress: f32) -> Self {
         Transform {
-            translate_x: self.translate_x
-                + (to.translate_x - self.translate_x) * f64::from(progress),
-            translate_y: self.translate_y
-                + (to.translate_y - self.translate_y) * f64::from(progress),
+            translate_x: self.translate_x.apply_progress(&to.translate_x, progress),
+            translate_y: self.translate_y.apply_progress(&to.translate_y, progress),
             rotate: Rotate {
-                angle: self.rotate.angle
-                    + (to.rotate.angle - self.rotate.angle) * f64::from(progress),
-                origin: self.rotate.origin.or(to.rotate.origin),
+                angle: self.rotate.angle.apply_progress(&to.rotate.angle, progress),
+                origin: match (self.rotate.origin, to.rotate.origin) {
+                    (Some((x, y)), Some((target_x, target_y))) => Some((
+                        x.apply_progress(&target_x, progress),
+                        y.apply_progress(&target_y, progress),
+                    )),
+                    (from, to) => from.or(to),
+                },
             },
             scale: Scale {
-                x: self.scale.x + (to.scale.x - self.scale.x) * f64::from(progress),
-                y: self.scale.y + (to.scale.y - self.scale.y) * f64::from(progress),
+                x: self.scale.x.apply_progress(&to.scale.x, progress),
+                y: self.scale.y.apply_progress(&to.scale.y, progress),
             },
-            skew_x: self.skew_x + (to.skew_x - self.skew_x) * f64::from(progress),
-            skew_y: self.skew_y + (to.skew_y - self.skew_y) * f64::from(progress),
+            skew_x: self.skew_x.apply_progress(&to.skew_x, progress),
+            skew_y: self.skew_y.apply_progress(&to.skew_y, progress),
         }
     }
 }
@@ -111,6 +114,8 @@ impl Animatable for Transform {
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub struct Rotate {
     pub angle: f64,
+    /// Two explicit origins interpolate with the angle. A single origin
+    /// stays fixed throughout the rotation.
     pub origin: Option<(f64, f64)>,
 }
 
@@ -455,6 +460,26 @@ mod tests {
         assert_relative_eq!(t.d, 0.866_025_403_784_438_7, epsilon = 1e-10);
         assert_relative_eq!(t.e, 11.339_745_962_155_611, epsilon = 1e-10);
         assert_relative_eq!(t.f, -2.320_508_075_688_774_6, epsilon = 1e-10);
+    }
+
+    #[test]
+    fn rotation_matrix_preserves_the_interpolated_pivot() {
+        let from = Transform::rotate(Rotate {
+            angle: 90.0,
+            origin: Some((-20.0, 30.0)),
+        });
+        let to = Transform::rotate(Rotate {
+            angle: 90.0,
+            origin: Some((60.0, -10.0)),
+        });
+        // A spring can overshoot. The pivot follows the same progress as the angle.
+        for (progress, x, y) in [(0.25, 0.0, 20.0), (0.5, 20.0, 10.0), (1.25, 80.0, -20.0)] {
+            let SvgAttributeValue::Transform(t) = from.apply_progress(&to, progress).into() else {
+                panic!("Expected a transform attribute");
+            };
+            assert_relative_eq!(t.a * x + t.c * y + t.e, x, epsilon = 1e-10);
+            assert_relative_eq!(t.b * x + t.d * y + t.f, y, epsilon = 1e-10);
+        }
     }
 
     #[test]
