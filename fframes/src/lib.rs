@@ -125,10 +125,12 @@ mod media_provider;
 mod named_range;
 mod scenes;
 mod shader;
+mod stagger;
 mod svgr;
 #[cfg(not(target_arch = "wasm32"))]
 mod svgr_image;
 mod text;
+mod text_motion;
 mod time_base;
 mod time_spec;
 mod video;
@@ -173,11 +175,13 @@ pub use media_provider::*;
 pub use named_range::*;
 pub use scenes::*;
 pub use shader::*;
+pub use stagger::*;
 pub use svgr::*;
 #[cfg(not(target_arch = "wasm32"))]
 pub use svgr_image::*;
 pub use svgr_macro::*;
 pub use text::*;
+pub use text_motion::*;
 pub use time_base::TimeBase;
 pub use time_spec::*;
 pub use transform::*;

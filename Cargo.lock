@@ -1260,6 +1260,7 @@ dependencies = [
  "svgr",
  "svgr-macro",
  "ttf-parser",
+ "unicode-bidi",
  "usvgr",
  "uuid",
  "velato",

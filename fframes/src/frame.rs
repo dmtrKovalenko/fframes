@@ -202,6 +202,20 @@ impl Frame {
         self.animate_impl(animation, current_second)
     }
 
+    /// Sample a timeline after a delay in seconds. The first value holds until
+    /// the start. A negative delay starts the animation earlier.
+    ///
+    /// ```ignore
+    /// let opacity = frame.animate_delayed(&self.fade, word.index as f32 * 0.08);
+    /// ```
+    pub fn animate_delayed<T: animation::Animatable + Default + std::fmt::Debug>(
+        &self,
+        animation: &animation::KeyFramesAnimation<T>,
+        delay: f32,
+    ) -> T {
+        self.animate_impl(animation, &(self.seconds() - delay).max(0.))
+    }
+
     pub fn animate_loop<T: crate::animation::Animatable + Copy + Default + std::fmt::Debug>(
         &self,
         animation: &animation::KeyFramesAnimation<T>,
