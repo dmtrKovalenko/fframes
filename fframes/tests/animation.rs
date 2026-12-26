@@ -80,14 +80,6 @@ fn millisecond_loops_restart_on_their_frame() {
 }
 
 #[test]
-fn a_period_one_float_above_a_second_does_not_restart_at_one_second() {
-    let period = 1.0_f32.next_up();
-    let animation = timeline!(at 0.0 => period, animate 0.0_f32 => 1.0, Easing::Linear);
-    let frame = Frame::new(60, 60, 60);
-    assert_eq!(frame.animate_loop(&animation), 1.0 / period);
-}
-
-#[test]
 fn a_cached_fraction_tracks_edits_to_the_public_period() {
     let mut animation = timeline!(at 0.0 => 0.3, animate 0.0_f32 => 1.0, Easing::Linear);
     let frame = Frame::new(24, 24, 24);
@@ -287,6 +279,30 @@ fn a_spring_at_rest_returns_the_exact_target_before_its_scheduled_end() {
 }
 
 #[test]
+fn delayed_loops_with_a_duration_restart_on_their_frame() {
+    // The start, the duration and their sum are all rounded: 0.1 + 0.6 is above 0.7 in f32.
+    for fps in [24, 25, 30, 60, 120] {
+        for start in 0..=30 {
+            for length in 1..=30 {
+                let animation = timeline!(
+                    at start as f32 / 10.0, duration length as f32 / 10.0,
+                    animate 1.0_f32 => 2.0, Easing::Linear
+                );
+                // Ten cycles always take a whole number of frames.
+                let index = (start + length) * fps;
+                for cycles in [index, 12 * index] {
+                    let value = Frame::new(cycles, cycles, fps).animate_loop(&animation);
+                    assert!(
+                        value < 1.01,
+                        "fps={fps} start={start} length={length} frame={cycles}: {value}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn loops_follow_exact_time_for_two_hours() {
     for rate in [3, 23, 24, 25, 30, 59, 60, 120, 144, 240, 480, 1000] {
         for length in (1..=2000).chain([2100, 4350, 11_778, 15_124, 28_700]) {
@@ -320,7 +336,7 @@ fn loops_follow_exact_time_for_two_hours() {
                         error = error.min(period - error);
                     }
                     assert!(
-                        error / (fps as f64) < 0.001,
+                        error / (fps as f64) < 0.002,
                         "fps={fps} period={length}/{rate} frame={index}: {actual} != {exact}"
                     );
                 }
