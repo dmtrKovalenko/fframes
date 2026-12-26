@@ -2,7 +2,7 @@ use super::renderer_error::{FFramesRendererError, FFramesRendererResult};
 use crate::media::ffmpeg_sys_fframes::AV_LOG_FATAL;
 use colored::*;
 use core::fmt::Debug;
-use indicatif::ProgressBar;
+use indicatif::{ProgressBar, ProgressStyle};
 use once_cell::sync::OnceCell;
 use std::fmt::Write as _;
 use std::{
@@ -101,8 +101,11 @@ impl FFramesLogger for CompactFFramesLogger {
     fn log_segment(&self, completed: usize, total: usize) {
         if let Ok(mut slot) = self.segment_progress_bar.lock() {
             let bar = slot.get_or_insert_with(|| {
-                println!("Encoding video segments");
-                ProgressBar::new(total as u64)
+                let style = ProgressStyle::with_template(
+                    "Encoding video segments [{wide_bar}] {pos}/{len}",
+                )
+                .expect("valid segment progress format");
+                ProgressBar::new(total as u64).with_style(style)
             });
             bar.set_position(completed as u64);
         }
@@ -320,7 +323,11 @@ impl FFramesLogger for LinesLogger {
     fn log_segment(&self, completed: usize, total: usize) {
         // Keep the existing JSON event protocol unchanged.
         if !self.json {
-            eprintln!("encoding video segments {completed}/{total}");
+            self.emit(
+                "segment",
+                format!("encoding video segments {completed}/{total}"),
+                &[],
+            );
         }
     }
 
