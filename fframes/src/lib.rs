@@ -119,6 +119,7 @@ mod duration;
 mod fframes_context;
 mod font_data;
 mod frame;
+mod line_break;
 #[cfg(feature = "lottie")]
 mod lottie;
 mod media_provider;

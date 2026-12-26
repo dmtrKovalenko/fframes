@@ -1,0 +1,490 @@
+//! Where a line of text may break, for `text_break_lines` and captions.
+//!
+//! Text is split at whitespace. Thai, Lao, Khmer and Burmese do not put spaces between
+//! words, so inside a chunk of those scripts the words come from the ICU4X LSTM models.
+//! For Thai, some of these positions are then closed again, where Thai writing keeps the
+//! text together although a model or a space would allow a break. Compound words need a
+//! word list, which the `thai-dictionary` feature adds.
+
+use icu_segmenter::{LineSegmenter, options::LineBreakOptions};
+use std::ops::Add;
+
+/// Thai repetition mark, ๆ.
+const MAI_YAMOK: char = '\u{0e46}';
+/// Thai abbreviation mark, ฯ.
+const PAIYANNOI: char = '\u{0e2f}';
+/// Authors put it between two words that belong on the same line.
+const WORD_JOINER: char = '\u{2060}';
+/// Thai text without spaces of at most this many characters is not broken: it needs no
+/// break, and the model often gets such short words wrong on their own, as ทำ|ไม.
+const SHORT_RUN: usize = 4;
+/// Words that form one word with what follows them: การ, ความ, นัก and ผู้.
+const PREFIXES: [&str; 4] = [
+    "\u{0e01}\u{0e32}\u{0e23}",
+    "\u{0e04}\u{0e27}\u{0e32}\u{0e21}",
+    "\u{0e19}\u{0e31}\u{0e01}",
+    "\u{0e1c}\u{0e39}\u{0e49}",
+];
+
+#[cfg(feature = "thai-dictionary")]
+mod dictionary;
+
+/// Without the word list no compound is found, and no word is known to be missing from it.
+#[cfg(not(feature = "thai-dictionary"))]
+mod dictionary {
+    pub(super) fn listed_words(_text: &str, _breaks: &[usize]) -> Vec<(usize, usize)> {
+        Vec::new()
+    }
+
+    pub(super) fn is_unlisted(_word: &str) -> bool {
+        false
+    }
+}
+
+/// A piece of a line of text that a new line may start with.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Piece<'a> {
+    pub text: &'a str,
+    /// A space goes between this piece and the one before it.
+    pub space_before: bool,
+    /// Stays on the line of the piece before it, see [`width_needed`].
+    pub keep_with_previous: bool,
+}
+
+/// Splits one line of text (without `\n`) into its pieces.
+pub(crate) fn pieces(line: &str) -> Vec<Piece<'_>> {
+    let parts: Vec<(&str, bool)> = line
+        .split_whitespace()
+        .flat_map(|word| {
+            split_word(word)
+                .into_iter()
+                .enumerate()
+                .map(|(index, text)| (text, index == 0))
+        })
+        .collect();
+    let kept = kept_with_previous(&parts);
+
+    parts
+        .into_iter()
+        .zip(kept)
+        .map(|((text, space_before), keep_with_previous)| Piece {
+            text,
+            space_before,
+            keep_with_previous,
+        })
+        .collect()
+}
+
+/// For each part of a line, given as its text and whether a space precedes it: does it
+/// stay on the line of the part before it?
+pub(crate) fn kept_with_previous(parts: &[(&str, bool)]) -> Vec<bool> {
+    // ๆ never starts a line, not even in the recommended spelling with a space: "เด็ก ๆ".
+    let mut kept: Vec<bool> = parts
+        .iter()
+        .map(|(text, _)| {
+            text.starts_with(MAI_YAMOK)
+                || text.starts_with(WORD_JOINER)
+                || starts_with_trailing_mark(text)
+        })
+        .collect();
+    for index in 1..parts.len() {
+        kept[index] |= parts[index - 1].0.ends_with(WORD_JOINER);
+    }
+
+    // Words are looked up in runs of parts that are written without spaces.
+    let mut start = 0;
+    while start < parts.len() {
+        let end = parts[start + 1..]
+            .iter()
+            .position(|&(_, space_before)| space_before)
+            .map_or(parts.len(), |index| start + 1 + index);
+        keep_thai_words_whole(&parts[start..end], &mut kept[start..end]);
+        start = end;
+    }
+
+    // Nothing comes before the first part. Captions lay out all lines of a cue in one
+    // list, so a line starting with ๆ must not pull at the line above it.
+    if let Some(first) = kept.first_mut() {
+        *first = false;
+    }
+
+    kept
+}
+
+/// Does `text` start with ฯ or ฯลฯ ("and so on"), which follow the words they belong to?
+/// A ฯ that begins a word of its own does not count, as in ฯพณฯ, a title that belongs to
+/// the name after it.
+fn starts_with_trailing_mark(text: &str) -> bool {
+    text.strip_prefix(PAIYANNOI)
+        .is_some_and(|rest| rest.starts_with("\u{0e25}\u{0e2f}") || !rest.starts_with(is_thai))
+}
+
+/// Closes the positions inside the compound words of one run, such as ปัญญา|ประดิษฐ์.
+fn keep_thai_words_whole(run: &[(&str, bool)], kept: &mut [bool]) {
+    if run.len() < 2 || !run.iter().any(|(text, _)| text.chars().any(is_thai)) {
+        return;
+    }
+
+    let characters: usize = run.iter().map(|(text, _)| text.chars().count()).sum();
+    if characters <= SHORT_RUN {
+        kept[1..].fill(true);
+        return;
+    }
+
+    // A consonant on its own is not a word: the model has cut it off one, as มา|ก.
+    if is_lone_consonant(run[0].0) {
+        kept[1] = true;
+    }
+    for index in 1..run.len() {
+        kept[index] |= is_lone_consonant(run[index].0);
+        let before = run[index - 1].0;
+        // The model can return a prefix together with the word before it, as กดการ. A
+        // listed word that only ends like a prefix, as บริการ, is not one.
+        kept[index] |= PREFIXES.iter().any(|&prefix| {
+            before == prefix || (before.ends_with(prefix) && dictionary::is_unlisted(before))
+        });
+    }
+
+    let mut text = String::new();
+    // Where each part starts in `text`.
+    let offsets: Vec<usize> = run
+        .iter()
+        .map(|(part, _)| {
+            let offset = text.len();
+            text.push_str(part);
+            offset
+        })
+        .collect();
+    for (start, end) in dictionary::listed_words(&text, &offsets[1..]) {
+        let inside =
+            offsets.partition_point(|&at| at <= start)..offsets.partition_point(|&at| at < end);
+        kept[inside].fill(true);
+    }
+}
+
+/// The width that has to be free on the current line for `pieces[index]` to go there.
+///
+/// The first of several pieces that are kept together asks for all of them, so that they
+/// move to the next line as one. If they are wider than `max` together, each piece only
+/// asks for itself and a line may break between them after all.
+pub(crate) fn width_needed<W>(pieces: &[(Piece<'_>, W)], index: usize, space: W, max: W) -> W
+where
+    W: Copy + PartialOrd + Add<Output = W>,
+{
+    let (piece, own) = pieces[index];
+    if piece.keep_with_previous {
+        return own;
+    }
+
+    let total = pieces[index + 1..]
+        .iter()
+        .take_while(|(next, _)| next.keep_with_previous)
+        .fold(own, |total, &(next, width)| {
+            if next.space_before {
+                total + space + width
+            } else {
+                total + width
+            }
+        });
+    if total <= max { total } else { own }
+}
+
+/// Splits a chunk without whitespace where the script allows a line break. Text of other
+/// scripts keeps wrapping at whitespace only, also inside a mixed chunk. The parts always
+/// join back into `chunk`.
+fn split_word(chunk: &str) -> Vec<&str> {
+    if !chunk.chars().any(is_unspaced_script) {
+        return vec![chunk];
+    }
+
+    let segmenter = LineSegmenter::new_lstm(LineBreakOptions::default());
+    // Where each part ends.
+    let mut ends = Vec::new();
+    let mut offset = 0;
+    // The model reads each side of a word joiner on its own: inside a run it can change
+    // how the words around it are found.
+    let runs = split_after_mai_yamok(chunk).flat_map(|run| run.split_inclusive(WORD_JOINER));
+    for run in runs {
+        for end in segmenter.segment_str(run) {
+            // Both marks belong to the word before them and must not start a line,
+            // but the model can put a break in front of them.
+            if end > 0 && !run[end..].starts_with([MAI_YAMOK, PAIYANNOI]) {
+                ends.push(offset + end);
+            }
+        }
+        offset += run.len();
+    }
+
+    // The model also applies the break rules of other scripts, such as after the slashes
+    // of a URL written right behind Thai. Only keep the breaks next to these scripts.
+    ends.retain(|&end| {
+        end == chunk.len()
+            || chunk[..end].ends_with(is_unspaced_script)
+            || chunk[end..].starts_with(is_unspaced_script)
+    });
+
+    // Two listed words side by side may be separated, also where the model did not.
+    if chunk.chars().any(is_thai) {
+        let words = dictionary::listed_words(chunk, &ends);
+        let between = words.windows(2).filter(|pair| pair[0].1 == pair[1].0);
+        ends.extend(between.map(|pair| pair[0].1));
+        ends.sort_unstable();
+        ends.dedup();
+    }
+
+    let mut start = 0;
+    ends.into_iter()
+        .map(|end| {
+            let part = &chunk[start..end];
+            start = end;
+            part
+        })
+        .collect()
+}
+
+/// A single Thai consonant. ณ ("at") is left out, it is a word.
+fn is_lone_consonant(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .is_some_and(|c| matches!(c, '\u{0e01}'..='\u{0e2e}') && c != '\u{0e13}')
+        && chars.next().is_none()
+}
+
+fn is_thai(c: char) -> bool {
+    // Without the baht sign, ฿, which also shows up in Latin text.
+    matches!(c, '\u{0e01}'..='\u{0e3e}' | '\u{0e40}'..='\u{0e7f}')
+}
+
+fn is_unspaced_script(c: char) -> bool {
+    is_thai(c)
+        || matches!(
+            c,
+            '\u{0e80}'..='\u{0eff}' // Lao
+            | '\u{1000}'..='\u{109f}' // Burmese
+            | '\u{1780}'..='\u{17ff}' // Khmer
+        )
+}
+
+/// A Thai word ends after ๆ. Without a following space the model tends to miss that,
+/// so the text is cut there before it reaches the model.
+fn split_after_mai_yamok(chunk: &str) -> impl Iterator<Item = &str> {
+    let mut start = 0;
+    chunk
+        .match_indices(MAI_YAMOK)
+        .map(|(index, mark)| index + mark.len())
+        // Only before a consonant or a leading vowel: punctuation stays with the mark.
+        .filter(|&end| {
+            chunk[end..]
+                .starts_with(|c| matches!(c, '\u{0e01}'..='\u{0e2e}' | '\u{0e40}'..='\u{0e44}'))
+        })
+        .chain([chunk.len()])
+        .map(move |end| {
+            let run = &chunk[start..end];
+            start = end;
+            run
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{kept_with_previous, pieces};
+
+    /// The line with a `|` at every position where it may break.
+    fn breaks(line: &str) -> String {
+        let mut result = String::new();
+        for (index, piece) in pieces(line).iter().enumerate() {
+            if index > 0 && !piece.keep_with_previous {
+                result.push('|');
+            }
+            if index > 0 && piece.space_before {
+                result.push(' ');
+            }
+            result.push_str(piece.text);
+        }
+        result
+    }
+
+    #[test]
+    fn thai_breaks_between_words() {
+        // A dictionary based segmenter reads this as ดีม|า|กเรา. ดีมาก and ไปเที่ยว are
+        // entries of the word list, so with the dictionary they are not split.
+        let expected = if cfg!(feature = "thai-dictionary") {
+            "อากาศ|ดีมาก|เรา|จะ|ไปเที่ยว|ทะเล"
+        } else {
+            "อากาศ|ดี|มาก|เรา|จะ|ไป|เที่ยว|ทะเล"
+        };
+        assert_eq!(breaks("อากาศดีมากเราจะไปเที่ยวทะเล"), expected);
+    }
+
+    #[cfg(feature = "thai-dictionary")]
+    #[test]
+    fn thai_compound_words_stay_whole() {
+        for word in [
+            "นักศึกษา",
+            "แอปพลิเคชัน",
+            "แอปพลิเคชั่น",
+            "เวอร์ชัน",
+            "เวอร์ชั่น",
+            "ดาวน์โหลด",
+            "ปัญญาประดิษฐ์",
+            "จังหวัดชลบุรี",
+            "ติดตาม",
+            "โรงพยาบาล",
+            "การตั้งค่า",
+            "แจ้งเตือน",
+            "ผู้ดูแลระบบ",
+        ] {
+            let line = format!("เรามี{word}ที่ดี");
+            let result = breaks(&line);
+            assert!(result.contains(word), "{result}");
+        }
+    }
+
+    #[cfg(feature = "thai-dictionary")]
+    #[test]
+    fn compound_words_stay_whole_next_to_each_other() {
+        let words = [
+            "นักศึกษา",
+            "แอปพลิเคชัน",
+            "แอปพลิเคชั่น",
+            "เวอร์ชัน",
+            "เวอร์ชั่น",
+            "ดาวน์โหลด",
+            "ปัญญาประดิษฐ์",
+            "จังหวัดชลบุรี",
+            "ติดตาม",
+        ];
+        for first in words {
+            for second in words {
+                // A line may break between the two, never inside one of them.
+                let result = breaks(&format!("{first}{second}"));
+                assert!(
+                    result == format!("{first}{second}") || result == format!("{first}|{second}"),
+                    "{result}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_word_spelled_across_two_others_adds_no_break() {
+        // นก (bird) can be read across นาน|กว่า, followed by the listed ว่าที่.
+        let result = breaks("ทำงานนานกว่าที่คาดไว้");
+        assert!(
+            result.contains("นาน") && !result.contains("นานก|"),
+            "{result}"
+        );
+    }
+
+    #[cfg(feature = "thai-dictionary")]
+    #[test]
+    fn a_shorter_word_does_not_take_the_start_of_a_compound() {
+        assert_eq!(breaks("เรามีนักศึกษา"), "เรา|มี|นักศึกษา");
+    }
+
+    #[test]
+    fn short_words_the_model_gets_wrong_stay_whole() {
+        // On their own the model reads these as มา|ก, หา|ก, ทำ|ไม and ดู|แล.
+        assert_eq!(breaks("มาก หาก ทำไม ดูแล"), "มาก| หาก| ทำไม| ดูแล");
+        assert_eq!(breaks("เด็ก ๆ มาก ๆ"), "เด็ก ๆ| มาก ๆ");
+    }
+
+    #[test]
+    fn a_consonant_is_not_cut_off_the_end_of_a_word() {
+        for (line, word) in [("เป็นเรื่องยากมาก", "มาก"), ("เปิดดูบุ๊กมาร์ก", "มาร์ก")]
+        {
+            let result = breaks(line);
+            assert!(result.ends_with(word), "{result}");
+        }
+    }
+
+    #[test]
+    fn mai_yamok_stays_with_its_word() {
+        assert_eq!(breaks("เด็ก ๆ กินขนมต่าง ๆ"), "เด็ก ๆ| กิน|ขนม|ต่าง ๆ");
+        assert_eq!(breaks("เด็กๆกินขนม"), "เด็กๆ|กิน|ขนม");
+        assert_eq!(breaks("มากๆๆ"), "มากๆๆ");
+        assert_eq!(breaks("(เด็กๆ)"), "(เด็กๆ)");
+    }
+
+    #[test]
+    fn abbreviation_marks_do_not_start_a_line() {
+        assert_eq!(breaks("ซื้อมะม่วงฯลฯ"), "ซื้อ|มะม่วงฯลฯ");
+    }
+
+    #[test]
+    fn abbreviation_marks_stay_with_their_word_after_a_space_too() {
+        assert_eq!(breaks("ซื้อมะม่วง ฯลฯ"), "ซื้อ|มะม่วง ฯลฯ");
+        // Without the word list the model reads กรุง|เทพ, the mark stays with it either way.
+        let expected = if cfg!(feature = "thai-dictionary") {
+            "กรุงเทพ ฯ"
+        } else {
+            "กรุง|เทพ ฯ"
+        };
+        assert_eq!(breaks("กรุงเทพ ฯ"), expected);
+        // The title ฯพณฯ belongs to what follows it.
+        assert_eq!(breaks("เรียน ฯพณฯ"), "เรียน| ฯพณฯ");
+    }
+
+    #[test]
+    fn a_word_joiner_keeps_words_together() {
+        // A company name that the word list does not know.
+        let (plain, joined) = if cfg!(feature = "thai-dictionary") {
+            ("บริษัท|สยาม|ซอฟต์แวร์", "บริษัท|สยาม\u{2060}ซอฟต์แวร์")
+        } else {
+            ("บริษัท|สยาม|ซอฟต์|แวร์", "บริษัท|สยาม\u{2060}ซอฟต์|แวร์")
+        };
+        assert_eq!(breaks("บริษัทสยามซอฟต์แวร์"), plain);
+        assert_eq!(breaks("บริษัทสยาม\u{2060}ซอฟต์แวร์"), joined);
+    }
+
+    #[test]
+    fn other_scripts_only_break_at_whitespace() {
+        assert_eq!(
+            breaks("well-known example.com/a/b ฿1,000/night 日本語の文章です a—b"),
+            "well-known| example.com/a/b| ฿1,000/night| 日本語の文章です| a—b"
+        );
+    }
+
+    #[test]
+    fn other_scripts_stay_whole_inside_a_thai_chunk() {
+        assert_eq!(breaks("ไทยexample.com/a/b"), "ไทยexample.com/a/b");
+        assert_eq!(
+            breaks("ดูที่https://example.com/thai-page/item"),
+            "ดู|ที่https://example.com/thai-page/item"
+        );
+        assert_eq!(breaks("แบบstate-of-the-art"), "แบบstate-of-the-art");
+    }
+
+    #[test]
+    fn the_first_part_of_a_line_has_nothing_to_stay_with() {
+        assert_eq!(kept_with_previous(&[("ๆ", true)]), [false]);
+    }
+
+    #[test]
+    fn lao_khmer_and_burmese_break_without_losing_text() {
+        for chunk in [
+            "ສະບາຍດີຍິນດີຕ້ອນຮັບ",
+            "សូមស្វាគមន៍មកកាន់ប្រទេសកម្ពុជា",
+            "မြန်မာနိုင်ငံမှကြိုဆိုပါတယ်",
+        ] {
+            let pieces = pieces(chunk);
+            assert!(pieces.len() > 1, "{chunk} stayed whole");
+            assert_eq!(pieces.iter().map(|p| p.text).collect::<String>(), chunk);
+        }
+    }
+
+    #[test]
+    fn parts_timed_one_by_one_are_kept_together_too() {
+        // Text and "a space precedes it", as timed caption words come.
+        assert_eq!(
+            kept_with_previous(&[("ปัญญา", true), ("ประดิษฐ์", false), ("ๆ", true)]),
+            [false, cfg!(feature = "thai-dictionary"), true]
+        );
+        // With a space between them these are two words.
+        assert_eq!(
+            kept_with_previous(&[("ปัญญา", true), ("ประดิษฐ์", true)]),
+            [false, false]
+        );
+    }
+}

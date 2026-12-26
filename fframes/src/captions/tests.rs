@@ -313,3 +313,96 @@ fn prepare_resolves_font_once_for_entire_track() {
     assert_eq!(words.len(), 3);
     assert_eq!(fonts.0.load(Ordering::Relaxed), 1);
 }
+
+#[test]
+fn thai_phrases_wrap_between_words_and_keep_one_token_per_line() {
+    let phrases = ["วันนี้อากาศดีมากเราจะไปเที่ยวทะเล", "ที่จังหวัดชลบุรี"];
+    let text = phrases.join(" ");
+    let fonts = Fonts::default();
+    let tokens = |width: f64| {
+        let track = CaptionTrack::new([CaptionCue::text(0.0, 2.0, text.as_str())]).unwrap();
+        let component =
+            Captions::new(track, CaptionRect::new(0.0, 0.0, width, 100.0)).font("Test", 10);
+        component
+            .words_at(0.5, &mut Frame::new(0, 0, 10), &context(Some(&fonts), None))
+            .unwrap()
+            .iter()
+            .map(|word| (word.text.to_owned(), word.rect))
+            .collect::<Vec<_>>()
+    };
+
+    // Nothing has to wrap: one token per space separated phrase, as before.
+    let wide = tokens(1000.0);
+    assert_eq!(
+        wide.iter().map(|(text, _)| text).collect::<Vec<_>>(),
+        phrases
+    );
+
+    let narrow = tokens(200.0);
+    assert!(narrow.iter().all(|(_, rect)| rect.width <= 200.0));
+    assert!(narrow.iter().any(|(_, rect)| rect.y > 0.0));
+    assert_eq!(
+        narrow
+            .iter()
+            .map(|(text, _)| text.as_str())
+            .collect::<String>(),
+        phrases.concat()
+    );
+    // Two tokens share a line only where the source text has a space between them.
+    let shared_lines = narrow
+        .windows(2)
+        .filter(|pair| pair[0].1.y == pair[1].1.y)
+        .count();
+    assert!(shared_lines <= 1);
+}
+
+#[cfg(feature = "thai-dictionary")]
+#[test]
+fn timed_thai_words_of_one_compound_move_to_the_next_line_together() {
+    // เราใช้ | ปัญญา | ประดิษฐ์, as speech recognition may time them.
+    let word = |text: &str, start: f64| CaptionWord::new(text, start, start + 0.5);
+    let track = CaptionTrack::new([CaptionCue::words(
+        0.0,
+        2.0,
+        [
+            word("เราใช้", 0.0),
+            word("ปัญญา", 0.5).space_before(false),
+            word("ประดิษฐ์", 1.0).space_before(false),
+        ],
+    )])
+    .unwrap();
+    // Room for the first two words, but not for all three.
+    let component = Captions::new(track, CaptionRect::new(0.0, 0.0, 160.0, 100.0)).font("Test", 10);
+    let fonts = Fonts::default();
+    let words = component
+        .words_at(
+            0.25,
+            &mut Frame::new(0, 0, 10),
+            &context(Some(&fonts), None),
+        )
+        .unwrap();
+    let rects: Vec<_> = words.iter().map(|word| word.rect).collect();
+
+    // Keeping the words together does not change their timing.
+    assert_eq!(words[0].state, WordState::Active);
+    assert_eq!(words[1].state, WordState::Upcoming);
+    assert!(rects[1].y > rects[0].y);
+    assert_eq!(rects[1].y, rects[2].y);
+}
+
+#[test]
+fn a_source_line_starting_with_mai_yamok_leaves_the_line_above_alone() {
+    let track = CaptionTrack::new([CaptionCue::text(0.0, 2.0, "กขค งจฉ\nๆ")]).unwrap();
+    // The first source line fills the width exactly, and there is height for two lines.
+    let component = Captions::new(track, CaptionRect::new(0.0, 0.0, 76.0, 32.0)).font("Test", 10);
+    let fonts = Fonts::default();
+    let rows: Vec<f64> = component
+        .words_at(0.5, &mut Frame::new(0, 0, 10), &context(Some(&fonts), None))
+        .unwrap()
+        .iter()
+        .map(|word| word.rect.y)
+        .collect();
+
+    assert_eq!(rows[0], rows[1]);
+    assert!(rows[2] > rows[1]);
+}

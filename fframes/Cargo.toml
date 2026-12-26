@@ -23,6 +23,10 @@ num = "0.4.1"
 konst = "0.3.16"
 rangemap = "1.0.3"
 ttf-parser = "0.25.1"
+# Word boundaries for line wrapping in scripts written without spaces (Thai, Lao, Khmer, Burmese).
+icu_segmenter = { version = "2.4", default-features = false, features = ["compiled_data", "lstm"] }
+# The `thai-dictionary` feature only: unpacks the word list that the build script packs.
+miniz_oxide = { version = "0.8", optional = true }
 lru = "0.18.5"
 serde = { version = "1.0", features = ["derive"] }
 parking_lot = "0.12.1"
@@ -56,6 +60,9 @@ clap = { version = "4.5", features = ["derive"], optional = true }
 [target.'cfg(unix)'.dependencies]
 memmap2 = "0.9"
 
+[build-dependencies]
+miniz_oxide = { version = "0.8", optional = true }
+
 [dev-dependencies]
 approx = "0.5.0"
 rand = "0.9.1"
@@ -75,6 +82,8 @@ cpu_renderer = ["svgr"]
 cli = ["cpu_renderer", "dep:clap", "dep:serde_json"]
 # Declarative SVG caption rendering. Subtitle data/parsing is part of fframes-media.
 captions = []
+# Lines are not broken inside Thai compound words. Adds a word list of about 0.3 MB.
+thai-dictionary = ["dep:miniz_oxide"]
 exif = ["fframes-media/exif", "fframes-media-dir-macro/exif"]
 compile-time-svgtree = ["svgr-macro/compile-time-svgtree"]
 # `fframes::Lottie` and `frame.play_lottie`: Lottie `.json` files in the media folder
