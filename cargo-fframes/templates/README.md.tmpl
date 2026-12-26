@@ -29,6 +29,8 @@ away from the build directory and Rust toolchain, build with
 
 ```sh
 {{run}} timeline                      # scenes, duration, audio tracks
+{{run}} --params --json               # video controls, types and defaults
+{{run}} frame 1s --set title="Take 2" # change the title for this run
 {{run}} frame 1s,50%,end              # PNGs into frames/ and the problems found in them
 {{run}} strip {{strip_range}} -n 8        # contact sheet, writes strip.png
 {{run}} onion "{{entrance_range}}"  # motion trail of an entrance, writes onion.png
@@ -41,3 +43,7 @@ away from the build directory and Rust toolchain, build with
 Times accept frames (`120`), seconds (`3.2s`), `m:ss`, percentages (`50%`), scenes (`DataScene`,
 `#1`) and offsets inside scenes (`DataScene@1.5s`, `@50%`, `@end`). Add `--json` to any
 command for machine-readable output.
+
+Add optional scalar flags to `VideoArgs` in `src/main.rs` to expose more controls.
+Use `--params-json look.json` to load a preset such as `{"title":"Take 2"}`.
+`--set` overrides the preset. A direct flag such as `--title` takes priority.
