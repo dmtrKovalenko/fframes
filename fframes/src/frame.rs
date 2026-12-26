@@ -207,9 +207,10 @@ impl Frame {
         // almost 0.3 in f32, and frame 54 at 60 fps would show the end of a 0.3 s loop.
         let period = f64::from(total_duration) * self.fps as f64;
         let index = self.index as f64;
-        // The period was rounded to f32. Up to this frame that moves the start of the cycle
-        // by at most `slack` frames, so a frame this close to the start is the start.
-        let slack = index * f64::from(f32::EPSILON) / 2.0;
+        // The period is rounded to f32, and `start + duration` is a sum of rounded numbers.
+        // Each step is off by up to EPSILON / 2. Up to this frame that moves the start of the
+        // cycle by at most `slack` frames, so a frame this close to the start is the start.
+        let slack = index * f64::from(f32::EPSILON);
         let phase = ((index + slack) % period - slack).max(0.0);
         (phase / self.fps as f64) as f32
     }
