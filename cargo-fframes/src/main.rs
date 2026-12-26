@@ -411,13 +411,13 @@ fn new(args: NewArgs) -> Result<(), String> {
                 format!("default-features = false, features = [\"{f}\", \"audio\"]")
             };
             format!(
-                "fframes_skia_renderer = {{ {renderer_source}, features = [\"{f}\"] }}\n\
+                "fframes_skia_renderer = {{ {renderer_source}, features = [\"{f}\", \"cli\"] }}\n\
                      fframes_native_player = {{ {player_source}, {player_features} }}\n"
             )
         })
     };
 
-    let (fframes_dep, skia_dep, dylib_source, media_path, standalone_tables, run) =
+    let (fframes_dep, skia_dep, dylib_source, media_path, project_tables, run) =
         match (&workspace, &fframes_path) {
             (Some(root), _) => {
                 let relative = std::path::absolute(dir)
@@ -431,7 +431,7 @@ fn new(args: NewArgs) -> Result<(), String> {
                     skia_deps("workspace = true", "workspace = true"),
                     "workspace = true".to_owned(),
                     format!("{relative}/media"),
-                    String::new(),
+                    "\n[lints]\nworkspace = true\n".to_owned(),
                     format!("cargo run --release -p {} --", project.name),
                 )
             }
@@ -467,11 +467,10 @@ fn new(args: NewArgs) -> Result<(), String> {
             }
         };
 
-    let (skia_module, skia_ctx, skia_constructor, skia_hint, backend_label) = match project.backend
-    {
-        Backend::Cpu => ("", "", "", "", "built-in CPU"),
-        Backend::SkiaMetal => ("metal", "SkiaMetalCtx", "new_metal", "", "Skia (Metal)"),
-        Backend::SkiaVulkan => ("vulkan", "SkiaVulkanCtx", "new_vulkan", "", "Skia (Vulkan)"),
+    let backend_label = match project.backend {
+        Backend::Cpu => "built-in CPU",
+        Backend::SkiaMetal => "Skia (Metal)",
+        Backend::SkiaVulkan => "Skia (Vulkan)",
     };
 
     let lib_name = project.name.replace('-', "_");
@@ -503,11 +502,7 @@ fn new(args: NewArgs) -> Result<(), String> {
             r#"any(target_os = "macos", target_os = "linux"), not(target_feature = "crt-static")"#
                 .to_owned(),
         ),
-        ("standalone_tables", standalone_tables),
-        ("skia_module", skia_module.to_owned()),
-        ("skia_ctx", skia_ctx.to_owned()),
-        ("skia_constructor", skia_constructor.to_owned()),
-        ("skia_hint", skia_hint.to_owned()),
+        ("project_tables", project_tables),
         ("backend_label", backend_label.to_owned()),
         ("run", run.clone()),
         ("strip_range", project.template.strip_range().to_owned()),
@@ -548,6 +543,20 @@ fn new(args: NewArgs) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         std::fs::write(&path, content).map_err(|e| e.to_string())?;
     }
+    // Long project names and titles can change line wrapping. Format only the
+    // new files and keep scaffolding usable with a minimal Rust installation.
+    if let Ok(output) = std::process::Command::new("rustfmt")
+        .current_dir(dir)
+        .args(["--edition", "2024", "src/lib.rs", "src/main.rs", "build.rs"])
+        .output()
+        && !output.status.success()
+    {
+        eprintln!(
+            "warning: rustfmt failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     std::fs::create_dir_all(dir.join("media")).map_err(|e| e.to_string())?;
     std::fs::write(dir.join("media/DMSans-Medium.ttf"), FONT).map_err(|e| e.to_string())?;
 
@@ -620,7 +629,43 @@ mod tests {
             assert!(!manifest.contains("debug ="));
             let main = std::fs::read_to_string(project.join("src/main.rs")).unwrap();
             assert!(main.contains("use fframes_dylib as _;"));
+            assert!(!manifest.contains("[lints]"));
+            if name == "cpu" {
+                assert!(!manifest.contains("fframes_skia_renderer"));
+            } else {
+                assert!(
+                    manifest
+                        .lines()
+                        .any(|line| line.starts_with("fframes_skia_renderer = ")
+                            && line.contains("\"cli\""))
+                );
+                assert!(main.contains(".renderers(SkiaRenderers::gpu("));
+                assert!(!main.contains("Ctx::new("));
+            }
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn workspace_video_inherits_lints() {
+        let dir = std::env::temp_dir().join(format!("fframes-workspace-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("fframes")).unwrap();
+        std::fs::write(dir.join("fframes/Cargo.toml"), "").unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[workspace]\nmembers = [\n]\n").unwrap();
+        let project = dir.join("video");
+        let cli = Cli::parse_from([
+            "cargo-fframes",
+            "new",
+            "video",
+            "--yes",
+            "--dir",
+            project.to_str().unwrap(),
+        ]);
+        let Command::New(args) = cli.command;
+        new(args).unwrap();
+        let manifest = std::fs::read_to_string(project.join("Cargo.toml")).unwrap();
+        assert!(manifest.contains("[lints]\nworkspace = true"));
+        assert!(!manifest.contains("[workspace]"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -640,11 +685,7 @@ mod tests {
             "skia_dep",
             "dylib_dep",
             "dylib_target",
-            "standalone_tables",
-            "skia_module",
-            "skia_ctx",
-            "skia_constructor",
-            "skia_hint",
+            "project_tables",
             "backend_label",
             "run",
             "preview_line",

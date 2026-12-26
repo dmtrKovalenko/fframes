@@ -1813,7 +1813,7 @@ fn waveform_image<'a, 'm: 'a, V: Video>(
             top + wave_h,
             x + 3.,
             top - 8,
-            name.replace('&', "&amp;").replace('<', "&lt;")
+            sheet::escape_xml(name)
         );
     }
     for (_, seconds) in cues.iter().filter(|(_, s)| *s >= 0. && *s <= duration) {
@@ -1841,9 +1841,9 @@ fn waveform_image<'a, 'm: 'a, V: Video>(
         t += tick;
     }
 
-    let family = previewer.options().default_font;
+    let family = sheet::label_font_family(previewer.font_db(), previewer.options().default_font);
     let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" font-family="'{family}', sans-serif">
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" font-family="{family}">
 <rect width="100%" height="100%" fill="#18181b"/>
 <path d="M0 {mid}H{width}" stroke="#3f3f46"/>
 <path d="{wave}" stroke="#38bdf8" stroke-width="1"/>

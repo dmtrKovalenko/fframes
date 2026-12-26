@@ -20,14 +20,30 @@ fail() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 command -v cargo >/dev/null 2>&1 || fail "Rust is not installed. Install it from https://rustup.rs and run this again."
 
+rust_version=$(rustc --version) || fail "Install Rust 1.98 or newer from https://rustup.rs."
+if [[ ! $rust_version =~ ^rustc[[:space:]]+([0-9]+)\.([0-9]+) ]]; then
+  fail "Cannot determine the Rust version from '$rust_version'. Install Rust 1.98 or newer."
+fi
+major=${BASH_REMATCH[1]}
+minor=${BASH_REMATCH[2]}
+if ((major < 1 || (major == 1 && minor < 98))); then
+  fail "cargo-fframes requires Rust 1.98 or newer (found $rust_version). Run 'rustup update stable' and check 'rustc --version'."
+fi
+
 missing=()
 command -v pkg-config >/dev/null 2>&1 || missing+=("pkg-config")
 command -v ffmpeg >/dev/null 2>&1 || missing+=("ffmpeg (for ffprobe/ffplay; the renderer links its own ffmpeg)")
+if [[ $(uname -s) == Linux ]]; then
+  command -v nasm >/dev/null 2>&1 || missing+=("nasm")
+  for lib in x264 fontconfig alsa; do
+    pkg-config --exists "$lib" 2>/dev/null || missing+=("$lib development files")
+  done
+fi
 if ((${#missing[@]})); then
-  say "Optional tools not found: ${missing[*]}"
+  say "Missing build dependencies or tools: ${missing[*]}"
   case "$(uname -s)" in
     Darwin) say "  brew install pkg-config ffmpeg nasm" ;;
-    Linux) say "  sudo apt install pkg-config ffmpeg nasm clang libfontconfig1-dev" ;;
+    Linux) say "  sudo apt-get install -y build-essential git curl pkg-config clang libclang-dev cmake ninja-build python3 yasm nasm ffmpeg libx264-dev libx265-dev libopus-dev libvpx-dev libfontconfig1-dev libfreetype6-dev libssl-dev libasound2-dev libwayland-dev libxkbcommon-dev libvulkan-dev" ;;
   esac
 fi
 

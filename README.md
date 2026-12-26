@@ -303,6 +303,8 @@ My dog's memorial video generator (totally randomized).
 
 ## Without an agent
 
+Install Rust 1.98 or newer and the [system dependencies](#requirements) first.
+
 ```sh
 cargo install --locked cargo-fframes
 cargo fframes new my-video
@@ -389,6 +391,10 @@ libraries and takes under a minute on a fast machine; other targets and feature 
 compile them from source (up to ~20 minutes). Later builds take seconds. To track `main`, install with
 `--git https://github.com/dmtrKovalenko/fframes`.
 
+For a Skia project on a machine without a GPU, run
+`cargo run --release -- --renderer skia-cpu frame 1s` or select `--renderer cpu` for tiny-skia.
+The native preview still needs a window.
+
 A project generated with `--backend cpu` skips Skia and does not include the `preview` command.
 To inspect a frame without the preview window, run:
 
@@ -399,7 +405,8 @@ cd my-cpu-video && cargo run --release -- frame 1s
 
 ## Requirements
 
-[Rust](https://www.rust-lang.org/learn/get-started) and, for working on the editor, [NodeJS](https://nodejs.org/en/download/).
+`cargo-fframes` requires [Rust](https://www.rust-lang.org/learn/get-started) 1.98 or newer.
+Working on the editor also requires [Node.js](https://nodejs.org/en/download/).
 fframes links ffmpeg's libav libraries statically. A prebuilt build is downloaded for macOS and Linux (arm64 and x86_64) and
 compiled from source for other targets or `FFMPEG_FORCE_BUILD=1`; either way the system encoders they link against have to be installed.
 
@@ -438,7 +445,17 @@ brew install pkg-config ffmpeg x264 x265 opus nasm ninja
 
 for debian based distros:
 ```sh
-sudo apt-get install -y yasm nasm ffmpeg libx264-dev libx265-dev libopus-dev libclang-dev clang ninja-build libvpx-dev libasound2-dev
+sudo apt-get install -y build-essential git curl pkg-config clang libclang-dev cmake ninja-build python3 yasm nasm ffmpeg libx264-dev libx265-dev libopus-dev libvpx-dev libfontconfig1-dev libfreetype6-dev libssl-dev libasound2-dev libwayland-dev libxkbcommon-dev libvulkan-dev
+```
+
+If the linker reports `undefined reference to x264_encoder_open_163`, the prebuilt FFmpeg in
+`ffmpeg-sys-fframes 9.0.0` expects x264 build 163. Ubuntu 24.04 ships build 164.
+Build FFmpeg against the installed `libx264-dev` instead. This takes several minutes.
+Clean the crate first if Cargo already unpacked the incompatible archive.
+
+```sh
+cargo clean --release -p ffmpeg-sys-fframes
+FFMPEG_FORCE_BUILD=1 cargo build --release
 ```
 
 for arch based distros:

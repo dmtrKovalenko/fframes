@@ -18,7 +18,6 @@ include_media_dir!(pub struct {{Struct}}Media, "{{media_path}}");
 pub const WIDTH: usize = {{width}};
 pub const HEIGHT: usize = {{height}};
 pub const SCENE_SECONDS: f32 = 6.0;
-const TOTAL_SECONDS: f32 = SCENE_SECONDS * 2.0;
 
 const PAPER: &str = "#eeeae2";
 const INK: &str = "#152c2b";
@@ -34,7 +33,14 @@ static EASE: LazyLock<AnimationRuntime> =
     LazyLock::new(|| AnimationRuntime::new(0.8, &Easing::EaseOut));
 /// Springs stop at their own settle time, 3 s is only the upper bound.
 static SPRING: LazyLock<AnimationRuntime> = LazyLock::new(|| {
-    AnimationRuntime::new(3.0, &Easing::Spring { mass: 1.0, stiffness: 180.0, damping: 20.0 })
+    AnimationRuntime::new(
+        3.0,
+        &Easing::Spring {
+            mass: 1.0,
+            stiffness: 180.0,
+            damping: 20.0,
+        },
+    )
 });
 
 pub struct {{Struct}}Video<'a> {
@@ -87,16 +93,10 @@ impl Video for {{Struct}}Video<'_> {
     }
 
     fn render_frame<'a>(&'a self, frame: Frame, ctx: &FFramesContext<'a, '_>) -> Svgr<'a> {
-        // SVG skips zero-width rects, so the progress bar starts as a hairline.
-        let progress = (frame.seconds() / TOTAL_SECONDS * 1536.0).max(0.5);
         fframes::svgr!(
             <svg xmlns="http://www.w3.org/2000/svg" width={WIDTH} height={HEIGHT} viewBox="0 0 1920 1080">
                 <rect width="1920" height="1080" fill={PAPER} />
                 {ctx.render_scenes(&frame)}
-                <path d="M192 946 H1728" stroke="#b4bdb1" stroke-width="2" />
-                <rect x="192" y="945" width={progress} height="3" fill={GREEN} />
-                <text x="192" y="1002" font-family={FONT} font-weight={WEIGHT} font-size="28" fill={MUTED}>"MADE WITH FFRAMES"</text>
-                <text x="1728" y="1002" text-anchor="end" font-family={FONT} font-weight={WEIGHT} font-size="28" fill={MUTED}>"SVG + RUST"</text>
             </svg>
         )
     }
@@ -104,28 +104,48 @@ impl Video for {{Struct}}Video<'_> {
 
 /// 0 to 1 over 0.8 s from `start` (seconds into the scene).
 fn ramp(frame: &Frame, start: f32) -> f32 {
-    frame.animate_runtime(AnimateRuntimeInput { on_second: start, from: 0.0, to: 1.0, animation_runtime: &EASE })
+    frame.animate_runtime(AnimateRuntimeInput {
+        on_second: start,
+        from: 0.0,
+        to: 1.0,
+        animation_runtime: &EASE,
+    })
 }
 
 /// Vertical offset that springs from 56 px to 0 at `start`.
 fn rise(frame: &Frame, start: f32) -> f32 {
-    frame.animate_runtime(AnimateRuntimeInput { on_second: start, from: 56.0, to: 0.0, animation_runtime: &SPRING })
+    frame.animate_runtime(AnimateRuntimeInput {
+        on_second: start,
+        from: 56.0,
+        to: 0.0,
+        animation_runtime: &SPRING,
+    })
 }
 
 /// The scene label at the top.
-fn label<'a>(number: &'a str, title: &'a str) -> Svgr<'a> {
+fn label<'a>(title: &'a str) -> Svgr<'a> {
     fframes::svgr!(<g font-family={FONT} font-size="30" font-weight={WEIGHT} fill={INK}>
         <circle cx="209" cy="147" r="17" fill={GREEN} />
         <text x="252" y="158">{title}</text>
-        <text x="1728" y="158" text-anchor="end">{number}</text>
     </g>)
 }
 
 /// Largest size up to `preferred` at which `text` fits `max_width`, measured with the real font.
-fn fit_size<'a>(frame: &mut Frame, ctx: &FFramesContext<'a, '_>, text: &'a str, preferred: usize, max_width: usize) -> usize {
+fn fit_size<'a>(
+    frame: &mut Frame,
+    ctx: &FFramesContext<'a, '_>,
+    text: &'a str,
+    preferred: usize,
+    max_width: usize,
+) -> usize {
     let mut size = preferred;
     loop {
-        let font = FontQuery { family: FONT, size, weight: WEIGHT, ..Default::default() };
+        let font = FontQuery {
+            family: FONT,
+            size,
+            weight: WEIGHT,
+            ..Default::default()
+        };
         match frame.text_width(ctx, font, text) {
             Some(width) if width > max_width && size > 24 => size -= 4,
             _ => return size,
@@ -164,7 +184,7 @@ impl Scene for ProductScene<'_> {
         let angle = frame.seconds() * 8.0;
 
         fframes::svgr!(<g font-family={FONT} font-weight={WEIGHT}>
-            {label("01 / 02", "PRODUCT ANNOUNCEMENT")}
+            {label("PRODUCT ANNOUNCEMENT")}
             <text x="183" y="445" font-size={title_size} letter-spacing="-6" fill={INK}>{self.title}</text>
             <text x="192" y="543" font-size="52" fill={INK}>"Your next release,"</text>
             <text x="192" y="610" font-size="52" fill={INK}>"in motion."</text>
@@ -218,7 +238,12 @@ impl Scene for DataScene {
         let heading = frame
             .text_fit(
                 ctx,
-                FontQuery { family: FONT, size: 108, weight: WEIGHT, ..Default::default() },
+                FontQuery {
+                    family: FONT,
+                    size: 108,
+                    weight: WEIGHT,
+                    ..Default::default()
+                },
                 "Give numbers a rhythm.",
                 1536,
                 TextOverflow::Ellipsis,
@@ -227,7 +252,7 @@ impl Scene for DataScene {
             .unwrap_or_else(|| "Give numbers a rhythm.".to_owned());
 
         fframes::svgr!(<g font-family={FONT} font-weight={WEIGHT}>
-            {label("02 / 02", "DATA STORY")}
+            {label("DATA STORY")}
             <text x="192" y="314" font-size="108" letter-spacing="-4" fill={INK}>{heading}</text>
             <text x="180" y="646" font-size="248" letter-spacing="-12" fill={INK}>{format!("{count:.0}")}</text>
             <text x="192" y="734" font-size="46" fill={INK}>"Weekly activations"</text>

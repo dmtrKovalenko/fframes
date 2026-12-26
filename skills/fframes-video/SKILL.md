@@ -82,13 +82,14 @@ as the user gave them.
 
 ## 1. Install
 
-Rust from <https://rustup.rs>, then the system libraries ffmpeg is built with:
+Install Rust 1.98 or newer from <https://rustup.rs> for `cargo-fframes`. Check
+`rustc --version` and run `rustup update stable` if needed. Install the system libraries below.
 
 ```bash
 # macOS
 brew install pkg-config ffmpeg x264 x265 opus nasm ninja
 # Debian / Ubuntu
-sudo apt-get install -y yasm nasm ffmpeg libx264-dev libx265-dev libopus-dev libclang-dev clang ninja-build libvpx-dev libasound2-dev
+sudo apt-get install -y build-essential git curl pkg-config clang libclang-dev cmake ninja-build python3 yasm nasm ffmpeg libx264-dev libx265-dev libopus-dev libvpx-dev libfontconfig1-dev libfreetype6-dev libssl-dev libasound2-dev libwayland-dev libxkbcommon-dev libvulkan-dev
 # Arch
 sudo pacman -S ninja yasm nasm ffmpeg x264 x265 opus clang
 ```
@@ -137,6 +138,14 @@ the shell function `F` (short for fframes).
 ```bash
 F() { cargo run --release -- "$@"; }
 ```
+
+Without a GPU, use `F --renderer skia-cpu frame 2s` in a Skia project, or
+`F --renderer cpu strip -n 8` for tiny-skia. Pass the flag on each command, including
+`inspect`, `audio` and `render`. Older projects that eagerly create a GPU context in
+`main.rs` need the Skia renderer's `cli` feature and
+`.renderers(SkiaRenderers::gpu(SkiaPipelineConfig::default()))` in place of that context
+and `.backend(...)`. Import `SkiaRenderers` from `fframes_skia_renderer::cli`.
+On a headless machine skip the preview window and review strips, frames and an exported clip.
 
 Invoke the function as `F frame 2s`. In a workspace, select the video with `-p <package>`;
 add `--bin <name>` if it has several binaries. After building an edit, reuse the binary in
@@ -266,6 +275,14 @@ impl Video for MyVideo<'_> {
 
 ## 5. Sound
 
+For original sound effects, synthesize a WAV in `media/`. For example, make a short
+tone with a fade at both ends and place `tick.wav` on the timeline in `fn audio`.
+Keep timing, layering, gain and the final mix in fframes.
+
+```bash
+ffmpeg -f lavfi -i "sine=frequency=880:sample_rate=48000:duration=0.12" -af "afade=t=in:d=0.005,afade=t=out:st=0.02:d=0.1" media/tick.wav
+```
+
 Put audio files in `media/` (compiled in, mono unless `include_media_dir!(.., "media", stereo)`)
 or load a folder at runtime with `MediaDirectory`, then place them:
 
@@ -277,10 +294,18 @@ AudioMap::from([
 ])
 ```
 
+Import `use fframes::StaticMediaProvider;` wherever you call `MyVideoMedia::prepare()`.
+The trait provides the method, including in a separate binary or test.
+
+Inside a scene, `frame.index` starts at zero. For a track that plays from the start of
+the video, use `frame.clone().into_global().visualize_audio_frame(input)` so the spectrum
+continues across scene cuts. Use the local frame for a track starting with the scene.
+Set `smooth_level: 0` for the current frame alone.
+
 Time sound effects from the same constants that drive the animation. Check levels with
 `F audio analyze --waveform w.png` (about -14 LUFS integrated for web video, true peak below
 -1 dBTP, no unintended silence) and `F audio at 3.1s` for what plays at an event. Then let
-the user listen in `F preview`.
+the user listen in `F preview` or share a mix from `F audio render -o mix.wav` when headless.
 
 ## 6. Deliver
 
@@ -293,6 +318,10 @@ Report the output path and duration.
 - If a frame panics, rerun the failing command with `RUST_BACKTRACE=1` and check the
   first function of the video's source on the stack.
 
+- `undefined reference to x264_encoder_open_163` with `ffmpeg-sys-fframes 9.0.0` means
+  the prebuilt FFmpeg expects x264 build 163 (Ubuntu 24.04 has 164). With `libx264-dev`
+  installed, run `cargo clean --release -p ffmpeg-sys-fframes` to clear the unpacked archive, then
+  `FFMPEG_FORCE_BUILD=1 cargo build --release`. Compiling FFmpeg takes several minutes.
 - Build fails in `ffmpeg-sys-fframes`: a system library from step 1 is missing (`nasm`,
   `pkg-config`, the codec `-dev` packages).
 - Build fails in the Skia bindings (`skia-bindings`) with bindgen or libclang errors (Skia
