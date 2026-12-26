@@ -4,6 +4,18 @@ use num::rational::Ratio;
 
 use super::{cubic_bezier::CubicBezierRuntime, spring};
 
+/// Compute an exclusive end for a runtime or a `timeline!` duration.
+/// A positive duration must include the start even when the sum rounds
+/// back to it. Use the next representable timestamp as the minimum end.
+#[doc(hidden)]
+pub const fn end_after(start: f32, duration: f32) -> f32 {
+    if duration > 0.0 {
+        (start + duration).max(start.next_up())
+    } else {
+        start
+    }
+}
+
 #[derive(Clone, Debug)]
 /// Resolved easing function.
 pub enum AnimationRuntime {
@@ -73,10 +85,7 @@ impl AnimationRuntime {
         if second < start {
             return from;
         }
-        // A positive duration includes its start even if start + duration
-        // rounds back to start. A zero-duration transition is instantaneous.
-        let duration = self.get_duration();
-        let progress = if duration > 0.0 && (second == start || second < start + duration) {
+        let progress = if second < end_after(start, self.get_duration()) {
             self.solve(&(second - start))
         } else {
             1.0
@@ -262,7 +271,7 @@ impl<T: Animatable + Copy + Default> KeyFramesAnimation<T> {
             // Keep authored endpoints exact. Reconstructing end as start + (end - start)
             // can move a boundary by one representable float.
             let end = end
-                .unwrap_or_else(|| tween.start + animation_runtime.get_duration())
+                .unwrap_or_else(|| end_after(tween.start, animation_runtime.get_duration()))
                 .max(tween.start);
             if end > tween.start {
                 keyframes.push(Tween {
@@ -365,8 +374,8 @@ macro_rules! option_duration {
     ($start: expr) => {
         None
     };
-    ($start: expr, $end:expr) => {
-        Some($start + $end)
+    ($start: expr, $duration:expr) => {
+        Some($crate::animation::end_after($start, $duration))
     };
 }
 

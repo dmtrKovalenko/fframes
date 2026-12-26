@@ -136,6 +136,34 @@ fn non_scalar_values_hold_and_restart_at_scene_boundaries() {
 }
 
 #[test]
+fn rotation_moves_between_explicit_origins_and_holds_the_target() {
+    let from = Transform::rotate(Rotate {
+        angle: 0.0,
+        origin: Some((0.0, 0.0)),
+    });
+    let to = Transform::rotate(Rotate {
+        angle: 90.0,
+        origin: Some((100.0, 0.0)),
+    });
+    let animation = timeline!(at 0.0 => 1.0, animate from => to, Easing::Linear);
+    let runtime = AnimationRuntime::new(1.0, &Easing::Linear);
+    assert_eq!(animation.final_value, to);
+    for (index, x) in [(0, 0.0), (15, 25.0), (30, 50.0), (60, 100.0), (90, 100.0)] {
+        let frame = Frame::new(index, index, 60);
+        let value = frame.animate(&animation);
+        assert_eq!(value.rotate.origin, Some((x, 0.0)));
+        let sampled = frame.animate_runtime(AnimateRuntimeInput {
+            on_second: 0.0,
+            from,
+            to,
+            animation_runtime: &runtime,
+        });
+        assert_eq!(sampled, value);
+    }
+    assert_eq!(Frame::new(60, 60, 60).animate_loop(&animation), from);
+}
+
+#[test]
 fn spring_rotation_keeps_its_origin_through_the_crossing_and_hold() {
     let spring = Easing::Spring {
         mass: 1.0,
@@ -191,9 +219,14 @@ fn a_delayed_spring_starts_at_zero_elapsed_time() {
     let start = 1000.0;
     assert_eq!(start + runtime.get_duration(), start);
     let animation = timeline!(at start => 1001.0, animate 0.0_f32 => 1.0, spring);
+    let open = timeline!(at start, animate 0.0_f32 => 1.0, spring);
+    let timed =
+        timeline!(at start, duration runtime.get_duration(), animate 0.0_f32 => 1.0, spring);
     for (index, expected) in [(59_999, 0.0), (60_000, 0.0), (60_001, 1.0)] {
         let frame = Frame::new(index, index, 60);
-        assert_eq!(frame.animate(&animation), expected);
+        for timeline in [&animation, &open, &timed] {
+            assert_eq!(frame.animate(timeline), expected, "frame {index}");
+        }
         assert_eq!(
             frame.animate_runtime(AnimateRuntimeInput {
                 on_second: start,
@@ -204,6 +237,11 @@ fn a_delayed_spring_starts_at_zero_elapsed_time() {
             expected
         );
     }
+    assert_eq!(open.total_duration, start.next_up());
+    assert_eq!(timed.total_duration, open.total_duration);
+    let instant = timeline!(at start, duration 0.0, animate 0.0_f32 => 1.0, spring);
+    assert_eq!(instant.total_duration, start);
+    assert_eq!(Frame::new(60_000, 60_000, 60).animate(&instant), 1.0);
 }
 
 #[test]
