@@ -47,3 +47,16 @@ command for machine-readable output.
 Add optional scalar flags to `VideoArgs` in `src/main.rs` to expose more controls.
 Use `--params-json look.json` to load a preset such as `{"title":"Take 2"}`.
 `--set` overrides the preset. A direct flag such as `--title` takes priority.
+
+Import `fframes::cli::ArgExt` to put bounds and color validation on the fields themselves.
+
+```rust
+#[arg(long, default_value_t = 1.0, slider(0.25..=4.0, 0.05))]
+speed: f32,
+#[arg(long, default_value = "#ff5500", color())]
+accent: String,
+```
+
+For live controls, move the argument struct to the video library and enable the
+`params` feature of `fframes`. Import `fframes::params::ArgExt` there. The editor
+bridge in `examples/hello-world` shows how to rebuild the video with those arguments.

@@ -121,23 +121,34 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
     pub async fn replace(&self, video: TVideo) -> Result<video_metadata::VideoMetadata, JsValue> {
         let fps = { self.time_base.lock().unwrap().as_ref().map(|tb| tb.fps) };
 
-        self.video_ctx.replace(VideoCtx::new(video));
-        self.prepare(fps).await
+        self.prepare_video(fps, Some(VideoCtx::new(video))).await
     }
 
     pub async fn prepare(
         &self,
         fps: Option<usize>,
     ) -> Result<video_metadata::VideoMetadata, JsValue> {
+        self.prepare_video(fps, None).await
+    }
+
+    async fn prepare_video(
+        &self,
+        fps: Option<usize>,
+        replacement: Option<Pin<Box<VideoCtx<TVideo>>>>,
+    ) -> Result<video_metadata::VideoMetadata, JsValue> {
         let tb = fframes::TimeBase {
             fps: fps.unwrap_or(TVideo::FPS),
             sample_rate: 44100,
         };
 
-        self.time_base.lock().unwrap().replace(tb);
-        let video_ctx = self.video_ctx.borrow();
-
-        let (duration, scenes, audio_map) = wasm_audio::prepare_video_with_audio(
+        // The player can still render the current video while audio metadata loads.
+        let current = self.video_ctx.borrow();
+        let video_ctx = replacement.as_ref().unwrap_or(&current);
+        let fframes::ResolvedRenderingTimeline {
+            duration_in_frames: duration,
+            scenes,
+            audio_map,
+        } = wasm_audio::prepare_video_with_audio(
             &video_ctx.video,
             &tb,
             self.static_media,
@@ -152,10 +163,20 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
                     .map(|metadata| metadata.duration)
             },
         )
-        .await;
-
-        let mut duration_mutex_ref = self.duration_in_frames.lock().unwrap();
-        *duration_mutex_ref = duration;
+        .await
+        .map_err(|error| JsValue::from_str(&error.to_string()))?;
+        drop(current);
+        if let Some(next) = replacement {
+            let mut video = self
+                .video_ctx
+                .try_borrow_mut()
+                .map_err(|_| JsValue::from_str("A video update is already in progress"))?;
+            // The old scenes borrow the old pinned video. Drop them first.
+            self.scenes.lock().unwrap().take();
+            *video = next;
+        }
+        self.time_base.lock().unwrap().replace(tb);
+        *self.duration_in_frames.lock().unwrap() = duration;
 
         let video_metadata = video_metadata::VideoMetadata::new::<TVideo>(
             duration as i32,
@@ -164,9 +185,7 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
             scenes.as_ref(),
         );
 
-        if let Some(scenes_data) = scenes {
-            self.scenes.lock().unwrap().replace(scenes_data.clone());
-        }
+        *self.scenes.lock().unwrap() = scenes;
 
         Ok(video_metadata)
     }

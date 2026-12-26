@@ -25,6 +25,7 @@ export type editorContext = {
   readonly wasmController: WasmController_t; 
   readonly videoMeta: WasmController_videoMeta; 
   readonly options: WasmController_options; 
+  readonly updateVideo: (_1:WasmController_videoMeta) => void;
   readonly usePlayer: () => [Player_state, (_1:Player_action) => void]
 };
 

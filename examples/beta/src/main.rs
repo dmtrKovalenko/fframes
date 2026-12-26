@@ -42,10 +42,10 @@ fn main() -> ExitCode {
                     audio_track: "beta.mp3",
                     media: &MARKETING_MEDIA,
                 }),
-                hello_world_video: Arc::new(HelloWorldVideo {
-                    media: &HELLO_WORLD_MEDIA,
-                    slug: "Hello, Beta!",
-                }),
+                hello_world_video: Arc::new(HelloWorldVideo::with_slug(
+                    &HELLO_WORLD_MEDIA,
+                    "Hello, Beta!",
+                )),
                 podcast_video: Arc::new(PodcastVideo {
                     duck_audio: "beta.mp3",
                     goose_audio: "beta.mp3",

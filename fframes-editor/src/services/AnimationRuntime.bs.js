@@ -118,6 +118,7 @@ function connectAudioFiles(ctx, videoMeta) {
 
 function startAnimation(onFrame, currentFrame, videoMeta) {
   stop(undefined);
+  ctx.resume();
   playingSources.contents = connectAudioFiles(ctx, videoMeta);
   gain.connect(ctx.destination);
   startTime.contents = ctx.currentTime;
@@ -134,9 +135,9 @@ function startAnimation(onFrame, currentFrame, videoMeta) {
           }
           
         }));
-  requestAnimationFrame(function (param) {
-        return frame(onFrame, param);
-      });
+  rafId.contents = Caml_option.some(requestAnimationFrame(function (param) {
+            return frame(onFrame, param);
+          }));
   
 }
 

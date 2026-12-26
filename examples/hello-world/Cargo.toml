@@ -5,7 +5,7 @@ edition = "2024"
 build = "../../cargo-fframes/templates/build.rs"
 
 [dependencies]
-fframes.workspace = true
+fframes = { workspace = true, features = ["params"] }
 
 clap = { version = "4.3.4", features = ["derive"] }
 

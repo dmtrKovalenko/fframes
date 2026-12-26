@@ -35,7 +35,7 @@ use std::time::Instant;
 
 pub use clap;
 mod params;
-pub use params::parse_with_ranges;
+pub use crate::params::ArgExt;
 
 const TIME_SPECS: &str = "\
 TIME SPECS (for --at, ranges and positional times):
@@ -96,7 +96,7 @@ impl<A: Args> Cli<A> {
     /// Parses the command line and sets the log up from `-v` and `--json`, so what the
     /// application does before `run` (reading media, creating a GPU context) logs with them.
     pub fn parse() -> Self {
-        parse_with_ranges(&[])
+        params::parse()
     }
 
     fn init_log(&self) {
@@ -110,7 +110,7 @@ impl<A: Args> Cli<A> {
 /// Parses the command line with application specific flags `A` (available as `.app`). Needed
 /// only when the video is built from those flags; pass the result to `Runner::args`.
 /// Run `--params --json` to list scalar application flags and `--set name=value` to override
-/// one. See [`parse_with_ranges`] for numeric bounds and JSON presets.
+/// one. See [`ArgExt`] for sliders and color pickers. Load presets with `--params-json FILE`.
 pub fn parse<A: Args>() -> Cli<A> {
     Cli::<A>::parse()
 }

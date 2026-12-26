@@ -1,13 +1,43 @@
+use fframes::params::ArgExt;
 use fframes::{
     AudioMap, Color, FFramesContext, Frame, Transform, Video, animation::Easing, include_media_dir,
 };
 
 include_media_dir!(pub struct HelloWorldMedia, "examples/hello-world/media");
 
+const SIZE: u16 = 150;
+const ACCENT: &str = "#000000";
+
+#[derive(Debug, Clone, clap::Args)]
+pub struct HelloWorldArgs {
+    /// The text after "Hello".
+    #[arg(long, default_value = "Renderer!", global = true)]
+    pub slug: String,
+    /// Heading size in pixels.
+    #[arg(long, default_value_t = SIZE, global = true, slider(48.0..=200.0, 1.0))]
+    pub size: u16,
+    /// Heading color.
+    #[arg(long, default_value = ACCENT, global = true, color())]
+    pub accent: String,
+}
+
 #[derive(Debug)]
 pub struct HelloWorldVideo<'a> {
-    pub slug: &'a str,
+    pub args: HelloWorldArgs,
     pub media: &'a HelloWorldMedia,
+}
+
+impl<'a> HelloWorldVideo<'a> {
+    pub fn with_slug(media: &'a HelloWorldMedia, slug: &str) -> Self {
+        Self {
+            media,
+            args: HelloWorldArgs {
+                slug: slug.into(),
+                size: SIZE,
+                accent: ACCENT.into(),
+            },
+        }
+    }
 }
 
 impl Video for HelloWorldVideo<'_> {
@@ -62,10 +92,10 @@ impl Video for HelloWorldVideo<'_> {
                     x="99"
                     y="300"
                     font-family="DM Sans"
-                    font-size="150"
-                    fill="#000"
+                    font-size={self.args.size as usize}
+                    fill={self.args.accent.as_str()}
                 >
-                    "Hello " {self.slug}
+                    "Hello " {fframes::Svgr::text(&self.args.slug)}
                 </text>
 
                 <text
