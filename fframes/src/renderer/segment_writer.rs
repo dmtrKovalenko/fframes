@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -9,7 +9,7 @@ use super::concatenator::AvPacketAutoFree;
 use super::encoder::{Encoder, EncoderOutput};
 use super::frame_export::{EncoderInput, RgbaFrameConverter, VideoEncoderInfo, VideoFrame};
 use super::renderer_error::{RenderEncodingError, RenderEncodingResult};
-use super::scheduler::FrameClaim;
+use super::scheduler::{FrameClaim, FrameScheduler};
 use crate::RenderOptions;
 
 struct Segment {
@@ -37,6 +37,53 @@ impl Segment {
 }
 
 type SegmentSlot = Arc<Mutex<Option<Segment>>>;
+
+/// Only pipelined backends can have outstanding encoding after the last draw.
+struct SegmentProgress<'a> {
+    logger: &'a dyn FFramesLogger,
+    frames_left: AtomicUsize,
+    total: usize,
+    // Serializes the handoff and completion callbacks, independently of encoder locks.
+    counts: Mutex<SegmentCounts>,
+}
+
+#[derive(Default)]
+struct SegmentCounts {
+    drawing_done: bool,
+    completed: usize,
+}
+
+impl SegmentProgress<'_> {
+    fn drawn(&self) {
+        // Several renderers can draw out of order. The highest frame index may
+        // arrive first. Only the final draw needs to synchronize with encoders.
+        if self.frames_left.fetch_sub(1, Ordering::Relaxed) == 1 {
+            let mut counts = self.counts.lock().unwrap();
+            counts.drawing_done = true;
+            self.logger.log_segment(counts.completed, self.total);
+        }
+    }
+
+    fn completed(&self) {
+        let mut counts = self.counts.lock().unwrap();
+        counts.completed += 1;
+        if counts.drawing_done {
+            self.logger.log_segment(counts.completed, self.total);
+        }
+    }
+}
+
+impl Drop for SegmentProgress<'_> {
+    fn drop(&mut self) {
+        if self
+            .counts
+            .get_mut()
+            .is_ok_and(|counts| counts.drawing_done)
+        {
+            self.logger.finish_segment_encoding();
+        }
+    }
+}
 
 /// The hardware encoders of a render that are open at once.
 ///
@@ -119,6 +166,7 @@ pub struct SegmentWriter<'a, 'o, 'm> {
     finished: Mutex<Vec<(usize, PathBuf)>>,
     encoders: Mutex<Encoders>,
     encoder_released: Condvar,
+    progress: Option<SegmentProgress<'a>>,
 }
 
 impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
@@ -144,11 +192,33 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
             finished: Mutex::new(Vec::new()),
             encoders: Mutex::new(Encoders::default()),
             encoder_released: Condvar::new(),
+            progress: None,
         };
         writer.is_hardware_encoder = writer
             .encoder_info()
             .is_ok_and(|encoder| encoder.is_hardware());
         writer
+    }
+
+    /// Track the tail of a pipeline that draws and encodes on separate threads.
+    #[must_use]
+    pub fn with_segment_progress(mut self, scheduler: &FrameScheduler) -> Self {
+        let (frames, total) = scheduler.totals();
+        self.progress = Some(SegmentProgress {
+            logger: self.logger.as_ref(),
+            frames_left: AtomicUsize::new(frames),
+            total,
+            counts: Mutex::default(),
+        });
+        self
+    }
+
+    /// Report a drawn frame, before handing it to the encoder.
+    pub fn log_frame(&self, index: usize, worker: usize) {
+        self.logger.log_frame(index, worker);
+        if let Some(progress) = &self.progress {
+            progress.drawn();
+        }
     }
 
     /// Opens the encoders for the frames a backend negotiated, see [`Self::encoder_info`].
@@ -365,14 +435,15 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
         }
 
         if segment.end == Some(segment.next_frame) {
-            let segment = guard.take().unwrap();
+            let mut segment = guard.take().unwrap();
             unsafe {
                 segment
                     .encoder
                     .flush_stream(&segment.encoder.video_stream)?;
             }
-            // dropping the encoder writes the trailer
+            segment.encoder.write_trailer()?;
             drop(segment);
+            drop(guard);
 
             self.open.lock().unwrap().remove(&claim.segment);
             self.finished
@@ -384,6 +455,12 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
             if encoders.sessions.remove(&claim.segment).is_some() {
                 encoders.finished();
                 self.encoder_released.notify_all();
+            }
+            drop(encoders);
+
+            // Never call a user logger while holding a segment or device lock.
+            if let Some(progress) = &self.progress {
+                progress.completed();
             }
         }
 
@@ -413,5 +490,149 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
         let mut finished = self.finished.into_inner().unwrap();
         finished.sort_by_key(|(segment, _)| *segment);
         Ok(finished.into_iter().map(|(_, path)| path).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct RecordingLogger {
+        segments: Mutex<Vec<(usize, usize)>>,
+        cleared: AtomicBool,
+    }
+
+    impl FFramesLogger for RecordingLogger {
+        fn success(&self, _: &Path, _: Option<&PathBuf>) {}
+
+        fn log_segment(&self, completed: usize, total: usize) {
+            self.segments.lock().unwrap().push((completed, total));
+        }
+
+        fn finish_segment_encoding(&self) {
+            self.cleared.store(true, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn progress_waits_for_every_draw_and_includes_earlier_completions() {
+        let log = Arc::new(RecordingLogger::default());
+        let logger: Arc<dyn FFramesLogger> = log.clone();
+        let options = RenderOptions::default();
+        let writer = SegmentWriter::new(Path::new("."), "mp4", (64, 64, 24), &options, &logger)
+            .with_segment_progress(&FrameScheduler::new(7, 2, 2));
+
+        for frame in [6, 0, 1, 2, 3, 5] {
+            writer.log_frame(frame, 0);
+        }
+        writer.progress.as_ref().unwrap().completed();
+        assert!(log.segments.lock().unwrap().is_empty());
+        writer.log_frame(4, 1);
+        // The last frame joins the preceding segment.
+        assert_eq!(*log.segments.lock().unwrap(), [(1, 3)]);
+        // Cancellation drops the writer without claiming the remaining segments.
+        drop(writer);
+        assert!(log.cleared.load(Ordering::Relaxed));
+        assert_eq!(*log.segments.lock().unwrap(), [(1, 3)]);
+    }
+
+    #[cfg(feature = "h264")]
+    fn encode(
+        frames: usize,
+        run: impl FnOnce(SegmentWriter, &FrameScheduler),
+    ) -> Arc<RecordingLogger> {
+        let directory =
+            std::env::temp_dir().join(format!("fframes-segments-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let log = Arc::new(RecordingLogger::default());
+        let logger: Arc<dyn FFramesLogger> = log.clone();
+        let options = RenderOptions {
+            video_encoder_options: crate::EncoderOptions {
+                preferred_encoder: Some("libx264"),
+                codec_params: Some(&[("preset", "slow"), ("threads", "1")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let scheduler = FrameScheduler::new(frames, 1, 1);
+        let writer = SegmentWriter::new(&directory, "mp4", (64, 64, 24), &options, &logger)
+            .with_segment_progress(&scheduler);
+        for index in 0..frames {
+            writer.log_frame(index, 0);
+        }
+        run(writer, &scheduler);
+        assert!(log.cleared.load(Ordering::Relaxed));
+        std::fs::remove_dir_all(directory).unwrap();
+        log
+    }
+
+    #[cfg(feature = "h264")]
+    #[test]
+    fn reports_completed_files_in_completion_order_without_audio() {
+        let log = encode(3, |writer, scheduler| {
+            let claims: Vec<_> = (0..3).map(|_| scheduler.claim(0).unwrap()).collect();
+            for index in [2, 0, 1] {
+                writer.submit(claims[index], &[128; 64 * 64 * 4]).unwrap();
+            }
+            let paths = writer.finish().unwrap();
+            assert_eq!(paths.len(), 3);
+            assert!(paths.is_sorted());
+        });
+        assert_eq!(
+            *log.segments.lock().unwrap(),
+            [(0, 3), (1, 3), (2, 3), (3, 3)]
+        );
+    }
+
+    #[cfg(feature = "h264")]
+    #[test]
+    fn one_segment_finishes_once() {
+        let log = encode(1, |writer, scheduler| {
+            writer
+                .submit(scheduler.claim(0).unwrap(), &[128; 64 * 64 * 4])
+                .unwrap();
+            assert_eq!(writer.finish().unwrap().len(), 1);
+        });
+        assert_eq!(*log.segments.lock().unwrap(), [(0, 1), (1, 1)]);
+    }
+
+    #[cfg(feature = "h264")]
+    fn fail_output(encoder: &mut Encoder) {
+        use crate::ffmpeg_sys_fframes::EIO;
+        use crate::renderer::encoder::FFMPEG_AVERROR;
+        // The test owns a file-backed encoder with a header and an open AVIO stream.
+        unsafe {
+            let io = (*encoder.oc).pb.as_mut().expect("open AVIO stream");
+            io.error = FFMPEG_AVERROR(EIO);
+        }
+    }
+
+    #[cfg(feature = "h264")]
+    #[test]
+    fn trailer_errors_are_propagated_and_never_retried_on_drop() {
+        encode(1, |writer, _| {
+            let mut encoder = writer.new_encoder(0).unwrap();
+            unsafe { encoder.flush_stream(&encoder.video_stream).unwrap() };
+            fail_output(&mut encoder);
+            assert!(encoder.write_trailer().is_err());
+            assert!(!encoder.header_written);
+        });
+    }
+
+    #[cfg(feature = "h264")]
+    #[test]
+    fn a_failed_output_does_not_count_as_a_completed_file() {
+        let log = encode(1, |writer, scheduler| {
+            let result = writer.submit_with(scheduler.claim(0).unwrap(), |segment| {
+                let frame = writer.convert(segment, &[128; 64 * 64 * 4])?;
+                // Simulate a failed write on this test's open AVIO stream.
+                fail_output(&mut segment.encoder);
+                Ok(frame)
+            });
+            assert!(result.is_err());
+            assert!(writer.finish().is_err());
+        });
+        assert_eq!(*log.segments.lock().unwrap(), [(0, 1)]);
     }
 }

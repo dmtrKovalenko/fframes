@@ -299,9 +299,7 @@ impl Drop for Encoder {
                 // lookahead only to throw it away.
                 // An encoder can fail after the device session opened. Release
                 // it on every exit, but never write a trailer without a header.
-                if self.header_written {
-                    av_write_trailer(self.oc);
-                }
+                let _ = self.write_trailer();
                 self.video_stream.free();
 
                 if let Some(mut audio_stream) = self.audio_stream.take() {
@@ -333,6 +331,19 @@ pub enum EncoderOutput {
 }
 
 impl Encoder {
+    /// Explicitly check the trailer before reporting a completed segment. On other
+    /// paths Drop still finalizes the container, but never retries a failed write.
+    pub(super) fn write_trailer(&mut self) -> RenderEncodingResult<()> {
+        if std::mem::take(&mut self.header_written) {
+            crate::media::libav_log::clear_last_error();
+            let status = unsafe { av_write_trailer(self.oc) };
+            if status < 0 {
+                return Err(ffmpeg_error_with_cause(status));
+            }
+        }
+        Ok(())
+    }
+
     pub unsafe fn new(
         output: EncoderOutput,
         width: i32,

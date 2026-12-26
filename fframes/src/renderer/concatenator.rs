@@ -495,7 +495,7 @@ pub unsafe fn concat_video_files_with_audio(
     logger: &Arc<dyn super::fframes_logger::FFramesLogger>,
 ) -> Result<(), RenderEncodingError> {
     unsafe {
-        let encoder = create_encoder_copy_from_file(&files[0], output, render_options)?;
+        let mut encoder = create_encoder_copy_from_file(&files[0], output, render_options)?;
 
         encoder.fill_streams_from_files(files)?;
 
@@ -509,7 +509,8 @@ pub unsafe fn concat_video_files_with_audio(
             )?;
         }
 
-        Ok(())
+        // Propagate a failed final trailer before the caller logs success.
+        encoder.write_trailer()
     }
 }
 
