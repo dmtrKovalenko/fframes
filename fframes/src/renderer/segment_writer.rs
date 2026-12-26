@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use super::FFramesLogger;
@@ -75,11 +75,12 @@ impl SegmentProgress<'_> {
 
 impl Drop for SegmentProgress<'_> {
     fn drop(&mut self) {
-        if self
+        // A logger can panic while holding the lock after the handoff.
+        let counts = self
             .counts
             .get_mut()
-            .is_ok_and(|counts| counts.drawing_done)
-        {
+            .unwrap_or_else(PoisonError::into_inner);
+        if counts.drawing_done {
             self.logger.finish_segment_encoding();
         }
     }
@@ -501,18 +502,39 @@ mod tests {
     struct RecordingLogger {
         segments: Mutex<Vec<(usize, usize)>>,
         cleared: AtomicBool,
+        panic_on_segment: bool,
     }
 
     impl FFramesLogger for RecordingLogger {
         fn success(&self, _: &Path, _: Option<&PathBuf>) {}
 
         fn log_segment(&self, completed: usize, total: usize) {
+            assert!(!self.panic_on_segment, "simulated logger failure");
             self.segments.lock().unwrap().push((completed, total));
         }
 
         fn finish_segment_encoding(&self) {
             self.cleared.store(true, Ordering::Relaxed);
         }
+    }
+
+    #[test]
+    fn progress_clears_the_indicator_if_the_logger_panics() {
+        let log = RecordingLogger {
+            panic_on_segment: true,
+            ..Default::default()
+        };
+        let result = std::panic::catch_unwind(|| {
+            let progress = SegmentProgress {
+                logger: &log,
+                frames_left: AtomicUsize::new(1),
+                total: 1,
+                counts: Mutex::default(),
+            };
+            progress.drawn();
+        });
+        assert!(result.is_err());
+        assert!(log.cleared.load(Ordering::Relaxed));
     }
 
     #[test]
