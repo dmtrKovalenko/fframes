@@ -6,11 +6,11 @@ A pelican rides along the sea, rings the bell, catches a fish in the air and lea
 
 From the workspace root:
 
-| Command                                                      | Result                              |
-| ------------------------------------------------------------ | ----------------------------------- |
-| `just preview pelican-bicycle`                               | Play it in the native preview       |
-| `just render pelican-bicycle`                                | Render `out.mp4` and play it        |
-| `node examples/pelican-bicycle/without-fframes/render.mjs`   | Render the canvas version           |
+| Command                                                    | Result                        |
+| ---------------------------------------------------------- | ----------------------------- |
+| `just preview pelican-bicycle`                             | Play it in the native preview |
+| `just render pelican-bicycle`                              | Render `out.mp4` and play it  |
+| `node examples/pelican-bicycle/without-fframes/render.mjs` | Render the canvas version     |
 
 The canvas version needs Node.js with `playwright` and `ffmpeg` on the `PATH`.
 

@@ -79,7 +79,7 @@ pub fn behind(t: f64, camera: Camera) -> Svgr<'static> {
     let clouds: Vec<_> = repeated(520., way * 0.03 + t * 6., 400.)
         .map(|(i, x)| {
             let (y, s) = (90. + 250. * noise(i), 0.7 + 0.7 * noise(i + 50));
-            svgr!(<g transform={format!("translate({x:.2} {y:.1}) scale({s:.2})")}>{cloud(i)}</g>)
+            svgr!(<g transform={format!("translate({x:.2} {y:.1}) scale({s:.4})")}>{cloud(i)}</g>)
         })
         .collect();
     // light of the sun on the water: wider and calmer towards the viewer
@@ -113,7 +113,7 @@ pub fn behind(t: f64, camera: Camera) -> Svgr<'static> {
         .map(|(i, x)| {
             let s = 0.95 + 0.25 * noise(i + 4);
             let sway = 2.5 * (t * 1.7 + i as f64 * 2.).sin();
-            svgr!(<g transform={format!("translate({x:.2} 830) scale({s:.2})")}>{palm(sway)}</g>)
+            svgr!(<g transform={format!("translate({x:.2} 830) scale({s:.4})")}>{palm(sway)}</g>)
         })
         .collect();
     let posts: Vec<_> = repeated(170., way, 20.)
@@ -171,7 +171,7 @@ pub fn in_front(t: f64, camera: Camera) -> Svgr<'static> {
     let agaves: Vec<_> = repeated(1700., scrolled(t) * 1.6 - 1300., 300.)
         .map(|(i, x)| {
             let s = 0.9 + 0.35 * noise(i + 77);
-            svgr!(<g transform={format!("translate({x:.2} 1130) scale({s:.2})")}>
+            svgr!(<g transform={format!("translate({x:.2} 1130) scale({s:.4})")}>
                 <path fill="#2b2148" d="M-20 0 C-120 -40 -200 -40 -260 -96 C-160 -84 -90 -70 -30 -30 C-90 -110 -130 -150 -140 -216 C-80 -160 -40 -110 -10 -50 C-20 -130 -10 -190 20 -250 C36 -180 36 -120 20 -50 C60 -120 100 -160 160 -196 C140 -130 100 -80 44 -28 C110 -70 180 -80 262 -80 C190 -36 120 -30 40 0 Z" />
             </g>)
         })
@@ -213,12 +213,12 @@ pub fn dust(t: f64) -> Svgr<'static> {
             (0. ..1.).contains(&age).then(|| {
                 let x = 655. + crate::travelled(born) - scrolled(t) - 40. * age;
                 let y = 872. - (26. + 50. * noise(i)) * age;
-                svgr!(<circle cx={x} cy={y} r={16. + 48. * age.sqrt()} fill="#f3cdb9"
-                    opacity={0.35 * (1. - age)} />)
+                svgr!(<circle cx={x} cy={y} r={(16. + 40. * age.sqrt()) * (1. - age.powi(4))} />)
             })
         })
         .collect();
-    svgr!({puffs})
+    // one cloud: the group fades, not each puff
+    svgr!(<g fill="#f3cdb9" opacity=".45">{puffs}</g>)
 }
 
 /// All that is left at the end.

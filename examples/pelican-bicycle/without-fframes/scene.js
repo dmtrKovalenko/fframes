@@ -354,18 +354,19 @@ const splash = t => {
 };
 
 const dust = t => {
+  // One path for all puffs: canvas has no group opacity.
+  const cloudPath = new Path2D();
   for (let i = 0; i < 18; i++) {
     const born = WHEELIE + i * 0.04;
     const age = (t - born) / 0.75;
     if (age < 0 || age >= 1) continue;
-    circle(
-      655 + travelled(born) - scrolled(t) - 40 * age,
-      872 - (26 + 50 * noise(i)) * age,
-      16 + 48 * sqrt(age),
-      "#f3cdb9",
-      0.35 * (1 - age)
-    );
+    const x = 655 + travelled(born) - scrolled(t) - 40 * age;
+    const y = 872 - (26 + 50 * noise(i)) * age;
+    const r = (16 + 40 * sqrt(age)) * (1 - age ** 4);
+    cloudPath.moveTo(x + r, y);
+    cloudPath.arc(x, y, r, 0, 2 * PI);
   }
+  paint(cloudPath, { fill: "#f3cdb9", opacity: 0.45 });
 };
 
 const feather = t => {

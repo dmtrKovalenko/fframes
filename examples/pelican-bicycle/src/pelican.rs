@@ -5,7 +5,7 @@ use std::{f64::consts::PI, fmt::Write};
 
 use fframes::{Frame, Svgr, animation::Easing, svgr, timeline};
 
-use crate::{Anim, BELL, CATCH, GULP, LEAP, WHEELIE, scrolled, travelled};
+use crate::{Anim, BELL, CATCH, GULP, LEAP, scrolled, travelled};
 
 type P = (f64, f64);
 
@@ -258,7 +258,11 @@ fn chainring(angle: f64) -> Svgr<'static> {
 fn bell(t: f64) -> Svgr<'static> {
     let age = t - BELL;
     let ringing = (0. ..0.7).contains(&age);
-    let shake = if ringing { 14. * (age * 55.).sin() * (1. - age / 0.7) } else { 0. };
+    let shake = if ringing {
+        14. * (age * 55.).sin() * (1. - age / 0.7)
+    } else {
+        0.
+    };
     let waves: Vec<_> = (0..3)
         .filter_map(|i| {
             let a = (age - f64::from(i) * 0.125) / 0.45;
@@ -289,7 +293,9 @@ fn scarf(pose: &Pose) -> Svgr<'static> {
         for i in 0..=14 {
             let k = f64::from(i) / 14.;
             let x = 40. - length * k;
-            let y = -606. + drop * k + (6. + 24. * k) * (pose.t * 11. - k * 5.5 - delay).sin() * k.sqrt();
+            let y = -606.
+                + drop * k
+                + (6. + 24. * k) * (pose.t * 11. - k * 5.5 - delay).sin() * k.sqrt();
             let half = 13. + 9. * k;
             let _ = write!(top, "{x:.1} {:.1} ", y - half);
             bottom.insert_str(0, &format!("{x:.1} {:.1} ", y + half));
@@ -311,11 +317,15 @@ fn fish_shape(color: &'static str, belly: &'static str) -> Svgr<'static> {
 }
 
 fn head(pose: &Pose) -> Svgr<'static> {
-    let Pose { t, open, bulge, wide, .. } = *pose;
+    let Pose {
+        t,
+        open,
+        bulge,
+        wide,
+        ..
+    } = *pose;
     let sag = 34. + 92. * bulge.max(0.) + 26. * open + 3. * (2. * pose.crank - 2.).sin();
-    let blink = [1.4, 3.6, 5.3]
-        .iter()
-        .any(|&b| (b..b + 0.12).contains(&t));
+    let blink = [1.4, 3.6, 5.3].iter().any(|&b| (b..b + 0.12).contains(&t));
     let eye = if pose.happy > 0.5 || blink {
         svgr!(<path fill="none" stroke={INK} stroke-width="5" d="M2 -11 Q13 -23 24 -11" />)
     } else {
