@@ -119,6 +119,48 @@ function setupInkFall() {
   const pool = $(".pool");
   const speck = ink.querySelector("circle");
   const duration = parseFloat($(".export-time").textContent);
+  const terminal = measureTerminal();
+  // Where the drop joins the letter on each side, with the slope there.
+  let left, right;
+  // The outline between them, a little inside the ink.
+  let seam;
+
+  // The s ends in a ball at the lower left. Find its thickest column and
+  // underside in the pixels, because the fallback serif differs per system.
+  function measureTerminal() {
+    const em = 400;
+    const baseline = 300;
+    const height = baseline + 0.05 * em;
+    const style = getComputedStyle(unit);
+    const canvas = document.createElement("canvas");
+    canvas.width = em;
+    canvas.height = height;
+    const context = canvas.getContext("2d");
+    context.font = `${style.fontStyle} ${style.fontWeight} ${em}px ${style.fontFamily}`;
+    const width = context.measureText("s").width;
+    context.fillText("s", 0, baseline);
+    const { data } = context.getImageData(0, 0, em, height);
+    const inked = (x, y) => data[(y * em + x) * 4 + 3] > 127;
+    const underside = [];
+    let x = 0;
+    let thickest = 0;
+    for (let column = 0; column < width; column++) {
+      let bottom = height - 1;
+      while (bottom > 0 && !inked(column, bottom)) bottom--;
+      let top = bottom;
+      while (top > 0 && inked(column, top)) top--;
+      underside.push(bottom ? (bottom + 1 - baseline) / em : NaN);
+      // The 5% margin keeps the drop under the ball, not where it joins the bowl.
+      if (column < width * 0.4 && bottom - top > thickest * 1.05) {
+        thickest = bottom - top;
+        x = column;
+      }
+    }
+    return {
+      x: x / em,
+      edge: offset => underside[Math.round(x + offset * em)],
+    };
+  }
 
   function animate(node, name, stops) {
     const effect = document.createElementNS(ink.namespaceURI, "animate");
@@ -133,20 +175,60 @@ function setupInkFall() {
     node.append(effect);
   }
 
-  // The two contours share a neck until it narrows to a point. Then
-  // the top snaps back and the bottom rounds out in free fall.
-  function drop(neck, stem, y, r, top = stem, round = 0) {
+  // Walk along the underside of the letter, at most 2.2 radii away and
+  // 1.1 radii up, so that the joint never leaves the ink.
+  function measureJoints(unitRadius) {
+    const step = 0.1;
+    const at = x =>
+      (terminal.edge(x * unitRadius) - terminal.edge(0)) / unitRadius;
+    const joint = side => {
+      let x = 0;
+      while (Math.abs(x) < 2.2 && at(x + 2 * side * step) > -1.1)
+        x += side * step;
+      const slope = (at(x + step) - at(x - step)) / (2 * step);
+      return { x, y: at(x) - 0.06, slope };
+    };
+    left = joint(-1);
+    right = joint(1);
+    seam = "";
+    for (let x = right.x; x > left.x; x -= step) seam += `L${x} ${at(x) - 0.2}`;
+  }
+
+  // Ink that still belongs to the letter. It leaves the outline along its
+  // tangent and turns into a neck. A negative stem hides it in the letter.
+  function root(neck, stem) {
+    const control = ({ x, y, slope }) => {
+      const gap = Math.hypot(Math.abs(x) - neck, y - Math.max(0, stem));
+      const reach = (Math.sign(x) * 0.4 * gap) / Math.hypot(1, slope);
+      return `${x - reach} ${y - slope * reach}`;
+    };
+    // The neck tapers from the side of the ball and hugs the bowl.
+    const bend = ({ y }, hug) =>
+      stem < 0 ? stem - 0.5 : stem - hug * Math.max(0, stem - y);
+    const tip = stem + 1.3 * neck;
+    return `M${left.x} ${left.y}
+      C${control(left)} ${-neck} ${bend(left, 0.4)} ${-neck} ${stem}
+      C${-neck} ${tip} ${neck} ${tip} ${neck} ${stem}
+      C${neck} ${bend(right, 1)} ${control(right)} ${right.x} ${right.y}
+      ${seam}Z`;
+  }
+
+  // A drop whose top is as wide as the neck: a point once it breaks off,
+  // rounded in free fall.
+  function bead(neck, top, y, r, round = 0) {
     const shoulder = neck + 0.55 * r * round;
-    const bend = top + (y - top) * 0.42 * (1 - round);
-    return `M-2 -.44 C-1 -.08 ${-neck} 0 ${-neck} ${stem}
-      Q0 ${stem + 0.5 * neck} ${neck} ${stem}
-      C${neck} 0 1 -.08 2 -.44 Q0 -.2 -2 -.44Z
-      M${-neck} ${top}
-      C${-shoulder} ${bend} ${-r} ${y - 0.55 * r} ${-r} ${y}
+    const bend = top + (y - top) * 0.35 * (1 - round);
+    const side = y - Math.min(0.55 * r, (y - top) * 0.45);
+    return `M${-neck} ${top}
+      C${-shoulder} ${bend} ${-r} ${side} ${-r} ${y}
       C${-r} ${y + 0.55 * r} ${-0.55 * r} ${y + r} 0 ${y + r}
       S${r} ${y + 0.55 * r} ${r} ${y}
-      C${r} ${y - 0.55 * r} ${shoulder} ${bend} ${neck} ${top}Z`;
+      C${r} ${side} ${shoulder} ${bend} ${neck} ${top}Z`;
   }
+
+  // Both share the neck until it narrows to a point.
+  const hanging = (neck, stem, y, r) =>
+    root(neck, stem) + bead(neck, stem, y, r);
 
   function surface(spread, jet, crest, trough) {
     const nodes = [
@@ -182,37 +264,51 @@ function setupInkFall() {
   function fit() {
     const bounds = section.getBoundingClientRect();
     const letter = unit.getBoundingClientRect();
-    const size = parseFloat(getComputedStyle(unit).fontSize);
-    const x = letter.left + letter.width / 2 - bounds.left;
-    // The bowl extends below the baseline. Whole pixels keep the flat
-    // edge of the SVG and the painted edge of the next section aligned.
+    const style = getComputedStyle(unit);
+    const em = parseFloat(style.fontSize);
+    const x =
+      letter.left +
+      parseFloat(style.paddingLeft) +
+      terminal.x * em -
+      bounds.left;
+    // Whole pixels keep the flat edge of the SVG and the painted edge of
+    // the next section aligned.
     const gap = Math.round(
       bounds.bottom -
         unit.firstElementChild.getBoundingClientRect().top -
-        0.013 * size
+        terminal.edge(0) * em
     );
-    const radius = Math.min(size * 0.033, gap / 10);
+    const radius = Math.min(em * 0.033, gap / 10);
     if (radius <= 0) return;
     const depth = gap / radius;
+    measureJoints(radius / em);
     ink.style.left = x - 13 * radius + "px";
     ink.style.width = 26 * radius + "px";
     ink.style.height = gap + "px";
     ink.setAttribute("viewBox", `-13 0 26 ${depth}`);
     $("#drip-ink").setAttribute("y2", depth);
     pool.setAttribute("transform", `translate(0 ${depth})`);
-    const bead = $(".droplet");
-    bead.replaceChildren();
+    const droplet = $(".droplet");
+    droplet.replaceChildren();
     speck.replaceChildren();
     const fall = 3.6 + (depth - 3.6) * 0.1;
-    const sunk = drop(0, 0, depth + 3, 0, depth + 3);
-    animate(bead, "d", [
-      [0, drop(0, 0, 0, 0)],
-      [0.35, drop(0.6, 0.42, 1, 0.72)],
-      [0.54, drop(0.52, 0.88, 2.2, 1)],
-      [0.62, drop(0, 1.55, 3.6, 0.98), ".55 .2 .8 .6"],
-      [0.645, drop(0, 0, fall, 1.08, fall - 0.96, 1)],
-      [0.71, drop(0, 0, depth - 1, 1, depth - 2.25, 1), ".33 .16 .66 .5"],
-      [0.726, drop(0, 0, depth + 2.4, 1, depth + 1.25, 1)],
+    const hidden = root(0.4, -1.1);
+    const sunk = hidden + bead(0, depth + 3, depth + 3, 0);
+    // The ball swells, sags and necks down. After the break the thread
+    // recoils into a blunt bump that the letter takes back.
+    animate(droplet, "d", [
+      [0, hanging(0.4, -1.1, -1, 0.4)],
+      [0.2, hanging(0.8, 0, 0.3, 0.82), ".45 0 .75 .75"],
+      [0.38, hanging(0.64, 0.35, 1.3, 0.92)],
+      [0.54, hanging(0.42, 0.9, 2.3, 1), ".33 .3 .7 .7"],
+      [0.62, hanging(0, 1.55, 3.6, 0.98), ".45 .25 .8 .6"],
+      [0.645, root(0.42, 0.2) + bead(0, fall - 0.96, fall, 1.08, 1)],
+      [
+        0.71,
+        root(0.4, -0.9) + bead(0, depth - 2.25, depth - 1, 1, 1),
+        ".33 .16 .66 .5",
+      ],
+      [0.726, hidden + bead(0, depth + 1.25, depth + 2.4, 1, 1)],
       [0.73, sunk],
       [1, sunk],
     ]);
