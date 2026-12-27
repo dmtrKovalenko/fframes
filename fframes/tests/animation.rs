@@ -609,3 +609,108 @@ fn spring_motion_and_rest_corpus() {
 fn spring_motion_and_rest_stress() {
     check_springs(10_000_000, 200);
 }
+
+#[test]
+fn pixel_spring_keeps_late_bounces_and_shortens_only_the_natural_end() {
+    const SPRING: Easing = Easing::Spring {
+        mass: 1.0,
+        stiffness: 2.0,
+        damping: 1.2,
+    };
+    let pixels = timeline!(at 0.0, animate 0_i64 => 1000, SPRING);
+    let subpixels = timeline!(at 0.0, animate 0_f64 => 1000., SPRING);
+    assert_abs_diff_eq!(pixels.total_duration, 12.834, epsilon = 0.002);
+    assert_abs_diff_eq!(subpixels.total_duration, 30.202, epsilon = 0.002);
+    let frame = |n| Frame::new(n, n, 60);
+    assert_eq!(frame(442).animate(&pixels), 1012);
+    for n in 0..2400 {
+        let expected = frame(n).animate(&subpixels).round() as i64;
+        assert_eq!(frame(n).animate(&pixels), expected, "frame {n}");
+    }
+    // The new cycle starts as soon as the guarantee is reached.
+    let restart = (pixels.total_duration * 60.).ceil() as usize;
+    assert_eq!(frame(restart - 1).animate_loop(&pixels), 1000);
+    assert_eq!(frame(restart).animate_loop(&pixels), 0);
+
+    let cut = timeline!(at 0.0 => 2.0, animate 0_i32 => 1000, SPRING);
+    let hold = timeline!(at 0.0 => 20.0, animate 0_i32 => 1000, SPRING);
+    assert_eq!(frame(120).animate(&cut), 1000);
+    assert_eq!(hold.total_duration, 20.);
+    assert_eq!(frame(960).animate_loop(&hold), 1000);
+    assert_eq!(frame(1200).animate_loop(&hold), 0);
+}
+
+#[test]
+fn integer_interpolation_rounds_the_coordinate_and_preserves_large_indices() {
+    assert_eq!(0_i64.apply_progress(&1, 0.5), 1);
+    assert_eq!(1_i64.apply_progress(&0, 0.5), 1);
+    assert_eq!((-2_i32).apply_progress(&-1, 0.5), -1);
+    assert_eq!(0_i64.apply_progress(&10, 1.25), 13);
+    assert_eq!(i64::MIN.apply_progress(&i64::MAX, 0.5), 0);
+    assert_eq!(i64::MAX.apply_progress(&i64::MIN, 0.5), 0);
+    assert_eq!(i64::MAX.apply_progress(&(i64::MAX - 2), 0.5), i64::MAX - 1);
+    assert_eq!(
+        i64::MIN.apply_progress(&i64::MAX, f32::from_bits(1)),
+        i64::MIN
+    );
+    assert_eq!(i64::MIN.apply_progress(&i64::MAX, f32::MAX), i64::MAX);
+    assert_eq!(i32::MAX.apply_progress(&i32::MIN, 1.5), i32::MIN);
+    let no_damping = SpringRuntime::new(1., 2., 0.);
+    assert_eq!(8_i64.spring_duration(&8, &no_damping), 0.);
+    assert_eq!(8_i64.spring_duration(&9, &no_damping), f32::INFINITY);
+}
+
+#[test]
+fn whole_pixels_work_in_cached_svg_animations() {
+    let frame = Frame::new(8, 8, 60);
+    let _dot = fframes::svgr!(
+        <circle cx={frame.animate(&timeline!(at 0.0, animate -100_i64 => 200, SLOW))}
+                cy={frame.animate(&timeline!(at 0.0, animate 0 => 100, SLOW))} r="2"/>
+    );
+}
+
+#[test]
+fn integer_settle_bound_holds_for_raw_samples_in_both_directions() {
+    let mut rng = StdRng::seed_from_u64(366);
+    for i in 0..10000 {
+        let mass = 10f32.powf(rng.random_range(-6.0..6.0));
+        let stiffness = 10f32.powf(rng.random_range(-6.0..6.0));
+        let critical = 2. * (mass * stiffness).sqrt();
+        let damping = match i % 4 {
+            0 => critical.next_down(),
+            1 => critical.next_up(),
+            _ => critical * rng.random_range(0.00001..2.),
+        };
+        let spring = SpringRuntime::new(mass, stiffness, damping);
+        let a = i64::MIN;
+        let b = match i % 7 {
+            0 => a + 1,
+            1 => a + 2,
+            2 => i64::MAX,
+            3 => a + rng.random_range(1..10_000_000),
+            _ => a + rng.random_range(1..10_000),
+        };
+        let rest = a.spring_duration(&b, &spring);
+        assert!(rest > 0. && rest <= spring.get_duration());
+        for j in 0..64 {
+            // Inspect the unrestricted motion, independent of timeline holds.
+            let t = rest * (1. + j as f32 / 64.);
+            let progress = spring.solve(&t);
+            assert_eq!(a.apply_progress(&b, progress), b);
+            assert_eq!(b.apply_progress(&a, progress), a);
+        }
+    }
+}
+
+#[test]
+fn a_large_start_time_cannot_round_a_pixel_spring_end_back_into_motion() {
+    // Adjacent timestamps here are two seconds apart. The 2.55 s bound
+    // would round down to 2 s, when the spring is still two pixels away.
+    let start = 16_777_216.0_f32;
+    let slide = timeline!(at start, animate 0_i64 => 1000, Easing::Spring {
+        mass: 1., stiffness: 109., damping: 6.
+    });
+    assert_eq!(slide.total_duration, start + 4.);
+    let frame = Frame::new(16_777_218, 16_777_218, 1);
+    assert_eq!(frame.animate(&slide), 998);
+}

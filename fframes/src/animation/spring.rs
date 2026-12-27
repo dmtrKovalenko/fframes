@@ -66,6 +66,31 @@ impl SpringRuntime {
 
     /// Seconds after which progress rounds to exactly 1.0, infinite without damping.
     pub fn get_duration(&self) -> f32 {
+        self.settling_time(REST_THRESHOLD, CRITICAL_REST)
+    }
+
+    /// Stop once every remaining displacement rounds to the target integer.
+    pub(crate) fn integer_duration(&self, distance: u64) -> f32 {
+        if distance == 0 {
+            return 0.0;
+        }
+
+        // Leave one ulp around 1 for solve's f32 rounding and half-pixel ties.
+        // At large distances, use the ordinary guarantee of exact unit progress.
+        let threshold = 0.5 / distance as f64 - f64::from(f32::EPSILON);
+        if threshold <= REST_THRESHOLD {
+            return self.get_duration();
+        }
+
+        // To bound (1+x) exp(-x) by threshold we need x >= L + ln(1+x).
+        // The tangent at L bounds the concave logarithm from above. Solving
+        // that linear inequality gives a conservative time without iteration.
+        let l = -threshold.ln();
+        let critical = l + l.ln_1p() * (1.0 + 1.0 / l);
+        self.settling_time(threshold, critical.min(CRITICAL_REST))
+    }
+
+    fn settling_time(&self, threshold: f64, critical: f64) -> f32 {
         if self.decay == 0.0 {
             return f32::INFINITY;
         }
@@ -74,13 +99,13 @@ impl SpringRuntime {
         }
 
         let rest = if self.frequency == 0.0 {
-            CRITICAL_REST
+            critical
         } else {
             // |cos(wt) + (decay / w) sin(wt)| <= hypot(1, decay / w).
             // Near critical damping that bound diverges. Since |sin(wt)| <= wt,
             // the critical envelope (1 + x) exp(-x) also bounds this spring.
             let amplitude = 1.0_f64.hypot(self.decay / self.frequency);
-            (amplitude / REST_THRESHOLD).ln().min(CRITICAL_REST)
+            (amplitude / threshold).ln().min(critical)
         };
         // Round up even for subnormal durations, where one f32 step can
         // represent a significant part of the animation.

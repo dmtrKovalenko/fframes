@@ -1,5 +1,5 @@
 use fframes::{
-    AudioMap, Color, FFramesContext, Frame, Transform, Video, animation::Easing, include_media_dir,
+    AudioMap, Color, FFramesContext, Frame, Video, animation::Easing, include_media_dir,
 };
 
 include_media_dir!(pub struct HelloWorldMedia, "examples/hello-world/media");
@@ -44,18 +44,22 @@ impl Video for HelloWorldVideo<'_> {
                     ))}
                 />
 
-                // renders under the text
+                // One SVG unit is one pixel at full resolution. Integer
+                // endpoints keep the moving square on the pixel grid.
                 <rect
-                    x="400"
-                    y="400"
+                    x={frame.animate(fframes::timeline!(
+                        at 0., animate 400_i64 => 600, Easing::Linear,
+                        at 2., animate 600 => 1150, Easing::Linear,
+                        at 6. => 10., animate 1150 => 1710, Easing::Linear,
+                    ))}
+                    y={frame.animate(fframes::timeline!(
+                        at 0., animate 400_i64 => 880, Easing::Linear,
+                        at 2., animate 880 => 0, Easing::Linear,
+                        at 6. => 10., animate 0 => 880, Easing::Linear,
+                    ))}
                     width="200"
                     height="200"
                     fill="blue"
-                    transform={frame.animate(fframes::timeline!(
-                        at 0., animate Transform::translate(0, 0) => Transform::translate(200, 480), Easing::Linear,
-                        at 2. => 6.0, animate Transform::translate(200, 480) => Transform::translate(750, -400), Easing::Linear,
-                        at 6.0 => 10.0, animate Transform::translate(750, -400) => Transform::translate(1310, 480), Easing::Linear,
-                    ))}
                 />
 
                 <text

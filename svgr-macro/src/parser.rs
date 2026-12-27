@@ -198,7 +198,7 @@ impl Parser<'_> {
             });
 
             let fframes_crate_ident = self.fframes_crate_ident;
-            let first_animation_value = macro_expr
+            let mut values = macro_expr
                 .mac
                 .tokens
                 .clone()
@@ -207,20 +207,26 @@ impl Parser<'_> {
                     proc_macro2::TokenTree::Ident(ident) => *ident != "animate",
                     _ => true,
                 })
-                .nth(1);
+                .skip(1);
 
-            // We only support the color and f32 as animation params so here we are doing a very unsafe assumption that
-            // any literal is an f32 and everything else is a color. I do not want to pass additional types at to the macro
-            // so let's check how it will work for now and would real users have any problems with this.
-            let animation_type = match first_animation_value {
-                Some(proc_macro2::TokenTree::Punct(val)) if val.as_char() == '-' => quote! { f32 },
-                Some(proc_macro2::TokenTree::Literal(_)) => quote! { f32 },
+            let value = match values.next() {
+                Some(proc_macro2::TokenTree::Punct(p)) if p.as_char() == '-' => values.next(),
+                value => value,
+            };
+            let animation_type = match value {
+                Some(proc_macro2::TokenTree::Literal(value)) => {
+                    match syn::Lit::new(value) {
+                        syn::Lit::Int(i) if i.suffix() == "i64" => quote! { i64 },
+                        syn::Lit::Int(i) if matches!(i.suffix(), "" | "i32") => quote! { i32 },
+                        _ => quote! { f32 },
+                    }
+                }
                 Some(proc_macro2::TokenTree::Ident(ident)) if ident.to_string().contains("Color") => quote! { #fframes_crate_ident::Color },
                 Some(proc_macro2::TokenTree::Ident(ident)) if ident.to_string().contains("Transform") => quote! { #fframes_crate_ident::Transform },
                 Some(any_token_tree) => {
                     return Err(Error::new(
                         any_token_tree.span(),
-                        "In the svgr macro inline attribute animations only f32 and built-in animatable types **literals** are supported. If you are using your own animatable type or runtime value, please move the animation out to the self or lazy_static block."
+                        "In the svgr macro inline attribute animations only i32, i64, f32 and built-in animatable literals are supported. If you are using your own animatable type or runtime value, please move the animation out to the self or lazy_static block."
                     ));
                 },
                 _ => {

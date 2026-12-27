@@ -175,9 +175,23 @@ impl Frame {
 
     /// Repeats a timeline from zero to its latest end, including any initial delay.
     ///
-    /// A final spring without an end counts its full settling time. This can be
-    /// much longer than the visible motion, especially for soft springs. Give it
-    /// an explicit `=> end` to set the period. An open undamped spring never repeats.
+    /// For positions that snap to whole pixels, use an `i32` or `i64` timeline.
+    /// An open final spring ends once every later swing is guaranteed to round
+    /// to the target integer. One coordinate unit should equal one output pixel.
+    /// For subpixel motion use floats or `Transform`. These wait until progress
+    /// rounds to exactly one, which can take longer than the visible motion.
+    /// Set an explicit `=> end` to control the period. An undamped moving
+    /// spring needs an end to repeat.
+    ///
+    /// ```rust
+    /// use fframes::{Frame, animation::Easing, timeline};
+    ///
+    /// let spring = Easing::Spring { mass: 1.0, stiffness: 2.0, damping: 1.2 };
+    /// let slide = timeline!(at 0.0, animate 0_i64 => 1000, spring);
+    /// let x = Frame::new(442, 442, 60).animate_loop(&slide);
+    /// assert_eq!(x, 1012); // The late bounce is still visible.
+    /// assert!(slide.total_duration < 13.0);
+    /// ```
     ///
     /// For a loop of exactly `n` frames, set the end to `frame.frame_to_second(n)`.
     /// Adding individual frame durations can round to a different period.

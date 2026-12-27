@@ -28,6 +28,14 @@ pub enum AnimationRuntime {
 
 impl AnimationRuntime {
     pub fn new(tween_duration: f32, easing: &Easing) -> Self {
+        Self::resolve(tween_duration, easing, spring::SpringRuntime::get_duration)
+    }
+
+    fn resolve(
+        tween_duration: f32,
+        easing: &Easing,
+        spring_duration: impl FnOnce(&spring::SpringRuntime) -> f32,
+    ) -> Self {
         match easing {
             Easing::Spring {
                 mass,
@@ -38,7 +46,7 @@ impl AnimationRuntime {
 
                 AnimationRuntime::SpringRuntime(
                     spring_runtime,
-                    spring_runtime.get_duration().min(tween_duration),
+                    spring_duration(&spring_runtime).min(tween_duration),
                 )
             }
             Easing::Linear => AnimationRuntime::Linear(tween_duration),
@@ -139,10 +147,55 @@ pub struct KeyFrame<'a, T: Animatable> {
     pub easing: &'a Easing,
 }
 
+/// A value sampled by a timeline. Use i32 or i64 for whole-pixel positions.
+/// Integers round to nearest, with ties toward the higher index and saturation
+/// at the type limits. Use floating-point positions for subpixel motion.
 pub trait Animatable: Copy {
+    /// Time after which every sample has the interpolated endpoint value.
+    /// Override only when the output precision permits an earlier guarantee.
+    fn spring_duration(&self, _to: &Self, spring: &spring::SpringRuntime) -> f32 {
+        spring.get_duration()
+    }
+
     /// Interpolate the value, including any metadata shared by the endpoints.
     /// The value at progress 1 is also held after the tween finishes.
     fn apply_progress(&self, to: &Self, progress: f32) -> Self;
+}
+
+impl Animatable for i64 {
+    fn spring_duration(&self, to: &Self, spring: &spring::SpringRuntime) -> f32 {
+        spring.integer_duration(self.abs_diff(*to))
+    }
+
+    fn apply_progress(&self, to: &Self, progress: f32) -> Self {
+        // Multiply the exact integer displacement by the binary f32 fraction.
+        // Converting absolute coordinates to floats loses pixels above 2^53.
+        let delta = i128::from(*to) - i128::from(*self);
+        let (mantissa, exponent, sign) = num::Float::integer_decode(progress);
+        let step = if exponent >= 0 {
+            delta.saturating_mul(progress as i128)
+        } else {
+            // The product uses at most 64 + 24 bits. Smaller fractions round
+            // to zero, so the shift can be capped safely within i128.
+            let shift = (-exponent).min(126);
+            let product = delta * i128::from(mantissa) * i128::from(sign);
+            (product + (1_i128 << (shift - 1))) >> shift
+        };
+        step.saturating_add(i128::from(*self))
+            .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+    }
+}
+
+impl Animatable for i32 {
+    fn spring_duration(&self, to: &Self, spring: &spring::SpringRuntime) -> f32 {
+        spring.integer_duration(u64::from(self.abs_diff(*to)))
+    }
+
+    fn apply_progress(&self, to: &Self, progress: f32) -> Self {
+        i64::from(*self)
+            .apply_progress(&i64::from(*to), progress)
+            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+    }
 }
 
 impl Animatable for f32 {
@@ -267,7 +320,17 @@ impl<T: Animatable + Copy + Default> KeyFramesAnimation<T> {
                     0.0
                 }
             };
-            let animation_runtime = AnimationRuntime::new(duration, tween.easing);
+            let animation_runtime = AnimationRuntime::resolve(duration, tween.easing, |spring| {
+                let rest = tween.from.spring_duration(&tween.to, spring);
+                // A delayed spring's natural end must allow at least this much
+                // elapsed time. Authored cuts still take precedence in resolve.
+                let end = tween.start + rest;
+                if end - tween.start < rest {
+                    end.next_up() - tween.start
+                } else {
+                    rest
+                }
+            });
             // Keep authored endpoints exact. Reconstructing end as start + (end - start)
             // can move a boundary by one representable float.
             let end = end
@@ -342,7 +405,8 @@ fn authored_seconds(value: f32) -> f64 {
     let Some(period) = source_period(value) else {
         return f64::from(value);
     };
-    f64::from(*period.numer()) / f64::from(*period.denom())
+    let (ticks, rate) = period.into_raw();
+    f64::from(ticks) / f64::from(rate)
 }
 
 /// Resolve both timeline inputs before rounding the exclusive end. An explicit
