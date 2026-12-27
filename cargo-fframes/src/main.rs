@@ -484,11 +484,12 @@ fn new(args: NewArgs) -> Result<(), String> {
         ("height", project.height.to_string()),
         ("fps", project.fps.to_string()),
         ("media_path", media_path),
-        // Codec features link a static ffmpeg (prebuilt or compiled); Windows links a prebuilt ffmpeg DLL.
+        // Codec features link a static ffmpeg (prebuilt or compiled). On Windows there are prebuilt
+        // ones for x86_64 MSVC, other targets link the ffmpeg in FFMPEG_DIR.
         (
             "codecs",
             format!(
-                "\n[target.'cfg(not(windows))'.dependencies]\n{}\n",
+                "\n[target.'cfg(any(not(windows), all(target_arch = \"x86_64\", target_env = \"msvc\")))'.dependencies]\n{}\n",
                 fframes_dep.replace(
                     fframes_features,
                     r#"features = ["h264", "libav-agree-gpl"]"#
