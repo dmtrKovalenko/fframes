@@ -360,7 +360,10 @@ Rules for `render_frame`:
 
 `timeline!` builds a keyframe animation once; `frame.animate(&anim)` samples it at the frame's
 time. Keyframes are `at <start> [=> <end> | , duration <d>], animate <from> => <to>, <easing>`.
-Values can be `f32`/`f64`, `Color`, or `Transform`.
+Use `i32` or `i64` for positions that should snap to whole pixels when one SVG unit maps
+to one output pixel. For example, `animate 0_i64 => 1000` lets a final spring end once
+every remaining swing rounds to pixel 1000. Use `f32`, `f64`, or `Transform` for subpixel
+motion. Timelines also support `Color`.
 
 ```rust
 use fframes::{Transform, animation::Easing};

@@ -236,6 +236,9 @@ impl Video for MyVideo<'_> {
   motion with fixed values. `svgr!` lifts these animations into cached statics. Define easings
   inline in the timeline, including `Easing::Spring { mass: 1.0, stiffness: 180.0, damping: 20.0 }`;
   named easing constants are optional. Leave the end time off a spring so it settles on its own.
+- For motion on a whole-pixel grid, use integer endpoints such as `animate 0_i64 => 1000`.
+  The spring can finish once no future swing can change the pixel index. Use floats or
+  `Transform` when you want subpixel motion or when one SVG unit spans several pixels.
 - For dynamic values or calls outside that optimized pattern (including `animate_loop`),
   construct timelines once on `self` and sample them by reference. Use cached
   `AnimationRuntime` values for starts that change after construction or custom/subframe

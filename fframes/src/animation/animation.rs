@@ -1,10 +1,25 @@
+use std::{ops::Range, sync::OnceLock};
+
+use num::rational::Ratio;
+
 use super::{cubic_bezier::CubicBezierRuntime, spring};
-use std::ops::Range;
+
+/// Compute the exclusive end of a resolved animation runtime.
+/// A positive duration must include the start even when the sum rounds
+/// back to it. Use the next representable timestamp as the minimum end.
+#[doc(hidden)]
+pub const fn end_after(start: f32, duration: f32) -> f32 {
+    if duration > 0.0 {
+        (start + duration).max(start.next_up())
+    } else {
+        start
+    }
+}
 
 #[derive(Clone, Debug)]
 /// Resolved easing function.
 pub enum AnimationRuntime {
-    /// No animation, used internally for filling gaps keyframe
+    /// Holds a value in the gap between keyframes.
     Static(f32),
     SpringRuntime(spring::SpringRuntime, f32),
     Linear(f32),
@@ -13,6 +28,14 @@ pub enum AnimationRuntime {
 
 impl AnimationRuntime {
     pub fn new(tween_duration: f32, easing: &Easing) -> Self {
+        Self::resolve(tween_duration, easing, spring::SpringRuntime::get_duration)
+    }
+
+    fn resolve(
+        tween_duration: f32,
+        easing: &Easing,
+        spring_duration: impl FnOnce(&spring::SpringRuntime) -> f32,
+    ) -> Self {
         match easing {
             Easing::Spring {
                 mass,
@@ -23,7 +46,7 @@ impl AnimationRuntime {
 
                 AnimationRuntime::SpringRuntime(
                     spring_runtime,
-                    spring_runtime.get_duration().min(tween_duration),
+                    spring_duration(&spring_runtime).min(tween_duration),
                 )
             }
             Easing::Linear => AnimationRuntime::Linear(tween_duration),
@@ -65,6 +88,20 @@ impl AnimationRuntime {
             AnimationRuntime::Static(_) => 0.,
         }
     }
+
+    pub(crate) fn sample<T: Animatable>(&self, from: T, to: T, start: f32, second: f32) -> T {
+        if second < start {
+            return from;
+        }
+        let progress = if second < end_after(start, self.get_duration()) {
+            self.solve(&(second - start))
+        } else {
+            1.0
+        };
+        // Keep the interpolated endpoint (including its rotation origin) when
+        // a spring settles before the keyframe ends.
+        from.apply_progress(&to, progress)
+    }
 }
 
 /// animation easing. Different variants of how value changes over time.
@@ -87,6 +124,8 @@ pub enum Easing {
     CubicBezier(f32, f32, f32, f32),
     // Inspired by https://webkit.org/demos/spring/spring.js. Copyright (C) 2016 Apple Inc. All rights reserved.
     /// Specifies an animation that calculates value based on spring physics.
+    /// Damping is clamped between zero (oscillating) and critical damping.
+    /// Invalid mass, stiffness or non-finite parameters give an instant transition.
     /// Learn more about spring physics: <https://www.joshwcomeau.com/animation/a-friendly-introduction-to-spring-physics/>
     Spring {
         mass: f32,
@@ -99,30 +138,84 @@ pub enum Easing {
 pub struct KeyFrame<'a, T: Animatable> {
     /// Start time of the keyframe in seconds
     pub start: f32,
-    /// End time of the keyframe in seconds, it is going to be used as an easing duration if specified leaving the time before the next keyframe as a static value.
+    /// Exclusive end in seconds. Defaults to the next start, or the natural
+    /// settling time for a final spring. An explicit end can cut a spring short
+    /// or hold its target after it settles.
     pub end: Option<f32>,
     pub to: T,
     pub from: T,
     pub easing: &'a Easing,
 }
 
+/// A value sampled by a timeline. Use i32 or i64 for whole-pixel positions.
+/// Integers round to nearest, with ties toward the higher index and saturation
+/// at the type limits. Use floating-point positions for subpixel motion.
 pub trait Animatable: Copy {
+    /// Time after which every sample has the interpolated endpoint value.
+    /// Override only when the output precision permits an earlier guarantee.
+    fn spring_duration(&self, _to: &Self, spring: &spring::SpringRuntime) -> f32 {
+        spring.get_duration()
+    }
+
+    /// Interpolate the value, including any metadata shared by the endpoints.
+    /// The value at progress 1 is also held after the tween finishes.
     fn apply_progress(&self, to: &Self, progress: f32) -> Self;
+}
+
+impl Animatable for i64 {
+    fn spring_duration(&self, to: &Self, spring: &spring::SpringRuntime) -> f32 {
+        spring.integer_duration(self.abs_diff(*to))
+    }
+
+    fn apply_progress(&self, to: &Self, progress: f32) -> Self {
+        // Multiply the exact integer displacement by the binary f32 fraction.
+        // Converting absolute coordinates to floats loses pixels above 2^53.
+        let delta = i128::from(*to) - i128::from(*self);
+        let (mantissa, exponent, sign) = num::Float::integer_decode(progress);
+        let step = if exponent >= 0 {
+            delta.saturating_mul(progress as i128)
+        } else {
+            // The product uses at most 64 + 24 bits. Smaller fractions round
+            // to zero, so the shift can be capped safely within i128.
+            let shift = (-exponent).min(126);
+            let product = delta * i128::from(mantissa) * i128::from(sign);
+            (product + (1_i128 << (shift - 1))) >> shift
+        };
+        step.saturating_add(i128::from(*self))
+            .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+    }
+}
+
+impl Animatable for i32 {
+    fn spring_duration(&self, to: &Self, spring: &spring::SpringRuntime) -> f32 {
+        spring.integer_duration(u64::from(self.abs_diff(*to)))
+    }
+
+    fn apply_progress(&self, to: &Self, progress: f32) -> Self {
+        i64::from(*self)
+            .apply_progress(&i64::from(*to), progress)
+            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+    }
 }
 
 impl Animatable for f32 {
     fn apply_progress(&self, to: &Self, progress: f32) -> Self {
-        let animation_range = to - self;
-
-        self + animation_range * progress
+        // Adding the difference back can lose a small target to cancellation.
+        match progress {
+            0.0 => *self,
+            1.0 => *to,
+            _ => self + (to - self) * progress,
+        }
     }
 }
 
 impl Animatable for f64 {
     fn apply_progress(&self, to: &Self, progress: f32) -> Self {
-        let animation_range = to - self;
-
-        self + animation_range * f64::from(progress)
+        match progress {
+            0.0 => *self,
+            1.0 => *to,
+            _ => self + (to - self) * f64::from(progress),
+        }
     }
 }
 
@@ -166,12 +259,20 @@ pub(crate) struct Tween<T: Animatable + Copy> {
 
 #[derive(Debug)]
 pub struct KeyFramesAnimation<T: Animatable + Copy + Default> {
+    /// Time from zero to the latest end, including initial delays and holds.
+    /// An open undamped spring uses `f32::MAX`.
     pub total_duration: f32,
+    /// Interpolated endpoint of the last keyframe to finish.
     pub final_value: T,
     pub(crate) keyframes: Vec<Tween<T>>,
+    // Most animations never loop. Recover the source clock only on first use.
+    loop_period: OnceLock<(f32, Option<Ratio<u32>>)>,
 }
 
 impl<T: Animatable + Copy + Default> KeyFramesAnimation<T> {
+    /// Resolves keyframes in start order. During overlaps the latest active
+    /// start wins, with ties going to the last declaration. An earlier tween
+    /// that is still active then resumes at its original elapsed time.
     pub fn new(mut tweens: Vec<KeyFrame<T>>) -> Self {
         if tweens.is_empty() {
             crate::log::warn!("a keyframe animation has no keyframes, its value is undefined");
@@ -180,93 +281,143 @@ impl<T: Animatable + Copy + Default> KeyFramesAnimation<T> {
                 keyframes: vec![],
                 total_duration: 0.,
                 final_value: T::default(),
+                loop_period: OnceLock::new(),
             };
         }
 
-        tweens.sort_unstable_by(|a, b| {
+        tweens.sort_by(|a, b| {
             a.start
                 .partial_cmp(&b.start)
-                .unwrap_or(std::cmp::Ordering::Equal)
+                .unwrap_or_else(|| a.start.total_cmp(&b.start))
         });
+        let mut keyframes = Vec::with_capacity(tweens.len());
+        let mut total_duration = tweens[0].start.min(0.0);
+        let mut final_value = tweens[0].from;
 
-        let mut keyframes = tweens
-            .iter()
-            .enumerate()
-            .flat_map(|(i, tween)| {
-                let next_start = tweens.get(i + 1).map(|tween| tween.start);
-                let tween_duration = match (tween.end, next_start) {
-                    (Some(end), _) => end - tween.start,
-                    (None, Some(next_start)) => next_start - tween.start,
-                    // easing is a specific use case, we can infer the duration of a tween based on
-                    // the parameters of the easing function. Defined duration just truncates the
-                    // animation
-                    (None, None) if matches!(tween.easing, Easing::Spring { .. }) => f32::MAX,
-                    (None, None) => {
-                        crate::log::warn!(
-                            "the last keyframe, starting at {:?}, has no duration: it is skipped",
-                            tween.start
-                        );
+        for (i, tween) in tweens.iter().enumerate() {
+            // Only a gap in the union of all previous ranges needs a hold.
+            // A shorter, nested tween must not cover the rest of the outer one.
+            if tween.start > total_duration {
+                keyframes.push(Tween {
+                    seconds_range: total_duration..tween.start,
+                    from: final_value,
+                    to: final_value,
+                    animation_runtime: AnimationRuntime::Static(tween.start - total_duration),
+                });
+            }
 
-                        return vec![];
-                    }
-                };
-
-                let animation_runtime = AnimationRuntime::new(tween_duration, tween.easing);
-                let keyframe = Tween {
-                    to: tween.to,
-                    from: tween.from,
-                    seconds_range: (tween.start..tween.start + animation_runtime.get_duration()),
-                    animation_runtime,
-                };
-
-                match tweens.get(i + 1) {
-                    None => vec![keyframe],
-                    Some(next_tween) if next_tween.start <= keyframe.seconds_range.end => {
-                        vec![keyframe]
-                    }
-                    Some(next_tween) => {
-                        let filler_keyframe_range = keyframe.seconds_range.end..next_tween.start;
-                        let filler_keyframe = Tween {
-                            from: keyframe.to,
-                            to: keyframe.to,
-                            animation_runtime: AnimationRuntime::Static(
-                                filler_keyframe_range.end - filler_keyframe_range.start,
-                            ),
-                            seconds_range: filler_keyframe_range,
-                        };
-
-                        vec![keyframe, filler_keyframe]
-                    }
+            let end = tween
+                .end
+                .or_else(|| tweens.get(i + 1).map(|next| next.start));
+            let duration = match end {
+                Some(end) => (end - tween.start).max(0.0),
+                None if matches!(tween.easing, Easing::Spring { .. }) => f32::MAX,
+                None => {
+                    crate::log::warn!(
+                        "the last keyframe, starting at {:?}, has no duration: it is skipped",
+                        tween.start
+                    );
+                    0.0
                 }
-            })
-            .collect::<Vec<_>>();
-
-        // safe to use [index access] because we invariant empty vectors at start
-        if tweens[0].start > 0. {
-            let seconds_range = 0f32..tweens[0].start;
-            keyframes.insert(
-                0,
-                Tween {
-                    from: tweens[0].from,
-                    to: tweens[0].from,
-                    animation_runtime: AnimationRuntime::Static(
-                        seconds_range.end - seconds_range.start,
-                    ),
-                    seconds_range,
-                },
-            );
+            };
+            let animation_runtime = AnimationRuntime::resolve(duration, tween.easing, |spring| {
+                let rest = tween.from.spring_duration(&tween.to, spring);
+                // A delayed spring's natural end must allow at least this much
+                // elapsed time. Authored cuts still take precedence in resolve.
+                let end = tween.start + rest;
+                if end - tween.start < rest {
+                    end.next_up() - tween.start
+                } else {
+                    rest
+                }
+            });
+            // Keep authored endpoints exact. Reconstructing end as start + (end - start)
+            // can move a boundary by one representable float.
+            let end = end
+                .unwrap_or_else(|| end_after(tween.start, animation_runtime.get_duration()))
+                .max(tween.start);
+            if end > tween.start {
+                keyframes.push(Tween {
+                    seconds_range: tween.start..end,
+                    from: tween.from,
+                    to: tween.to,
+                    animation_runtime,
+                });
+            }
+            if end >= total_duration {
+                total_duration = end;
+                final_value = tween.from.apply_progress(&tween.to, 1.0);
+            }
         }
 
-        // this duplicates the logic. The last keyframe end is required, if not provided the
-        // keyframe is ignored and we end at the start of the last keyframe.
-        let last_tween = tweens.last().unwrap();
-        let total_duration = last_tween.end.unwrap_or(last_tween.start) - tweens[0].start;
-
-        KeyFramesAnimation {
+        Self {
             keyframes,
-            total_duration,
-            final_value: last_tween.to,
+            total_duration: total_duration.max(0.0),
+            final_value,
+            loop_period: OnceLock::new(),
         }
+    }
+
+    pub(crate) fn fractional_period(&self) -> Option<(u32, u32)> {
+        let duration = self.total_duration;
+        let &(cached_duration, cached) = self
+            .loop_period
+            .get_or_init(|| (duration, source_period(duration)));
+        // total_duration is public and may have been edited since the first sample.
+        let ratio = if cached_duration == duration {
+            cached
+        } else {
+            source_period(duration)
+        }?;
+        Some(ratio.into_raw())
+    }
+}
+
+fn source_period(duration: f32) -> Option<Ratio<u32>> {
+    // Fractions that round to duration lie between the two midpoints.
+    // Round the quotient once to settle ties at the ends of the interval.
+    let seconds = f64::from(duration);
+    let lower = seconds.midpoint(f64::from(duration.next_down()));
+    let upper = seconds.midpoint(f64::from(duration.next_up()));
+    let periods_at = |rate: u32| {
+        let first = (lower * f64::from(rate)).ceil() as u32;
+        let last = (upper * f64::from(rate)).floor() as u32;
+        (first..=last)
+            .filter(move |&ticks| {
+                ticks > 0 && (f64::from(ticks) / f64::from(rate)) as f32 == duration
+            })
+            .map(move |ticks| Ratio::new(ticks, rate))
+    };
+
+    // Prefer video rates, then milliseconds, then faster video rates.
+    // Equivalent periods (1/24 = 5/120) agree. Distinct matches are
+    // ambiguous, so keep the binary duration.
+    for rates in [1..=120, 1000..=1000, 121..=999] {
+        let mut periods = rates.flat_map(periods_at);
+        if let Some(first) = periods.next() {
+            return periods.all(|other| other == first).then_some(first);
+        }
+    }
+    None
+}
+
+fn authored_seconds(value: f32) -> f64 {
+    let Some(period) = source_period(value) else {
+        return f64::from(value);
+    };
+    let (ticks, rate) = period.into_raw();
+    f64::from(ticks) / f64::from(rate)
+}
+
+/// Resolve both timeline inputs before rounding the exclusive end. An explicit
+/// end already carries the author's chosen timestamp and bypasses this step.
+#[doc(hidden)]
+pub fn duration_end(start: f32, duration: f32) -> f32 {
+    if duration > 0.0 {
+        let end = authored_seconds(start) + authored_seconds(duration);
+        (end as f32).max(start.next_up())
+    } else {
+        start
     }
 }
 
@@ -306,8 +457,8 @@ macro_rules! option_duration {
     ($start: expr) => {
         None
     };
-    ($start: expr, $end:expr) => {
-        Some($start + $end)
+    ($start: expr, $duration:expr) => {
+        Some($crate::animation::duration_end($start, $duration))
     };
 }
 
@@ -319,4 +470,135 @@ macro_rules! option_literal {
     ($e:expr) => {
         Some($e)
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::Frame;
+    use approx::assert_relative_eq;
+
+    const FPS: usize = 60;
+
+    #[test]
+    fn recover_only_unambiguous_frame_periods() {
+        // Build the inverse independently by rounding every frame timestamp
+        // forward. Float spacing doubles at each power of two.
+        for second in [0, 511, 512, 1024, 2048, 4096, 8192, 16_384] {
+            let mut periods = BTreeMap::new();
+            for rate in 1..=120 {
+                for offset in 1..rate {
+                    let ticks = second * rate + offset;
+                    let time = ticks as f32 / rate as f32;
+                    let period = Ratio::new(ticks, rate);
+                    let entry = periods.entry(time.to_bits()).or_insert(Some(period));
+                    if *entry != Some(period) {
+                        *entry = None;
+                    }
+                }
+            }
+            for (bits, expected) in periods {
+                let duration = f32::from_bits(bits);
+                assert_eq!(source_period(duration), expected, "duration={duration}");
+            }
+        }
+    }
+
+    fn looped(animation: &KeyFramesAnimation<f32>, seconds: f32) -> f32 {
+        let index = (seconds * FPS as f32).round() as usize;
+        Frame::new(index, index, FPS).animate_loop(animation)
+    }
+
+    fn keyframe(
+        start: f32,
+        end: Option<f32>,
+        from: f32,
+        to: f32,
+        easing: &Easing,
+    ) -> KeyFrame<'_, f32> {
+        KeyFrame {
+            start,
+            end,
+            to,
+            from,
+            easing,
+        }
+    }
+
+    #[test]
+    fn loop_plays_an_animation_that_starts_late() {
+        let animation =
+            KeyFramesAnimation::new(vec![keyframe(1.0, Some(2.0), 0.0, 100.0, &Easing::Linear)]);
+
+        assert_relative_eq!(animation.total_duration, 2.0);
+        for cycle in [0.0, 2.0, 4.0] {
+            assert_relative_eq!(looped(&animation, cycle + 0.5), 0.0);
+            assert_relative_eq!(looped(&animation, cycle + 1.5), 50.0, epsilon = 1e-3);
+            assert_relative_eq!(looped(&animation, cycle + 1.75), 75.0, epsilon = 1e-3);
+        }
+    }
+
+    #[test]
+    fn loop_reaches_the_end_of_the_last_keyframe() {
+        let animation = KeyFramesAnimation::new(vec![
+            keyframe(1.0, Some(2.0), 0.0, 100.0, &Easing::Linear),
+            keyframe(3.0, Some(4.0), 100.0, 0.0, &Easing::Linear),
+        ]);
+
+        assert_relative_eq!(animation.total_duration, 4.0);
+        assert_relative_eq!(looped(&animation, 3.5), 50.0, epsilon = 1e-3);
+        assert_relative_eq!(looped(&animation, 7.5), 50.0, epsilon = 1e-3);
+    }
+
+    #[test]
+    fn loop_plays_a_spring_without_an_end() {
+        let spring = Easing::Spring {
+            mass: 1.0,
+            stiffness: 180.0,
+            damping: 20.0,
+        };
+        let settle = AnimationRuntime::new(f32::MAX, &spring).get_duration();
+
+        for start in [0.0, 0.5] {
+            let animation =
+                KeyFramesAnimation::new(vec![keyframe(start, None, 0.0, 100.0, &spring)]);
+
+            assert_relative_eq!(animation.total_duration, start + settle);
+            assert_relative_eq!(looped(&animation, start), 0.0, epsilon = 1e-3);
+            let moving = looped(&animation, start + 0.1);
+            assert!(moving > 1.0 && moving < 99.0, "{moving} at start {start}");
+        }
+    }
+
+    #[test]
+    fn slow_spring_does_not_jump_at_its_end() {
+        let spring = Easing::Spring {
+            mass: 1.0,
+            stiffness: 4.0,
+            damping: 0.5,
+        };
+        let animation = KeyFramesAnimation::new(vec![keyframe(0.0, None, 0.0, 1000.0, &spring)]);
+        let end = (animation.keyframes[0].seconds_range.end * FPS as f32) as usize;
+
+        let value = |index| Frame::new(index, index, FPS).animate(&animation);
+        assert_relative_eq!(value(end), value(end + 1), epsilon = 1e-2);
+    }
+
+    #[test]
+    fn undamped_spring_oscillates_forever() {
+        let spring = Easing::Spring {
+            mass: 1.0,
+            stiffness: 100.0,
+            damping: 0.0,
+        };
+        let animation = KeyFramesAnimation::new(vec![keyframe(0.0, None, 0.0, 100.0, &spring)]);
+
+        let values: Vec<f32> = (3600..3720)
+            .map(|index| Frame::new(index, index, FPS).animate(&animation))
+            .collect();
+        assert!(values.iter().any(|value| *value < 10.0));
+        assert!(values.iter().any(|value| *value > 190.0));
+    }
 }
