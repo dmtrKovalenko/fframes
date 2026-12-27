@@ -1,0 +1,31 @@
+[package]
+name = "pelican-bicycle"
+version = "1.5.0"
+edition = "2024"
+build = "../../cargo-fframes/templates/build.rs"
+publish = false
+
+[dependencies]
+fframes.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+fframes_skia_renderer = { workspace = true, features = ["metal", "cli"] }
+fframes_native_player = { workspace = true, features = ["metal", "audio"] }
+
+[target.'cfg(not(any(target_os = "macos", target_arch = "wasm32")))'.dependencies]
+fframes_skia_renderer = { workspace = true, features = ["vulkan", "cli"] }
+fframes_native_player = { workspace = true, features = ["vulkan", "audio"] }
+
+[target.'cfg(not(any(target_arch = "wasm32", windows)))'.dependencies]
+fframes = { workspace = true, features = ["h264", "libav-agree-gpl", "build-portable"] }
+
+[features]
+default = ["renderer"]
+renderer = ["fframes/compile-time-svgtree", "fframes/cli"]
+
+[[bin]]
+name = "pelican-bicycle"
+required-features = ["renderer"]
+
+[lints]
+workspace = true

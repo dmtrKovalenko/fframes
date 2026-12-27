@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Pelican, plain canvas</title>
+<style>
+  body {
+    margin: 0;
+    background: #000;
+  }
+  canvas {
+    display: block;
+    width: 1920px;
+    height: 1080px;
+  }
+</style>
+<canvas id="c" width="1920" height="1080"></canvas>
+<script type="module">
+  import { draw } from "./scene.js";
+  const ctx = document.getElementById("c").getContext("2d", {
+    alpha: false,
+    willReadFrequently: true,
+  });
+  window.renderFrame = (index, fps) => draw(ctx, index / fps);
+  // Open the page with ?play (through any static server) to watch it live.
+  if (location.search === "?play") {
+    const start = performance.now();
+    const tick = now => {
+      draw(ctx, ((now - start) / 1000) % 12);
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }
+  window.ready = true;
+</script>
