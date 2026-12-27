@@ -784,7 +784,7 @@ See `examples/teej-podcast/src/main.rs`.
 | `onion RANGE -n 6` | frames blended into one image, shows the path of a movement |
 | `svg TIME` | the frame as SVG after conversion |
 | `timeline` | size, fps, scenes with frame and second ranges, audio tracks |
-| `inspect [RANGE] [--every 0.25s] [--pops]` | missing media/fonts/glyphs, text cut by the canvas edge, NaN transforms, panics; exit code 2 on errors. `--pops` also renders every frame small and warns about pops: parts that change in one frame between still frames (an element appearing, vanishing or jumping in front of another) |
+| `inspect [RANGE] [--every 0.25s] [--pops]` | missing media/fonts/glyphs, text cut by the canvas edge, NaN transforms, panics, overlapping words, low contrast, jumps and jitter of elements with an `id`; exit code 2 on errors. Checks every frame; `--every` samples and skips the motion checks. `--pops` also renders every frame small and warns about pops: parts that change in one frame between still frames (an element appearing, vanishing or jumping in front of another) |
 | `audio render/analyze/at` | WAV of the mix, loudness report and waveform, tracks playing at a time |
 | `preview [TIME] [--paused] [--mute] [--json]` | real-time GPU window (`fframes_native_player`), blocks until closed |
 

@@ -243,15 +243,13 @@ pub enum FailOn {
 pub struct InspectArgs {
     #[arg(default_value = "all")]
     pub range: String,
-    /// Distance between checked frames (every scene's first and last frame are always checked).
-    #[arg(long, default_value = "0.25s")]
-    pub every: String,
-    /// Check every single frame.
+    /// Check only one frame in this distance, like `0.25s`, and the first and last frame of
+    /// every scene. Without it every frame is checked, which the motion checks need.
     #[arg(long)]
+    pub every: Option<String>,
+    /// The default. Kept for scripts from before it was.
+    #[arg(long, hide = true)]
     pub all_frames: bool,
-    /// Check every frame for text overlap, low contrast and abrupt motion of elements with IDs.
-    #[arg(long)]
-    pub extended: bool,
     /// Report frames entirely off canvas and other informational findings too.
     #[arg(long)]
     pub info: bool,
@@ -1393,15 +1391,15 @@ fn inspect<'a, 'm: 'a, V: Video>(
 ) -> CliResult {
     let timeline = previewer.timeline().clone();
     let range = timeline.resolve_range(&args.range).map_err(err)?;
-    let step = if args.all_frames || args.extended {
-        1
-    } else {
+    let step = if let Some(every) = args.every.as_ref().filter(|_| !args.all_frames) {
         // `every` is a duration: resolve it as an offset from the start.
         timeline
-            .resolve_range(&format!("0..{}", args.every))
+            .resolve_range(&format!("0..{every}"))
             .map_err(err)?
             .end
             .max(1)
+    } else {
+        1
     };
 
     let mut frames: Vec<usize> = range.clone().step_by(step).collect();
@@ -1423,11 +1421,9 @@ fn inspect<'a, 'm: 'a, V: Video>(
         .inspect_with(
             &frames,
             super::preview::convert_threads(),
-            args.extended,
-            |tree, db| {
-                args.extended
-                    .then(|| audit::scan(&tree, db, V::BACKGROUND_COLOR, &glyphs))
-            },
+            step == 1,
+            // no snapshot for a frame that panicked
+            |tree, db| Some(audit::scan(&tree, db, V::BACKGROUND_COLOR, &glyphs)),
             |report, snapshot| {
                 let frame = report.frame;
                 if let Some(snapshot) = snapshot {
@@ -1977,14 +1973,15 @@ mod tests {
             matches!(cli.command, Some(Command::Strip(StripArgs { ref range, crop: Some(_), .. })) if range == "1s,Intro@end,50%")
         );
 
-        let cli =
-            Cli::<NoArgs>::try_parse_from(["video", "inspect", "Intro", "--pops", "--extended"])
-                .unwrap();
+        let cli = Cli::<NoArgs>::try_parse_from([
+            "video", "inspect", "Intro", "--pops", "--every", "0.5s",
+        ])
+        .unwrap();
         assert!(matches!(
             cli.command,
             Some(Command::Inspect(InspectArgs {
                 pops: true,
-                extended: true,
+                every: Some(_),
                 ..
             }))
         ));

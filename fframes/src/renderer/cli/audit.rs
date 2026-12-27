@@ -1,5 +1,5 @@
-//! Extra checks for `inspect --extended`. Workers keep measurements only. Motion
-//! needs the previous two frames, in order, and resets at scene boundaries.
+//! The text overlap, contrast and motion checks of `inspect`. Workers keep measurements
+//! only. Motion needs the previous two frames, in order, and resets at scene boundaries.
 use parking_lot::RwLock;
 use std::collections::{BTreeMap, HashMap};
 
@@ -53,7 +53,8 @@ pub(super) struct Audit {
     older: BTreeMap<String, Pose>,
     previous: BTreeMap<String, Pose>,
     last_frame: Option<usize>,
-    active: BTreeMap<String, usize>,
+    /// The finding of every key seen so far, as an index into the findings.
+    found: HashMap<String, usize>,
 }
 
 impl Audit {
@@ -67,7 +68,6 @@ impl Audit {
         if cut || self.last_frame.and_then(|f| f.checked_add(1)) != Some(report.frame) {
             self.older.clear();
             self.previous.clear();
-            self.active.clear();
         }
         for (id, &now) in &snapshot.poses {
             let Some(&prev) = self.previous.get(id) else {
@@ -95,18 +95,24 @@ impl Audit {
         }
         self.older = std::mem::replace(&mut self.previous, snapshot.poses);
         self.last_frame = Some(report.frame);
-        let mut active = BTreeMap::new();
         for (key, message, detail) in snapshot.warnings {
-            let index = if let Some(&index) = self.active.get(&key) {
+            if let Some(&index) = self.found.get(&key) {
                 let finding = &mut findings[index];
-                finding.last_frame = report.frame;
-                finding.last_seconds = report.seconds;
-                finding.frames += 1;
-                index
+                // several words of one frame can share a key
+                if finding.last_frame != report.frame {
+                    finding.last_frame = report.frame;
+                    finding.last_seconds = report.seconds;
+                    finding.frames += 1;
+                }
+                for scene in &report.scenes {
+                    if !finding.scenes.contains(scene) {
+                        finding.scenes.push(scene.clone());
+                    }
+                }
             } else {
                 findings.push(Finding {
                     detail: Some(detail),
-                    key: format!("extended:{key}"),
+                    key: format!("audit:{key}"),
                     severity: Severity::Warning,
                     message,
                     first_frame: report.frame,
@@ -116,11 +122,9 @@ impl Audit {
                     frames: 1,
                     scenes: report.scenes.clone(),
                 });
-                findings.len() - 1
-            };
-            active.insert(key, index);
+                self.found.insert(key, findings.len() - 1);
+            }
         }
-        self.active = active;
     }
 }
 
@@ -146,7 +150,13 @@ fn motion(older: Option<Pose>, prev: Pose, now: Pose, diagonal: f32) -> Option<&
     None
 }
 
+/// The part of the lower word's height that two words must share. Dense lines whose
+/// descenders touch the next line stay readable.
+const MIN_OVERLAP: f32 = 0.25;
+
 struct Word {
+    /// The place in the paint order.
+    order: usize,
     key: String,
     text: String,
     rect: Rect,
@@ -304,7 +314,7 @@ impl Layout<'_> {
                     continue;
                 };
                 let key = if text.id().is_empty() {
-                    format!("anon:{}:{content}", self.words.len())
+                    format!("anon:{content}")
                 } else {
                     format!("id:{}:{ordinal}:{content}", text.id())
                 };
@@ -323,7 +333,8 @@ impl Layout<'_> {
                             rect.y()
                         );
                         self.snapshot.warnings.push((
-                            format!("contrast:{key}"),
+                            // the fix is a color, so words in the same colors are one finding
+                            format!("contrast:{color:?}:{bg:?}:{minimum}"),
                             message,
                             Detail::LowContrast {
                                 text: content.clone(),
@@ -335,6 +346,7 @@ impl Layout<'_> {
                     }
                 }
                 self.words.push(Word {
+                    order: self.words.len(),
                     key,
                     text: content,
                     rect,
@@ -364,16 +376,19 @@ impl Layout<'_> {
                 if b.rect.left() >= a.rect.right() {
                     break;
                 }
-                if let Some(hit) = a.rect.intersect(&b.rect)
+                // a word over its own copy is a shadow, an outline or a cross-fade
+                if a.text != b.text
+                    && let Some(hit) = a.rect.intersect(&b.rect)
                     && hit.width() > 1.
                     && hit.height() > 1.
+                    && hit.height() >= MIN_OVERLAP * a.rect.height().min(b.rect.height())
                 {
                     self.snapshot.warnings.push((
-                        if a.key < b.key {
-                            format!("overlap:{}:{}", a.key, b.key)
-                        } else {
-                            format!("overlap:{}:{}", b.key, a.key)
-                        },
+                        // one finding for a title over a list, not one for every line
+                        format!(
+                            "overlap:{}",
+                            if a.order > b.order { &a.key } else { &b.key }
+                        ),
                         format!(
                             "text overlap at {:.0},{:.0} between {:?} and {:?}",
                             hit.x(),
@@ -462,22 +477,53 @@ mod tests {
     }
 
     #[test]
-    fn overlap_tracks_the_two_words_and_resets_after_a_gap() {
+    fn overlap_is_one_finding_for_the_two_words_across_gaps() {
         let svg = r#"<text x="10" y="45">one two</text><g transform="translate(78 0)"><text y="45">three</text></g>"#;
         let mut audit = Audit::default();
         let mut findings = Vec::new();
         for (i, source) in [svg, svg, "", svg].into_iter().enumerate() {
             audit.check(snapshot(source), &report(i), false, &mut findings);
         }
-        assert_eq!(findings.len(), 2);
+        assert_eq!(findings.len(), 1);
         let first = serde_json::to_value(&findings[0]).unwrap();
         assert_eq!(first["kind"], "text_overlap");
         assert_eq!(first["text"], "two");
         assert_eq!(first["other_text"], "three");
-        assert_eq!(first["frames"], 2);
-        assert_eq!(first["last_frame"], 1);
+        assert_eq!(first["frames"], 3);
+        assert_eq!(first["last_frame"], 3);
         assert!(first["other_bbox"][0].as_f64().unwrap() >= 78.);
-        assert_eq!(findings[1].first_frame, 3);
+    }
+
+    #[test]
+    fn touching_lines_and_copies_of_a_word_do_not_overlap() {
+        for (svg, count) in [
+            (
+                r#"<text x="10" y="40">gp</text><text x="10" y="67">HH</text>"#,
+                0,
+            ),
+            (
+                r#"<text x="10" y="40">Title</text><text x="12" y="42">Title</text>"#,
+                0,
+            ),
+            (
+                r#"<text x="10" y="40">gp</text><text x="10" y="50">HH</text>"#,
+                1,
+            ),
+        ] {
+            assert_eq!(snapshot(svg).warnings.len(), count, "{svg}");
+        }
+    }
+
+    #[test]
+    fn low_contrast_is_one_finding_per_color_pair() {
+        let mut audit = Audit::default();
+        let mut findings = Vec::new();
+        for frame in [0, 8] {
+            let svg = r##"<text x="10" y="40" fill="#eee">one two</text>"##;
+            audit.check(snapshot(svg), &report(frame), false, &mut findings);
+        }
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].frames, 2);
     }
 
     #[test]

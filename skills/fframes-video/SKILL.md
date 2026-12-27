@@ -194,7 +194,7 @@ times with commas.
 | command | use it to |
 | --- | --- |
 | `timeline` | see scenes, durations, audio tracks and their mix settings |
-| `inspect [RANGE] [--every 0.1s \| --all-frames] [--fail-on warning] [--extended] [--pops]` | check layout and media. `--pops` also renders small frames to find sudden changes |
+| `inspect [RANGE] [--every 0.25s] [--fail-on warning] [--pops]` | check layout, media, text overlap, contrast and motion in every frame. `--every` samples frames and skips the motion checks. `--pops` also renders small frames to find sudden changes |
 | `strip [RANGE \| TIMES] -n N [--columns 4] [--width 480] [--crop x,y,w,h]` | review flow and motion in one image |
 | `frame TIMES [-o dir] [--svg] [--crop x,y,w,h] [--zoom N] [--ids]` | full-size PNGs (and the laid-out SVG) of chosen frames, sharp crops, labelled elements |
 | `onion RANGE -n N` | see a movement's trajectory and easing |
@@ -205,8 +205,8 @@ times with commas.
 | `audio at TIMES` | which sounds play at a moment, where in their file and how loud |
 | `audio render [RANGE] -o a.wav` | the mix as a WAV file |
 
-Run `F inspect Intro --extended --json` to check each frame in a range. The report groups
-consecutive warnings and gives the first frame's boxes in pixels. Check flagged frames
+Run `F inspect Intro --json` to check each frame in a range. A repeated warning is one
+finding with the first frame's boxes in pixels. Low contrast is one finding per color pair. Check flagged frames
 with `F frame TIME --ids`. Overlapping word boxes can be intentional. Contrast checks need
 opaque text on a solid background. They skip images, gradients and masked groups.
 
