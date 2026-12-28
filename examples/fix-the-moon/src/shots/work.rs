@@ -256,7 +256,9 @@ pub fn together(now: Moment) -> Vec<u8> {
     world.stones = stones;
     crowd.enter(&mut world);
     world.focus = (PLACE - eye).length();
-    world.aperture = 8.0;
+    world.aperture = 4.4;
+    // So many threads wake it up.
+    world.stones[0].ember = lerp(0.25, 1.5, ramp(TOGETHER, TAUT + 0.4, t));
     let tight = ramp(TAUT - 0.2, TAUT, t);
     let pull = v3(0.62, 0.16, 0.76).normalize() * (0.25 * settle(TAUT, TAUT + 0.3, t));
     for k in 0..HELPERS {

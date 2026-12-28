@@ -238,16 +238,16 @@ pub fn thread(
         a.lerp(b, k) - V3::UP * (slack * hang) + (V3::UP * 0.6 + side) * tremble
     };
     Batch::new(PARTS, move |i, out| {
-        let (k0, k1) = (i as f32 / PARTS as f32, (i + 1) as f32 / PARTS as f32);
         // Light runs along it from the bird to the stone.
-        let tone = |k: f32| {
+        let tone = |k: f32, light: f32| {
             let run = (0.5 + 0.5 * ((k * long * 0.35 + t * 9.0) * TAU * 0.35).sin()).powi(3);
             color.map(|c| c * light * (0.7 + 1.6 * run))
         };
-        let (p, q) = (point(k0), point(k1));
-        let c = [tone(k0), tone(k1)];
-        out.push(Stroke::link(p, q, 0.012, c));
-        out.push(Stroke::link(p, q, 0.05, c.map(|c| c.map(|c| c * 0.05))));
+        for (radius, light) in [(0.012, light), (0.05, light * 0.05)] {
+            out.push(Stroke::link(i, PARTS, |k| {
+                (point(k), radius, tone(k, light))
+            }));
+        }
     })
 }
 
@@ -310,10 +310,10 @@ pub fn tie_and_pull(now: Moment) -> Vec<u8> {
     world.batches.push(Batch::new(
         if fade > 0.0 { 60 } else { 0 },
         move |i, out| {
-            let k = i as f32 / 60.0;
-            let (a, b) = (trail(t - k * 0.55), trail(t - (k + 1.0 / 60.0) * 0.55));
-            let c = AMBER.map(|c| c * 26.0 * (1.0 - k).powi(2) * fade);
-            out.push(Stroke::link(a, b, 0.05, [c; 2]));
+            out.push(Stroke::link(i, 60, |k| {
+                let light = AMBER.map(|c| c * 26.0 * (1.0 - k).powi(2) * fade);
+                (trail(t - k * 0.55), 0.05, light)
+            }));
         },
     ));
     world.batches.push(
@@ -504,13 +504,8 @@ pub fn snapping(now: Moment) -> Vec<u8> {
                         from.lerp(to, k) + v3(0.3, 1.0, -0.3) * whip
                             - V3::UP * (age * age * 30.0 * k)
                     };
-                    let (a, b) = (i as f32 / 90.0, (i + 1) as f32 / 90.0);
-                    out.push(Stroke::link(
-                        p(a),
-                        p(b),
-                        0.012,
-                        [AMBER.map(|c| c * 22.0 * gone); 2],
-                    ));
+                    let light = AMBER.map(|c| c * 22.0 * gone);
+                    out.push(Stroke::link(i, 90, |k| (p(k), 0.012, light)));
                 },
             ));
         }

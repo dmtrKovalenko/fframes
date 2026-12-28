@@ -149,15 +149,14 @@ fn tie(world: &mut World, placed: &Placed, pose: &Pose, t: f32) {
     // Two loops around the stone.
     let placed = *placed;
     world.batches.push(Batch::new(72, move |i, out| {
-        let loop_ = i / 36;
-        let point = |k: usize| {
-            let turn = k as f32 / 36.0 * TAU;
-            let axis = if loop_ == 0 {
-                v3(1.0, 0.0, 0.0)
-            } else {
-                v3(0.0, 0.0, 1.0)
-            };
-            let local = axis * turn.sin() + V3::UP * turn.cos();
+        let axis = if i < 36 {
+            v3(1.0, 0.0, 0.0)
+        } else {
+            v3(0.0, 0.0, 1.0)
+        };
+        let point = |k: f32| {
+            let (sin, cos) = (k * TAU).sin_cos();
+            let local = axis * sin + V3::UP * cos;
             // The corner of the stone that lies furthest in this direction.
             let far = |d: V3| {
                 stone
@@ -169,13 +168,9 @@ fn tie(world: &mut World, placed: &Placed, pose: &Pose, t: f32) {
             };
             placed.at + local * (far(local) * 0.93 + 0.02)
         };
-        let n = i % 36;
-        out.push(Stroke::link(
-            point(n),
-            point(n + 1),
-            0.010,
-            [AMBER.map(|c| c * 5.0); 2],
-        ));
+        out.push(Stroke::link(i % 36, 36, |k| {
+            (point(k), 0.010, AMBER.map(|c| c * 5.0))
+        }));
     }));
 }
 
@@ -347,7 +342,7 @@ pub fn leak(world: &mut World, t: f32) {
                 b: from + way * long,
                 radius: [0.03, 0.22],
                 color: [PALE.map(|c| c * light), [0.0; 3]],
-                link: false,
+                ends: [None; 2],
             });
         }));
     }

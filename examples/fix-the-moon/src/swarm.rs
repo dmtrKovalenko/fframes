@@ -241,7 +241,7 @@ pub fn glyph(
             b: at + side * (s * span * (1.0 - 0.30 * flap.abs())) - ahead * (span * 0.22) + raise,
             radius: [radius, radius * 0.6],
             color: [wing, tip],
-            link: false,
+            ends: [None; 2],
         });
     }
     out.push(Stroke::line(

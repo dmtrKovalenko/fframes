@@ -128,8 +128,7 @@ impl Crowd {
                 let radius = 0.010 + 0.00030 * z.max(0.0);
                 let point = |k: f32| at.lerp(end, k) - V3::UP * (hang * 4.0 * k * (1.0 - k));
                 for n in 0..PARTS {
-                    let (a, b) = (n as f32 / PARTS as f32, (n + 1) as f32 / PARTS as f32);
-                    out.push(Stroke::link(point(a), point(b), radius, [c; 2]));
+                    out.push(Stroke::link(n, PARTS, |k| (point(k), radius, c)));
                 }
             }
             if z < room.max(0.3) || feathered(at) {
@@ -234,7 +233,7 @@ fn heavenly(
                     b: b + way * (sign * long),
                     radius: [pixel * 0.9, pixel * 0.5],
                     color: [c.map(|c| c * 0.35), [0.0; 3]],
-                    link: false,
+                    ends: [None; 2],
                 });
             }
         }
@@ -344,7 +343,7 @@ pub fn pouring<'a>(piece: usize, rate: f32, t: f32) -> Batch<'a> {
                 b: now,
                 radius: [0.020 * size, 0.050 * size],
                 color: [light.map(|c| c * 0.3), light],
-                link: false,
+                ends: [None; 2],
             });
         }
     })

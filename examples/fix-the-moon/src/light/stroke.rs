@@ -2,7 +2,7 @@
 
 use rayon::prelude::*;
 
-use super::{camera::Camera, image::Image};
+use super::{camera::Camera, image::Image, post::defocus};
 use crate::math::{V3, lerp};
 
 /// A thread of light in the world, thickest in its middle. A point has `a == b`.
@@ -13,8 +13,9 @@ pub struct Stroke {
     /// Meters.
     pub radius: [f32; 2],
     pub color: [[f32; 3]; 2],
-    /// One link of a longer thread. Its round ends do not add up with the next ones.
-    pub link: bool,
+    /// Where a longer thread goes at the ends that this part of it shares with others. They
+    /// are flat and fit together exactly. Free ends are round.
+    pub ends: [Option<V3>; 2],
 }
 
 impl Stroke {
@@ -24,7 +25,7 @@ impl Stroke {
             b: at,
             radius: [radius; 2],
             color: [color; 2],
-            link: false,
+            ends: [None; 2],
         }
     }
 
@@ -34,18 +35,24 @@ impl Stroke {
             b,
             radius: [radius; 2],
             color: [color; 2],
-            link: false,
+            ends: [None; 2],
         }
     }
 
-    /// One of the lines that make a bent thread together.
-    pub fn link(a: V3, b: V3, radius: f32, color: [[f32; 3]; 2]) -> Self {
+    /// Line `i` of the `count` lines that make a bent thread together. `point` gives the
+    /// place, the radius and the color at every share of its length.
+    pub fn link(i: usize, count: usize, point: impl Fn(f32) -> (V3, f32, [f32; 3])) -> Self {
+        let share = |i: usize| i as f32 / count as f32;
+        let (a, b) = (point(share(i)), point(share(i + 1)));
         Self {
-            a,
-            b,
-            radius: [radius; 2],
-            color,
-            link: true,
+            a: a.0,
+            b: b.0,
+            radius: [a.1, b.1],
+            color: [a.2, b.2],
+            ends: [
+                (i > 0).then(|| b.0 - point(share(i - 1)).0),
+                (i + 1 < count).then(|| point(share(i + 2)).0 - a.0),
+            ],
         }
     }
 }
@@ -79,6 +86,94 @@ struct Flat {
     color: [[f32; 3]; 2],
     /// 0 for a soft point, 1 for the flat disc of a lamp out of focus.
     disc: f32,
+    /// The directions on the screen across which a part of a thread ends.
+    ends: [Option<[f32; 2]>; 2],
+}
+
+impl Flat {
+    /// Whether it is a part of a longer thread.
+    fn joined(&self) -> bool {
+        self.ends.iter().any(Option::is_some)
+    }
+}
+
+/// Everything further away than this is sky.
+const SKY: f32 = 1e4;
+
+/// The stones that hide strokes.
+pub struct Cover<'a> {
+    /// The distance of the closest one in every pixel.
+    depth: &'a [f32],
+    /// For stones out of focus: the share of the lens that sees one from this pixel, and
+    /// this share divided by its distance. First for the near ones, then for the far ones.
+    soft: Option<Image>,
+}
+
+impl<'a> Cover<'a> {
+    pub fn sharp(depth: &'a [f32]) -> Self {
+        Self { depth, soft: None }
+    }
+
+    /// `blur` gives the size of the lens in pixels, like for the picture itself.
+    pub fn soft(depth: &'a [f32], width: usize, blur: impl Fn(f32, f32) -> f32 + Sync) -> Self {
+        let Some(border) = border(depth) else {
+            return Self::sharp(depth);
+        };
+        let mut share = Image::new(width, depth.len() / width);
+        share.paint(|x, y| match depth[y as usize * width + x as usize] {
+            z if z < border => [1.0, 1.0 / z, 0.0, 0.0],
+            z if z < SKY => [0.0, 0.0, 1.0, 1.0 / z],
+            _ => [0.0; 4],
+        });
+        Self {
+            depth,
+            soft: Some(defocus(&share, blur)),
+        }
+    }
+
+    /// How much of something at the distance `far` pixel `i` sees.
+    #[inline]
+    fn seen(&self, i: usize, far: f32) -> f32 {
+        if let Some(soft) = &self.soft {
+            let [a, near_a, b, near_b] = soft.px[i];
+            if a.max(b) < 0.998 {
+                let hides = |share: f32, near: f32| if near * far > share { share } else { 0.0 };
+                return 1.0 - hides(a, near_a) - hides(b, near_b);
+            }
+        }
+        if self.depth[i] < far { 0.0 } else { 1.0 }
+    }
+}
+
+/// The distance that divides the stones into near and far ones best: the two groups differ
+/// as much as possible. `None` without stones.
+fn border(depth: &[f32]) -> Option<f32> {
+    const BINS: usize = 64;
+    let bin = |z: f32| (z.max(1.0).ln() / SKY.ln() * BINS as f32) as usize;
+    let mut count = [0.0f32; BINS];
+    for z in depth.iter().step_by(7).filter(|z| **z < SKY) {
+        count[bin(*z).min(BINS - 1)] += 1.0;
+    }
+    let all: f32 = count.iter().sum();
+    if all == 0.0 {
+        return None;
+    }
+    let sum: f32 = count.iter().zip(0u8..).map(|(n, k)| n * f32::from(k)).sum();
+    let (mut under, mut under_sum) = (0.0, 0.0);
+    let mut best = (0.0, BINS);
+    for (k, n) in count.iter().enumerate() {
+        under += n;
+        under_sum += n * k as f32;
+        let over = all - under;
+        if under > 0.0 && over > 0.0 {
+            let apart = under_sum / under - (sum - under_sum) / over;
+            let score = under * over * apart * apart;
+            if score > best.0 {
+                best = (score, k + 1);
+            }
+        }
+    }
+    Some((best.1 as f32 / BINS as f32 * SKY.ln()).exp())
 }
 
 /// The smallest radius in pixels that does not flicker while it moves.
@@ -100,13 +195,34 @@ fn flatten(lens: &Lens, s: &Stroke) -> Option<Flat> {
         return None;
     }
     // A thread that starts behind the camera is cut where it passes it.
+    let mut turns = s.ends;
     if za < NEAR {
         p = p.lerp(q, (NEAR - za) / (zb - za));
+        turns[0] = None;
     } else if zb < NEAR {
         q = q.lerp(p, (NEAR - zb) / (za - zb));
+        turns[1] = None;
     }
-    let (mut a, mut b) = (camera.project(p), camera.project(q));
-    let is_point = !s.link && (a.x - b.x).abs() + (a.y - b.y).abs() < 0.01;
+    let (a, b) = (camera.project(p), camera.project(q));
+    let long = (b.x - a.x).hypot(b.y - a.y).max(1e-6);
+    let own = [(b.x - a.x) / long, (b.y - a.y) / long];
+    let across = |at: V3, from: V3, turn: V3| {
+        let turn = if lens.mirror { turn.mirror() } else { turn };
+        let next = camera.project(at + turn.normalize() * (1e-3 * from.z));
+        let (x, y) = (next.x - from.x, next.y - from.y);
+        let long = x.hypot(y);
+        // A thread that turns back on the screen has no useful bisector.
+        if long > 1e-3 && x * own[0] + y * own[1] > 0.3 * long {
+            [x / long, y / long]
+        } else {
+            own
+        }
+    };
+    let ends = [
+        turns[0].map(|turn| across(p, a, turn)),
+        turns[1].map(|turn| across(q, b, turn)),
+    ];
+    let is_point = ends == [None; 2] && (a.x - b.x).abs() + (a.y - b.y).abs() < 0.01;
     let mut radius = [0.0; 2];
     let mut color = s.color;
     let mut disc = 0.0f32;
@@ -122,16 +238,6 @@ fn flatten(lens: &Lens, s: &Stroke) -> Option<Flat> {
         radius[i] = full;
         color[i] = color[i].map(|c| c * share * haze);
         disc = disc.max((blur / full).powi(4) * crate::math::ramp(2.0, 5.0, blur));
-    }
-    if s.link {
-        // A round end is as bright as a piece of thread that is 8/15 of the radius long.
-        let long = (a.x - b.x).hypot(a.y - b.y).max(1e-6);
-        let end = radius[0].midpoint(radius[1]) * (8.0 / 15.0);
-        let cut = end.min(0.5 * long);
-        (a, b) = (a.lerp(b, cut / long), b.lerp(a, cut / long));
-        color = color.map(|c| c.map(|c| c * cut / end));
-        // Only soft ends fade into each other.
-        disc = 0.0;
     }
     let reach = radius[0].max(radius[1]);
     let (w, h) = (camera.size[0] as f32, camera.size[1] as f32);
@@ -149,12 +255,13 @@ fn flatten(lens: &Lens, s: &Stroke) -> Option<Flat> {
         radius,
         color,
         disc,
+        ends,
     })
 }
 
 /// Adds one stroke to the rows `[from, from + rows.len() / width)`.
 #[inline]
-fn deposit(rows: &mut [[f32; 4]], width: usize, from: usize, depth: Option<&[f32]>, s: &Flat) {
+fn deposit(rows: &mut [[f32; 4]], width: usize, from: usize, cover: Option<&Cover>, s: &Flat) {
     let height = rows.len() / width;
     let reach = s.radius[0].max(s.radius[1]);
     let (dx, dy) = (s.b.x - s.a.x, s.b.y - s.a.y);
@@ -167,6 +274,7 @@ fn deposit(rows: &mut [[f32; 4]], width: usize, from: usize, depth: Option<&[f32
         return;
     }
     let nearest = s.a.z.min(s.b.z);
+    let joined = s.joined();
     for y in y0..y1 as usize {
         let py = y as f32 + 0.5;
         // The part of the row that the thread crosses.
@@ -186,30 +294,58 @@ fn deposit(rows: &mut [[f32; 4]], width: usize, from: usize, depth: Option<&[f32
         let start = (y - from) * width;
         for x in x0..x1 as usize {
             let px = x as f32 + 0.5;
-            let t = if length2 < 1e-4 {
+            let along = if length2 < 1e-4 {
                 0.5
             } else {
-                (((px - s.a.x) * dx + (py - s.a.y) * dy) / length2).clamp(0.0, 1.0)
+                ((px - s.a.x) * dx + (py - s.a.y) * dy) / length2
             };
-            let (ox, oy) = (px - s.a.x - dx * t, py - s.a.y - dy * t);
+            let t = along.clamp(0.0, 1.0);
+            let (mut own, mut near) = (1.0, t);
+            if joined {
+                // The parts of a thread add up to one everywhere: what one of them takes
+                // away from a pixel at a sharp bend the next one has added.
+                let past = |end: Option<[f32; 2]>, at: V3, free: f32| {
+                    end.map_or(free, |u| {
+                        ((px - at.x) * u[0] + (py - at.y) * u[1] + 0.5).clamp(0.0, 1.0)
+                    })
+                };
+                own = past(s.ends[0], s.a, 1.0) - past(s.ends[1], s.b, 0.0);
+                if own == 0.0 {
+                    continue;
+                }
+                near = along;
+                if s.ends[0].is_none() {
+                    near = near.max(0.0);
+                }
+                if s.ends[1].is_none() {
+                    near = near.min(1.0);
+                }
+            }
+            let (ox, oy) = (px - s.a.x - dx * near, py - s.a.y - dy * near);
             let r = lerp(s.radius[0], s.radius[1], t);
             let d2 = (ox * ox + oy * oy) / (r * r);
             if d2 >= 1.0 {
                 continue;
             }
-            if let Some(depth) = depth
-                && depth[y * width + x] < nearest
-            {
+            let seen = cover.map_or(1.0, |c| c.seen(y * width + x, nearest));
+            if seen <= 0.0 {
                 continue;
             }
             let soft = (1.0 - d2) * (1.0 - d2);
             let shape = if s.disc > 0.0 {
-                // A lamp out of focus: even, with a slightly brighter rim.
-                let edge = ((1.0 - d2.sqrt()) * r * 0.6).min(1.0);
-                lerp(soft, edge * (0.30 + 0.16 * d2 * d2), s.disc)
+                // A lamp out of focus: even, with a slightly brighter rim. A thread is a row
+                // of such lamps.
+                let flat = if joined {
+                    lerp(soft, 0.68 * (1.0 - d2).sqrt(), 0.6)
+                } else {
+                    let edge = ((1.0 - d2.sqrt()) * r * 0.6).min(1.0);
+                    edge * (0.30 + 0.16 * d2 * d2)
+                };
+                lerp(soft, flat, s.disc)
             } else {
                 soft
             };
+            let shape = shape * own * seen;
             let out = &mut rows[start + x];
             for c in 0..3 {
                 out[c] += lerp(s.color[0][c], s.color[1][c], t) * shape;
@@ -224,7 +360,7 @@ const STRIP: usize = 40;
 /// Adds the strokes that `make` pushes for every index below `count`.
 pub fn draw(
     image: &mut Image,
-    depth: Option<&[f32]>,
+    cover: Option<&Cover>,
     lens: &Lens,
     count: usize,
     make: impl Fn(usize, &mut Vec<Stroke>) + Sync,
@@ -262,8 +398,53 @@ pub fn draw(
         .for_each(|(strip, rows)| {
             for bins in &sorted {
                 for flat in &bins[strip] {
-                    deposit(rows, width, strip * STRIP, depth, flat);
+                    deposit(rows, width, strip * STRIP, cover, flat);
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::v3;
+
+    fn picture(count: usize, make: impl Fn(usize, &mut Vec<Stroke>) + Sync) -> Image {
+        let lens = Lens {
+            camera: Camera::look_at(V3::ZERO, v3(0.0, 0.0, -1.0), 540.0, 0.0, [160, 90]),
+            focus: 10.0,
+            aperture: 0.0,
+            haze: 0.0,
+            mirror: false,
+        };
+        let mut image = Image::new(160, 90);
+        draw(&mut image, None, &lens, count, make);
+        image
+    }
+
+    #[test]
+    fn a_thread_in_parts_is_one_thread() {
+        let (a, b) = (v3(-9.0, -3.0, -10.0), v3(8.0, 4.0, -10.0));
+        let whole = picture(1, |_, out| out.push(Stroke::line(a, b, 0.5, [1.0; 3])));
+        let parts = picture(9, |i, out| {
+            out.push(Stroke::link(i, 9, |s| (a.lerp(b, s), 0.5, [1.0; 3])));
+        });
+        let brightest = whole.px.iter().map(|p| p[0]).fold(0.0, f32::max);
+        assert!(brightest > 0.5, "nothing was drawn");
+        for (one, many) in whole.px.iter().zip(&parts.px) {
+            assert!((one[0] - many[0]).abs() < 2e-3, "{one:?} {many:?}");
+        }
+    }
+
+    #[test]
+    fn near_and_far_stones_are_told_apart() {
+        let mut depth = vec![1e6; 7000];
+        assert_eq!(border(&depth), None);
+        depth[..2000].fill(22.0);
+        depth[2000..5000].fill(400.0);
+        let between = border(&depth).unwrap();
+        assert!((22.0..400.0).contains(&between), "{between}");
+        depth[2000..5000].fill(22.0);
+        assert!(border(&depth).unwrap() > 22.0);
+    }
 }

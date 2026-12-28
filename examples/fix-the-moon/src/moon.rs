@@ -112,11 +112,12 @@ impl Cracks {
                 best = (i, d);
             }
         }
-        (best.0, self.margin(best.0, q))
+        (best.0, self.margin(best.0, q, 1e-3))
     }
 
-    /// How far the bent point `q` is inside the walls of stone `i`, negative outside.
-    fn margin(&self, i: usize, q: V3) -> f32 {
+    /// How far the bent point `q` is inside the walls of stone `i`, negative outside. The
+    /// edges between two walls are `round` meters wide.
+    fn margin(&self, i: usize, q: V3, round: f32) -> f32 {
         let own = self.seeds[i];
         let base = (q - own).dot(q - own);
         self.seeds
@@ -124,8 +125,15 @@ impl Cracks {
             .enumerate()
             .filter(|(j, _)| *j != i)
             .map(|(_, s)| ((q - *s).dot(q - *s) - base) / (2.0 * (*s - own).length()))
-            .fold(f32::MAX, f32::min)
+            .fold(f32::MAX, |a, b| rounded(a, b, round))
     }
+}
+
+/// The smaller one of two distances, with a round edge of the width `k` where both are
+/// equal.
+fn rounded(a: f32, b: f32, k: f32) -> f32 {
+    let h = (k - (a - b).abs()).max(0.0) / k;
+    a.min(b) - h * h * k * 0.25
 }
 
 // ---- the skin ------------------------------------------------------------------------
@@ -374,6 +382,8 @@ pub struct Ball {
 }
 
 pub const FINEST: usize = 6;
+/// The last pebble is seen from closer than anything else.
+const PEBBLE: usize = 7;
 
 pub static BALLS: LazyLock<Vec<Ball>> = LazyLock::new(|| {
     let g = f32::midpoint(1.0, 5.0f32.sqrt());
@@ -416,7 +426,7 @@ pub static BALLS: LazyLock<Vec<Ball>> = LazyLock::new(|| {
         [9, 8, 1],
     ];
     let mut balls = vec![Ball { corners, faces }];
-    for level in 0..FINEST {
+    for level in 0..PEBBLE {
         let from = &balls[level];
         // The corners of the coarse ball stay the first corners of the fine one, so a
         // coarse stone reads the front of the fine list.
@@ -481,7 +491,11 @@ impl Moon {
             .map(|i| {
                 let seed = cracks.seeds[i];
                 let small = (seed - wound() * RADIUS).length() < 12.0;
-                let finest = if small { FINEST - 1 } else { FINEST };
+                let finest = match i {
+                    0 => PEBBLE,
+                    _ if small => FINEST - 1,
+                    _ => FINEST,
+                };
                 let corners = &BALLS[finest].corners;
                 let data = stored(
                     &format!("stone{i}"),
@@ -546,7 +560,7 @@ fn middle(cracks: &Cracks, i: usize) -> V3 {
             let id = k ^ (round << 12);
             let p = center + v3(bell(id), bell(id ^ 0x5a5a), bell(id ^ 0xa5a5)) * (size * 0.55);
             let r = p.length();
-            if r < RADIUS && r > HOLLOW && cracks.margin(i, bend(p)) > 0.0 {
+            if r < RADIUS && r > HOLLOW && cracks.margin(i, bend(p), 1e-3) > 0.0 {
                 sum += p;
                 count += 1.0;
             }
@@ -566,12 +580,8 @@ fn surface(cracks: &Cracks, skin: &Skin, i: usize, center: V3, d: V3) -> V3 {
         let ground = RADIUS + skin.at(out).height;
         let hollow = HOLLOW + 2.2 * SMOKE.at(p * (1.0 / 31.0)) + 0.8 * SMOKE.at(p * (1.0 / 9.0));
         // Slightly round edges, as if the corners crumbled.
-        let walls = cracks.margin(i, bend(p)) - JOINT;
-        let round = |a: f32, b: f32, k: f32| {
-            let h = (k - (a - b).abs()).max(0.0) / k;
-            a.min(b) - h * h * k * 0.25
-        };
-        round(round(walls, ground - r, 0.5), r - hollow, 1.2)
+        let walls = cracks.margin(i, bend(p), if i == 0 { 0.12 } else { 0.25 }) - JOINT;
+        rounded(rounded(walls, ground - r, 0.5), r - hollow, 1.2)
     };
     let mut t = 0.0;
     for _ in 0..40 {

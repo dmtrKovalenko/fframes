@@ -87,7 +87,8 @@ impl<'a> Stones<'a> {
                     r if r < 36.0 => 3,
                     r if r < 90.0 => 4,
                     r if r < 220.0 => 5,
-                    _ => 6,
+                    r if r < 440.0 => 6,
+                    _ => 7,
                 }
                 .min(stone.finest);
                 let corners = if hidden {

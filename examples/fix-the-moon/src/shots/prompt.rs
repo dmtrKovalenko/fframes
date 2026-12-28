@@ -106,16 +106,12 @@ pub fn typed(now: Moment) -> Vec<u8> {
     if t > FALL - 0.1 {
         // A trail of light, and embers that stay behind.
         let power = 7.0 * ramp(FALL + 0.1, FALL + 0.8, t);
-        stroke::draw(&mut image, None, &lens, 26, |i, out| {
-            let k = i as f32 / 26.0;
-            let (a, b) = (fallen(t - k * 0.16), fallen(t - (k + 1.0 / 26.0) * 0.16));
-            let fade = (1.0 - k).powi(2);
-            out.push(Stroke::link(
-                a,
-                b,
-                0.028 * fade + 0.004,
-                [AMBER.map(|c| c * power * fade); 2],
-            ));
+        stroke::draw(&mut image, None, &lens, 40, |i, out| {
+            out.push(Stroke::link(i, 40, |k| {
+                let fade = (1.0 - k).powi(2);
+                let light = AMBER.map(|c| c * power * fade);
+                (fallen(t - k * 0.16), 0.028 * fade + 0.004, light)
+            }));
         });
         for (k, start) in (0..18).map(|k| (k, FALL + k as f32 * 0.1)) {
             let batch = Burst {

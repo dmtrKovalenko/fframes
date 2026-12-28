@@ -11,7 +11,7 @@ use super::{
     post::{self, Finish},
     sky::{STARS, Sky},
     stone::{Hit, Placed, Stones},
-    stroke::{self, Lens, Stroke},
+    stroke::{self, Cover, Lens, Stroke},
     volume::{CRUMBS, SMOKE},
     water::{Ring, Surface},
 };
@@ -348,7 +348,8 @@ impl World<'_> {
             ..self.lens(camera, mirror)
         };
         let unit = far / camera.focal;
-        stroke::draw(image, Some(depth), &lens, STARS.len(), |i, out| {
+        let cover = Cover::sharp(depth);
+        stroke::draw(image, Some(&cover), &lens, STARS.len(), |i, out| {
             let star = &STARS[i];
             let seen = if mirror { star.at.mirror() } else { star.at };
             if camera.aim(seen).is_none_or(|[x, y]| {
@@ -440,8 +441,9 @@ impl World<'_> {
         for line in &self.lines {
             line.draw(&mut image, &camera, &self.lamps, true);
         }
+        let cover = Cover::sharp(&depth);
         for batch in &self.batches {
-            stroke::draw(&mut image, Some(&depth), &lens, batch.count, &batch.make);
+            stroke::draw(&mut image, Some(&cover), &lens, batch.count, &batch.make);
         }
         self.feathers(&mut image, &depth, &lens);
         image
@@ -696,25 +698,26 @@ impl World<'_> {
                 0.0,
             ]
         });
+        let lens = self.lens(camera, false);
+        let mut cover = Cover::sharp(&depth);
         if self.aperture > 0.3 {
-            let lens = self.lens(camera, false);
-            image = post::defocus(&image, |x, y| {
-                let i = y as usize * w + x as usize;
+            let blur = |x: f32, y: f32| {
                 let ray = camera.ray(x, y);
                 let water = if ray.y < 0.0 {
                     -camera.eye.y / ray.y
                 } else {
                     1e5
                 };
-                lens.blur(depth[i].min(water))
-            });
+                lens.blur(depth[y as usize * w + x as usize].min(water))
+            };
+            image = post::defocus(&image, blur);
+            cover = Cover::soft(&depth, w, blur);
         }
         for line in &self.lines {
             line.draw(&mut image, &camera, &self.lamps, false);
         }
-        let lens = self.lens(camera, false);
         for batch in &self.batches {
-            stroke::draw(&mut image, Some(&depth), &lens, batch.count, &batch.make);
+            stroke::draw(&mut image, Some(&cover), &lens, batch.count, &batch.make);
         }
         self.feathers(&mut image, &depth, &lens);
         if self.shafts > 0.0

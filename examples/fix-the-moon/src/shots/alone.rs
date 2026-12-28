@@ -92,18 +92,14 @@ pub fn falling_star(now: Moment) -> Vec<u8> {
     world
         .batches
         .push(Batch::new(if flying { 40 } else { 0 }, move |i, out| {
-            let k = i as f32 / 40.0;
-            let (a, b) = (star(t - k * 0.55), star(t - (k + 1.0 / 40.0) * 0.55));
-            let fade = (1.0 - k).powi(2);
-            out.push(Stroke::link(
-                a,
-                b,
-                0.05 * fade + 0.012,
-                [AMBER.map(|c| c * 38.0 * fade); 2],
-            ));
+            out.push(Stroke::link(i, 40, |k| {
+                let fade = (1.0 - k).powi(2);
+                let light = AMBER.map(|c| c * 38.0 * fade);
+                (star(t - k * 0.55), 0.05 * fade + 0.012, light)
+            }));
             if i == 0 {
-                out.push(Stroke::point(a, 0.22, AMBER.map(|c| c * 90.0)));
-                out.push(Stroke::point(a, 3.0, AMBER.map(|c| c * 0.30)));
+                out.push(Stroke::point(star(t), 0.22, AMBER.map(|c| c * 90.0)));
+                out.push(Stroke::point(star(t), 3.0, AMBER.map(|c| c * 0.30)));
             }
         }));
     // Embers float down behind it.

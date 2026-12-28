@@ -164,17 +164,10 @@ pub fn calling(now: Moment) -> Vec<u8> {
         // The light crosses over, and leaves a thread that stays.
         let glow = 0.16 + 1.0 * flash(start + 0.55, 0.22, t);
         world.batches.push(Batch::new(30, move |n, out| {
-            let (a, b) = (n as f32 / 30.0 * k, (n + 1) as f32 / 30.0 * k);
-            let tone = |s: f32| -> [f32; 3] {
-                std::array::from_fn(|c_i| lerp(AMBER[c_i], c[c_i], s) * 11.0 * glow)
-            };
-            out.push(Stroke {
-                a: arc(i, a),
-                b: arc(i, b),
-                radius: [0.0035; 2],
-                color: [tone(a), tone(b)],
-                link: true,
-            });
+            out.push(Stroke::link(n, 30, |s| {
+                let tone = std::array::from_fn(|n| lerp(AMBER[n], c[n], s * k) * 11.0 * glow);
+                (arc(i, s * k), 0.0035, tone)
+            }));
             if n == 0 && k < 1.0 {
                 out.push(Stroke::point(arc(i, k), 0.022, c.map(|v| v * 60.0)));
                 out.push(Stroke::point(arc(i, k), 0.07, c.map(|v| v * 6.0)));
@@ -257,11 +250,22 @@ fn threads<'a>(level: usize, parts: usize, t: f32, power: f32, radius: f32) -> B
                 std::array::from_fn(|i| lerp(below[i], tone[i], s) * power),
             )
         };
-        let mut a = point(0);
+        let mut before = None;
+        let (mut a, mut b) = (point(0), point(1));
         for n in 1..=parts {
-            let b = point(n);
-            out.push(Stroke::link(a.0, b.0, radius, [a.1, b.1]));
-            a = b;
+            let after = (n < parts).then(|| point(n + 1));
+            out.push(Stroke {
+                a: a.0,
+                b: b.0,
+                radius: [radius; 2],
+                color: [a.1, b.1],
+                ends: [
+                    before.map(|p| b.0 - p),
+                    after.map(|p: (V3, [f32; 3])| p.0 - a.0),
+                ],
+            });
+            before = Some(a.0);
+            (a, b) = (b, after.unwrap_or(b));
         }
     })
 }
