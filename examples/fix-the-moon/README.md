@@ -17,12 +17,12 @@ A two-minute film about a swarm of agents, 1920 × 1080 at 30 fps. Someone types
 
 Run these commands from the workspace root.
 
-| Command                                                 | Result                                                 |
-| ------------------------------------------------------- | ------------------------------------------------------ |
-| `just render fix-the-moon`                              | Render and play `examples/fix-the-moon/out.mp4`        |
-| `cargo run --release -p fix-the-moon -- frame 52s,94s`  | Two single frames                                      |
+| Command                                                              | Result                                           |
+| -------------------------------------------------------------------- | ------------------------------------------------ |
+| `just render fix-the-moon`                                           | Render and play `examples/fix-the-moon/out.mp4`  |
+| `cargo run --release -p fix-the-moon -- frame 52s,94s`               | Two single frames                                |
 | `MOON_HEIGHT=360 cargo run --release -p fix-the-moon -- strip -n 24` | A contact sheet of the whole film, painted small |
-| `MOON_HEIGHT=360 just preview fix-the-moon`             | The native preview window, painted small               |
+| `MOON_HEIGHT=360 just preview fix-the-moon`                          | The native preview window, painted small         |
 
 Every pixel is computed on the CPU. A frame takes about a second on four cores, and the whole film about an hour. `MOON_HEIGHT` paints smaller pictures for a quick look.
 
@@ -38,5 +38,6 @@ The first run also computes the clouds, the milky way and the stones of the moon
 - [bird.rs](src/bird.rs) builds a bird from thousands of overlapping feathers. Its wings have the joints and the feathers of real ones.
 - [light](src/light) is the renderer. Clouds, water, stones, feathers and threads add their light in linear HDR. The glow, the depth of field and the film curve come last.
 - [captions.rs](src/captions.rs) writes the log in the corner. Its numbers come from the plan.
+- [soundtrack](soundtrack) is a crate of its own that plays the music and the sound effects from recorded samples. The tune is the call of the bird: seven notes, and a rest where the eighth belongs. That note comes when the last pebble clicks into the moon. Its [README](soundtrack/README.md) lists the sources and their licenses.
 
 The font is JetBrains Mono, under the [SIL Open Font License](OFL.txt).

@@ -59,7 +59,13 @@ impl Space {
             echoes,
             predelay: 0.004,
             build: 0.006,
-            decay: &[(63.0, 0.42), (250.0, 0.36), (1000.0, 0.28), (4000.0, 0.2), (12000.0, 0.12)],
+            decay: &[
+                (63.0, 0.42),
+                (250.0, 0.36),
+                (1000.0, 0.28),
+                (4000.0, 0.2),
+                (12000.0, 0.12),
+            ],
             color: &[(80.0, -4.0), (200.0, 0.0), (2000.0, 0.0), (8000.0, -7.0)],
             seconds: 0.6,
             tail_db: -1.0,
@@ -68,7 +74,13 @@ impl Space {
 
     /// Open air over still water: hardly any tail, but the pieces of the moon answer.
     pub fn plain() -> Self {
-        let echo = |at, db, pan, smear, lowpass| Echo { at, db, pan, smear, lowpass };
+        let echo = |at, db, pan, smear, lowpass| Echo {
+            at,
+            db,
+            pan,
+            smear,
+            lowpass,
+        };
         Self::build(&Design {
             seed: 21,
             echoes: vec![
@@ -82,8 +94,20 @@ impl Space {
             ],
             predelay: 0.09,
             build: 0.35,
-            decay: &[(63.0, 4.2), (250.0, 3.6), (1000.0, 3.0), (4000.0, 1.7), (12000.0, 0.7)],
-            color: &[(60.0, -5.0), (250.0, -2.0), (1000.0, 0.0), (4000.0, -3.0), (10000.0, -10.0)],
+            decay: &[
+                (63.0, 4.2),
+                (250.0, 3.6),
+                (1000.0, 3.0),
+                (4000.0, 1.7),
+                (12000.0, 0.7),
+            ],
+            color: &[
+                (60.0, -5.0),
+                (250.0, -2.0),
+                (1000.0, 0.0),
+                (4000.0, -3.0),
+                (10000.0, -10.0),
+            ],
             seconds: 5.0,
             tail_db: -5.0,
         })
@@ -109,8 +133,20 @@ impl Space {
             echoes,
             predelay: 0.024,
             build: 0.05,
-            decay: &[(63.0, 2.5), (250.0, 2.35), (1000.0, 2.15), (4000.0, 1.5), (12000.0, 0.8)],
-            color: &[(60.0, -5.0), (200.0, -2.0), (700.0, 0.0), (4000.0, -1.5), (10000.0, -8.0)],
+            decay: &[
+                (63.0, 2.5),
+                (250.0, 2.35),
+                (1000.0, 2.15),
+                (4000.0, 1.5),
+                (12000.0, 0.8),
+            ],
+            color: &[
+                (60.0, -5.0),
+                (200.0, -2.0),
+                (700.0, 0.0),
+                (4000.0, -1.5),
+                (10000.0, -8.0),
+            ],
             seconds: 3.2,
             tail_db: 2.0,
         })
@@ -123,8 +159,20 @@ impl Space {
             echoes: Vec::new(),
             predelay: 0.045,
             build: 0.3,
-            decay: &[(63.0, 6.0), (250.0, 6.6), (1000.0, 7.0), (4000.0, 4.6), (12000.0, 2.0)],
-            color: &[(60.0, -8.0), (200.0, -4.0), (800.0, 0.0), (4000.0, -1.0), (10000.0, -7.0)],
+            decay: &[
+                (63.0, 6.0),
+                (250.0, 6.6),
+                (1000.0, 7.0),
+                (4000.0, 4.6),
+                (12000.0, 2.0),
+            ],
+            color: &[
+                (60.0, -8.0),
+                (200.0, -4.0),
+                (800.0, 0.0),
+                (4000.0, -1.0),
+                (10000.0, -7.0),
+            ],
             seconds: 8.0,
             tail_db: 0.0,
         })
@@ -134,7 +182,8 @@ impl Space {
         let n = samples(design.seconds);
         let mut ir = tail(design, n);
         let energy = |x: &[f32]| x.iter().map(|v| v * v).sum::<f32>();
-        let level = db(design.tail_db) / (0.5 * (energy(&ir.l) + energy(&ir.r))).sqrt().max(1e-9);
+        let level =
+            db(design.tail_db) / f32::midpoint(energy(&ir.l), energy(&ir.r)).sqrt().max(1e-9);
         ir = ir.gain(level);
         let mut rng = Rng::new(design.seed + 1);
         for echo in &design.echoes {
@@ -149,8 +198,10 @@ impl Space {
                 }
             }
         }
-        let total = (0.5 * (energy(&ir.l) + energy(&ir.r))).sqrt().max(1e-9);
-        Self { ir: ir.gain(1.0 / total) }
+        let total = f32::midpoint(energy(&ir.l), energy(&ir.r)).sqrt().max(1e-9);
+        Self {
+            ir: ir.gain(1.0 / total),
+        }
     }
 
     /// The input as it sounds in this space, without the direct sound.
@@ -159,8 +210,11 @@ impl Space {
         let fft = Fft::new((taps * 4).max(1 << 16));
         let step = fft.len() - taps;
         let pack = |l: &[f32], r: &[f32]| {
-            let mut x: Vec<Complex> =
-                l.iter().zip(r).map(|(&re, &im)| Complex { re, im }).collect();
+            let mut x: Vec<Complex> = l
+                .iter()
+                .zip(r)
+                .map(|(&re, &im)| Complex { re, im })
+                .collect();
             x.resize(fft.len(), Complex::default());
             fft.forward(&mut x);
             x
@@ -184,7 +238,11 @@ impl Space {
         let mut out = Stereo::silence(n);
         for (from, x) in blocks {
             let room = n - from;
-            for ((l, r), v) in out.l[from..].iter_mut().zip(&mut out.r[from..]).zip(x.iter().take(room)) {
+            for ((l, r), v) in out.l[from..]
+                .iter_mut()
+                .zip(&mut out.r[from..])
+                .zip(x.iter().take(room))
+            {
                 *l += v.re;
                 *r += v.im;
             }
@@ -199,11 +257,20 @@ fn convolve_channels(x: &mut [Complex], h: &[Complex]) {
     let n = x.len();
     let split = |a: Complex, b: Complex| {
         // a = X[k], b = conj(X[n - k])
-        let l = Complex { re: 0.5 * (a.re + b.re), im: 0.5 * (a.im + b.im) };
-        let r = Complex { re: 0.5 * (a.im - b.im), im: 0.5 * (b.re - a.re) };
+        let l = Complex {
+            re: f32::midpoint(a.re, b.re),
+            im: f32::midpoint(a.im, b.im),
+        };
+        let r = Complex {
+            re: 0.5 * (a.im - b.im),
+            im: 0.5 * (b.re - a.re),
+        };
         (l, r)
     };
-    let join = |l: Complex, r: Complex| Complex { re: l.re - r.im, im: l.im + r.re };
+    let join = |l: Complex, r: Complex| Complex {
+        re: l.re - r.im,
+        im: l.im + r.re,
+    };
     for k in 0..=n / 2 {
         let m = (n - k) % n;
         let (xl, xr) = split(x[k], x[m].conj());
@@ -218,8 +285,12 @@ fn convolve_channels(x: &mut [Complex], h: &[Complex]) {
 fn tail(design: &Design, n: usize) -> Stereo {
     let fft = Fft::new(n + samples(0.1));
     let mut rng = Rng::new(design.seed);
-    let mut noise: Vec<Complex> =
-        (0..fft.len()).map(|_| Complex { re: rng.gauss(), im: rng.gauss() }).collect();
+    let mut noise: Vec<Complex> = (0..fft.len())
+        .map(|_| Complex {
+            re: rng.gauss(),
+            im: rng.gauss(),
+        })
+        .collect();
     fft.forward(&mut noise);
     let octaves: Vec<f32> = (0..10).map(|i| 31.25 * 2_f32.powi(i)).collect();
     let bands: Vec<Vec<Complex>> = octaves
@@ -234,8 +305,15 @@ fn tail(design: &Design, n: usize) -> Stereo {
                 if (b == 0 && d < 0.0) || (b + 1 == octaves.len() && d > 0.0) {
                     d = 0.0;
                 }
-                let w = if d.abs() < 1.0 { (0.5 * std::f32::consts::PI * d).cos().powi(2) } else { 0.0 };
-                *v = Complex { re: v.re * w * gain, im: v.im * w * gain };
+                let w = if d.abs() < 1.0 {
+                    (0.5 * std::f32::consts::PI * d).cos().powi(2)
+                } else {
+                    0.0
+                };
+                *v = Complex {
+                    re: v.re * w * gain,
+                    im: v.im * w * gain,
+                };
             }
             fft.inverse(&mut x);
             let fall = -6.9078 / curve(design.decay, center);
@@ -244,8 +322,12 @@ fn tail(design: &Design, n: usize) -> Stereo {
             for (i, v) in x.iter_mut().take(n).enumerate() {
                 let t = i as f32 / SR - design.predelay;
                 let rise = (t / design.build).clamp(0.0, 1.0);
-                let e = if t < 0.0 { 0.0 } else { rise * (2.0 - rise) * (fall * t).exp() };
-                let mid = 0.5 * (v.re + v.im) * std::f32::consts::SQRT_2;
+                let e = if t < 0.0 {
+                    0.0
+                } else {
+                    rise * (2.0 - rise) * (fall * t).exp()
+                };
+                let mid = f32::midpoint(v.re, v.im) * std::f32::consts::SQRT_2;
                 v.re = e * (v.re + (mid - v.re) * shared);
                 v.im = e * (v.im + (mid - v.im) * shared);
             }

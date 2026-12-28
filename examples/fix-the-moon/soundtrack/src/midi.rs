@@ -81,12 +81,27 @@ impl Voice {
 
     /// Plays the notes. `dynamics` lists the loudness of the phrase from 0 to 1 as
     /// `(second, value)`.
-    pub fn play(&self, lib: &Library, stem: &mut Stem, notes: &[Note], dynamics: &[(f32, f32)], seat: Seat) {
+    pub fn play(
+        &self,
+        lib: &Library,
+        stem: &mut Stem,
+        notes: &[Note],
+        dynamics: &[(f32, f32)],
+        seat: Seat,
+    ) {
         const LEAD: f32 = 0.2;
-        let Some(first) = notes.iter().map(|n| n.at).reduce(f32::min) else { return };
+        let Some(first) = notes.iter().map(|n| n.at).reduce(f32::min) else {
+            return;
+        };
         // The file starts just before the first note.
         let shift = first - LEAD;
-        let notes: Vec<Note> = notes.iter().map(|n| Note { at: n.at - shift, ..*n }).collect();
+        let notes: Vec<Note> = notes
+            .iter()
+            .map(|n| Note {
+                at: n.at - shift,
+                ..*n
+            })
+            .collect();
         let dynamics: Vec<(f32, f32)> = dynamics.iter().map(|(t, v)| (t - shift, *v)).collect();
         let sound = self.render(lib, &notes, &dynamics);
         stem.put(&sound.lead(LEAD - self.late), seat.spot(first));
@@ -96,7 +111,10 @@ impl Voice {
         let end = notes.iter().map(|n| n.at + n.len).fold(0.0, f32::max);
         let midi = self.file(notes, dynamics, end);
         let name = format!("{:016x}", fingerprint(&(&midi, self.font)));
-        let (score, sound) = (scratch(&format!("{name}.mid")), scratch(&format!("{name}.wav")));
+        let (score, sound) = (
+            scratch(&format!("{name}.mid")),
+            scratch(&format!("{name}.wav")),
+        );
         if !sound.exists()
             && let Err(problem) = synthesize(self.font, &midi, &score, &sound)
         {
@@ -104,7 +122,10 @@ impl Voice {
             return Stereo::default();
         }
         let Some(mut out) = decode(&sound) else {
-            lib.report(format!("fluidsynth wrote no sound for program {}", self.program));
+            lib.report(format!(
+                "fluidsynth wrote no sound for program {}",
+                self.program
+            ));
             return Stereo::default();
         };
         // Soft voices are dark, loud ones are bright.
@@ -153,7 +174,11 @@ impl Voice {
         for (time, _, bytes) in events {
             variable_length(&mut track, time - now);
             now = time;
-            track.extend_from_slice(if bytes[0] == 0xC0 { &bytes[..2] } else { &bytes });
+            track.extend_from_slice(if bytes[0] == 0xC0 {
+                &bytes[..2]
+            } else {
+                &bytes
+            });
         }
         track.extend_from_slice(&[0, 0xFF, 0x2F, 0]);
         let mut out = b"MThd\0\0\0\x06\0\0\0\x01\x01\xE0MTrk".to_vec();
@@ -176,8 +201,15 @@ fn synthesize(font: Font, midi: &[u8], score: &Path, sound: &Path) -> Result<(),
     std::fs::write(score, midi).map_err(|e| format!("can not write {}: {e}", score.display()))?;
     let part = sound.with_extension("part");
     let run = Command::new("fluidsynth")
-        .args(["-ni", "-q", "-R", "0", "-C", "0", "-r", "48000", "-g", "0.5"])
-        .args(["-o", "synth.midi-bank-select=gs", "-o", "synth.dynamic-sample-loading=1"])
+        .args([
+            "-ni", "-q", "-R", "0", "-C", "0", "-r", "48000", "-g", "0.5",
+        ])
+        .args([
+            "-o",
+            "synth.midi-bank-select=gs",
+            "-o",
+            "synth.dynamic-sample-loading=1",
+        ])
         .args(["-O", "float", "-T", "wav", "-F"])
         .arg(&part)
         .arg(font.file())
@@ -185,7 +217,10 @@ fn synthesize(font: Font, midi: &[u8], score: &Path, sound: &Path) -> Result<(),
         .output()
         .map_err(|e| format!("can not start fluidsynth: {e}"))?;
     if !run.status.success() {
-        return Err(format!("fluidsynth: {}", String::from_utf8_lossy(&run.stderr)));
+        return Err(format!(
+            "fluidsynth: {}",
+            String::from_utf8_lossy(&run.stderr)
+        ));
     }
     std::fs::rename(&part, sound).map_err(|e| e.to_string())
 }

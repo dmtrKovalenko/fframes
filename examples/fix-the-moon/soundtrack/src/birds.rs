@@ -1,15 +1,22 @@
-//! The voices of the birds. Pitch and loudness of recorded calls are traced millisecond by
-//! millisecond and sung again without the noise of the recording, in any key.
+//! The voices of the birds: recorded calls. The pitch of a call is traced, everything that
+//! is not near that line (wind, other birds) is left away, and what remains, with its breath
+//! and its roughness, can be moved to any pitch and length.
 
 use crate::dsp::{Biquad, Complex, Fft, Rng, SR, filter, hertz, samples, smooth};
 use crate::sample::Library;
 
-/// One syllable of a bird: a value per millisecond.
+/// One syllable of a bird.
 #[derive(Debug, Clone, Default)]
 pub struct Syllable {
+    /// Pitch and loudness for every millisecond.
     hertz: Vec<f32>,
     level: Vec<f32>,
+    /// The recording as seen from its own pitch: what is left when the pitch stands still.
+    voice: Vec<Complex>,
 }
+
+/// Samples of the recording for each value of a voice.
+const STEP: usize = 8;
 
 /// The recorded syllables. Only winding ones: a level note, however real, sounds like a
 /// whistle.
@@ -29,24 +36,60 @@ impl Birds {
     pub fn load(lib: &Library) -> Self {
         let trace = |file: &str, parts: &[(f32, f32)], band: (f32, f32)| -> Vec<Syllable> {
             let sound = lib.mono(&format!("game-sounds/opengameart/{file}.mp3"));
-            parts.iter().map(|&(from, to)| Syllable::trace(&sound, from, to, band)).collect()
+            parts
+                .iter()
+                .map(|&(from, to)| Syllable::trace(&sound, from, to, band))
+                .collect()
         };
         Self {
-            falls: trace("bird-1", &[(0.62, 0.74), (1.015, 1.15), (1.42, 1.55), (1.88, 2.02)], (2800.0, 4500.0)),
+            falls: trace(
+                "bird-1",
+                &[(0.62, 0.74), (1.015, 1.15), (1.42, 1.55), (1.88, 2.02)],
+                (2800.0, 4500.0),
+            ),
             songs: trace(
                 "forest-1",
-                &[(0.0, 0.34), (0.64, 0.95), (1.72, 2.0), (2.2, 2.5), (2.76, 3.02), (4.76, 5.02), (6.38, 6.74), (9.5, 9.96)],
+                &[
+                    (0.0, 0.34),
+                    (0.64, 0.95),
+                    (1.72, 2.0),
+                    (2.2, 2.5),
+                    (2.76, 3.02),
+                    (4.76, 5.02),
+                    (6.38, 6.74),
+                    (9.5, 9.96),
+                ],
                 LOW,
             ),
-            small: Self::robin(lib, &[(1.13, 1.86, 4400.0, 7000.0), (0.68, 1.12, 3000.0, 5200.0)]),
+            small: Self::robin(
+                lib,
+                &[(1.13, 1.86, 4400.0, 7000.0), (0.68, 1.12, 3000.0, 5200.0)],
+            ),
         }
     }
 }
 
 impl Birds {
+    /// The question of the first bird: a short note, and a longer one that climbs to `high`.
+    pub fn question(&self, high: f32, seconds: f32, rng: &mut Rng) -> [Vec<f32>; 2] {
+        const LOW: f32 = 105.0;
+        let (one, two) = (&self.songs[0], &self.small[0]);
+        let start = hertz(LOW - 1.0);
+        let climb = hertz(high) / start;
+        [
+            one.at_note(LOW, 0.13 / one.seconds(), 0.5, rng),
+            two.sing(seconds / two.seconds(), 0.5, rng, |hz, place| {
+                start * climb.powf(smooth(0.1, 0.95, place)) * (hz / two.center()).powf(0.3)
+            }),
+        ]
+    }
+
     fn robin(lib: &Library, parts: &[(f32, f32, f32, f32)]) -> Vec<Syllable> {
         let sound = lib.mono("earshot/chirp-robin.mp3");
-        parts.iter().map(|&(from, to, low, high)| Syllable::trace(&sound, from, to, (low, high))).collect()
+        parts
+            .iter()
+            .map(|&(from, to, low, high)| Syllable::trace(&sound, from, to, (low, high)))
+            .collect()
     }
 }
 
@@ -72,7 +115,9 @@ impl Syllable {
             })
             .collect();
         let best = |s: &[f32], lo: usize, hi: usize| {
-            (lo..=hi).max_by(|&a, &b| s[a].total_cmp(&s[b])).unwrap_or(lo)
+            (lo..=hi)
+                .max_by(|&a, &b| s[a].total_cmp(&s[b]))
+                .unwrap_or(lo)
         };
         let mut hertz = vec![0.0; frames];
         let mut level = vec![0.0; frames];
@@ -86,8 +131,16 @@ impl Syllable {
             for f in order {
                 let reach = 7;
                 let s = &spectra[f];
-                let k = best(s, last.saturating_sub(reach).max(lo), (last + reach).min(hi));
-                let (a, b, c) = (s[k - 1].max(1e-9).ln(), s[k].max(1e-9).ln(), s[k + 1].max(1e-9).ln());
+                let k = best(
+                    s,
+                    last.saturating_sub(reach).max(lo),
+                    (last + reach).min(hi),
+                );
+                let (a, b, c) = (
+                    s[k - 1].max(1e-9).ln(),
+                    s[k].max(1e-9).ln(),
+                    s[k + 1].max(1e-9).ln(),
+                );
                 let offset = 0.5 * (a - c) / (a - 2.0 * b + c).min(-1e-6);
                 hertz[f] = (k as f32 + offset.clamp(-0.5, 0.5)) * bin;
                 level[f] = s[k];
@@ -109,7 +162,53 @@ impl Syllable {
                 })
                 .collect()
         };
-        Self { hertz: soften(&hertz, 2), level: soften(&level, 2) }
+        let (hertz, level) = (soften(&hertz, 2), soften(&level, 2));
+        let voice = Self::unwind(
+            &x[start.min(x.len())..(start + frames * HOP).min(x.len())],
+            &hertz,
+            &level,
+        );
+        Self {
+            hertz,
+            level,
+            voice,
+        }
+    }
+
+    /// Turns the recording back by its own pitch, so that only its colour is left.
+    fn unwind(x: &[f32], hertz: &[f32], level: &[f32]) -> Vec<Complex> {
+        // How far the voice may stray from the traced line.
+        const WIDTH: f32 = 420.0;
+        let mut phase = 0.0_f64;
+        let (mut re, mut im) = (Vec::with_capacity(x.len()), Vec::with_capacity(x.len()));
+        for (i, v) in x.iter().enumerate() {
+            let ms = i as f32 / 48.0;
+            phase += std::f64::consts::TAU * f64::from(between(hertz, ms) / SR);
+            let gate = smooth(0.01, 0.07, between(level, ms));
+            re.push(2.0 * v * gate * phase.cos() as f32);
+            im.push(-2.0 * v * gate * phase.sin() as f32);
+        }
+        for part in [&mut re, &mut im] {
+            // Forwards and backwards, so that nothing is late.
+            for _ in 0..2 {
+                filter(part, &[Biquad::lowpass(WIDTH, 0.6)]);
+                part.reverse();
+            }
+        }
+        let mut voice: Vec<Complex> = re
+            .iter()
+            .zip(&im)
+            .step_by(STEP)
+            .map(|(re, im)| Complex { re: *re, im: *im })
+            .collect();
+        let top = voice.iter().map(|c| c.abs()).fold(1e-9_f32, f32::max);
+        for c in &mut voice {
+            *c = Complex {
+                re: c.re / top,
+                im: c.im / top,
+            };
+        }
+        voice
     }
 
     pub fn seconds(&self) -> f32 {
@@ -118,35 +217,51 @@ impl Syllable {
 
     /// The pitch where the syllable is loudest.
     pub fn center(&self) -> f32 {
-        let (sum, weight) = self.hertz.iter().zip(&self.level).fold((0.0, 0.0), |(s, w), (h, l)| (s + h * l, w + l));
+        let (sum, weight) = self
+            .hertz
+            .iter()
+            .zip(&self.level)
+            .fold((0.0, 0.0), |(s, w), (h, l)| (s + h * l, w + l));
         if weight > 0.0 { sum / weight } else { 2300.0 }
     }
 
     /// Sings the syllable. `voice` maps the traced pitch and the place in the syllable (0 to
-    /// 1) to the pitch that is sung.
-    pub fn sing(&self, stretch: f32, bright: f32, rng: &mut Rng, voice: impl Fn(f32, f32) -> f32) -> Vec<f32> {
+    /// 1) to the pitch that is sung. A `bright` voice has more overtones when it is loud.
+    pub fn sing(
+        &self,
+        stretch: f32,
+        bright: f32,
+        rng: &mut Rng,
+        voice: impl Fn(f32, f32) -> f32,
+    ) -> Vec<f32> {
         let n = samples(self.seconds() * stretch);
-        let (mut phase, mut second) = (0.0_f64, 0.0_f64);
-        let points = |x: &[f32], place: f32| {
-            let i = place * (x.len().max(1) - 1) as f32;
-            let (k, t) = (i as usize, i.fract());
-            let at = |k: usize| x.get(k).copied().unwrap_or(0.0);
-            at(k) + (at(k + 1) - at(k)) * t
-        };
-        let mut breath = Biquad::bandpass(voice(self.center(), 0.5), 3.0);
-        let mut out = Vec::with_capacity(n);
-        for i in 0..n {
-            let place = i as f32 / n as f32;
-            let hz = voice(points(&self.hertz, place), place).clamp(300.0, 12_000.0);
-            let level = points(&self.level, place);
-            phase += std::f64::consts::TAU * f64::from(hz / SR);
-            second += std::f64::consts::TAU * f64::from((hz * 1.003 + 4.0) / SR);
-            // Louder notes have more overtones, and air runs along with the tone.
-            let tone = phase.sin() + f64::from(bright * level) * (0.32 * (2.0 * phase).sin() + 0.12 * (3.0 * phase).sin())
-                + 0.22 * second.sin();
-            let air = breath.run(rng.gauss()) * 0.05;
-            out.push((tone as f32 * 0.7 + air) * level);
-        }
+        let mut phase = f64::from(rng.unit());
+        let mut out: Vec<f32> = (0..n)
+            .map(|i| {
+                let place = i as f32 / n as f32;
+                let hz = voice(
+                    between(&self.hertz, place * (self.hertz.len().max(1) - 1) as f32),
+                    place,
+                );
+                phase += std::f64::consts::TAU * f64::from(hz.clamp(300.0, 12_000.0) / SR);
+                let at = place * (self.voice.len().max(1) - 1) as f32;
+                let (k, t) = (at as usize, at.fract());
+                let get = |k: usize| self.voice.get(k).copied().unwrap_or_default();
+                let (a, b) = (get(k), get(k + 1));
+                let c = Complex {
+                    re: a.re + (b.re - a.re) * t,
+                    im: a.im + (b.im - a.im) * t,
+                };
+                let (sin, cos) = phase.sin_cos();
+                let tone = c.mul(Complex {
+                    re: cos as f32,
+                    im: sin as f32,
+                });
+                // The square of a tone is its octave.
+                let octave = tone.mul(tone);
+                0.7 * tone.re + 0.22 * bright * octave.re
+            })
+            .collect();
         crate::dsp::fade(&mut out, 0.002, 0.006);
         out
     }
@@ -163,14 +278,18 @@ impl Syllable {
         let (goal, center) = (hertz(midi), self.center());
         self.sing(seconds / self.seconds(), 0.6, rng, |hz, place| {
             let free = wild * smooth(0.62, 0.3, place) + 0.12;
-            let flutter = 1.0 + 0.006 * (std::f32::consts::TAU * 24.0 * place * seconds).sin() * smooth(0.4, 0.9, place);
+            let flutter = 1.0
+                + 0.006
+                    * (std::f32::consts::TAU * 24.0 * place * seconds).sin()
+                    * smooth(0.4, 0.9, place);
             goal * (hz / center).powf(free) * flutter
         })
     }
 }
 
-/// Takes the sharpest edge off a call that is close to the listener.
-pub fn mellow(mut x: Vec<f32>, db: f32) -> Vec<f32> {
-    filter(&mut x, &[Biquad::high_shelf(4200.0, db)]);
-    x
+/// Reads a line of values between its points.
+fn between(x: &[f32], place: f32) -> f32 {
+    let (k, t) = (place as usize, place.fract());
+    let at = |k: usize| x.get(k).or(x.last()).copied().unwrap_or(0.0);
+    at(k) + (at(k + 1) - at(k)) * t
 }

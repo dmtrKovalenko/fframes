@@ -24,7 +24,13 @@ pub struct Spot {
 
 /// A sound at `seconds`, in the middle, at its own level, without any space.
 pub fn at(seconds: f32) -> Spot {
-    Spot { at: seconds, gain: 1.0, pan: 0.0, width: 1.0, sends: [1.0, 0.0, 0.0, 0.0, 0.0] }
+    Spot {
+        at: seconds,
+        gain: 1.0,
+        pan: 0.0,
+        width: 1.0,
+        sends: [1.0, 0.0, 0.0, 0.0, 0.0],
+    }
 }
 
 impl Spot {
@@ -101,7 +107,10 @@ impl Stem {
     /// A stem that holds the time between two moments (and whatever fits in there).
     pub fn between(from: f32, to: f32) -> Self {
         let n = samples(to - from);
-        Self { origin: samples(from), buses: std::array::from_fn(|_| Stereo::silence(n)) }
+        Self {
+            origin: samples(from),
+            buses: std::array::from_fn(|_| Stereo::silence(n)),
+        }
     }
 
     /// Adds a sound. Its `lead` lands on the moment of the spot.
@@ -120,8 +129,11 @@ impl Stem {
         for i in 0..n + late {
             let to = start + i as isize;
             let get = |x: &[f32], late: usize| i.checked_sub(late).and_then(|i| x.get(i)).copied();
-            let (l, r) = (get(&sound.l, late_l).unwrap_or(0.0), get(&sound.r, late_r).unwrap_or(0.0));
-            let mid = 0.5 * (l + r);
+            let (l, r) = (
+                get(&sound.l, late_l).unwrap_or(0.0),
+                get(&sound.r, late_r).unwrap_or(0.0),
+            );
+            let mid = f32::midpoint(l, r);
             let mut l = mix(mid, l, spot.width) * left;
             let mut r = mix(mid, r, spot.width) * right;
             if spot.pan > 0.0 {
@@ -157,7 +169,9 @@ impl Stem {
         };
         let start = (spot.at * SR) as isize - self.origin as isize;
         // The first sound needs a moment to arrive; the last one a moment longer.
-        let reach = place(spot.at + sound.len() as f32 / SR).0.max(place(spot.at).0);
+        let reach = place(spot.at + sound.len() as f32 / SR)
+            .0
+            .max(place(spot.at).0);
         let total = sound.len() + samples(reach / 343.0);
         let (mut left, mut right) = (Sweep::default(), Sweep::default());
         let edge = self.buses[DRY].len() as isize;
@@ -224,7 +238,8 @@ impl Stem {
         }
     }
 
-    /// Adds the answers of the spaces to the dry sound.
+    /// Adds the answers of the spaces to the dry sound. Below 15 Hz there is nothing to hear,
+    /// only an offset that some recordings bring along.
     pub fn finish(self, spaces: &Spaces) -> Stereo {
         let [mut out, wet @ ..] = self.buses;
         for (space, send) in spaces.0.iter().zip(&wet) {
@@ -236,7 +251,7 @@ impl Stem {
                 *a += b;
             }
         }
-        out
+        out.filter(&[Biquad::highpass(15.0, 0.7)])
     }
 }
 

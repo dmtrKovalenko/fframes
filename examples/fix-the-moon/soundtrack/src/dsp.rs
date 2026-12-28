@@ -42,7 +42,10 @@ pub fn smooth(a: f32, b: f32, x: f32) -> f32 {
 /// Straight lines through `(time, value)` points, constant outside of them.
 pub fn curve(points: &[(f32, f32)], t: f32) -> f32 {
     let after = points.partition_point(|p| p.0 <= t);
-    match (after.checked_sub(1).and_then(|i| points.get(i)), points.get(after)) {
+    match (
+        after.checked_sub(1).and_then(|i| points.get(i)),
+        points.get(after),
+    ) {
         (Some(a), Some(b)) => mix(a.1, b.1, (t - a.0) / (b.0 - a.0).max(1e-6)),
         (Some(p), None) | (None, Some(p)) => p.1,
         (None, None) => 0.0,
@@ -236,7 +239,12 @@ pub fn read(x: &[f32], position: f64) -> f32 {
     let i = position as usize;
     let t = (position - i as f64) as f32;
     let at = |k: usize| x.get(k).copied().unwrap_or(0.0);
-    let (a, b, c, d) = (if i > 0 { at(i - 1) } else { 0.0 }, at(i), at(i + 1), at(i + 2));
+    let (a, b, c, d) = (
+        if i > 0 { at(i - 1) } else { 0.0 },
+        at(i),
+        at(i + 1),
+        at(i + 2),
+    );
     let c1 = 0.5 * (c - a);
     let c2 = a - 2.5 * b + 2.0 * c - 0.5 * d;
     let c3 = 0.5 * (d - a) + 1.5 * (b - c);
@@ -251,10 +259,15 @@ pub fn repitch(x: &[f32], ratio: f32) -> Vec<f32> {
     let mut source = x.to_vec();
     if ratio > 1.02 {
         let edge = SR * 0.47 / ratio;
-        filter(&mut source, &[Biquad::lowpass(edge, 0.54), Biquad::lowpass(edge, 1.31)]);
+        filter(
+            &mut source,
+            &[Biquad::lowpass(edge, 0.54), Biquad::lowpass(edge, 1.31)],
+        );
     }
     let n = (x.len() as f32 / ratio) as usize;
-    (0..n).map(|i| read(&source, i as f64 * f64::from(ratio))).collect()
+    (0..n)
+        .map(|i| read(&source, i as f64 * f64::from(ratio)))
+        .collect()
 }
 
 /// Half a cosine up over `rise` seconds and half a cosine down over the last `fall` seconds.
@@ -304,7 +317,10 @@ impl Complex {
     }
 
     pub fn conj(self) -> Self {
-        Self { re: self.re, im: -self.im }
+        Self {
+            re: self.re,
+            im: -self.im,
+        }
     }
 
     pub fn abs(self) -> f32 {
@@ -315,14 +331,20 @@ impl Complex {
 impl std::ops::Add for Complex {
     type Output = Self;
     fn add(self, o: Self) -> Self {
-        Self { re: self.re + o.re, im: self.im + o.im }
+        Self {
+            re: self.re + o.re,
+            im: self.im + o.im,
+        }
     }
 }
 
 impl std::ops::Sub for Complex {
     type Output = Self;
     fn sub(self, o: Self) -> Self {
-        Self { re: self.re - o.re, im: self.im - o.im }
+        Self {
+            re: self.re - o.re,
+            im: self.im - o.im,
+        }
     }
 }
 
@@ -340,7 +362,10 @@ impl Fft {
         let twiddles = (0..len / 2)
             .map(|k| {
                 let angle = -std::f64::consts::TAU * k as f64 / len as f64;
-                Complex { re: angle.cos() as f32, im: angle.sin() as f32 }
+                Complex {
+                    re: angle.cos() as f32,
+                    im: angle.sin() as f32,
+                }
             })
             .collect();
         Self { twiddles, len }
@@ -380,7 +405,10 @@ impl Fft {
         self.forward(x);
         let k = 1.0 / self.len as f32;
         for v in x {
-            *v = Complex { re: v.re * k, im: -v.im * k };
+            *v = Complex {
+                re: v.re * k,
+                im: -v.im * k,
+            };
         }
     }
 }
@@ -393,8 +421,12 @@ mod tests {
     fn the_inverse_transform_restores_the_signal() {
         let fft = Fft::new(1 << 12);
         let mut rng = Rng::new(3);
-        let x: Vec<Complex> =
-            (0..fft.len()).map(|_| Complex { re: rng.gauss(), im: rng.gauss() }).collect();
+        let x: Vec<Complex> = (0..fft.len())
+            .map(|_| Complex {
+                re: rng.gauss(),
+                im: rng.gauss(),
+            })
+            .collect();
         let mut y = x.clone();
         fft.forward(&mut y);
         fft.inverse(&mut y);
@@ -404,14 +436,19 @@ mod tests {
     #[test]
     fn a_curve_stays_constant_outside_of_its_points() {
         let c = [(1.0, 2.0), (3.0, 6.0)];
-        assert_eq!([0.0, 1.0, 2.0, 3.0, 9.0].map(|t| curve(&c, t)), [2.0, 2.0, 4.0, 6.0, 6.0]);
+        assert_eq!(
+            [0.0, 1.0, 2.0, 3.0, 9.0].map(|t| curve(&c, t)),
+            [2.0, 2.0, 4.0, 6.0, 6.0]
+        );
     }
 
     #[test]
     fn a_shelf_and_a_peak_reach_their_gain() {
         let gain_at = |filter: Biquad, hz: f32| {
             let mut f = filter;
-            let y: Vec<f32> = (0..48_000).map(|i| f.run((TAU * hz * i as f32 / SR).sin())).collect();
+            let y: Vec<f32> = (0..48_000)
+                .map(|i| f.run((TAU * hz * i as f32 / SR).sin()))
+                .collect();
             to_db(rms(&y[24_000..]) * std::f32::consts::SQRT_2)
         };
         assert!((gain_at(Biquad::low_shelf(500.0, 6.0), 40.0) - 6.0).abs() < 0.2);

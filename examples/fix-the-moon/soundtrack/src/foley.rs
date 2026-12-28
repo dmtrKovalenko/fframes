@@ -1,7 +1,9 @@
 //! What the effects are made of: textures out of many small pieces of recordings, tones of
 //! rubbed glass, noise of the wind and keys.
 
-use crate::dsp::{Biquad, Rng, SR, Sweep, db, fade, filter, hertz, peak, read, repitch, rms, samples, semitones};
+use crate::dsp::{
+    Biquad, Rng, SR, Sweep, db, fade, filter, hertz, peak, read, repitch, rms, samples,
+};
 use crate::sample::{Library, Stereo};
 
 /// An even texture as long as you like: many short pieces from random loud places of a
@@ -13,7 +15,9 @@ pub fn texture(source: &[f32], seconds: f32, piece: f32, rng: &mut Rng) -> Vec<f
     let hop = grain / 2;
     let levels: Vec<f32> = source.chunks(hop).map(rms).collect();
     let top = levels.iter().fold(0.0_f32, |a, b| a.max(*b));
-    let loud: Vec<usize> = (0..levels.len().saturating_sub(3)).filter(|&i| levels[i] > 0.12 * top).collect();
+    let loud: Vec<usize> = (0..levels.len().saturating_sub(3))
+        .filter(|&i| levels[i] > 0.12 * top)
+        .collect();
     if loud.is_empty() {
         return vec![0.0; n];
     }
@@ -48,7 +52,11 @@ pub fn bed(source: &Stereo, seconds: f32, offset: f32) -> Stereo {
             let part = &mono[from..];
             let len = part.len().min(out.len() - at);
             for (i, v) in part[..len].iter().enumerate() {
-                let up = if at == 0 { 1.0 } else { (i as f32 / overlap as f32).min(1.0).sqrt() };
+                let up = if at == 0 {
+                    1.0
+                } else {
+                    (i as f32 / overlap as f32).min(1.0).sqrt()
+                };
                 let down = ((part.len() - i) as f32 / overlap as f32).min(1.0).sqrt();
                 out[at + i] += v * up * down;
             }
@@ -58,7 +66,11 @@ pub fn bed(source: &Stereo, seconds: f32, offset: f32) -> Stereo {
         out.truncate(n);
         out
     };
-    let mut out = Stereo { l: side(offset), r: side(offset + 0.37 * source.seconds()), lead: 0.0 };
+    let mut out = Stereo {
+        l: side(offset),
+        r: side(offset + 0.37 * source.seconds()),
+        lead: 0.0,
+    };
     let gain = 1.0 / rms(&out.l).max(rms(&out.r)).max(1e-6);
     for x in [&mut out.l, &mut out.r] {
         crate::dsp::scale(x, gain);
@@ -99,6 +111,27 @@ pub fn glass(lib: &Library, midi: f32, seconds: f32, rise: f32, fall: f32) -> Ve
     out
 }
 
+/// Two glasses that touch, at any pitch: a short clear tone, and the glitter above it.
+pub fn chip(lib: &Library, midi: f32, seconds: f32) -> Vec<f32> {
+    // The clearest tones of the two recordings are at 2257.7 and at 2125.5 Hz.
+    let mut out = vec![0.0; samples(seconds)];
+    for (name, from, hz, level) in [
+        ("earshot/glass-tap.mp3", 0.098, 2257.7, 0.0),
+        ("earshot/glass-cheers.mp3", 0.096, 2125.5, -5.0),
+    ] {
+        let sound = lib.get(name);
+        let part = sound.cut(from, sound.seconds()).peak_at(level).mid();
+        for (o, v) in out.iter_mut().zip(repitch(&part, hertz(midi) / hz)) {
+            *o += v;
+        }
+    }
+    filter(&mut out, &[Biquad::highpass(0.6 * hertz(midi), 0.7)]);
+    let gain = 1.0 / peak(&out).max(1e-6);
+    crate::dsp::scale(&mut out, gain);
+    fade(&mut out, 0.0005, 0.75 * seconds);
+    out
+}
+
 /// A soft sine far below everything, that sinks a little and dies away.
 pub fn sub(hz: f32, sink: f32, rise: f32, decay: f32) -> Vec<f32> {
     let n = samples(decay * 5.0);
@@ -129,27 +162,41 @@ pub fn key(lib: &Library, pack: &str, name: &str, take: usize) -> Option<Key> {
     let zone = &table[table.find(&format!("\"{name}\""))?..];
     let slice = |way: &str| {
         let list = &zone[zone.find(way)?..];
-        let list = &list[list.find("[[")? + 1..list.find("]]")? + 1];
+        let list = &list[list.find("[[")? + 1..=list.find("]]")?];
         let pieces: Vec<Vec<f32>> = list
             .split(']')
-            .map(|p| p.split(',').filter_map(|v| v.trim_matches(['[', ' ']).parse().ok()).collect())
+            .map(|p| {
+                p.split(',')
+                    .filter_map(|v| v.trim_matches(['[', ' ']).parse().ok())
+                    .collect()
+            })
             .filter(|p: &Vec<f32>| p.len() == 2)
             .collect();
         let piece = pieces.get(take % pieces.len().max(1))?;
         // The table counts samples at 44.1 kHz.
         let from = piece[0] / 44_100.0;
-        Some(sound.cut(from, from + piece[1] / 44_100.0).filter(&[Biquad::highpass(40.0, 0.7)]))
+        Some(
+            sound
+                .cut(from, from + piece[1] / 44_100.0)
+                .filter(&[Biquad::highpass(40.0, 0.7)]),
+        )
     };
     let mut down = slice("\"down\"")?;
     down.lead = down.onset();
     let mut up = slice("\"up\"")?;
     up.lead = up.onset();
-    Some(Key { down: down.fade(0.001, 0.01), up: up.fade(0.001, 0.01) })
+    Some(Key {
+        down: down.fade(0.001, 0.01),
+        up: up.fade(0.001, 0.01),
+    })
 }
 
 /// A sound from the kit with its peak at 0 dB, played at another speed, cut at `seconds`.
 pub fn piece(lib: &Library, name: &str, speed: f32, seconds: f32) -> Stereo {
-    lib.hit(name).cut(0.0, seconds * speed).repitch(speed).fade(0.0, 0.3 * seconds.min(2.0))
+    lib.hit(name)
+        .cut(0.0, seconds * speed)
+        .repitch(speed)
+        .fade(0.0, 0.3 * seconds.min(2.0))
 }
 
 /// Lets a sound ring like a body with these resonances: `(hertz, seconds, dB)`.
@@ -191,21 +238,25 @@ pub fn lowpassed(mut x: Vec<f32>, hz: f32) -> Vec<f32> {
     x
 }
 
-/// A copy that is a few semitones higher or lower.
-pub fn shifted(x: &[f32], interval: f32) -> Vec<f32> {
-    repitch(x, semitones(interval))
-}
-
 /// Small pieces of a recording: `count` loud places, each with a quick start and a soft end.
-pub fn crumbs(source: &[f32], count: usize, (short, long): (f32, f32), rng: &mut Rng) -> Vec<Vec<f32>> {
+pub fn crumbs(
+    source: &[f32],
+    count: usize,
+    (short, long): (f32, f32),
+    rng: &mut Rng,
+) -> Vec<Vec<f32>> {
     let hop = samples(0.004);
     let levels: Vec<f32> = source.chunks(hop).map(peak).collect();
     let top = levels.iter().fold(0.0_f32, |a, b| a.max(*b));
-    let loud: Vec<usize> = (0..levels.len()).filter(|&i| levels[i] > 0.16 * top).collect();
+    let loud: Vec<usize> = (0..levels.len())
+        .filter(|&i| levels[i] > 0.16 * top)
+        .collect();
     (0..count)
         .filter_map(|_| {
             let start = loud.get(rng.below(loud.len()))? * hop;
-            let mut out = source[start..(start + samples(rng.log_range(short, long))).min(source.len())].to_vec();
+            let mut out = source
+                [start..(start + samples(rng.log_range(short, long))).min(source.len())]
+                .to_vec();
             let n = out.len() as f32;
             for (i, v) in out.iter_mut().enumerate() {
                 let t = i as f32 / n;
@@ -219,7 +270,12 @@ pub fn crumbs(source: &[f32], count: usize, (short, long): (f32, f32), rng: &mut
 }
 
 /// Calls `place` at random moments, `density` times per second.
-pub fn scatter(rng: &mut Rng, (from, to): (f32, f32), density: impl Fn(f32) -> f32, mut place: impl FnMut(&mut Rng, f32)) {
+pub fn scatter(
+    rng: &mut Rng,
+    (from, to): (f32, f32),
+    density: impl Fn(f32) -> f32,
+    mut place: impl FnMut(&mut Rng, f32),
+) {
     let mut t = from;
     loop {
         let now = density(t);

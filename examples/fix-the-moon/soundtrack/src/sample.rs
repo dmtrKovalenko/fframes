@@ -19,11 +19,19 @@ pub struct Stereo {
 
 impl Stereo {
     pub fn silence(n: usize) -> Self {
-        Self { l: vec![0.0; n], r: vec![0.0; n], lead: 0.0 }
+        Self {
+            l: vec![0.0; n],
+            r: vec![0.0; n],
+            lead: 0.0,
+        }
     }
 
     pub fn mono(x: Vec<f32>) -> Self {
-        Self { r: x.clone(), l: x, lead: 0.0 }
+        Self {
+            r: x.clone(),
+            l: x,
+            lead: 0.0,
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -35,7 +43,11 @@ impl Stereo {
     }
 
     pub fn mid(&self) -> Vec<f32> {
-        self.l.iter().zip(&self.r).map(|(l, r)| 0.5 * (l + r)).collect()
+        self.l
+            .iter()
+            .zip(&self.r)
+            .map(|(l, r)| 0.5 * (l + r))
+            .collect()
     }
 
     /// The part between two times. Past the end there is silence.
@@ -46,7 +58,11 @@ impl Stereo {
             out.resize(samples(to - from), 0.0);
             out
         };
-        Self { l: part(&self.l), r: part(&self.r), lead: (self.lead - from).max(0.0) }
+        Self {
+            l: part(&self.l),
+            r: part(&self.r),
+            lead: (self.lead - from).max(0.0),
+        }
     }
 
     /// Starts just before the first loud moment and puts that moment on the cue.
@@ -85,32 +101,13 @@ impl Stereo {
         self.each(|x| dsp::scale(x, gain))
     }
 
-    /// Backwards. What was the attack is now the end, and that belongs on the cue.
-    pub fn reversed(mut self) -> Self {
-        self.lead = self.seconds() - self.lead;
-        self.each(|x| x.reverse())
-    }
-
     pub fn peak(&self) -> f32 {
         dsp::peak(&self.l).max(dsp::peak(&self.r))
-    }
-
-    /// The loudest 50 ms.
-    pub fn loudness(&self) -> f32 {
-        let hop = samples(0.05);
-        let top = |x: &[f32]| dsp::envelope(x, hop).into_iter().fold(0.0, f32::max);
-        top(&self.l).max(top(&self.r))
     }
 
     /// Scales the highest peak to `db` below full scale.
     pub fn peak_at(self, db: f32) -> Self {
         let gain = dsp::db(db) / self.peak().max(1e-6);
-        self.gain(gain)
-    }
-
-    /// Scales the loudest 50 ms to `db`.
-    pub fn loud_at(self, db: f32) -> Self {
-        let gain = dsp::db(db) / self.loudness().max(1e-6);
         self.gain(gain)
     }
 
@@ -145,7 +142,11 @@ pub struct Library {
 
 impl Library {
     pub fn new(root: PathBuf) -> Self {
-        Self { root, cache: Mutex::default(), problems: Mutex::default() }
+        Self {
+            root,
+            cache: Mutex::default(),
+            problems: Mutex::default(),
+        }
     }
 
     pub fn path(&self, name: &str) -> PathBuf {
@@ -153,15 +154,26 @@ impl Library {
     }
 
     pub fn report(&self, problem: String) {
-        self.problems.lock().unwrap_or_else(PoisonError::into_inner).push(problem);
+        self.problems
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(problem);
     }
 
     pub fn problems(&self) -> Vec<String> {
-        self.problems.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.problems
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn cached(&self, key: &str, load: impl FnOnce() -> Option<Stereo>) -> Arc<Stereo> {
-        if let Some(clip) = self.cache.lock().unwrap_or_else(PoisonError::into_inner).get(key) {
+        if let Some(clip) = self
+            .cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(key)
+        {
             return Arc::clone(clip);
         }
         let clip = Arc::new(load().unwrap_or_default());
@@ -182,7 +194,10 @@ impl Library {
 
     /// A sample to work on: a copy without its offset from zero.
     pub fn get(&self, name: &str) -> Stereo {
-        self.raw(name).as_ref().clone().filter(&[Biquad::highpass(18.0, 0.7)])
+        self.raw(name)
+            .as_ref()
+            .clone()
+            .filter(&[Biquad::highpass(18.0, 0.7)])
     }
 
     pub fn mono(&self, name: &str) -> Vec<f32> {
@@ -197,7 +212,9 @@ impl Library {
     /// Sound that is packed as base64 in a JavaScript file, and the text around it.
     pub fn packed(&self, name: &str) -> (Arc<Stereo>, String) {
         let text = std::fs::read_to_string(self.path(name)).unwrap_or_default();
-        let start = text.find("\"data\"").and_then(|i| Some(i + 7 + text[i + 7..].find('"')? + 1));
+        let start = text
+            .find("\"data\"")
+            .and_then(|i| Some(i + 7 + text[i + 7..].find('"')? + 1));
         let Some((start, end)) = start.and_then(|a| Some((a, a + text[a..].find('"')?))) else {
             self.report(format!("no sound in {name}"));
             return (Arc::default(), String::new());
@@ -267,9 +284,9 @@ pub fn decode(path: &Path) -> Option<Stereo> {
         run.stdout
     };
     let mut clip = Stereo::default();
-    for frame in bytes.chunks_exact(8) {
-        clip.l.push(f32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]));
-        clip.r.push(f32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]]));
+    for &[a, b, c, d, e, f, g, h] in bytes.as_chunks().0 {
+        clip.l.push(f32::from_le_bytes([a, b, c, d]));
+        clip.r.push(f32::from_le_bytes([e, f, g, h]));
     }
     Some(clip)
 }
