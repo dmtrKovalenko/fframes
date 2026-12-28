@@ -86,14 +86,7 @@ impl<'a> ImageData<'a> {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new_from_bytes(filename: &str, bytes: &'a [u8]) -> crate::Result<Self> {
-        let buffer = image::load_from_memory(bytes)?;
-        let image = usvgr::PreloadedImageData::new(
-            filename.to_owned(),
-            buffer.width(),
-            buffer.height(),
-            &buffer.to_rgba8().into_raw(),
-        );
-
+        let image = decode_image(filename, bytes)?;
         let metadata = ImageMetadata {
             width: image.width,
             height: image.height,
@@ -214,14 +207,21 @@ pub fn decode_image(
     filename: &str,
     data: &[u8],
 ) -> crate::error::Result<usvgr::PreloadedImageData> {
-    let buffer = image::load_from_memory(data)?;
+    let image = image::load_from_memory(data)?;
+    let has_alpha = image.color().has_alpha();
+    let (width, height) = (image.width(), image.height());
+    // A photo has tens of megabytes of pixels: convert and blend them without a copy.
+    let mut pixels = image.into_rgba8().into_raw();
+    if has_alpha {
+        crate::video_decoder::premultiply_alpha(&mut pixels);
+    }
 
-    Ok(usvgr::PreloadedImageData::new(
-        filename.to_owned(),
-        buffer.width(),
-        buffer.height(),
-        &buffer.to_rgba8().into_raw(),
-    ))
+    Ok(usvgr::PreloadedImageData {
+        id: filename.to_owned(),
+        data: Cow::Owned(pixels),
+        width,
+        height,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -265,5 +265,37 @@ impl ExifData {
         let exif = exifreader.read_from_container(&mut bufreader)?;
 
         Ok(ExifData(exif))
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use image::{DynamicImage, ImageFormat};
+
+    #[test]
+    fn decoded_pixels_are_premultiplied_rgba_for_every_color_type() {
+        let rgba = image::RgbaImage::from_fn(16, 16, |x, y| {
+            image::Rgba([x as u8 * 17, 200, y as u8 * 17, (y * 16 + x) as u8])
+        });
+        let rgba = DynamicImage::ImageRgba8(rgba);
+        for source in [
+            rgba.to_rgb8().into(),
+            rgba.to_luma8().into(),
+            rgba.to_luma_alpha8().into(),
+            rgba.to_rgb16().into(),
+            rgba.to_rgba16().into(),
+            rgba,
+        ] {
+            let source: DynamicImage = source;
+            let mut png = std::io::Cursor::new(Vec::new());
+            source.write_to(&mut png, ImageFormat::Png).unwrap();
+
+            let decoded = decode_image("image.png", png.get_ref()).unwrap();
+
+            let expected = usvgr::PreloadedImageData::blend_rgba_slice(&source.to_rgba8());
+            assert_eq!((decoded.width, decoded.height), (16, 16));
+            assert!(*decoded.data == *expected, "{:?}", source.color());
+        }
     }
 }
