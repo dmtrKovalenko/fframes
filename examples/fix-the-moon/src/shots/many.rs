@@ -387,10 +387,12 @@ fn perched(level: usize, j: usize, t: f32) -> Pose {
         ..base
     }
     .pose();
-    if level == 1 {
-        // The last of the seven opens its feathers on the way.
-        flying.grown = unfolded(j, t);
-    }
+    // They leave as sparks and open their feathers on the way.
+    flying.grown = if level == 1 {
+        unfolded(j, t)
+    } else {
+        unit(0.10, 0.85, k)
+    };
     if k < 0.8 {
         return flying;
     }
@@ -415,6 +417,23 @@ fn perched(level: usize, j: usize, t: f32) -> Pose {
         pose.glow += 0.5 * call;
     }
     between(&flying, &pose, ramp(0.8, 1.0, k))
+}
+
+/// The birds of a level while they are still sparks, on their way out of their parents.
+fn newborn<'a>(level: usize, t: f32) -> Batch<'a> {
+    Batch::new(count(level), move |j, out| {
+        let k = grown(level, j, t);
+        let power = ramp(0.0, 0.10, k) * (1.0 - ramp(0.40, 0.90, k));
+        if power <= 0.0 {
+            return;
+        }
+        let on = |t: f32| thread(level, j, grown(level, j, t), t);
+        let c = light(level, j).map(|v| v * power);
+        let at = on(t);
+        out.push(Stroke::line(on(t - 0.03), at, 0.014, c.map(|v| v * 14.0)));
+        out.push(Stroke::point(at, 0.026, c.map(|v| v * 46.0)));
+        out.push(Stroke::point(at, 0.095, c.map(|v| v * 4.0)));
+    })
 }
 
 /// Lights at the ends of the branches: for the water, the stones and the clouds.
@@ -457,6 +476,9 @@ fn grow(world: &mut World, t: f32, fine: f32) {
             world
                 .birds
                 .extend((0..count(level)).map(|j| perched(level, j, t)));
+            if level > 1 {
+                world.batches.push(newborn(level, t));
+            }
             continue;
         }
         let newest = level == TOP || t <= born(level + 1);
@@ -598,4 +620,36 @@ pub fn tree_camera(now: Moment) -> Camera {
     let high = lerp(0.42, 0.3 + 25.0 * s, ramp(RISE - 0.1, RISE + 1.1, t));
     let target = ROOT + V3::UP * high + v3(26.0, 0.0, -26.0) * (s * close);
     Camera::look_at(eye, target, 1250.0, 0.0, now.size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_seven_become_the_tree_without_a_jump() {
+        for i in 0..SEVEN {
+            for s in [0.3, 0.7, 1.0] {
+                // The threads of the shot before, and those of the grown tree.
+                assert!((bough(i, s, lift(i)) - arc(i, s)).length() < 1e-4);
+                let there = place(branch(1, i, s), 41.0);
+                assert!((bough(i, s, 41.0) - there).length() < 1e-4);
+                for frame in 0..60 {
+                    let t = lift(i) + frame as f32 / 30.0;
+                    let step = (bough(i, s, t + 1.0 / 30.0) - bough(i, s, t)).length();
+                    assert!(step < 0.2, "bird {i} jumps {step} m at {t}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_thread_starts_at_the_bird_that_called() {
+        for j in 0..count(2) {
+            for t in [40.1, 40.3, 41.0, 43.0] {
+                let gap = thread(2, j, 0.0, t) - bough(j / SEVEN, 1.0, t);
+                assert!(gap.length() < 1e-3, "{j} {t}");
+            }
+        }
+    }
 }
