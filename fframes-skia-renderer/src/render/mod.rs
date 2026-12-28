@@ -1235,12 +1235,20 @@ fn render_raster_image(
                 rendering_mode,
                 canvas,
                 alpha,
-                false,
+                None,
             );
         } else if let Some(pixels) = cache.video_pixels(video.pixels())
-            && let Some(image) = cache.image(&pixels).map(SkiaImage::image)
+            && let Some(image) = cache.image(&pixels)
         {
-            draw_raster_image(image, None, view_box, rendering_mode, canvas, alpha, true);
+            draw_raster_image(
+                image.image(),
+                None,
+                view_box,
+                rendering_mode,
+                canvas,
+                alpha,
+                Some(image),
+            );
         }
         return;
     }
@@ -1248,7 +1256,7 @@ fn render_raster_image(
     #[cfg(feature = "wgpu")]
     if let Some(layer) = fframes::resolve_wgpu_layer(img) {
         if let Some(image) = wgpu_layer::image(&layer, canvas, cache.shared_gpu) {
-            draw_raster_image(&image, None, view_box, rendering_mode, canvas, alpha, false);
+            draw_raster_image(&image, None, view_box, rendering_mode, canvas, alpha, None);
         } else if let Some(pixels) = layer.pixels()
             && let Some(image) = SkiaImage::new(&pixels)
         {
@@ -1259,23 +1267,23 @@ fn render_raster_image(
                 rendering_mode,
                 canvas,
                 alpha,
-                false,
+                None,
             );
         }
         return;
     }
 
-    let Some(sk_image) = cache.image(img).map(SkiaImage::image) else {
+    let Some(image) = cache.image(img) else {
         return;
     };
     draw_raster_image(
-        sk_image,
+        image.image(),
         None,
         view_box,
         rendering_mode,
         canvas,
         alpha,
-        true,
+        Some(image),
     );
 }
 
@@ -1328,11 +1336,10 @@ fn raster_transform((width, height): (u32, u32), view_box: usvgr::ViewBox) -> Op
 /// is laid out at when that is not its own (a video frame on the GPU is scaled to the size its
 /// pixels would have had).
 ///
-/// With `mipmaps` an image drawn below half its size is sampled from mipmaps, which Skia
-/// builds when the image is first drawn like this. Bilinear filtering alone reads 2x2
-/// source pixels per sample and skips the rest, which shows as moire and shimmer. Pass
-/// `false` for an image backed by a texture without mipmaps: Skia would copy it into a
-/// new texture on every draw.
+/// An image drawn below half its size is sampled from the mipmaps of `mipmaps`, the cached
+/// image `sk_image` belongs to. Bilinear filtering alone reads 2x2 source pixels per sample
+/// and skips the rest, which shows as moire and shimmer. Pass `None` for an image backed by a
+/// texture without mipmaps: Skia would copy it into a new texture on every draw.
 fn draw_raster_image(
     sk_image: &skia_safe::Image,
     size: Option<(u32, u32)>,
@@ -1340,7 +1347,7 @@ fn draw_raster_image(
     rendering_mode: usvgr::ImageRendering,
     canvas: &Canvas,
     alpha: f32,
-    mipmaps: bool,
+    mipmaps: Option<&SkiaImage>,
 ) {
     let (width, height) = size.unwrap_or((sk_image.width() as u32, sk_image.height() as u32));
     let Some(transform) = raster_transform((width, height), view_box) else {
@@ -1358,9 +1365,12 @@ fn draw_raster_image(
     canvas.concat(&transform);
 
     // The less reduced axis decides, like in the CPU renderer.
-    let minified = mipmaps
-        && rendering_mode == usvgr::ImageRendering::OptimizeQuality
-        && canvas.local_to_device_as_3x3().max_scale() < MIPMAP_SCALE;
+    let mipmaps = mipmaps.filter(|_| {
+        rendering_mode == usvgr::ImageRendering::OptimizeQuality
+            && canvas.local_to_device_as_3x3().max_scale() < MIPMAP_SCALE
+    });
+    let minified = mipmaps.is_some();
+    let sk_image = mipmaps.map_or(sk_image, SkiaImage::mipmapped);
     let mipmap_mode = if !minified {
         skia_safe::MipmapMode::None
     } else if canvas.recording_context().is_some() {
