@@ -481,7 +481,7 @@ fn grow(world: &mut World, t: f32, fine: f32) {
             }
             continue;
         }
-        let newest = level == TOP || t <= born(level + 1);
+        let newest = level == TOP || t < born(level + 1);
         let crowd = [0.0, 3.0, 2.4, 1.8, 1.3, 0.62, 0.17][level];
         let power = crowd * if newest { 1.0 } else { 0.5 };
         world.batches.push(Batch::new(count(level), move |j, out| {

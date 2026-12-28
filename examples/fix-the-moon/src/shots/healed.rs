@@ -76,7 +76,7 @@ pub fn shining(world: &mut World, t: f32) {
     // The air close to it glows. A moon out of focus has no sharp edge that could cut the
     // glow off, so there it lies in front.
     let glow = ramp(0.0, 0.2, age);
-    let air = if t > HOME {
+    let air = if t >= HOME {
         MOON_AT + (world.camera.eye - MOON_AT).normalize() * (RADIUS * 1.1)
     } else {
         MOON_AT
