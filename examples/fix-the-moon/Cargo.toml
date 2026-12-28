@@ -34,9 +34,5 @@ doctest = false
 name = "fix-the-moon"
 path = "src/main.rs"
 
-[[bin]]
-name = "look"
-path = "src/bin/look.rs"
-
 [lints]
 workspace = true

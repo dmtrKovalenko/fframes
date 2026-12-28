@@ -19,6 +19,7 @@ use crate::{
     bird::{self, Around, Pose},
     math::{V3, lerp, ramp, v3},
     moon::{HOLLOW, MOON, RADIUS, Skin, wound},
+    terminal::Line,
 };
 
 /// A small light.
@@ -49,8 +50,10 @@ pub struct Gold {
     /// How far it has run from the wound in meters along the surface.
     pub reach: f32,
     pub light: f32,
-    /// The light of the whole moon, 0 to 1.
+    /// The light of the whole moon.
     pub moon: f32,
+    /// How much wider the seams are, for a lens that can not see them otherwise.
+    pub wider: f32,
 }
 
 type Make<'a> = Box<dyn Fn(usize, &mut Vec<Stroke>) + Sync + Send + 'a>;
@@ -88,6 +91,8 @@ pub struct World<'a> {
     /// Where the finished moon stands. It lights the world with its gold and its glow.
     pub moon_at: V3,
     pub batches: Vec<Batch<'a>>,
+    /// Text that stands in the world.
+    pub lines: Vec<Line<'a>>,
     pub finish: Finish,
     /// How strong the shafts of light from the moon are.
     pub shafts: f32,
@@ -224,26 +229,46 @@ impl World<'_> {
         let gold = &self.gold;
         if gold.light > 0.0 || gold.moon > 0.0 {
             let along = out.dot(wound()).clamp(-1.0, 1.0).acos() * RADIUS;
-            let ragged = SMOKE.at(out * 0.7) * 16.0;
-            let here = ramp(gold.reach, gold.reach - 9.0, along + ragged);
-            let front = (-((along + ragged - gold.reach + 4.0) / 5.0).powi(2)).exp();
+            // It starts at the wound, and then runs faster here and slower there.
+            let ragged = (SMOKE.at(out * 0.7) - SMOKE.at(wound() * 0.7)) * 16.0;
+            // Short at first, and then a river.
+            let long = (0.25 + gold.reach * 0.7).min(9.0);
+            let here = ramp(gold.reach, gold.reach - long, along + ragged);
+            let front =
+                (-((along + ragged - gold.reach + long * 0.45) / (long * 0.55)).powi(2)).exp();
             let crack = MOON.skin.crack(out);
+            let lit = gold.moon.min(1.0);
             // Never thinner than a pixel, only dimmer.
-            let width = 0.16f32.hypot(pixel * 0.75);
-            let line = (-(crack / width).powi(2)).exp() * (0.16 / width).powf(0.55);
-            let around = (-crack / 2.1).exp() * 0.10;
-            let seam = (line + around) * crust * (here + front * 2.5) * gold.light;
-            for (c, tone) in [1.0, 0.56, 0.17].into_iter().enumerate() {
-                color[c] += seam * tone;
-            }
+            let thick = lerp(0.16, 0.55, lit) + gold.wider;
+            let width = thick.hypot(pixel * 0.75);
+            let line = (-(crack / width).powi(2)).exp() * (thick / width).powf(0.55);
+            // From close by the glow stays at the edge, from far away it is part of the line.
+            let soft = lerp(0.42, 2.1, ramp(0.012, 0.13, pixel));
+            let around = (-crack / soft).exp() * 0.10 * (1.0 - 0.6 * lit);
+            // The crack itself is full of it.
+            let steep = 1.0 - ramp(0.25, 0.6, hit.rest_normal.dot(out));
+            let full = steep
+                * ramp(1.1, 0.35, crack).max(lit * ramp(5.0, 3.0, crack))
+                * ramp(RADIUS - 5.0, RADIUS - 0.4, r);
+            let seam =
+                ((line + around) * crust + full * 1.6) * here * (1.0 + front * 2.5) * gold.light;
             if gold.moon > 0.0 {
                 // Lit from inside: bright highlands, darker seas, the relief still there.
-                let relief = 0.62 + 0.38 * normal.dot(v3(-0.45, 0.62, 0.64).normalize());
-                let edge = 0.55 + 0.45 * view.dot(placed.turned.out(out)).max(0.0).powf(0.4);
-                let face = place.albedo * relief * edge * gold.moon * crust;
-                for (c, tone) in [1.0, 0.97, 0.90].into_iter().enumerate() {
+                let relief = 0.50 + 0.50 * normal.dot(v3(-0.45, 0.62, 0.64).normalize());
+                let limb = 0.42 + 0.58 * view.dot(placed.turned.out(out)).max(0.0).powf(0.5);
+                // Metal lets no light through.
+                let metal = (-(crack / width).powi(2)).exp() * 0.96;
+                let sea = place.albedo * (place.albedo / 0.30).clamp(0.2, 1.4);
+                let face = sea * relief * limb * gold.moon * crust * (1.0 - metal);
+                for (c, tone) in [1.0, 0.93, 0.80].into_iter().enumerate() {
                     color[c] += face * tone;
                 }
+            }
+            for (c, tone) in [1.0, 0.56 - 0.10 * lit, 0.17 - 0.09 * lit]
+                .into_iter()
+                .enumerate()
+            {
+                color[c] += seam * tone;
             }
         }
         color
@@ -384,11 +409,21 @@ impl World<'_> {
         let (light, depth) = stones.shade(|hit| self.stone(hit, near));
         self.stars(&mut image, &depth, camera, true);
         self.put(&mut image, &light, &depth, &camera, true);
+        let lens = self.lens(camera, true);
+        if self.aperture > 0.3 {
+            // The water is close, but what it shows is not.
+            let width = image.width;
+            image = post::defocus(&image, |x, y| {
+                lens.blur(depth[y as usize * width + x as usize].min(1e5))
+            });
+        }
         // The last channel is how far away the reflected thing is.
         for (px, z) in image.px.iter_mut().zip(&depth) {
             px[3] = z.min(1e5);
         }
-        let lens = self.lens(camera, true);
+        for line in &self.lines {
+            line.draw(&mut image, &camera, &self.lamps, true);
+        }
         for batch in &self.batches {
             stroke::draw(&mut image, Some(&depth), &lens, batch.count, &batch.make);
         }
@@ -619,12 +654,6 @@ impl World<'_> {
 
     /// The picture as opaque RGBA bytes.
     pub fn render(&self) -> Vec<u8> {
-        self.render_with(|_| {})
-    }
-
-    /// Like [`World::render`]. `front` draws over the world, before the light of the
-    /// picture spreads in the lens.
-    pub fn render_with(&self, front: impl FnOnce(&mut Image)) -> Vec<u8> {
         let camera = self.camera;
         let [w, h] = camera.size;
         let half = camera.resized([w / 2, h / 2]);
@@ -674,6 +703,9 @@ impl World<'_> {
                 lens.blur(depth[i].min(water))
             });
         }
+        for line in &self.lines {
+            line.draw(&mut image, &camera, &self.lamps, false);
+        }
         let lens = self.lens(camera, false);
         for batch in &self.batches {
             stroke::draw(&mut image, Some(&depth), &lens, batch.count, &batch.make);
@@ -692,7 +724,6 @@ impl World<'_> {
             let strength = self.shafts;
             image.change(|x, y, p| add(p, scale(rays.sample(x * 0.25, y * 0.25), strength)));
         }
-        front(&mut image);
         let glow = post::bloom(&image);
         post::develop(&image, &glow, &self.finish)
     }

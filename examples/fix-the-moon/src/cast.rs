@@ -214,3 +214,29 @@ pub fn shake(pose: &mut Pose, start: f32, t: f32) {
 pub fn landing(at: f32, t: f32) -> f32 {
     flash(at, 0.10, t) * 0.8 + 0.25 * ring(at, 4.0, 0.12, t).max(0.0)
 }
+
+/// A pose between two others.
+pub fn between(a: &Pose, b: &Pose, k: f32) -> Pose {
+    let f = |a: f32, b: f32| lerp(a, b, k);
+    Pose {
+        at: a.at.lerp(b.at, k),
+        scale: f(a.scale, b.scale),
+        body: a.body.blend(&b.body, k),
+        head: a.head.blend(&b.head, k),
+        neck: f(a.neck, b.neck),
+        open: f(a.open, b.open),
+        flap: f(a.flap, b.flap),
+        bend: f(a.bend, b.bend),
+        twist: f(a.twist, b.twist),
+        load: f(a.load, b.load),
+        fan: f(a.fan, b.fan),
+        tail: f(a.tail, b.tail),
+        fluff: f(a.fluff, b.fluff),
+        beak: f(a.beak, b.beak),
+        lid: f(a.lid, b.lid),
+        legs: f(a.legs, b.legs),
+        glow: f(a.glow, b.glow),
+        grown: f(a.grown, b.grown),
+        plumage: a.plumage,
+    }
+}

@@ -17,7 +17,7 @@ use crate::{
 
 /// The color of the light that becomes the first bird.
 pub const AMBER: [f32; 3] = [1.0, 0.42, 0.10];
-const WHITE: [f32; 3] = [0.62, 0.60, 0.56];
+pub const WHITE: [f32; 3] = [0.62, 0.60, 0.56];
 /// Everything above has 14 letters: `> fix the moon`.
 const START: V3 = v3(-7.0 * CELL, 0.0, 0.0);
 /// The clouds begin this far below the line.
@@ -58,7 +58,6 @@ pub fn typed(now: Moment) -> Vec<u8> {
     let sent = ramp(REQUEST_ENTER, REQUEST_ENTER + 0.35, t);
     let dim = lerp(1.0, 0.45, sent);
     let grey = [0.16, 0.165, 0.18].map(|c| c * dim);
-    let shine = [];
     for (text, column, color) in [
         (">", 0.0, grey),
         (&REQUEST[..typed], 2.0, WHITE.map(|c| c * dim)),
@@ -68,8 +67,9 @@ pub fn typed(now: Moment) -> Vec<u8> {
             at: START + v3(column * CELL, 0.0, 0.0),
             em: crate::terminal::EM,
             color,
+            solid: 1.0,
         }
-        .draw(&mut image, &camera, &shine);
+        .draw(&mut image, &camera, &[], false);
     }
 
     // The cursor: it blinks, waits, warms up, shivers and lets go.

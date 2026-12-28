@@ -431,7 +431,8 @@ pub fn snapping(now: Moment) -> Vec<u8> {
         + v3(-0.15, -0.05, -0.15) * slow
         + wander(t * 15.0, 53) * (0.014 + 0.10 * shock);
     let bird = if t < SNAP { fighting(t).0 } else { thrown(t) };
-    let look = PLACE.lerp(bird, 0.85 * ramp(SNAP + 0.04, SNAP + 0.45, t));
+    // It falls out of the picture. The stone stays.
+    let look = PLACE.lerp(bird, 0.30 * ramp(SNAP + 0.04, SNAP + 0.45, t));
     let away = 1.0 - ramp(SNAP, SNAP + 0.4, t);
     let camera = Camera::look_at(
         eye,

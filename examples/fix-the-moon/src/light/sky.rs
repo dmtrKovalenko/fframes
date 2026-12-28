@@ -23,6 +23,9 @@ pub fn angle(y: f32, x: f32) -> f32 {
     if y < 0.0 { -r } else { r }
 }
 
+/// The color of the wave.
+const FIRE: [f32; 3] = [1.0, 0.66, 0.34];
+
 /// What the sky looks like at one moment.
 #[derive(Clone, Copy, Debug)]
 pub struct Sky {
@@ -39,8 +42,11 @@ pub struct Sky {
     pub key: [f32; 3],
     /// How far the wave of light has blown the storm away, as an angle from the moon.
     pub cleared: f32,
-    /// The brightness of the stars and the milky way.
+    /// How bright the clouds burn where the wave tears them apart.
+    pub front: f32,
+    /// The brightness of the stars, and of the milky way.
     pub stars: f32,
+    pub galaxy: f32,
     /// How far the clouds drifted, in radians.
     pub drift: f32,
 }
@@ -61,20 +67,28 @@ impl Sky {
         let mut color: [f32; 3] = std::array::from_fn(|i| {
             lerp(self.zenith[i], self.horizon[i], low) + self.glow[i] * spot
         });
-        if self.stars > 0.0 {
+        if self.galaxy > 0.0 {
             let [light, warm, pink, _] = GALAXY.at(d, 0.0);
-            let k = self.stars * 0.055 * ramp(0.02, 0.35, height);
+            let k = self.galaxy * 0.055 * ramp(0.02, 0.35, height);
             color[0] += k * (light * 0.62 + warm * 1.15 + pink * 0.9);
             color[1] += k * (light * 0.78 + warm * 0.78 + pink * 0.25);
             color[2] += k * (light * 1.15 + warm * 0.42 + pink * 0.7);
         }
+        let to = v3(0.0, MOON_HEIGHT, -1.0).normalize();
         let from_moon = if self.cleared > 0.0 {
-            let to = v3(0.0, MOON_HEIGHT, -1.0).normalize();
             angle((1.0 - d.dot(to).powi(2)).max(0.0).sqrt(), d.dot(to))
         } else {
             9.0
         };
-        let open = ramp(-0.10, 0.12, self.cleared - from_moon);
+        let ahead = self.cleared - from_moon;
+        let open = ramp(-0.10, 0.12, ahead);
+        // The clouds in front of the wave burn, and they are pushed along.
+        let edge = self.front * (-((ahead + 0.05) / 0.13).powi(2)).exp();
+        let push = if self.front > 0.0 && ahead < 0.12 {
+            0.34 * ((ahead - 0.12) / 0.40).exp()
+        } else {
+            0.0
+        };
         let mut left = 1.0;
         let mut cover = |clouds: Px, share: f32| {
             if share <= 0.0 {
@@ -83,8 +97,8 @@ impl Sky {
             let [sky, glow, moon, through] = clouds;
             let through = lerp(1.0, through, share);
             for (i, c) in color.iter_mut().enumerate() {
-                *c = *c * through
-                    + share * (self.ambient[i] * sky + self.glow[i] * glow + self.moon[i] * moon);
+                let lit = self.moon[i] * moon + edge * FIRE[i] * (moon + 0.25 * sky);
+                *c = *c * through + share * (self.ambient[i] * sky + self.glow[i] * glow + lit);
             }
             left *= through;
         };
@@ -92,7 +106,12 @@ impl Sky {
             cover(CLEAR.at(d, self.drift), open);
         }
         if open < 1.0 {
-            cover(STORM.at(d, self.drift), 1.0 - open);
+            let from = if push > 0.0 {
+                (d + to * push).normalize()
+            } else {
+                d
+            };
+            cover(STORM.at(from, self.drift), 1.0 - open);
         }
         [color[0], color[1], color[2], left]
     }

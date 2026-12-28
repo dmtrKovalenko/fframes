@@ -4,6 +4,7 @@ use crate::{
     light::{
         camera::Camera,
         image::Image,
+        scene::Lamp,
         text::{ADVANCE, CAPITAL, block, fill, outlines},
     },
     math::{V3, v3},
@@ -20,32 +21,36 @@ pub struct Line<'a> {
     pub at: V3,
     pub em: f32,
     pub color: [f32; 3],
-}
-
-/// Light that falls on the letters from close by.
-#[derive(Clone, Copy, Debug)]
-pub struct Shine {
-    pub at: V3,
-    pub light: [f32; 3],
+    /// 1 hides what is behind it, 0 is not there yet.
+    pub solid: f32,
 }
 
 impl Line<'_> {
-    pub fn draw(&self, image: &mut Image, camera: &Camera, shine: &[Shine]) {
+    /// Lamps close by light the letters a little. `mirror` draws the reflection in the
+    /// water.
+    pub fn draw(&self, image: &mut Image, camera: &Camera, lamps: &[Lamp], mirror: bool) {
+        let seen = |p: V3| if mirror { p.mirror() } else { p };
         let polygons = outlines(self.text, |[x, y]| {
-            let p = camera.project(self.at + v3(x * self.em, y * self.em, 0.0));
+            let p = camera.project(seen(self.at + v3(x * self.em, y * self.em, 0.0)));
             [p.x, p.y]
         });
-        fill(image, &polygons, |x, y| {
-            let p = on_wall(camera, self.at.z, x, y);
+        let near: Vec<&Lamp> = lamps
+            .iter()
+            .filter(|l| (l.at - self.at).length() < 12.0)
+            .collect();
+        // The water has to know how close the reflected letters are.
+        let far = mirror.then(|| camera.project(self.at).z);
+        fill(image, &polygons, far, |x, y| {
+            let p = seen(on_wall(camera, self.at.z, x, y));
             let mut c = self.color;
-            for s in shine {
-                let to = s.at - p;
+            for lamp in &near {
+                let to = lamp.at - p;
                 let lit = 1.0 / (to.dot(to) + 0.03);
-                for (c, l) in c.iter_mut().zip(s.light) {
-                    *c += l * lit * 0.8;
+                for (c, l) in c.iter_mut().zip(lamp.light) {
+                    *c += l * lit * 0.22;
                 }
             }
-            [c[0], c[1], c[2], 1.0]
+            [c[0], c[1], c[2], self.solid]
         });
     }
 }
@@ -87,6 +92,6 @@ impl Cursor {
             })
             .collect();
         let c = self.color;
-        fill(image, &vec![corners], |_, _| [c[0], c[1], c[2], 1.0]);
+        fill(image, &vec![corners], None, |_, _| [c[0], c[1], c[2], 1.0]);
     }
 }

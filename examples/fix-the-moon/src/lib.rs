@@ -1,4 +1,5 @@
 pub mod bird;
+pub mod captions;
 pub mod cast;
 pub mod clock;
 pub mod crowd;
@@ -13,8 +14,11 @@ pub mod swarm;
 pub mod terminal;
 
 use fframes::{
-    AudioMap, Color, Duration, FFramesContext, Frame, Svgr, Video, rendered_image, svgr,
+    AudioMap, AudioTimestamp::*, AudioTrack, Color, Duration, FFramesContext, Frame, Svgr, Video,
+    include_media_dir, rendered_image, svgr,
 };
+
+include_media_dir!(pub struct FixTheMoonMedia, "examples/fix-the-moon/media", stereo);
 
 #[derive(Debug)]
 pub struct FixTheMoon {
@@ -33,7 +37,10 @@ impl Video for FixTheMoon {
     }
 
     fn audio(&self) -> AudioMap<'_> {
-        AudioMap::none()
+        AudioMap::from([
+            AudioTrack::new("music.flac", Second(0.0)..Eof),
+            AudioTrack::new("effects.flac", Second(0.0)..Eof),
+        ])
     }
 
     fn render_frame<'a>(&'a self, frame: Frame, _ctx: &FFramesContext<'a, '_>) -> Svgr<'a> {
@@ -47,6 +54,8 @@ impl Video for FixTheMoon {
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080"
                  width={Self::WIDTH} height={Self::HEIGHT}>
                 <image href={picture.href()} x="0" y="0" width="1920" height="1080" />
+                {captions::log(t)}
+                {captions::card(t)}
             </svg>
         )
     }

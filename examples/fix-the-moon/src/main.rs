@@ -1,9 +1,9 @@
 use std::process::ExitCode;
 
-use fframes::{EncoderOptions, RenderOptions, Video, YuvMatrix, cli};
+use fframes::{EncoderOptions, RenderOptions, StaticMediaProvider, Video, YuvMatrix, cli};
 use fframes_skia_renderer::cli::SkiaRenderers;
 
-use fix_the_moon::FixTheMoon;
+use fix_the_moon::{FixTheMoon, FixTheMoonMedia};
 
 fn main() -> ExitCode {
     // `MOON_HEIGHT=540` paints a smaller picture for a quick look.
@@ -14,9 +14,11 @@ fn main() -> ExitCode {
     let video = FixTheMoon {
         size: [height * 16 / 9, height],
     };
+    let media = FixTheMoonMedia::prepare().expect("the media folder");
     cli::new(
         &video,
         RenderOptions {
+            media: Some(&media),
             video_encoder_options: EncoderOptions {
                 preferred_encoder: Some("libx264"),
                 codec_params: Some(&[("crf", "17"), ("preset", "medium")]),

@@ -405,10 +405,10 @@ pub fn tree_camera(now: Moment) -> Camera {
     let t = now.t;
     let s = size(t + 0.15);
     // The tree grows faster than the camera backs away.
-    let far = 2.6 + 122.0 * s.powf(0.94);
+    let far = 2.6 + 142.0 * s.powf(0.94);
     let turn = lerp(1.75, 0.80, glide(RISE, COMPLETE + 1.2, t));
     let high = 0.9 + 7.0 * s;
     let eye = ROOT + v3(turn.cos() * far, high, turn.sin() * far) + wander(t * 0.3, 71) * (0.1 * s);
-    let target = ROOT + V3::UP * (0.3 + 19.0 * s) + v3(26.0, 0.0, -26.0) * s;
+    let target = ROOT + V3::UP * (0.3 + 25.0 * s) + v3(26.0, 0.0, -26.0) * s;
     Camera::look_at(eye, target, 1250.0, 0.0, now.size)
 }

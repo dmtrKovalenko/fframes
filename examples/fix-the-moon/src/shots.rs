@@ -1,8 +1,13 @@
 //! The direction: who does what at every second, and where the camera looks.
 
 mod alone;
+mod assembly;
+mod healed;
+mod home;
+mod last;
 mod many;
 mod prompt;
+mod rescue;
 mod stubborn;
 mod work;
 
@@ -30,6 +35,19 @@ pub fn picture(t: f32, frame: u32, size: [usize; 2]) -> Vec<u8> {
         t if t < LIFT => work::together(now),
         t if t < work::AWAY => work::heave(now),
         t if t < ALL_RISE => work::aloft(now),
-        _ => work::wide(now),
+        t if t < FALTER => work::wide(now),
+        t if t < ASSEMBLY => rescue::caught(now),
+        t if t < assembly::NEAR => assembly::under(now),
+        t if t < assembly::GAP => assembly::slam(now),
+        t if t < HUSH => assembly::gap(now),
+        t if t < last::CLOSE => last::waiting(now),
+        t if t < last::EDGE => last::carrying(now),
+        t if t < IGNITION => last::click(now),
+        t if t < healed::CLOSE => healed::ignition(now),
+        t if t < healed::UPWARD => healed::before_it(now),
+        t if t < healed::VAST => healed::upward(now),
+        t if t < HOME => healed::vast(now),
+        t if t < BLACK => home::written(now),
+        _ => home::card(now),
     }
 }

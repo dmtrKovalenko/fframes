@@ -8,7 +8,7 @@ use rayon::prelude::*;
 use crate::{
     bird::Pose,
     cast::Fly,
-    clock::TAUT,
+    clock::{IGNITION, STARS, TAUT},
     light::{
         scene::{Batch, Lamp, World, lamp},
         stone::Placed,
@@ -16,7 +16,7 @@ use crate::{
     },
     math::{V3, bell, flash, hash, lerp, ramp, spread, v3},
     moon::MOON,
-    plan::{BIRDS, PIECES, Plan, TEAMS, moon_frame, team_of},
+    plan::{BIRDS, HEAVEN, PIECES, Plan, TEAMS, moon_frame, team_of},
     swarm::{FAMILIES, TOP, family, glyph, light, plumage},
 };
 
@@ -40,6 +40,8 @@ pub struct Crowd {
     pub teams: Vec<f32>,
     /// A bird that the shot draws itself.
     pub without: Option<usize>,
+    /// Nobody comes closer to the camera than this.
+    pub room: f32,
 }
 
 impl Crowd {
@@ -66,6 +68,7 @@ impl Crowd {
             lamps: 1.0,
             teams: vec![1.0; TEAMS.len()],
             without: None,
+            room: 0.0,
         }
     }
 
@@ -83,6 +86,7 @@ impl Crowd {
             thread,
             teams,
             without,
+            room,
             ..
         } = self;
         // Birds that are more than a few pixels large show their feathers.
@@ -91,7 +95,7 @@ impl Crowd {
         let (wide, high) = (camera.size[0] as f32 + 200.0, camera.size[1] as f32 + 200.0);
         let feathered = move |at: V3| {
             let z = (at - eye).dot(forward);
-            if !(0.25..near).contains(&z) {
+            if !(room.max(0.25)..near).contains(&z) {
                 return false;
             }
             let p = camera.project(at);
@@ -128,7 +132,22 @@ impl Crowd {
                     out.push(Stroke::line(point(a), point(b), radius, c));
                 }
             }
-            if z < 0.3 || feathered(at) {
+            if z < room.max(0.3) || feathered(at) {
+                return;
+            }
+            // The light of the moon turns them all into gold.
+            let warm = 0.72 * ramp(IGNITION, IGNITION + 0.5, t);
+            let c: [f32; 3] = std::array::from_fn(|k| lerp(c[k], team * GOLD[k], warm));
+            let star = now.star(j);
+            if t > STARS && (star > 0.0 || way.length() > 0.5) {
+                heavenly(
+                    out,
+                    j,
+                    [at - way, at],
+                    [z / camera.focal, power, star],
+                    c,
+                    t,
+                );
                 return;
             }
             let speed = way.length();
@@ -159,21 +178,64 @@ impl Crowd {
         const SAMPLES: usize = 12;
         for team in TEAMS.iter() {
             let n = team.birds.len();
-            let mut at = V3::ZERO;
-            for k in 0..SAMPLES {
-                at += self.seats[team.birds.start + k * n / SAMPLES].at;
-            }
+            let seats: [V3; SAMPLES] =
+                std::array::from_fn(|k| self.seats[team.birds.start + k * n / SAMPLES].at);
+            let share = 1.0 / SAMPLES as f32;
+            let at = seats.iter().fold(V3::ZERO, |sum, s| sum + *s * share);
+            // A crowd that is far apart lights everything a little and nothing much.
+            let wide = seats.iter().map(|s| (*s - at).length()).sum::<f32>() * share;
             let c = FAMILIES[team.family];
             let c: [f32; 3] = std::array::from_fn(|k| lerp(c[k], [1.0, 0.72, 0.45][k], 0.25));
             world.lamps.push(Lamp {
                 halo: 0.012,
                 ..lamp(
-                    at * (1.0 / SAMPLES as f32),
+                    at,
                     c,
                     0.18 * self.lamps * (n as f32).powf(0.9),
-                    14.0,
+                    14.0f32.max(wide * 1.1),
                 )
             });
+        }
+    }
+}
+
+/// The color of a bird in the light of the moon.
+const GOLD: [f32; 3] = [1.0, 0.68, 0.34];
+
+/// A bird on its way into the sky: smaller and whiter, until it twinkles. `pixel` is the
+/// size of a pixel at its distance, `power` its light as a bird, `star` how much of a star
+/// it is.
+fn heavenly(
+    out: &mut Vec<Stroke>,
+    j: usize,
+    [a, b]: [V3; 2],
+    [pixel, power, star]: [f32; 3],
+    color: [f32; 3],
+    t: f32,
+) {
+    let id = j as u32;
+    let light = HEAVEN[j].light;
+    let twinkle = 1.0 + 0.5 * (t * (4.0 + 5.0 * hash(id ^ 11)) + hash(id) * TAU).sin();
+    let radius = pixel * lerp(1.0, 0.85 + 0.40 * light.sqrt(), star);
+    // The faster it is, the thinner is its light.
+    let long = (b - a).length() / pixel;
+    let thin = 1.6 / (1.6 + long);
+    let power = lerp(power * 1.5 * thin, light * 1.7 * twinkle, star);
+    let white = [1.0, 0.94, 0.86];
+    let c: [f32; 3] = std::array::from_fn(|k| lerp(color[k], white[k], 0.75 * star) * power);
+    out.push(Stroke::line(a, b, radius, c));
+    if light > 0.75 && star > 0.6 {
+        // The brightest ones have rays.
+        let long = pixel * 9.0 * light.min(2.0) * twinkle * ramp(0.6, 1.0, star);
+        for way in [v3(1.0, 0.0, 0.0), V3::UP] {
+            for sign in [-1.0, 1.0] {
+                out.push(Stroke {
+                    a: b,
+                    b: b + way * (sign * long),
+                    radius: [pixel * 0.9, pixel * 0.5],
+                    color: [c.map(|c| c * 0.35), [0.0; 3]],
+                });
+            }
         }
     }
 }
@@ -203,7 +265,8 @@ pub fn dressed(j: usize, at: V3, velocity: V3, t: f32) -> Pose {
         fan: lerp(0.15, 0.6, hovers),
         look: [0.25 * spread(id ^ 8), -0.2 * hovers],
         plumage: plumage(family(TOP, j)),
-        glow: 0.9,
+        // Against the bright moon they are only shadows.
+        glow: lerp(0.9, 0.12, ramp(IGNITION, IGNITION + 1.5, t)),
         ..Default::default()
     }
     .pose()

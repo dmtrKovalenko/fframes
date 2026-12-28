@@ -123,8 +123,13 @@ pub fn block([x, y]: [f32; 2], [w, h]: [f32; 2], round: f32, angle: f32) -> Vec<
 }
 
 /// Fills polygons with exact coverage. `shade` gives the light at a pixel and how opaque
-/// it is.
-pub fn fill(image: &mut Image, polygons: &Outline, shade: impl Fn(f32, f32) -> [f32; 4] + Sync) {
+/// it is. `far` is written into the last channel.
+pub fn fill(
+    image: &mut Image,
+    polygons: &Outline,
+    far: Option<f32>,
+    shade: impl Fn(f32, f32) -> [f32; 4] + Sync,
+) {
     let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
     for [x, y] in polygons.iter().flatten() {
         (x0, y0) = (x0.min(*x), y0.min(*y));
@@ -173,6 +178,11 @@ pub fn fill(image: &mut Image, polygons: &Outline, shade: impl Fn(f32, f32) -> [
                 let out = &mut line[x as usize];
                 for k in 0..3 {
                     out[k] = c[k] * alpha + out[k] * (1.0 - alpha);
+                }
+                if let Some(far) = far
+                    && alpha > 0.3
+                {
+                    out[3] = far;
                 }
             }
         });

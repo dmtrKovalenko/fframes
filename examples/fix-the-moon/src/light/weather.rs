@@ -204,7 +204,7 @@ pub static CLEAR: LazyLock<Panorama> = LazyLock::new(|| {
 /// The milky way: its light, its warm core and how dense its stars are.
 pub static GALAXY: LazyLock<Panorama> = LazyLock::new(|| {
     let axis = galaxy_axis();
-    let core = v3(-0.42, 0.34, -0.85).normalize();
+    let core = galaxy_core();
     Panorama::build("galaxy", |d| {
         let noise = |f: f32, seed: f32| SMOKE.at(d * f + v3(seed, seed * 0.7, seed * 0.3));
         let bend = 0.10 * noise(0.55, 0.1) + 0.04 * noise(1.7, 0.4);
@@ -227,4 +227,9 @@ pub static GALAXY: LazyLock<Panorama> = LazyLock::new(|| {
 
 pub fn galaxy_axis() -> V3 {
     v3(0.80, 0.52, -0.30).normalize()
+}
+
+/// Its brightest place.
+pub fn galaxy_core() -> V3 {
+    v3(-0.42, 0.34, -0.85).normalize()
 }

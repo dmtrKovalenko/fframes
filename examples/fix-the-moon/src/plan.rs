@@ -6,8 +6,12 @@ use std::{f32::consts::TAU, ops::Range, sync::LazyLock};
 use rayon::prelude::*;
 
 use crate::{
-    clock::{ALL_RISE, BURST, HUSH, LIFT, LOCKS, STREAM, TAUT, lock},
-    light::{stone::Placed, volume::SMOKE},
+    clock::{ALL_RISE, BURST, CLICK, HUSH, IGNITION, LIFT, LOCKS, STARS, STREAM, TAUT, lock},
+    light::{
+        stone::Placed,
+        volume::SMOKE,
+        weather::{galaxy_axis, galaxy_core},
+    },
     math::{
         Frame3, V3, bell, direction, flash, glide, hash, lerp, ramp, settle, spread, track, unit,
         v3, wander,
@@ -98,6 +102,19 @@ impl Piece {
     /// Where it is at `t`. `moon` is how the moon is turned.
     pub fn at(&self, t: f32, moon: &Frame3) -> Placed {
         let center = MOON.stones[self.stone].center;
+        if self.stone == 0 {
+            // Nobody but the first bird touches the last pebble.
+            return if t < CLICK {
+                self.rest
+            } else {
+                Placed {
+                    stone: 0,
+                    at: MOON_AT + moon.out(center),
+                    turned: *moon,
+                    ember: 0.6,
+                }
+            };
+        }
         if self.hangs {
             // The shell closes its cracks before the first piece comes.
             let k = glide(72.5, lock(0) - 0.2, t);
@@ -155,6 +172,25 @@ impl Piece {
             ember: lerp(self.rest.ember, 0.6, go),
         }
     }
+}
+
+/// The place of the last pebble in [`PIECES`].
+pub static PEBBLE: LazyLock<usize> =
+    LazyLock::new(|| PIECES.iter().position(|p| p.stone == 0).unwrap_or(0));
+
+/// How many of the pieces are in their places.
+pub fn placed(t: f32) -> usize {
+    PIECES
+        .iter()
+        .filter(|p| {
+            p.hangs
+                || if p.stone == 0 {
+                    t >= CLICK
+                } else {
+                    t >= p.lock
+                }
+        })
+        .count()
 }
 
 /// How the moon is turned.
@@ -459,6 +495,9 @@ impl Plan {
             let e = u * u * (3.0 - 2.0 * u);
             return self.drift(bezier(from, b, c, to, e), e, 7.0);
         }
+        if t >= IGNITION {
+            return self.risen(j);
+        }
         let to = self.ring(id);
         let done = free + 2.4;
         if t >= done {
@@ -480,6 +519,50 @@ impl Plan {
             p = MOON_AT + (p - MOON_AT) * ((RADIUS + 9.0) / far.max(1.0));
         }
         p
+    }
+
+    /// The light of the moon throws the birds away, and they hang in the air like sparks.
+    fn blown(&self, id: u32) -> V3 {
+        let from = self.ring(id);
+        let out = from - MOON_AT;
+        let far = out.length();
+        let age = self.t - IGNITION - (far - RADIUS) / 260.0;
+        if age <= 0.0 {
+            return from;
+        }
+        let slow = (1.0 - (-1.7 * age).exp()) / 1.7;
+        let wild = direction(id ^ 0x63);
+        let speed = out * (lerp(25.0, 250.0, hash(id ^ 0x61).powf(1.5)) / far)
+            + V3::UP * lerp(2.0, 60.0, hash(id ^ 0x62).powi(2))
+            + wild * lerp(10.0, 130.0, hash(id ^ 0x64));
+        // Then they rise slowly in the warm air.
+        let p = from + speed * slow + V3::UP * (1.8 * age * hash(id ^ 0x65));
+        self.drift(p, 0.4, 14.0 * ramp(0.0, 2.5, age)).max_y(0.6)
+    }
+
+    /// On its way from the moon to the place that it has as a star. All of them take the
+    /// same river: to the core of the milky way, and then along it.
+    fn risen(&self, j: usize) -> V3 {
+        let id = j as u32;
+        let from = self.blown(id);
+        let u = unit(leaves(id), arrives(id), self.t);
+        if u <= 0.0 {
+            return from;
+        }
+        let away = from - WATCH;
+        let near = away.length();
+        let (a, c) = (away * (1.0 / near), HEAVEN[j].at);
+        let mouth = galaxy_core() + direction(id ^ 0x66) * (0.05 + 0.16 * hash(id ^ 0x67).powi(2));
+        let e = u * u * (3.0 - 2.0 * u);
+        let bend = lerp(0.9, 1.5, hash(id ^ 0x68)) * e * (1.0 - e);
+        let d = a * ((1.0 - e) * (1.0 - e)) + mouth * (2.0 * bend) + c * (e * e);
+        WATCH + d.normalize() * (near * (DOME / near).powf(e))
+    }
+
+    /// How much bird `j` looks like a star.
+    pub fn star(&self, j: usize) -> f32 {
+        let id = j as u32;
+        ramp(0.45, 1.0, unit(leaves(id), arrives(id), self.t))
     }
 
     /// Birds that fly together make the same detours.
@@ -509,6 +592,60 @@ impl Plan {
     }
 }
 
+// ---- the stars -------------------------------------------------------------------------
+
+/// Where the sky full of birds is seen from, and how far away it is.
+const WATCH: V3 = v3(0.0, 2.0, 130.0);
+const DOME: f32 = 5000.0;
+
+/// When a bird leaves for its place in the sky: many at first, the last ones one by one.
+fn leaves(id: u32) -> f32 {
+    STARS + 0.05 + 5.2 * hash(id ^ 0x69).powf(1.8)
+}
+
+fn arrives(id: u32) -> f32 {
+    leaves(id) + lerp(2.6, 5.4, hash(id ^ 0x6a))
+}
+
+/// How many birds have not become stars yet, with the first one, that never does.
+pub fn left_over(t: f32) -> usize {
+    static ARRIVALS: LazyLock<Vec<f32>> = LazyLock::new(|| {
+        let mut all: Vec<f32> = (0..BIRDS as u32).map(arrives).collect();
+        all.sort_by(f32::total_cmp);
+        all
+    });
+    BIRDS - ARRIVALS.partition_point(|at| *at <= t).min(BIRDS - 1)
+}
+
+/// The star that a bird becomes.
+#[derive(Clone, Copy, Debug)]
+pub struct Star {
+    pub at: V3,
+    pub light: f32,
+}
+
+/// One for every bird. Most of them live in the milky way.
+pub static HEAVEN: LazyLock<Vec<Star>> = LazyLock::new(|| {
+    let axis = galaxy_axis();
+    (0..BIRDS as u32)
+        .into_par_iter()
+        .map(|id| {
+            let mut at = direction(id ^ 0x71);
+            if hash(id ^ 0x72) < 0.72 {
+                let off = at.dot(axis);
+                at = (at - axis * (off * (1.0 - 0.16 * hash(id ^ 0x73).sqrt()))).normalize();
+                at = (at + axis * (0.085 * bell(id ^ 0x74))).normalize();
+            }
+            // Only those above the horizon can be seen.
+            let at = v3(at.x, at.y.abs().max(0.01), at.z).normalize();
+            Star {
+                at,
+                light: (0.018 * (1.0 - hash(id ^ 0x75)).max(1e-5).powf(-0.60)).min(2.6),
+            }
+        })
+        .collect()
+});
+
 /// Where on the surface of the whole moon bird `j` belongs, around the middle of the moon.
 pub fn crust(j: usize) -> V3 {
     DUTIES[j].crust * RADIUS
@@ -524,48 +661,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scouts() {
-        // Who hovers alone at the edge of its crowd, with a view of the moon behind it?
-        let plan = Plan::new(71.25);
-        let team = TEAMS.iter().find(|t| t.piece == 11).unwrap();
-        let stone = plan.placed[11].at;
-        let to = v3(112.0, 0.0, 165.0).normalize();
-        let mut list: Vec<(f32, usize)> = team
-            .birds
-            .clone()
-            .map(|j| ((plan.bird(j) - stone).dot(to), j))
-            .collect();
-        list.sort_by(|a, b| b.0.total_cmp(&a.0));
-        println!("stone {stone:?}");
-        for (d, j) in &list[..24] {
-            let p = plan.bird(*j) - stone;
-            println!(
-                "bird {} out {d:.1} at {:.1} {:.1} {:.1} thread {:.1}",
-                j + 1,
-                p.x,
-                p.y,
-                p.z,
-                (plan.bird(*j) - plan.knot(*j)).length()
-            );
-        }
-    }
-
-    #[test]
-    fn crews() {
-        for team in TEAMS.iter() {
-            let p = &PIECES[team.piece];
+    fn slots() {
+        let to = crate::moon::wound();
+        let right = V3::UP.cross(to).normalize();
+        let up = to.cross(right);
+        for (i, p) in PIECES.iter().enumerate() {
             let s = &MOON.stones[p.stone];
+            let c = s.center.normalize();
+            let far = c.dot(to).acos() * RADIUS;
+            let turn = c.dot(up).atan2(c.dot(right)).to_degrees();
             println!(
-                "team piece {:2} stone {:2} ring {} family {} birds {:5} lift {:5.1} lock {:6.3} reach {:4.1}",
-                team.piece,
+                "slot {i:2} stone {:2} ring {} hangs {} lock {:6.3} far {far:5.1} turn {turn:6.1} at {:6.1} {:6.1} {:6.1} reach {:4.1} rest {:6.0} {:5.0} {:5.0}",
                 p.stone,
                 s.ring,
-                team.family,
-                team.birds.len(),
-                p.lift,
+                p.hangs,
                 p.lock,
-                s.reach
+                MOON_AT.x + c.x * RADIUS,
+                MOON_AT.y + c.y * RADIUS,
+                MOON_AT.z + c.z * RADIUS,
+                s.reach,
+                p.rest.at.x,
+                p.rest.at.y,
+                p.rest.at.z
             );
         }
+        println!(
+            "slot wound {:?} right {right:?} up {up:?}",
+            to * RADIUS + MOON_AT
+        );
     }
 }

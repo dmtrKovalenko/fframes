@@ -110,21 +110,25 @@ pub fn night() -> Sky {
         moon: [0.0; 3],
         key: [0.17, 0.24, 0.31],
         cleared: 0.0,
+        front: 0.0,
         stars: 0.0,
+        galaxy: 0.0,
         drift: 0.0,
     }
 }
 
 pub fn moonlit() -> Sky {
     Sky {
-        zenith: [0.006, 0.014, 0.040],
-        horizon: [0.020, 0.052, 0.098],
+        zenith: [0.0065, 0.0095, 0.036],
+        horizon: [0.022, 0.046, 0.088],
         glow: [0.0; 3],
-        ambient: [0.020, 0.034, 0.062],
-        moon: [0.12, 0.14, 0.17],
+        ambient: [0.018, 0.026, 0.055],
+        moon: [0.155, 0.135, 0.125],
         key: [0.020, 0.030, 0.042],
         cleared: 9.0,
-        stars: 1.0,
+        front: 0.0,
+        stars: 0.55,
+        galaxy: 2.6,
         drift: 0.0,
     }
 }
@@ -161,6 +165,7 @@ impl Moment {
             gold: Gold::default(),
             moon_at: MOON_AT,
             batches: Vec::new(),
+            lines: Vec::new(),
             finish: Finish {
                 frame: self.frame,
                 exposure: 2.0,
