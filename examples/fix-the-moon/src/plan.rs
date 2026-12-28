@@ -1,0 +1,571 @@
+//! The flight plan: which bird carries which piece, and where every bird and every stone
+//! is at any time. Nothing is simulated, so every frame can be painted on its own.
+
+use std::{f32::consts::TAU, ops::Range, sync::LazyLock};
+
+use rayon::prelude::*;
+
+use crate::{
+    clock::{ALL_RISE, BURST, HUSH, LIFT, LOCKS, STREAM, TAUT, lock},
+    light::{stone::Placed, volume::SMOKE},
+    math::{
+        Frame3, V3, bell, direction, flash, glide, hash, lerp, ramp, settle, spread, track, unit,
+        v3, wander,
+    },
+    moon::{MOON, RADIUS},
+    stage::{MOON_AT, ROOT, askew, broken, hangs},
+    swarm::{SEVEN, TOP, TREE, count, leaf},
+};
+
+pub const BIRDS: usize = count(TOP);
+
+// ---- the stones ------------------------------------------------------------------------
+
+/// One stone on its way from the water into the moon.
+#[derive(Clone, Copy, Debug)]
+pub struct Piece {
+    pub stone: usize,
+    pub rest: Placed,
+    hangs: bool,
+    /// It leaves the water, it starts for the moon, it is in its place.
+    pub lift: f32,
+    go: f32,
+    pub lock: f32,
+    rise: f32,
+}
+
+/// A stone waits this far outside of its gap, and then falls in.
+const STAGE: f32 = 24.0;
+const APPROACH: f32 = 0.85;
+
+/// The stones in the order of [`broken`]: the largest fallen one is the first.
+pub static PIECES: LazyLock<Vec<Piece>> = LazyLock::new(|| {
+    let rest = broken();
+    let falls = |p: &Placed| !hangs(p.stone);
+    let size = |i: usize| MOON.stones[rest[i].stone].reach;
+    let mut order: Vec<usize> = (0..rest.len())
+        .filter(|i| falls(&rest[*i]) && rest[*i].stone != 0)
+        .collect();
+    // The gap closes from the outside in.
+    order.sort_by_key(|i| (10 - MOON.stones[rest[*i].stone].ring, *i));
+    let all: f32 = order.iter().map(|i| size(*i)).sum();
+    let mut locks = vec![0.0; rest.len()];
+    let mut sum = 0.0;
+    for i in order {
+        locks[i] = lock(((sum / all * LOCKS as f32) as usize).min(LOCKS - 1));
+        sum += size(i);
+    }
+    rest.iter()
+        .enumerate()
+        .map(|(i, rest)| {
+            let id = i as u32 * 17 + 3;
+            let lift = if i == 0 {
+                LIFT
+            } else {
+                ALL_RISE + 0.1 + 1.3 * hash(id)
+            };
+            Piece {
+                stone: rest.stone,
+                rest: *rest,
+                hangs: !falls(rest),
+                lift,
+                go: if i == 0 { 70.6 } else { lift + 1.2 },
+                lock: locks[i],
+                rise: if i == 0 {
+                    40.0
+                } else {
+                    22.0 + 34.0 * hash(id ^ 1)
+                },
+            }
+        })
+        .collect()
+});
+
+/// The moon trembles when a piece falls into its place.
+fn tremble(t: f32) -> V3 {
+    let mut sum = V3::ZERO;
+    for i in 0..LOCKS {
+        let k = flash(lock(i), 0.09, t);
+        if k > 0.01 {
+            let swing = ((t - lock(i)) * 46.0).cos();
+            sum += direction(i as u32 + 70) * (0.55 * k * swing);
+        }
+    }
+    sum
+}
+
+impl Piece {
+    /// Where it is at `t`. `moon` is how the moon is turned.
+    pub fn at(&self, t: f32, moon: &Frame3) -> Placed {
+        let center = MOON.stones[self.stone].center;
+        if self.hangs {
+            // The shell closes its cracks before the first piece comes.
+            let k = glide(72.5, lock(0) - 0.2, t);
+            let broken = askew(1.0);
+            let loose = broken.into_local(self.rest.at - MOON_AT) - center;
+            let turned = Frame3 {
+                x: broken.into_local(self.rest.turned.x),
+                y: broken.into_local(self.rest.turned.y),
+                z: broken.into_local(self.rest.turned.z),
+            };
+            return Placed {
+                stone: self.stone,
+                at: MOON_AT + moon.out(center + loose * (1.0 - k)) + tremble(t),
+                turned: moon.after(&turned.blend(&Frame3::IDENTITY, k)),
+                ember: self.rest.ember,
+            };
+        }
+        if t <= self.lift {
+            return self.rest;
+        }
+        let slot = MOON_AT + moon.out(center);
+        if t >= self.lock {
+            return Placed {
+                stone: self.stone,
+                at: slot + tremble(t),
+                turned: *moon,
+                ember: 0.6 + 2.6 * flash(self.lock, 0.16, t),
+            };
+        }
+        let id = self.stone as u32 * 5;
+        let out = moon.out(center.normalize());
+        let arrive = self.lock - APPROACH;
+        let high = self.rise * glide(self.lift, self.lift + 6.5, t).max(ramp(self.go, arrive, t));
+        let sway = wander(t * 0.35, id) * (1.3 * ramp(self.lift + 1.0, self.lift + 4.0, t));
+        let up = self.rest.at + V3::UP * high + sway;
+        let go = glide(self.go, arrive, t);
+        let mut at = up.lerp(slot + out * STAGE, go);
+        // Around the moon, not through it.
+        let from = at - MOON_AT;
+        let far = from.length();
+        let room = center.length() + STAGE;
+        if far < room {
+            at = MOON_AT + from * (room / far.max(1.0));
+        }
+        at += out * (-STAGE * unit(arrive, self.lock, t).powf(2.3));
+        let rock = 0.05 * ramp(self.lift, self.lift + 1.0, t) * (t * 1.1 + hash(id) * TAU).sin();
+        Placed {
+            stone: self.stone,
+            at,
+            turned: self
+                .rest
+                .turned
+                .turn(direction(id ^ 9), rock)
+                .blend(moon, go),
+            ember: lerp(self.rest.ember, 0.6, go),
+        }
+    }
+}
+
+/// How the moon is turned.
+pub fn moon_frame(t: f32) -> Frame3 {
+    askew(1.0 - glide(ALL_RISE, lock(9), t))
+}
+
+// ---- the birds -------------------------------------------------------------------------
+
+/// The birds that carry one stone. All of them have grown on the same bough.
+#[derive(Clone, Debug)]
+pub struct Team {
+    pub piece: usize,
+    pub family: usize,
+    pub birds: Range<usize>,
+    /// The middle of its leaves in the grown tree and of its place in the moon.
+    leaves: V3,
+    place: V3,
+}
+
+/// Large stones get many birds, so that every bird carries about the same.
+pub static TEAMS: LazyLock<Vec<Team>> = LazyLock::new(|| {
+    let weight = |i: usize| MOON.stones[PIECES[i].stone].reach.powi(2);
+    let mut load = [0.0f32; SEVEN];
+    let mut members: [Vec<usize>; SEVEN] = Default::default();
+    for (i, piece) in PIECES.iter().enumerate() {
+        if piece.hangs || piece.stone == 0 {
+            continue;
+        }
+        let least = (0..SEVEN)
+            .min_by(|a, b| load[*a].total_cmp(&load[*b]))
+            .unwrap_or(0);
+        load[least] += weight(i);
+        members[least].push(i);
+    }
+    let crowd = count(TOP - 1);
+    let mut teams = Vec::new();
+    for (family, pieces) in members.iter().enumerate() {
+        let mut from = family * crowd;
+        let end = from + crowd;
+        for (n, piece) in pieces.iter().enumerate() {
+            let share = (crowd as f32 * weight(*piece) / load[family]) as usize;
+            let to = if n + 1 == pieces.len() {
+                end
+            } else {
+                from + share
+            };
+            let leaves = TREE[TOP][from..to]
+                .iter()
+                .fold(V3::ZERO, |sum, n| sum + n.at)
+                * (1.0 / (to - from) as f32);
+            teams.push(Team {
+                piece: *piece,
+                family,
+                birds: from..to,
+                leaves,
+                place: MOON.stones[PIECES[*piece].stone].center.normalize() * RADIUS,
+            });
+            from = to;
+        }
+    }
+    teams.sort_by_key(|t| t.piece);
+    teams
+});
+
+/// What one bird does.
+#[derive(Clone, Copy, Debug)]
+struct Duty {
+    team: u16,
+    /// Its place on the surface of the whole moon.
+    crust: V3,
+    /// Where its thread is tied, from the middle of the stone.
+    knot: V3,
+    /// From the knot to the bird while the stone lies on the plain.
+    pull: V3,
+}
+
+static DUTIES: LazyLock<Vec<Duty>> = LazyLock::new(|| {
+    let mut duties = vec![
+        Duty {
+            team: 0,
+            crust: V3::UP,
+            knot: V3::ZERO,
+            pull: V3::UP,
+        };
+        BIRDS
+    ];
+    let lists: Vec<Vec<(usize, Duty)>> = TEAMS
+        .par_iter()
+        .enumerate()
+        .map(|(index, team)| {
+            let piece = &PIECES[team.piece];
+            let stone = &MOON.stones[piece.stone];
+            let turned = &piece.rest.turned;
+            let (mut edge, mut face, mut top) = (Vec::new(), Vec::new(), Vec::new());
+            for (at, normal) in stone.at.iter().zip(&stone.normal) {
+                let r = at.length();
+                let out = *at * (1.0 / r);
+                if r > RADIUS - 2.5 && normal.dot(out) > 0.35 {
+                    if MOON.skin.crack(out) < 0.9 {
+                        edge.push(out);
+                    } else {
+                        face.push(out);
+                    }
+                }
+                let world = turned.out(*normal);
+                let high = piece.rest.at.y + turned.out(*at - stone.center).y;
+                if world.y > -0.15 && high > 1.2 {
+                    top.push((*at - stone.center, world));
+                }
+            }
+            if edge.is_empty() && face.is_empty() {
+                // Its outside is too small for a corner. The furthest ones will do.
+                let far = stone.at.iter().map(|p| p.length()).fold(0.0, f32::max);
+                face.extend(
+                    stone
+                        .at
+                        .iter()
+                        .filter(|p| p.length() > far - 1.2)
+                        .map(|p| p.normalize()),
+                );
+            }
+            let pick = |list: &Vec<V3>, id: u32| list[(hash(id) * list.len() as f32) as usize];
+            team.birds
+                .clone()
+                .map(|j| {
+                    let id = j as u32;
+                    let on_edge = edge.len() > 8 && (hash(id ^ 0x31) < 0.62 || face.is_empty());
+                    let crust = if on_edge {
+                        pick(&edge, id ^ 0x32)
+                    } else if face.is_empty() {
+                        (stone.center.normalize() + direction(id ^ 0x36) * 0.035).normalize()
+                    } else {
+                        pick(&face, id ^ 0x32)
+                    };
+                    let (knot, normal) = if top.is_empty() {
+                        (V3::ZERO, V3::UP)
+                    } else {
+                        top[(hash(id ^ 0x33) * top.len() as f32) as usize]
+                    };
+                    let ahead =
+                        (normal * 0.42 + V3::UP * 0.95 + direction(id ^ 0x34) * 0.24).normalize();
+                    let long = 3.0 + stone.reach * lerp(0.55, 1.45, hash(id ^ 0x35).powf(0.8));
+                    let duty = Duty {
+                        team: index as u16,
+                        crust,
+                        knot,
+                        pull: ahead * long,
+                    };
+                    (j, duty)
+                })
+                .collect()
+        })
+        .collect();
+    for (j, duty) in lists.into_iter().flatten() {
+        duties[j] = duty;
+    }
+    duties
+});
+
+/// How far the ring of waiting birds has turned.
+fn orbit(t: f32) -> f32 {
+    track(
+        &[
+            (72.0, 0.0),
+            (75.6, 0.55),
+            (80.0, 1.75),
+            (84.0, 2.60),
+            (HUSH + 1.6, 2.86),
+            (93.0, 2.92),
+        ],
+        t,
+    )
+}
+
+/// The axis of that ring.
+fn axis() -> V3 {
+    v3(0.27, 0.93, 0.24).normalize()
+}
+
+fn bezier(a: V3, b: V3, c: V3, d: V3, k: f32) -> V3 {
+    let j = 1.0 - k;
+    a * (j * j * j) + b * (3.0 * j * j * k) + c * (3.0 * j * k * k) + d * (k * k * k)
+}
+
+/// The world of the birds at one moment.
+pub struct Plan {
+    pub t: f32,
+    pub moon: Frame3,
+    /// The stones in the order of [`PIECES`].
+    pub placed: Vec<Placed>,
+}
+
+impl Plan {
+    pub fn new(t: f32) -> Self {
+        let moon = moon_frame(t);
+        Self {
+            t,
+            moon,
+            placed: PIECES.iter().map(|p| p.at(t, &moon)).collect(),
+        }
+    }
+
+    /// The bird in the picture that the swarm draws of the whole moon.
+    fn vision(&self, duty: &Duty, id: u32) -> V3 {
+        let breath = 1.012 + 0.012 * (self.t * 1.7 + hash(id) * TAU).sin();
+        MOON_AT + self.moon.out(duty.crust * (RADIUS * breath))
+    }
+
+    /// Where the thread of bird `j` is tied.
+    pub fn knot(&self, j: usize) -> V3 {
+        let duty = &DUTIES[j];
+        let placed = &self.placed[TEAMS[duty.team as usize].piece];
+        placed.at + placed.turned.out(duty.knot)
+    }
+
+    /// The bird above its stone.
+    fn hover(&self, duty: &Duty, id: u32) -> V3 {
+        let team = &TEAMS[duty.team as usize];
+        let piece = &PIECES[team.piece];
+        let placed = &self.placed[team.piece];
+        let knot = placed.at + placed.turned.out(duty.knot);
+        // On the plain they pull up, at the moon they pull it outwards.
+        let go = glide(piece.go, piece.lock - APPROACH, self.t);
+        let long = duty.pull.length();
+        let out = (knot - MOON_AT).normalize();
+        let pull = (duty.pull * (1.0 / long))
+            .lerp(out + V3::UP * 0.25, go * 0.85)
+            .normalize();
+        // The threads are not tight yet when they tie them.
+        let tight = ramp(TAUT - 0.5, TAUT, self.t);
+        let bob = wander(self.t * 0.9 + hash(id) * 40.0, id % 97) * 0.35;
+        knot + pull * (long * lerp(0.86, 1.0, tight)) + bob
+    }
+
+    /// The bird in the ring around the moon.
+    fn ring(&self, id: u32) -> V3 {
+        let n = axis();
+        let a = n.side();
+        let b = n.cross(a);
+        let r = 80.0 + 74.0 * hash(id ^ 0x41).powf(0.75);
+        let turn = hash(id ^ 0x42) * TAU + orbit(self.t) * (80.0 / r).powf(1.2);
+        let (s, c) = turn.sin_cos();
+        let thick = 2.0 + 5.0 * ((r - 80.0) / 74.0);
+        let bob = 0.4 * (self.t * 1.3 + hash(id) * TAU).sin();
+        MOON_AT + (a * c + b * s) * r + n * (bell(id ^ 0x43) * thick + bob)
+    }
+
+    /// Where bird `j` is.
+    pub fn bird(&self, j: usize) -> V3 {
+        let t = self.t;
+        let id = j as u32;
+        let duty = &DUTIES[j];
+        let team = &TEAMS[duty.team as usize];
+        let crew = hash(u32::from(duty.team) ^ 0x51);
+        let late = hash(id ^ 0x52);
+        let leave = BURST + 0.10 * late + 0.25 * crew;
+        if t <= leave {
+            return leaf(TOP, j, t);
+        }
+        let there = leave + 2.0 + 0.7 * hash(id ^ 0x53);
+        let again = STREAM - 0.1 + 0.7 * crew + 0.9 * late;
+        if t <= again {
+            let to = self.vision(duty, id);
+            if t >= there {
+                return to;
+            }
+            let from = leaf(TOP, j, leave);
+            let middle = ROOT + team.leaves;
+            let crown = ROOT + V3::UP * 44.0;
+            let burst = (from - crown).times(v3(1.0, 0.7, 1.0));
+            let out = self.moon.out(team.place.normalize());
+            // Up and out of the crown, then once around the moon.
+            let b = crown + burst * 1.7 + V3::UP * 46.0 + (from - middle) * 0.5;
+            let c = MOON_AT
+                + out.turn(V3::UP, 1.0) * 128.0
+                + V3::UP * 18.0
+                + (to - MOON_AT - out * RADIUS) * 0.7;
+            let u = unit(leave, there, t);
+            let e = 1.0 - (1.0 - u).powf(2.1);
+            return self.drift(bezier(from, b, c, to, e), e, 9.0);
+        }
+        let piece = &PIECES[team.piece];
+        let free = piece.lock + 0.05 + 0.45 * hash(id ^ 0x54);
+        let arrive = again + 2.0;
+        if t <= free {
+            let to = self.hover(duty, id);
+            if t >= arrive {
+                return to;
+            }
+            let from = self.vision(duty, id);
+            let out = self.moon.out(team.place.normalize());
+            let stone = self.placed[team.piece].at;
+            let reach = MOON.stones[piece.stone].reach;
+            // A river that is narrow in its middle.
+            let b = MOON_AT + out * 118.0 - V3::UP * 8.0 + (from - MOON_AT - out * RADIUS) * 0.35;
+            let back = (stone - MOON_AT).times(v3(1.0, 0.0, 1.0)).normalize();
+            let c = stone - back * (reach * 0.8)
+                + V3::UP * (reach * 1.1 + 34.0)
+                + (to - stone - V3::UP * reach) * 0.30;
+            let u = unit(again, arrive, t);
+            let e = u * u * (3.0 - 2.0 * u);
+            return self.drift(bezier(from, b, c, to, e), e, 7.0);
+        }
+        let to = self.ring(id);
+        let done = free + 2.4;
+        if t >= done {
+            return to;
+        }
+        let from = self.hover(duty, id);
+        let out = (from - MOON_AT).normalize();
+        let u = settle(free, done, t);
+        let mut p = bezier(
+            from,
+            from + out * 30.0,
+            to + axis() * (18.0 * spread(id ^ 0x55)),
+            to,
+            u,
+        );
+        // Not through the moon.
+        let far = (p - MOON_AT).length();
+        if far < RADIUS + 9.0 {
+            p = MOON_AT + (p - MOON_AT) * ((RADIUS + 9.0) / far.max(1.0));
+        }
+        p
+    }
+
+    /// Birds that fly together make the same detours.
+    fn drift(&self, p: V3, e: f32, wide: f32) -> V3 {
+        let q = p * (1.0 / 120.0) + V3::UP * (self.t * 0.09);
+        let k = 4.0 * e * (1.0 - e) * wide;
+        p + v3(
+            SMOKE.at(q),
+            0.6 * SMOKE.at(q + v3(0.31, 0.17, 0.77)),
+            SMOKE.at(q + v3(0.67, 0.43, 0.19)),
+        ) * k
+    }
+
+    /// How much of the thread of bird `j` is there: it grows down to the stone, and goes
+    /// out when the stone is in its place.
+    pub fn thread(&self, j: usize) -> [f32; 2] {
+        let id = j as u32;
+        let duty = &DUTIES[j];
+        let team = &TEAMS[duty.team as usize];
+        let crew = hash(u32::from(duty.team) ^ 0x51);
+        let start = STREAM + 1.9 + 0.7 * crew + 0.9 * hash(id ^ 0x52);
+        let free = PIECES[team.piece].lock + 0.45 * hash(id ^ 0x54);
+        [
+            ramp(start, start + 0.35, self.t),
+            1.0 - ramp(free, free + 0.35, self.t),
+        ]
+    }
+}
+
+/// Where on the surface of the whole moon bird `j` belongs, around the middle of the moon.
+pub fn crust(j: usize) -> V3 {
+    DUTIES[j].crust * RADIUS
+}
+
+/// The team that bird `j` flies with.
+pub fn team_of(j: usize) -> usize {
+    DUTIES[j].team as usize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scouts() {
+        // Who hovers alone at the edge of its crowd, with a view of the moon behind it?
+        let plan = Plan::new(71.25);
+        let team = TEAMS.iter().find(|t| t.piece == 11).unwrap();
+        let stone = plan.placed[11].at;
+        let to = v3(112.0, 0.0, 165.0).normalize();
+        let mut list: Vec<(f32, usize)> = team
+            .birds
+            .clone()
+            .map(|j| ((plan.bird(j) - stone).dot(to), j))
+            .collect();
+        list.sort_by(|a, b| b.0.total_cmp(&a.0));
+        println!("stone {stone:?}");
+        for (d, j) in &list[..24] {
+            let p = plan.bird(*j) - stone;
+            println!(
+                "bird {} out {d:.1} at {:.1} {:.1} {:.1} thread {:.1}",
+                j + 1,
+                p.x,
+                p.y,
+                p.z,
+                (plan.bird(*j) - plan.knot(*j)).length()
+            );
+        }
+    }
+
+    #[test]
+    fn crews() {
+        for team in TEAMS.iter() {
+            let p = &PIECES[team.piece];
+            let s = &MOON.stones[p.stone];
+            println!(
+                "team piece {:2} stone {:2} ring {} family {} birds {:5} lift {:5.1} lock {:6.3} reach {:4.1}",
+                team.piece,
+                p.stone,
+                s.ring,
+                team.family,
+                team.birds.len(),
+                p.lift,
+                p.lock,
+                s.reach
+            );
+        }
+    }
+}

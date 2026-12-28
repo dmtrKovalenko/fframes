@@ -1,0 +1,38 @@
+use std::process::ExitCode;
+
+use fframes::{EncoderOptions, RenderOptions, Video, YuvMatrix, cli};
+use fframes_skia_renderer::cli::SkiaRenderers;
+
+use fix_the_moon::FixTheMoon;
+
+fn main() -> ExitCode {
+    // `MOON_HEIGHT=540` paints a smaller picture for a quick look.
+    let height = std::env::var("MOON_HEIGHT")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(FixTheMoon::HEIGHT);
+    let video = FixTheMoon {
+        size: [height * 16 / 9, height],
+    };
+    cli::new(
+        &video,
+        RenderOptions {
+            video_encoder_options: EncoderOptions {
+                preferred_encoder: Some("libx264"),
+                codec_params: Some(&[("crf", "17"), ("preset", "medium")]),
+                color_matrix: YuvMatrix::Bt709,
+                gop_size: FixTheMoon::FPS as i32 * 2,
+                ..Default::default()
+            },
+            audio_encoder_options: EncoderOptions {
+                sample_rate: 48_000,
+                bitrate: Some(256_000),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .renderers(SkiaRenderers::default())
+    .preview(fframes_native_player::cli_preview)
+    .run()
+}

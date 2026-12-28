@@ -1,0 +1,42 @@
+[package]
+name = "fix-the-moon"
+default-run = "fix-the-moon"
+version = "1.5.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+fframes = { workspace = true, features = ["compile-time-svgtree", "cli"] }
+ttf-parser = "0.25"
+rayon = "1"
+
+# `--renderer cpu|skia-cpu|gpu`: Skia on Metal on macOS, on Vulkan everywhere else
+# `preview`: real-time GPU window
+[target.'cfg(target_os = "macos")'.dependencies]
+fframes_skia_renderer = { workspace = true, features = ["metal", "cli"] }
+fframes_native_player = { workspace = true, features = ["metal", "audio"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+fframes_skia_renderer = { workspace = true, features = ["vulkan", "cli"] }
+fframes_native_player = { workspace = true, features = ["vulkan", "audio"] }
+
+# FFmpeg codecs, portable so cached source builds work across CI runner CPUs. Windows
+# links a prebuilt FFmpeg instead (see README).
+[target.'cfg(not(windows))'.dependencies]
+fframes = { workspace = true, features = ["h264", "libav-agree-gpl", "build-portable"] }
+
+[lib]
+name = "fix_the_moon"
+path = "src/lib.rs"
+doctest = false
+
+[[bin]]
+name = "fix-the-moon"
+path = "src/main.rs"
+
+[[bin]]
+name = "look"
+path = "src/bin/look.rs"
+
+[lints]
+workspace = true

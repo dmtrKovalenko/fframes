@@ -1433,6 +1433,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
+name = "fix-the-moon"
+version = "1.5.0"
+dependencies = [
+ "fframes",
+ "fframes_native_player",
+ "fframes_skia_renderer",
+ "rayon",
+ "ttf-parser",
+]
+
+[[package]]
+name = "fix-the-moon-soundtrack"
+version = "1.5.0"
+dependencies = [
+ "rayon",
+]
+
+[[package]]
 name = "fixedbitset"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2291,17 +2309,6 @@ checksum = "3be647b768db090acb35d5ec5db2b0e1f1de11133ca123b9eacf5137868f892a"
 dependencies = [
  "adler2",
  "simd-adler32",
-]
-
-[[package]]
-name = "murmuration"
-version = "1.5.0"
-dependencies = [
- "fframes",
- "fframes_native_player",
- "fframes_skia_renderer",
- "kurbo",
- "rayon",
 ]
 
 [[package]]

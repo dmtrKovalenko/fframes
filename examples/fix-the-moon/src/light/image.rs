@@ -1,0 +1,146 @@
+use rayon::prelude::*;
+
+/// Linear light, red, green, blue and coverage or depth. 1 is the white of the finished
+/// picture before the exposure, lamps are far brighter.
+pub type Px = [f32; 4];
+
+/// Rows handed to one thread at a time.
+pub const BAND: usize = 16;
+
+#[inline]
+pub fn add(a: Px, b: Px) -> Px {
+    std::array::from_fn(|i| a[i] + b[i])
+}
+
+#[inline]
+pub fn scale(a: Px, s: f32) -> Px {
+    std::array::from_fn(|i| a[i] * s)
+}
+
+#[inline]
+pub fn mix(a: Px, b: Px, t: f32) -> Px {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Image {
+    pub width: usize,
+    pub height: usize,
+    pub px: Vec<Px>,
+}
+
+impl Image {
+    pub fn new(width: usize, height: usize) -> Self {
+        Self {
+            width,
+            height,
+            px: vec![[0.0; 4]; width * height],
+        }
+    }
+
+    /// Black again, in another size if needed, without a new allocation when it fits.
+    pub fn reset(&mut self, width: usize, height: usize) {
+        self.width = width;
+        self.height = height;
+        self.px.resize(width * height, [0.0; 4]);
+        self.px
+            .par_chunks_mut(width * BAND)
+            .for_each(|rows| rows.fill([0.0; 4]));
+    }
+
+    /// Fills every pixel in parallel. `f` gets the pixel center.
+    pub fn paint(&mut self, f: impl Fn(f32, f32) -> Px + Sync) {
+        let width = self.width;
+        self.px
+            .par_chunks_mut(width * BAND)
+            .enumerate()
+            .for_each(|(band, rows)| {
+                for (i, px) in rows.iter_mut().enumerate() {
+                    let (x, y) = (i % width, band * BAND + i / width);
+                    *px = f(x as f32 + 0.5, y as f32 + 0.5);
+                }
+            });
+    }
+
+    /// Changes every pixel in parallel. `f` gets the pixel center and the old value.
+    pub fn change(&mut self, f: impl Fn(f32, f32, Px) -> Px + Sync) {
+        let width = self.width;
+        self.px
+            .par_chunks_mut(width * BAND)
+            .enumerate()
+            .for_each(|(band, rows)| {
+                for (i, px) in rows.iter_mut().enumerate() {
+                    let (x, y) = (i % width, band * BAND + i / width);
+                    *px = f(x as f32 + 0.5, y as f32 + 0.5, *px);
+                }
+            });
+    }
+
+    /// Bilinear, pixel centers at .5, held at the border.
+    #[inline]
+    pub fn sample(&self, x: f32, y: f32) -> Px {
+        let x = (x - 0.5).clamp(0.0, (self.width - 1) as f32);
+        let y = (y - 0.5).clamp(0.0, (self.height - 1) as f32);
+        let (x0, y0) = (x as usize, y as usize);
+        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+        let x1 = (x0 + 1).min(self.width - 1);
+        let y1 = (y0 + 1).min(self.height - 1);
+        let (top, bottom) = (y0 * self.width, y1 * self.width);
+        let a = mix(self.px[top + x0], self.px[top + x1], fx);
+        let b = mix(self.px[bottom + x0], self.px[bottom + x1], fx);
+        mix(a, b, fy)
+    }
+
+    /// Half the size. A 4x4 tent keeps small lights from flickering while they move.
+    pub fn half(&self) -> Self {
+        let (width, height) = (self.width.div_ceil(2), self.height.div_ceil(2));
+        let mut out = Self::new(width, height);
+        out.paint(|x, y| {
+            let (cx, cy) = (x * 2.0, y * 2.0);
+            let mut sum = [0.0; 4];
+            for (dx, dy) in [(-0.75, -0.75), (0.75, -0.75), (-0.75, 0.75), (0.75, 0.75)] {
+                sum = add(sum, self.sample(cx + dx, cy + dy));
+            }
+            scale(sum, 0.25)
+        });
+        out
+    }
+
+    /// Blurred with a bell of the given deviation in pixels, 1 to 4.
+    pub fn blur(&self, sigma: f32) -> Self {
+        let radius = (sigma * 2.6).ceil() as i32;
+        let mut kernel: Vec<f32> = (0..=radius)
+            .map(|i| (-((i * i) as f32) / (2.0 * sigma * sigma)).exp())
+            .collect();
+        let total = kernel[0] + 2.0 * kernel[1..].iter().sum::<f32>();
+        kernel.iter_mut().for_each(|k| *k /= total);
+        let pass = |from: &Self, stride: i32, across: bool| {
+            let mut out = Self::new(from.width, from.height);
+            let (w, h) = (from.width as i32, from.height as i32);
+            out.px
+                .par_chunks_mut(from.width)
+                .enumerate()
+                .for_each(|(y, row)| {
+                    for (x, px) in row.iter_mut().enumerate() {
+                        let (x, y) = (x as i32, y as i32);
+                        let mut sum = scale(from.px[(y * w + x) as usize], kernel[0]);
+                        for (k, weight) in kernel.iter().enumerate().skip(1) {
+                            let k = k as i32 * stride;
+                            let (a, b) = if across {
+                                (y * w + (x - k).max(0), y * w + (x + k).min(w - 1))
+                            } else {
+                                ((y - k).max(0) * w + x, (y + k).min(h - 1) * w + x)
+                            };
+                            sum = add(
+                                sum,
+                                scale(add(from.px[a as usize], from.px[b as usize]), *weight),
+                            );
+                        }
+                        *px = sum;
+                    }
+                });
+            out
+        };
+        pass(&pass(self, 1, true), 1, false)
+    }
+}
