@@ -11,9 +11,7 @@ fn main() -> ExitCode {
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(FixTheMoon::HEIGHT);
-    let video = FixTheMoon {
-        size: [height * 16 / 9, height],
-    };
+    let video = FixTheMoon::new(height);
     let media = FixTheMoonMedia::prepare().expect("the media folder");
     cli::new(
         &video,

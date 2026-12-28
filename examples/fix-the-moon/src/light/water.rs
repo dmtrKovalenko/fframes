@@ -50,7 +50,7 @@ fn fft(data: &mut [C]) {
 }
 
 /// The waves of one square of water that repeats.
-struct Sea {
+pub struct Sea {
     /// Meters.
     size: f32,
     /// The start of every wave, scaled so that the slope has the deviation 1.
@@ -104,7 +104,7 @@ impl Sea {
             let sz = [-kz * h[1], kz * h[0]];
             grid.push([sx[0] - sz[1], sx[1] + sz[0]]);
         }
-        for row in grid.chunks_exact_mut(N) {
+        for row in grid.as_chunks_mut::<N>().0 {
             fft(row);
         }
         let mut column = vec![[0.0; 2]; N];
@@ -213,8 +213,8 @@ impl Tile {
     }
 }
 
-static LONG: LazyLock<Sea> = LazyLock::new(|| Sea::new(61.0, 5.5, 5));
-static SHORT: LazyLock<Sea> = LazyLock::new(|| Sea::new(8.7, 0.9, 17));
+pub static LONG: LazyLock<Sea> = LazyLock::new(|| Sea::new(61.0, 5.5, 5));
+pub static SHORT: LazyLock<Sea> = LazyLock::new(|| Sea::new(8.7, 0.9, 17));
 
 /// A ring that runs over the water.
 #[derive(Clone, Copy, Debug)]

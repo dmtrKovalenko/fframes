@@ -7,7 +7,7 @@ mod home;
 mod last;
 mod many;
 mod prompt;
-mod rescue;
+pub mod rescue;
 mod stubborn;
 mod work;
 
@@ -15,8 +15,8 @@ use crate::stage::Moment;
 
 /// The picture at one moment as opaque RGBA bytes.
 pub fn picture(t: f32, frame: u32, size: [usize; 2]) -> Vec<u8> {
-    let now = Moment { t, frame, size };
     use crate::clock::*;
+    let now = Moment { t, frame, size };
     match t {
         t if t < CLOUDS => prompt::typed(now),
         t if t < alone::CLOSER => alone::falling_star(now),
@@ -28,6 +28,10 @@ pub fn picture(t: f32, frame: u32, size: [usize; 2]) -> Vec<u8> {
         t if t < stubborn::DAZED => stubborn::snapping(now),
         t if t < CALL => stubborn::dazed(now),
         t if t < many::RISE => many::calling(now),
+        t if t < LEVELS[1] => many::growing(now),
+        t if t < LEVELS[2] => many::inside(now),
+        t if t < LEVELS[3] => many::growing(now),
+        t if t < LEVELS[4] => many::above(now),
         t if t < BURST => many::growing(now),
         t if t < work::VISION => work::burst(now),
         t if t < STREAM => work::vision(now),

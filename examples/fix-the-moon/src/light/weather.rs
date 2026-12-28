@@ -50,18 +50,15 @@ impl Panorama {
                 .collect()
         });
         Self {
-            px: data
-                .chunks_exact(4)
-                .map(|p| [p[0], p[1], p[2], p[3]])
-                .collect(),
+            px: data.as_chunks::<4>().0.to_vec(),
         }
     }
 
-    /// `turn` moves the picture around the horizon, in radians.
+    /// The light that comes from the direction `d`.
     #[inline]
-    pub fn at(&self, d: V3, turn: f32) -> Px {
+    pub fn at(&self, d: V3) -> Px {
         let flat = (d.x * d.x + d.z * d.z).sqrt();
-        let u = (angle(d.x, -d.z) + turn) / TAU + 0.5;
+        let u = angle(d.x, -d.z) / TAU + 0.5;
         let v = (angle(d.y.max(0.0), flat) / FRAC_PI_2).sqrt();
         let x = u.rem_euclid(1.0) * WIDTH as f32;
         let y = v * (HEIGHT - 1) as f32;

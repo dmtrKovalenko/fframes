@@ -1,6 +1,6 @@
 //! One moment of the world, and how it becomes a picture.
 
-use std::f32::consts::PI;
+use std::f32::consts::{PI, TAU};
 
 use rayon::prelude::*;
 
@@ -17,6 +17,7 @@ use super::{
 };
 use crate::{
     bird::{self, Around, Pose},
+    clock::BAR,
     math::{V3, lerp, ramp, v3},
     moon::{HOLLOW, MOON, RADIUS, Skin, wound},
     terminal::Line,
@@ -119,6 +120,17 @@ impl Haze {
     }
 }
 
+/// Waves too small to see still smear the light, mostly up and down.
+const SMEAR: [(f32, f32); 7] = [
+    (0.0, 0.26),
+    (-0.6, 0.20),
+    (0.6, 0.20),
+    (-1.25, 0.115),
+    (1.25, 0.115),
+    (-2.1, 0.055),
+    (2.1, 0.055),
+];
+
 fn hazy(color: [f32; 3], air: [f32; 3], through: f32) -> [f32; 3] {
     std::array::from_fn(|i| air[i] + (color[i] - air[i]) * through)
 }
@@ -215,7 +227,11 @@ impl World<'_> {
             let soak = (-(SMOKE.at(hit.rest * (1.0 / 70.0)) * 6.0).powi(2)).exp();
             let glass =
                 (CRUMBS.at(hit.rest * 0.055).powi(4) * CRUMBS.at(hit.rest * 0.19)).min(0.16);
-            let breath = 0.75 + 0.25 * (self.t * 0.9 + SMOKE.at(hit.rest * 0.008) * 7.0).sin();
+            // It still beats, once in every bar, from the inside out through all the stones.
+            let patch = SMOKE.at(hit.rest * 0.008);
+            let wave = self.t / BAR - (r - HOLLOW) * 0.024 + patch * 0.5;
+            let beat = (0.5 + 0.5 * (wave * TAU).cos()).powi(6);
+            let breath = 0.62 + 0.20 * (self.t * 0.9 + patch * 7.0).sin() + 1.15 * beat;
             let sleep = (vein * (0.18 + 0.82 * deep)
                 + soak * soak * 0.20 * deep
                 + glass * deep.powi(3) * 1.1)
@@ -497,20 +513,10 @@ impl World<'_> {
         let spot = surface.at(at.x, at.z, across / (-u.y).sqrt().max(0.05));
         let flat = v3(u.x, 0.0, u.z).normalize();
         let hidden = spot.hidden.sqrt();
-        // Waves too small to see still smear the light, mostly up and down.
-        const PLACES: [(f32, f32); 7] = [
-            (0.0, 0.26),
-            (-0.6, 0.20),
-            (0.6, 0.20),
-            (-1.25, 0.115),
-            (1.25, 0.115),
-            (-2.1, 0.055),
-            (2.1, 0.055),
-        ];
         let count = if hidden * 2.0 * self.camera.focal < 0.7 {
             1
         } else {
-            PLACES.len()
+            SMEAR.len()
         };
         let (mut sum, mut total, mut shine) = ([0.0f32; 4], 0.0, 0.0);
         let here = camera.aim(u).unwrap_or([0.0; 2]);
@@ -518,7 +524,7 @@ impl World<'_> {
         // Close to the water a thing and its reflection hang together, however much the
         // waves bend the light from far away.
         let mut bent = None;
-        for (step, weight) in &PLACES[..count] {
+        for (step, weight) in &SMEAR[..count] {
             let sx = spot.slope[0] + flat.x * step * hidden;
             let sz = spot.slope[1] + flat.z * step * hidden;
             let n = v3(-sx, 1.0, -sz).normalize();

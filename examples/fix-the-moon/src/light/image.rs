@@ -113,7 +113,9 @@ impl Image {
             .map(|i| (-((i * i) as f32) / (2.0 * sigma * sigma)).exp())
             .collect();
         let total = kernel[0] + 2.0 * kernel[1..].iter().sum::<f32>();
-        kernel.iter_mut().for_each(|k| *k /= total);
+        for k in &mut kernel {
+            *k /= total;
+        }
         let pass = |from: &Self, stride: i32, across: bool| {
             let mut out = Self::new(from.width, from.height);
             let (w, h) = (from.width as i32, from.height as i32);

@@ -13,6 +13,8 @@ pub mod stage;
 pub mod swarm;
 pub mod terminal;
 
+use std::sync::LazyLock;
+
 use fframes::{
     AudioMap, AudioTimestamp::*, AudioTrack, Color, Duration, FFramesContext, Frame, Svgr, Video,
     include_media_dir, rendered_image, svgr,
@@ -24,6 +26,44 @@ include_media_dir!(pub struct FixTheMoonMedia, "examples/fix-the-moon/media", st
 pub struct FixTheMoon {
     /// The size of the painted picture. A smaller one is faster to look at.
     pub size: [usize; 2],
+}
+
+impl FixTheMoon {
+    /// Paints pictures that are `height` pixels high.
+    pub fn new(height: usize) -> Self {
+        wake();
+        Self {
+            size: [height * 16 / 9, height],
+        }
+    }
+}
+
+/// Makes everything that the frames share, one after the other. A frame that needed it
+/// first would make it on a thread of the pool and wait there for the other threads, and
+/// those could be waiting for the same thing.
+fn wake() {
+    use light::{sky, text, volume, water, weather};
+    LazyLock::force(&volume::SMOKE);
+    LazyLock::force(&volume::BILLOWS);
+    LazyLock::force(&volume::CRUMBS);
+    LazyLock::force(&moon::BALLS);
+    LazyLock::force(&moon::MOON);
+    LazyLock::force(&water::LONG);
+    LazyLock::force(&water::SHORT);
+    LazyLock::force(&sky::STARS);
+    LazyLock::force(&weather::STORM);
+    LazyLock::force(&weather::CLEAR);
+    LazyLock::force(&weather::GALAXY);
+    LazyLock::force(&text::LETTERS);
+    LazyLock::force(&bird::COAT);
+    LazyLock::force(&swarm::TREE);
+    LazyLock::force(&plan::PIECES);
+    LazyLock::force(&plan::PEBBLE);
+    LazyLock::force(&plan::TEAMS);
+    LazyLock::force(&plan::DUTIES);
+    LazyLock::force(&plan::ARRIVALS);
+    LazyLock::force(&plan::HEAVEN);
+    LazyLock::force(&shots::rescue::START);
 }
 
 impl Video for FixTheMoon {

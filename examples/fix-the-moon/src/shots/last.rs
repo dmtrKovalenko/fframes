@@ -170,11 +170,11 @@ fn tie(world: &mut World, placed: &Placed, pose: &Pose, t: f32) {
             placed.at + local * (far(local) * 0.93 + 0.02)
         };
         let n = i % 36;
-        out.push(Stroke::line(
+        out.push(Stroke::link(
             point(n),
             point(n + 1),
             0.010,
-            AMBER.map(|c| c * 5.0),
+            [AMBER.map(|c| c * 5.0); 2],
         ));
     }));
 }
@@ -302,8 +302,7 @@ pub fn leak(world: &mut World, t: f32) {
     let (far, _) = left(t);
     let shade = if t > EDGE - 0.4 { far + 0.8 } else { 1e3 };
     let width = |s: f32| 0.50 + 0.085 * s;
-    const STEPS: usize = 110;
-    world.batches.push(Batch::new(STEPS, move |i, strokes| {
+    world.batches.push(Batch::new(110, move |i, strokes| {
         let along = |k: f32| 0.35 * (1.058f32.powf(k) - 1.0) / 0.058;
         let (a, b) = (along(i as f32), along(i as f32 + 1.0));
         let fade = (-a / 52.0).exp() * power;
@@ -348,6 +347,7 @@ pub fn leak(world: &mut World, t: f32) {
                 b: from + way * long,
                 radius: [0.03, 0.22],
                 color: [PALE.map(|c| c * light), [0.0; 3]],
+                link: false,
             });
         }));
     }

@@ -71,11 +71,17 @@ pub fn falling_star(now: Moment) -> Vec<u8> {
     let t = now.t;
     let at = star(t);
     let eye = LANDING + v3(2.0, 1.3, -40.0) + v3(0.0, 0.0, 5.0 * unit(CLOUDS, CLOSER, t));
-    let ahead = LANDING + v3(0.0, 3.6, 0.0);
-    let target = at.lerp(ahead, glide(CLOUDS + 0.1, SPLASH - 0.75, t));
+    // The camera follows the star, a little below it, until the water is in the picture.
+    let to = at - eye;
+    let lead = 0.13 * glide(CLOUDS, CLOUDS + 1.2, t);
+    let (rest, soft) = (0.0575, 0.055);
+    let high = to.y.atan2(to.x.hypot(to.z)) - lead;
+    let high = rest + soft * ((high - rest) / soft).exp().ln_1p();
+    let turn = to.x.atan2(to.z) * (1.0 - glide(CLOUDS + 0.6, SPLASH, t)) - 0.05;
     let hit = flash(SPLASH, 0.12, t);
-    let quake = wander(t * 17.0, 3) * (0.22 * hit);
-    let camera = Camera::look_at(eye, target + quake, 1150.0, 0.0, now.size);
+    let quake = wander(t * 17.0, 3) * (0.0055 * hit);
+    let ahead = v3(turn.sin() * high.cos(), high.sin(), turn.cos() * high.cos());
+    let camera = Camera::look_at(eye, eye + ahead + quake, 1150.0, 0.0, now.size);
     let mut world = now.world(camera);
     let out = 1.0 - ramp(SPLASH, SPLASH + 0.25, t);
     let power = 16.0 * out + 60.0 * hit;
@@ -87,16 +93,17 @@ pub fn falling_star(now: Moment) -> Vec<u8> {
         .batches
         .push(Batch::new(if flying { 40 } else { 0 }, move |i, out| {
             let k = i as f32 / 40.0;
-            let (a, b) = (star(t - k * 0.42), star(t - (k + 1.0 / 40.0) * 0.42));
+            let (a, b) = (star(t - k * 0.55), star(t - (k + 1.0 / 40.0) * 0.55));
             let fade = (1.0 - k).powi(2);
-            out.push(Stroke::line(
+            out.push(Stroke::link(
                 a,
                 b,
                 0.05 * fade + 0.012,
-                AMBER.map(|c| c * 30.0 * fade),
+                [AMBER.map(|c| c * 38.0 * fade); 2],
             ));
             if i == 0 {
-                out.push(Stroke::point(a, 0.14, AMBER.map(|c| c * 90.0)));
+                out.push(Stroke::point(a, 0.22, AMBER.map(|c| c * 90.0)));
+                out.push(Stroke::point(a, 3.0, AMBER.map(|c| c * 0.30)));
             }
         }));
     // Embers float down behind it.
@@ -123,7 +130,7 @@ pub fn falling_star(now: Moment) -> Vec<u8> {
     }
     splash(&mut world, t, 1.0, 0.014);
     world.haze.mist = 0.006;
-    world.stones = broken();
+    world.stones = broken(t);
     world.finish.exposure = 2.2;
     world.render()
 }
@@ -370,7 +377,7 @@ pub fn reveal(now: Moment) -> Vec<u8> {
     let ahead = v3(lerp(0.09, 0.0, back), lerp(0.215, 0.2, back), -1.0);
     let camera = Camera::look_at(eye, eye + ahead, 1300.0, 0.0, now.size);
     let mut world = now.world(camera);
-    world.stones = broken();
+    world.stones = broken(t);
     let pose = if t < TAKEOFF {
         seeing(t).pose(t)
     } else {

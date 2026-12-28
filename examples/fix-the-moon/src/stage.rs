@@ -1,7 +1,10 @@
 //! The stage: where the stones are, what the sky looks like, and an empty world to start
 //! every shot from.
 
+use std::f32::consts::TAU;
+
 use crate::{
+    clock::{ALL_RISE, ASSEMBLY, BURST, CLOUDS, HOME, HUSH, LEVELS, REVEAL, SNAP, STREAM},
     light::{
         camera::Camera,
         post::Finish,
@@ -9,7 +12,7 @@ use crate::{
         sky::Sky,
         stone::Placed,
     },
-    math::{Frame3, V3, direction, hash, spread, v3},
+    math::{Frame3, V3, direction, hash, lerp, ramp, spread, v3},
     moon::MOON,
 };
 
@@ -27,8 +30,9 @@ pub fn hangs(stone: usize) -> bool {
 }
 
 /// Where the stones are before the swarm comes. The largest fallen ones have their places,
-/// the small ones lie around them.
-pub fn broken() -> Vec<Placed> {
+/// the small ones lie around them. What still hangs in the sky floats a little, until the
+/// tree is grown.
+pub fn broken(t: f32) -> Vec<Placed> {
     // Meters to the right and to the north.
     const PLACES: [(f32, f32); 22] = [
         (-74.0, 42.0),
@@ -79,15 +83,22 @@ pub fn broken() -> Vec<Placed> {
         })
         .collect();
     let moon = askew(1.0);
+    let float = 1.0 - ramp(LEVELS[2], BURST - 0.5, t);
     placed.extend((0..MOON.stones.len()).filter(|s| hangs(*s)).map(|stone| {
         let center = MOON.stones[stone].center;
         let out = center.normalize();
         let id = stone as u32 * 7;
-        let loose = center + out * (0.8 + 3.0 * hash(id)) + direction(id ^ 1) * 1.0;
+        let swing = |id: u32| float * (t * TAU / lerp(9.0, 16.0, hash(id)) + 6.0 * hash(id)).sin();
+        let loose = center
+            + out * (0.8 + 3.0 * hash(id) + 0.7 * swing(id ^ 4))
+            + direction(id ^ 1) * (1.0 + 0.4 * swing(id ^ 5));
         Placed {
             stone,
             at: MOON_AT + moon.out(loose),
-            turned: moon.turn(direction(id ^ 2), 0.07 * spread(id ^ 3)),
+            turned: moon.turn(
+                direction(id ^ 2),
+                0.07 * spread(id ^ 3) + 0.022 * swing(id ^ 6),
+            ),
             ember: 0.6,
         }
     }));
@@ -99,6 +110,18 @@ pub fn askew(k: f32) -> Frame3 {
     Frame3::IDENTITY
         .turn(V3::UP, 0.80 * k)
         .turn(v3(0.0, 0.0, 1.0), 0.18 * k)
+}
+
+/// How far the wind has carried the clouds, measured in their height. It begins again
+/// behind some of the cuts, so the clouds never get far away from the light that was
+/// computed for them.
+pub fn wind(t: f32) -> f32 {
+    const GUSTS: [f32; 10] = [
+        CLOUDS, REVEAL, SNAP, LEVELS[1], LEVELS[4], STREAM, ALL_RISE, ASSEMBLY, HUSH, HOME,
+    ];
+    let start = GUSTS.into_iter().rev().find(|s| t >= *s).unwrap_or(0.0);
+    let speed = if t < HOME { 0.030 } else { 0.012 };
+    speed * (t - start) - 0.10
 }
 
 pub fn night() -> Sky {
@@ -149,7 +172,10 @@ impl Moment {
             camera,
             focus: 100.0,
             aperture: 0.0,
-            sky: night(),
+            sky: Sky {
+                drift: wind(self.t),
+                ..night()
+            },
             haze: Haze {
                 thick: 0.0015,
                 height: 46.0,

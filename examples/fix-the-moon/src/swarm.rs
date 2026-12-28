@@ -87,7 +87,7 @@ pub static TREE: LazyLock<Vec<Vec<Node>>> = LazyLock::new(|| {
                     lerp(0.45, 1.12, hash(id))
                 };
                 let around = i as f32 * std::f32::consts::TAU / 6.0
-                    + hash(id / 217 ^ 0x55) * 6.0
+                    + hash((id / 217) ^ 0x55) * 6.0
                     + 0.5 * spread(id ^ 1);
                 let side = parent.ahead.side();
                 let up = side.cross(parent.ahead);
@@ -181,10 +181,14 @@ pub fn size(t: f32) -> f32 {
     )
 }
 
+/// When bird `j` of a level leaves its parent.
+pub fn called(level: usize, j: usize) -> f32 {
+    born(level) + 0.55 * hash(j as u32 ^ 0x4242) + 0.35 * hash((j / SEVEN) as u32 ^ 0x4243)
+}
+
 /// How far node `j` of a level has come on its branch.
 pub fn grown(level: usize, j: usize, t: f32) -> f32 {
-    let late = 0.55 * hash(j as u32 ^ 0x4242) + 0.35 * hash((j / SEVEN) as u32 ^ 0x4243);
-    let start = born(level) + late;
+    let start = called(level, j);
     settle(start, start + 1.15, t)
 }
 
@@ -237,6 +241,7 @@ pub fn glyph(
             b: at + side * (s * span * (1.0 - 0.30 * flap.abs())) - ahead * (span * 0.22) + raise,
             radius: [radius, radius * 0.6],
             color: [wing, tip],
+            link: false,
         });
     }
     out.push(Stroke::line(

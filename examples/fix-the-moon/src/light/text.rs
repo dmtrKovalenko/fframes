@@ -13,7 +13,7 @@ pub const CAPITAL: f32 = 0.73;
 
 type Outline = Vec<Vec<[f32; 2]>>;
 
-static LETTERS: LazyLock<HashMap<char, Outline>> = LazyLock::new(|| {
+pub static LETTERS: LazyLock<HashMap<char, Outline>> = LazyLock::new(|| {
     let face = Face::parse(include_bytes!("../../media/JetBrainsMono-Regular.ttf"), 0)
         .expect("the font in the media folder");
     let em = f32::from(face.units_per_em());

@@ -73,7 +73,7 @@ impl Crowd {
     }
 
     /// Puts the birds, their threads and their light into the world.
-    pub fn enter<'a>(self, world: &mut World<'a>) {
+    pub fn enter(self, world: &mut World<'_>) {
         let t = world.t;
         let eye = world.camera.eye;
         let camera = world.camera;
@@ -129,7 +129,7 @@ impl Crowd {
                 let point = |k: f32| at.lerp(end, k) - V3::UP * (hang * 4.0 * k * (1.0 - k));
                 for n in 0..PARTS {
                     let (a, b) = (n as f32 / PARTS as f32, (n + 1) as f32 / PARTS as f32);
-                    out.push(Stroke::line(point(a), point(b), radius, c));
+                    out.push(Stroke::link(point(a), point(b), radius, [c; 2]));
                 }
             }
             if z < room.max(0.3) || feathered(at) {
@@ -215,7 +215,7 @@ fn heavenly(
 ) {
     let id = j as u32;
     let light = HEAVEN[j].light;
-    let twinkle = 1.0 + 0.5 * (t * (4.0 + 5.0 * hash(id ^ 11)) + hash(id) * TAU).sin();
+    let twinkle = 1.0 + 0.5 * (t * (4.0 + 5.0 * hash(id ^ 0x0b)) + hash(id) * TAU).sin();
     let radius = pixel * lerp(1.0, 0.85 + 0.40 * light.sqrt(), star);
     // The faster it is, the thinner is its light.
     let long = (b - a).length() / pixel;
@@ -234,6 +234,7 @@ fn heavenly(
                     b: b + way * (sign * long),
                     radius: [pixel * 0.9, pixel * 0.5],
                     color: [c.map(|c| c * 0.35), [0.0; 3]],
+                    link: false,
                 });
             }
         }
@@ -271,6 +272,9 @@ pub fn dressed(j: usize, at: V3, velocity: V3, t: f32) -> Pose {
     }
     .pose()
 }
+
+/// How fast the air takes the speed from a drop, per second.
+const DRAG: f32 = 0.55;
 
 /// Water that runs off a stone while the birds pull it out of the plain. `rate` drops
 /// leave it every second.
@@ -321,7 +325,6 @@ pub fn pouring<'a>(piece: usize, rate: f32, t: f32) -> Batch<'a> {
             let Some(at) = found else {
                 continue;
             };
-            const DRAG: f32 = 0.55;
             let fall = |age: f32| {
                 let slow = (1.0 - (-DRAG * age).exp()) / DRAG;
                 let push = v3(bell(id ^ 3), 0.0, bell(id ^ 4)) * 0.35;
@@ -341,6 +344,7 @@ pub fn pouring<'a>(piece: usize, rate: f32, t: f32) -> Batch<'a> {
                 b: now,
                 radius: [0.020 * size, 0.050 * size],
                 color: [light.map(|c| c * 0.3), light],
+                link: false,
             });
         }
     })

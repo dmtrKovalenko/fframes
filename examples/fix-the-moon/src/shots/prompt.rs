@@ -85,7 +85,7 @@ pub fn typed(now: Moment) -> Vec<u8> {
     if t > REQUEST_ENTER {
         let shiver = 0.011 * warm * (1.0 - falling);
         let step = (t * 60.0) as u32;
-        cursor.at = at + v3(spread(step), spread(step ^ 77) * 0.6, 0.0) * shiver;
+        cursor.at = at + v3(spread(step), spread(step ^ 0x4d) * 0.6, 0.0) * shiver;
         cursor.angle = -0.12 * warm * falling - 2.6 * unit(FALL, FALL + 1.2, t).powi(2)
             + spread(step ^ 5) * 0.05 * warm * (1.0 - falling);
         let ball = 0.10;
@@ -110,11 +110,11 @@ pub fn typed(now: Moment) -> Vec<u8> {
             let k = i as f32 / 26.0;
             let (a, b) = (fallen(t - k * 0.16), fallen(t - (k + 1.0 / 26.0) * 0.16));
             let fade = (1.0 - k).powi(2);
-            out.push(Stroke::line(
+            out.push(Stroke::link(
                 a,
                 b,
                 0.028 * fade + 0.004,
-                AMBER.map(|c| c * power * fade),
+                [AMBER.map(|c| c * power * fade); 2],
             ));
         });
         for (k, start) in (0..18).map(|k| (k, FALL + k as f32 * 0.1)) {
@@ -156,6 +156,7 @@ fn finish(now: Moment) -> Finish {
 
 /// The inside of clouds that only the falling light shows.
 fn clouds(image: &mut Image, camera: &Camera, lamp: V3, light: f32, t: f32) {
+    const STEPS: usize = 34;
     if camera.eye.y > CEILING + 3.0 {
         return;
     }
@@ -167,7 +168,6 @@ fn clouds(image: &mut Image, camera: &Camera, lamp: V3, light: f32, t: f32) {
         let ray = small.ray(x, y).normalize();
         let id = (y as u32) << 12 | x as u32;
         let jitter = hash(id ^ seed);
-        const STEPS: usize = 34;
         let (mut sum, mut left) = ([0.0f32; 3], 1.0f32);
         let mut before = 0.35;
         for k in 0..STEPS {

@@ -56,7 +56,7 @@ pub fn shining(world: &mut World, t: f32) {
         },
         stars: b.stars * ramp(0.4, 3.0, age),
         galaxy: b.galaxy * ramp(0.8, 5.0, age),
-        drift: 0.0,
+        drift: world.sky.drift,
     };
     world.gold.reach = 400.0;
     world.gold.light = 0.95 + 3.4 * first;

@@ -13,6 +13,8 @@ pub struct Stroke {
     /// Meters.
     pub radius: [f32; 2],
     pub color: [[f32; 3]; 2],
+    /// One link of a longer thread. Its round ends do not add up with the next ones.
+    pub link: bool,
 }
 
 impl Stroke {
@@ -22,6 +24,7 @@ impl Stroke {
             b: at,
             radius: [radius; 2],
             color: [color; 2],
+            link: false,
         }
     }
 
@@ -31,6 +34,18 @@ impl Stroke {
             b,
             radius: [radius; 2],
             color: [color; 2],
+            link: false,
+        }
+    }
+
+    /// One of the lines that make a bent thread together.
+    pub fn link(a: V3, b: V3, radius: f32, color: [[f32; 3]; 2]) -> Self {
+        Self {
+            a,
+            b,
+            radius: [radius; 2],
+            color,
+            link: true,
         }
     }
 }
@@ -90,8 +105,8 @@ fn flatten(lens: &Lens, s: &Stroke) -> Option<Flat> {
     } else if zb < NEAR {
         q = q.lerp(p, (NEAR - zb) / (za - zb));
     }
-    let (a, b) = (camera.project(p), camera.project(q));
-    let is_point = (a.x - b.x).abs() + (a.y - b.y).abs() < 0.01;
+    let (mut a, mut b) = (camera.project(p), camera.project(q));
+    let is_point = !s.link && (a.x - b.x).abs() + (a.y - b.y).abs() < 0.01;
     let mut radius = [0.0; 2];
     let mut color = s.color;
     let mut disc = 0.0f32;
@@ -107,6 +122,16 @@ fn flatten(lens: &Lens, s: &Stroke) -> Option<Flat> {
         radius[i] = full;
         color[i] = color[i].map(|c| c * share * haze);
         disc = disc.max((blur / full).powi(4) * crate::math::ramp(2.0, 5.0, blur));
+    }
+    if s.link {
+        // A round end is as bright as a piece of thread that is 8/15 of the radius long.
+        let long = (a.x - b.x).hypot(a.y - b.y).max(1e-6);
+        let end = radius[0].midpoint(radius[1]) * (8.0 / 15.0);
+        let cut = end.min(0.5 * long);
+        (a, b) = (a.lerp(b, cut / long), b.lerp(a, cut / long));
+        color = color.map(|c| c.map(|c| c * cut / end));
+        // Only soft ends fade into each other.
+        disc = 0.0;
     }
     let reach = radius[0].max(radius[1]);
     let (w, h) = (camera.size[0] as f32, camera.size[1] as f32);

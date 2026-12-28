@@ -29,7 +29,7 @@ const ONWARD: f32 = 73.85;
 const TO: V3 = v3(0.56, 0.0, 0.83);
 const RIGHT: V3 = v3(0.83, 0.0, -0.56);
 
-static START: LazyLock<V3> = LazyLock::new(|| Plan::new(FALTER).bird(LOST));
+pub static START: LazyLock<V3> = LazyLock::new(|| Plan::new(FALTER).bird(LOST));
 
 /// How far it has fallen: faster and faster, and then into something soft.
 fn drop(t: f32) -> f32 {

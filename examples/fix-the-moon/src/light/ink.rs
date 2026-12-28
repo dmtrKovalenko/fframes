@@ -145,7 +145,7 @@ fn flatten_line(lens: &Lens, ink: &Line) -> Option<Flat> {
     if a.x.max(b.x) < -reach || a.x.min(b.x) > w as f32 + reach || bottom < 0.0 || top > h as f32 {
         return None;
     }
-    let z = (a.z + b.z) * 0.5;
+    let z = a.z.midpoint(b.z);
     Some(Flat {
         shape: Shape::Line(FlatLine {
             a: [a.x, a.y],

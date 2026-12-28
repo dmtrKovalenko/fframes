@@ -4,7 +4,7 @@
 //! The bird measures about 1 from the tip of the beak to the end of its body. X points
 //! ahead, Y up, Z to its right.
 
-use std::sync::LazyLock;
+use std::{f32::consts::PI, sync::LazyLock};
 
 use crate::{
     light::{
@@ -22,6 +22,8 @@ const HEART: V3 = v3(0.17, -0.06, 0.0);
 /// At rest the head looks down by this much compared to the body, because a sitting bird
 /// holds its body up.
 const BOW: f32 = 0.72;
+/// Ten long feathers at the hand and nine at the arm.
+const LONG_FEATHERS: usize = 19;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Pose {
@@ -129,7 +131,7 @@ impl<'a> Around<'a> {
 // ---- the coat, made once -------------------------------------------------------------
 
 /// A small feather of the body at rest.
-struct Down {
+pub struct Down {
     /// Relative to the middle of the body, along its axes.
     root: V3,
     normal: V3,
@@ -194,7 +196,7 @@ fn eye_at(side: f32) -> V3 {
 
 const BEAK: V3 = v3(0.170, -0.018, 0.0);
 
-static COAT: LazyLock<Vec<Down>> = LazyLock::new(|| {
+pub static COAT: LazyLock<Vec<Down>> = LazyLock::new(|| {
     let axes = head_axes();
     let mut coat: Vec<Down> = Vec::new();
     let (mut id, wanted) = (0u32, 9500);
@@ -705,11 +707,9 @@ impl Painter<'_> {
             let facing = flat.dot((self.eye - at).normalize());
             layer * facing.clamp(-0.5, 0.5) * 0.034 * s * lerp(0.45, 1.0, o) + 0.012 * s * (1.0 - o)
         };
-        let left = if side > 0.0 { 1 } else { 0 };
-        // Ten long feathers at the hand and nine at the arm.
-        const COUNT: usize = 19;
-        for i in 0..COUNT {
-            let k = i as f32 / (COUNT - 1) as f32;
+        let left = usize::from(side > 0.0);
+        for i in 0..LONG_FEATHERS {
+            let k = i as f32 / (LONG_FEATHERS - 1) as f32;
             // Folded they lie in a stack, spread they form a fan.
             let fan = ramp(0.40, 1.0, k);
             let outward = arm.back.lerp(hand, fan.powf(1.10) * 0.90).normalize();
@@ -734,7 +734,7 @@ impl Painter<'_> {
             let mut widths = [front, rear];
             widths.rotate_right(left);
             let mut vane = Vane {
-                root: root + flat * ((COUNT - i) as f32 * 0.0014 * s),
+                root: root + flat * ((LONG_FEATHERS - i) as f32 * 0.0014 * s),
                 along,
                 across: flat.cross(along).normalize(),
                 length: length * grown,
@@ -938,7 +938,7 @@ impl Painter<'_> {
             let ankle = hip.lerp(foot, 0.42) - ahead * (0.055 * s * p.legs);
             out.push(rod(hip, ankle, 0.017, 0.0095));
             out.push(rod(ankle, foot, 0.0085, 0.0075));
-            for (turn, long) in [(-0.45, 0.085), (0.0, 0.10), (0.45, 0.085), (3.14, 0.07)] {
+            for (turn, long) in [(-0.45, 0.085), (0.0, 0.10), (0.45, 0.085), (PI, 0.07)] {
                 let dir = ahead.turn(V3::UP, turn);
                 let dir = dir
                     .lerp(p.body.out(v3(-1.0, -0.3, 0.0)), 1.0 - p.legs)

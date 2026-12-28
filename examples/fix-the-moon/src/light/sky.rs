@@ -47,9 +47,12 @@ pub struct Sky {
     /// The brightness of the stars, and of the milky way.
     pub stars: f32,
     pub galaxy: f32,
-    /// How far the clouds drifted, in radians.
+    /// How far the wind has carried the clouds, measured in their height.
     pub drift: f32,
 }
+
+/// Where the clouds go: to the right, and over the viewer.
+const WIND: V3 = v3(0.86, 0.0, 0.51);
 
 impl Sky {
     /// The light from the direction `d` (a unit vector) and how much of the light behind
@@ -68,7 +71,7 @@ impl Sky {
             lerp(self.zenith[i], self.horizon[i], low) + self.glow[i] * spot
         });
         if self.galaxy > 0.0 {
-            let [light, warm, pink, _] = GALAXY.at(d, 0.0);
+            let [light, warm, pink, _] = GALAXY.at(d);
             let k = self.galaxy * 0.055 * ramp(0.02, 0.35, height);
             color[0] += k * (light * 0.62 + warm * 1.15 + pink * 0.9);
             color[1] += k * (light * 0.78 + warm * 0.78 + pink * 0.25);
@@ -89,6 +92,8 @@ impl Sky {
         } else {
             0.0
         };
+        // The clouds that are low over the horizon are far away and hardly move.
+        let carried = |d: V3| (d - WIND * (self.drift * height)).normalize();
         let mut left = 1.0;
         let mut cover = |clouds: Px, share: f32| {
             if share <= 0.0 {
@@ -103,7 +108,7 @@ impl Sky {
             left *= through;
         };
         if open > 0.0 {
-            cover(CLEAR.at(d, self.drift), open);
+            cover(CLEAR.at(carried(d)), open);
         }
         if open < 1.0 {
             let from = if push > 0.0 {
@@ -111,7 +116,7 @@ impl Sky {
             } else {
                 d
             };
-            cover(STORM.at(from, self.drift), 1.0 - open);
+            cover(STORM.at(carried(from)), 1.0 - open);
         }
         [color[0], color[1], color[2], left]
     }
@@ -134,8 +139,8 @@ pub static STARS: LazyLock<Vec<Star>> = LazyLock::new(|| {
             if i % 5 < 3 {
                 // More of them live in the milky way.
                 let off = at.dot(axis);
-                at = (at - axis * (off * (1.0 - 0.22 * hash(i ^ 77).sqrt()))).normalize();
-                at = (at + axis * (0.10 * bell(i ^ 991))).normalize();
+                at = (at - axis * (off * (1.0 - 0.22 * hash(i ^ 0x4d).sqrt()))).normalize();
+                at = (at + axis * (0.10 * bell(i ^ 0x3df))).normalize();
             }
             if at.y < 0.004 {
                 return None;

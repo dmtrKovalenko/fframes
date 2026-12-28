@@ -111,7 +111,11 @@ pub fn log<'a>(t: f32) -> Svgr<'a> {
     let seen = 1.0 - ramp(note.to - 0.22, note.to, t);
     // The light breathes, and flickers when something is wrong.
     let pulse = if note.light == FAILED {
-        if (t * 7.0) as u32 % 2 == 0 { 1.0 } else { 0.25 }
+        if ((t * 7.0) as u32).is_multiple_of(2) {
+            1.0
+        } else {
+            0.25
+        }
     } else {
         0.72 + 0.28 * (t * 5.0).sin()
     };

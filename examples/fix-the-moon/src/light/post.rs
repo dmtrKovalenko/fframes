@@ -117,7 +117,7 @@ pub fn develop(image: &Image, glow: &Image, finish: &Finish) -> Vec<u8> {
         .par_chunks_mut(image.width * 4 * BAND)
         .enumerate()
         .for_each(|(band, rows)| {
-            for (i, out) in rows.chunks_exact_mut(4).enumerate() {
+            for (i, out) in rows.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let (ix, iy) = (i % image.width, band * BAND + i / image.width);
                 let (x, y) = (ix as f32 + 0.5, iy as f32 + 0.5);
                 let (dx, dy) = (x / w - 0.5, (y - h * 0.5) / w);

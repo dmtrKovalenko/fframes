@@ -73,7 +73,7 @@ pub fn skimming(now: Moment) -> Vec<u8> {
     let target = at * 1.0 + v3(lerp(-0.12, -0.38, k), 0.12 + 0.10 * k, 0.0);
     let camera = Camera::look_at(eye, target, 1500.0, -0.03, now.size);
     let mut world = now.world(camera);
-    world.stones = broken();
+    world.stones = broken(t);
     world.focus = (at - eye).length();
     world.aperture = 5.0;
     world.haze.mist = 0.008;
@@ -141,7 +141,7 @@ pub fn embers(world: &mut World, way: impl Fn(f32) -> V3, from: f32, t: f32, rad
 
 /// The largest stone on the plain, and how it shivers while the bird pulls.
 fn giant(t: f32) -> (Vec<Placed>, usize) {
-    let mut stones = broken();
+    let mut stones = broken(t);
     // The stones are sorted by their size.
     let effort = ramp(PULL, PULL + 0.8, t) * (1.0 - ramp(SNAP, SNAP + 0.05, t));
     let shiver = 0.035 * effort * (1.0 + 0.6 * (t * 2.6).sin());
@@ -240,11 +240,14 @@ pub fn thread(
     Batch::new(PARTS, move |i, out| {
         let (k0, k1) = (i as f32 / PARTS as f32, (i + 1) as f32 / PARTS as f32);
         // Light runs along it from the bird to the stone.
-        let run = (0.5 + 0.5 * ((k0 * long * 0.35 + t * 9.0) * TAU * 0.35).sin()).powi(3);
-        let c = color.map(|c| c * light * (0.7 + 1.6 * run));
+        let tone = |k: f32| {
+            let run = (0.5 + 0.5 * ((k * long * 0.35 + t * 9.0) * TAU * 0.35).sin()).powi(3);
+            color.map(|c| c * light * (0.7 + 1.6 * run))
+        };
         let (p, q) = (point(k0), point(k1));
-        out.push(Stroke::line(p, q, 0.012, c));
-        out.push(Stroke::line(p, q, 0.05, c.map(|c| c * 0.05)));
+        let c = [tone(k0), tone(k1)];
+        out.push(Stroke::link(p, q, 0.012, c));
+        out.push(Stroke::link(p, q, 0.05, c.map(|c| c.map(|c| c * 0.05))));
     })
 }
 
@@ -310,7 +313,7 @@ pub fn tie_and_pull(now: Moment) -> Vec<u8> {
             let k = i as f32 / 60.0;
             let (a, b) = (trail(t - k * 0.55), trail(t - (k + 1.0 / 60.0) * 0.55));
             let c = AMBER.map(|c| c * 26.0 * (1.0 - k).powi(2) * fade);
-            out.push(Stroke::line(a, b, 0.05, c));
+            out.push(Stroke::link(a, b, 0.05, [c; 2]));
         },
     ));
     world.batches.push(
@@ -502,11 +505,11 @@ pub fn snapping(now: Moment) -> Vec<u8> {
                             - V3::UP * (age * age * 30.0 * k)
                     };
                     let (a, b) = (i as f32 / 90.0, (i + 1) as f32 / 90.0);
-                    out.push(Stroke::line(
+                    out.push(Stroke::link(
                         p(a),
                         p(b),
                         0.012,
-                        AMBER.map(|c| c * 22.0 * gone),
+                        [AMBER.map(|c| c * 22.0 * gone); 2],
                     ));
                 },
             ));
@@ -559,7 +562,7 @@ pub fn snapping(now: Moment) -> Vec<u8> {
     }
     storm_of_wings(&mut world, t);
     enter(&mut world, pose);
-    world.finish.white = 0.10 * flash(SNAP, 0.04, t);
+    world.finish.exposure *= 1.0 + 0.8 * flash(SNAP, 0.09, t);
     world.render()
 }
 
@@ -619,7 +622,7 @@ pub fn dazed(now: Moment) -> Vec<u8> {
     let target = middle + v3(-0.10, 0.10, -0.1);
     let camera = Camera::look_at(eye, target, 1500.0, 0.0, now.size);
     let mut world = now.world(camera);
-    world.stones = broken();
+    world.stones = broken(t);
     world.focus = (pose.at - eye).length() - 0.05;
     world.aperture = 5.0;
     for k in 0..4 {

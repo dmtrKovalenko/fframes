@@ -89,8 +89,8 @@ pub fn burst(now: Moment) -> Vec<u8> {
         life: 0.7,
         light: [0.5, 0.45, 0.4],
     });
-    world.finish.exposure = 1.45;
-    world.finish.white = 0.10 * crate::math::flash(BURST, 0.05, t);
+    world.finish.exposure = 1.45 * (1.0 + 0.9 * flash);
+    world.finish.white = 0.012 * flash;
     world.render()
 }
 
@@ -313,8 +313,7 @@ pub fn together(now: Moment) -> Vec<u8> {
         t,
     ));
     enter(&mut world, pose);
-    world.finish.exposure = 1.7;
-    world.finish.white = 0.05 * flash(TAUT, 0.05, t);
+    world.finish.exposure = 1.7 * (1.0 + 0.7 * flash(TAUT, 0.12, t));
     world.render()
 }
 

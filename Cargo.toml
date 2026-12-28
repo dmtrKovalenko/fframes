@@ -133,3 +133,7 @@ fframes_three_d = { path = "fframes-three-d", version = "=1.5.0" }
 [profile.release]
 incremental = true
 codegen-units = 16
+
+# Every pixel of this film is computed on the CPU, also in its tests.
+[profile.dev.package.fix-the-moon]
+opt-level = 3

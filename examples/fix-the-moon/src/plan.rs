@@ -44,7 +44,7 @@ const APPROACH: f32 = 0.85;
 
 /// The stones in the order of [`broken`]: the largest fallen one is the first.
 pub static PIECES: LazyLock<Vec<Piece>> = LazyLock::new(|| {
-    let rest = broken();
+    let rest = broken(BURST);
     let falls = |p: &Placed| !hangs(p.stone);
     let size = |i: usize| MOON.stones[rest[i].stone].reach;
     let mut order: Vec<usize> = (0..rest.len())
@@ -85,6 +85,49 @@ pub static PIECES: LazyLock<Vec<Piece>> = LazyLock::new(|| {
         .collect()
 });
 
+/// From one direction to the other on the shortest way.
+fn slide(a: V3, b: V3, k: f32) -> V3 {
+    let cos = a.dot(b).clamp(-1.0, 1.0);
+    let side = b - a * cos;
+    // Two opposite directions have no shortest way. Any will do.
+    let side = if side.length() > 1e-3 {
+        side.normalize()
+    } else {
+        a.side()
+    };
+    let (s, c) = (cos.acos() * k).sin_cos();
+    a * c + side * s
+}
+
+/// From `a` to `b` on an arc around the origin, so never through it. If they are opposite
+/// to each other, the arc bends to `side`.
+fn around(a: V3, b: V3, side: V3, k: f32) -> V3 {
+    let (near, far) = (a.length(), b.length());
+    let (from, to) = (a * (1.0 / near), b * (1.0 / far));
+    let middle = (from + to + side * 0.5).normalize();
+    let way = slide(slide(from, middle, k), slide(middle, to, k), k);
+    way * lerp(near, far, k)
+}
+
+/// The axis and the angle that turn `a` into `b`.
+fn turning(a: &Frame3, b: &Frame3) -> (V3, f32) {
+    let one = Frame3::IDENTITY;
+    let image = |v: V3| b.out(a.into_local(v));
+    let (x, y, z) = (image(one.x), image(one.y), image(one.z));
+    let angle = ((x.x + y.y + z.z - 1.0) * 0.5).clamp(-1.0, 1.0).acos();
+    let odd = v3(y.z - z.y, z.x - x.z, x.y - y.x);
+    if odd.length() > 1e-3 {
+        return (odd.normalize(), angle);
+    }
+    // Half a turn, or none at all.
+    let even = [x + one.x, y + one.y, z + one.z];
+    let long = even
+        .into_iter()
+        .max_by(|a, b| a.length().total_cmp(&b.length()))
+        .unwrap_or(V3::UP);
+    (long.normalize(), angle)
+}
+
 /// The moon trembles when a piece falls into its place.
 fn tremble(t: f32) -> V3 {
     let mut sum = V3::ZERO;
@@ -99,6 +142,11 @@ fn tremble(t: f32) -> V3 {
 }
 
 impl Piece {
+    /// The direction from the middle of the moon to its place at the moment when it falls in.
+    fn outward(&self) -> V3 {
+        moon_frame(self.lock).out(MOON.stones[self.stone].center.normalize())
+    }
+
     /// Where it is at `t`. `moon` is how the moon is turned.
     pub fn at(&self, t: f32, moon: &Frame3) -> Placed {
         let center = MOON.stones[self.stone].center;
@@ -149,26 +197,28 @@ impl Piece {
         let arrive = self.lock - APPROACH;
         let high = self.rise * glide(self.lift, self.lift + 6.5, t).max(ramp(self.go, arrive, t));
         let sway = wander(t * 0.35, id) * (1.3 * ramp(self.lift + 1.0, self.lift + 4.0, t));
-        let up = self.rest.at + V3::UP * high + sway;
         let go = glide(self.go, arrive, t);
-        let mut at = up.lerp(slot + out * STAGE, go);
-        // Around the moon, not through it.
-        let from = at - MOON_AT;
-        let far = from.length();
-        let room = center.length() + STAGE;
-        if far < room {
-            at = MOON_AT + from * (room / far.max(1.0));
-        }
-        at += out * (-STAGE * unit(arrive, self.lock, t).powf(2.3));
+        // The arc itself stands still, although the stone rises and the moon turns.
+        let start = self.rest.at + V3::UP * (0.6 * self.rise);
+        let left = V3::UP * (high - 0.6 * self.rise) + sway;
+        let end = self.outward() * (center.length() + STAGE);
+        let turned = slot + out * STAGE - MOON_AT - end;
+        let at =
+            MOON_AT + around(start - MOON_AT, end, V3::UP, go) + left * (1.0 - go) + turned * go
+                - out * (STAGE * unit(arrive, self.lock, t).powf(2.3));
         let rock = 0.05 * ramp(self.lift, self.lift + 1.0, t) * (t * 1.1 + hash(id) * TAU).sin();
+        let last = moon_frame(self.lock);
+        let (axis, angle) = turning(&self.rest.turned, &last);
+        let (small, rest) = turning(&last, moon);
         Placed {
             stone: self.stone,
             at,
             turned: self
                 .rest
                 .turned
-                .turn(direction(id ^ 9), rock)
-                .blend(moon, go),
+                .turn(direction(id ^ 9), rock * (1.0 - go))
+                .turn(axis, angle * go)
+                .turn(small, rest * go),
             ember: lerp(self.rest.ember, 0.6, go),
         }
     }
@@ -258,7 +308,7 @@ pub static TEAMS: LazyLock<Vec<Team>> = LazyLock::new(|| {
 
 /// What one bird does.
 #[derive(Clone, Copy, Debug)]
-struct Duty {
+pub struct Duty {
     team: u16,
     /// Its place on the surface of the whole moon.
     crust: V3,
@@ -268,7 +318,7 @@ struct Duty {
     pull: V3,
 }
 
-static DUTIES: LazyLock<Vec<Duty>> = LazyLock::new(|| {
+pub static DUTIES: LazyLock<Vec<Duty>> = LazyLock::new(|| {
     let mut duties = vec![
         Duty {
             team: 0,
@@ -382,6 +432,7 @@ pub struct Plan {
     pub moon: Frame3,
     /// The stones in the order of [`PIECES`].
     pub placed: Vec<Placed>,
+    outward: Vec<V3>,
 }
 
 impl Plan {
@@ -391,6 +442,7 @@ impl Plan {
             t,
             moon,
             placed: PIECES.iter().map(|p| p.at(t, &moon)).collect(),
+            outward: PIECES.iter().map(Piece::outward).collect(),
         }
     }
 
@@ -416,10 +468,9 @@ impl Plan {
         // On the plain they pull up, at the moon they pull it outwards.
         let go = glide(piece.go, piece.lock - APPROACH, self.t);
         let long = duty.pull.length();
-        let out = (knot - MOON_AT).normalize();
-        let pull = (duty.pull * (1.0 / long))
-            .lerp(out + V3::UP * 0.25, go * 0.85)
-            .normalize();
+        let end = (self.outward[team.piece] + V3::UP * 0.25).normalize();
+        let open = (knot - MOON_AT).normalize() - (placed.at - MOON_AT).normalize();
+        let pull = (slide(duty.pull * (1.0 / long), end, go * 0.85) + open * go).normalize();
         // The threads are not tight yet when they tie them.
         let tight = ramp(TAUT - 0.5, TAUT, self.t);
         let bob = wander(self.t * 0.9 + hash(id) * 40.0, id % 97) * 0.35;
@@ -504,21 +555,14 @@ impl Plan {
             return to;
         }
         let from = self.hover(duty, id);
-        let out = (from - MOON_AT).normalize();
         let u = settle(free, done, t);
-        let mut p = bezier(
-            from,
-            from + out * 30.0,
-            to + axis() * (18.0 * spread(id ^ 0x55)),
-            to,
-            u,
-        );
-        // Not through the moon.
-        let far = (p - MOON_AT).length();
-        if far < RADIUS + 9.0 {
-            p = MOON_AT + (p - MOON_AT) * ((RADIUS + 9.0) / far.max(1.0));
-        }
-        p
+        // Out and around the moon.
+        let bow = 4.0 * u * (1.0 - u);
+        // All of them turn the way of the ring.
+        let out = from - MOON_AT;
+        let side = axis().cross(out).normalize();
+        let p = around(out, to - MOON_AT, side, u) * (1.0 + 0.16 * bow);
+        MOON_AT + p + axis() * (9.0 * spread(id ^ 0x55) * bow)
     }
 
     /// The light of the moon throws the birds away, and they hang in the air like sparks.
@@ -607,13 +651,15 @@ fn arrives(id: u32) -> f32 {
     leaves(id) + lerp(2.6, 5.4, hash(id ^ 0x6a))
 }
 
+/// All of them in the order in which they arrive.
+pub static ARRIVALS: LazyLock<Vec<f32>> = LazyLock::new(|| {
+    let mut all: Vec<f32> = (0..BIRDS as u32).map(arrives).collect();
+    all.sort_by(f32::total_cmp);
+    all
+});
+
 /// How many birds have not become stars yet, with the first one, that never does.
 pub fn left_over(t: f32) -> usize {
-    static ARRIVALS: LazyLock<Vec<f32>> = LazyLock::new(|| {
-        let mut all: Vec<f32> = (0..BIRDS as u32).map(arrives).collect();
-        all.sort_by(f32::total_cmp);
-        all
-    });
     BIRDS - ARRIVALS.partition_point(|at| *at <= t).min(BIRDS - 1)
 }
 
@@ -659,35 +705,109 @@ pub fn team_of(j: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::{GOLD, LANDED};
 
     #[test]
-    fn slots() {
-        let to = crate::moon::wound();
-        let right = V3::UP.cross(to).normalize();
-        let up = to.cross(right);
-        for (i, p) in PIECES.iter().enumerate() {
-            let s = &MOON.stones[p.stone];
-            let c = s.center.normalize();
-            let far = c.dot(to).acos() * RADIUS;
-            let turn = c.dot(up).atan2(c.dot(right)).to_degrees();
-            println!(
-                "slot {i:2} stone {:2} ring {} hangs {} lock {:6.3} far {far:5.1} turn {turn:6.1} at {:6.1} {:6.1} {:6.1} reach {:4.1} rest {:6.0} {:5.0} {:5.0}",
-                p.stone,
-                s.ring,
-                p.hangs,
-                p.lock,
-                MOON_AT.x + c.x * RADIUS,
-                MOON_AT.y + c.y * RADIUS,
-                MOON_AT.z + c.z * RADIUS,
-                s.reach,
-                p.rest.at.x,
-                p.rest.at.y,
-                p.rest.at.z
-            );
+    fn every_bird_has_one_team() {
+        let mut teams: Vec<&Team> = TEAMS.iter().collect();
+        teams.sort_by_key(|team| team.birds.start);
+        let mut next = 0;
+        for team in teams {
+            assert_eq!(team.birds.start, next);
+            assert!(!team.birds.is_empty());
+            next = team.birds.end;
         }
-        println!(
-            "slot wound {:?} right {right:?} up {up:?}",
-            to * RADIUS + MOON_AT
-        );
+        assert_eq!(next, BIRDS);
+    }
+
+    #[test]
+    fn a_team_gets_what_is_not_there_yet() {
+        let mut pieces: Vec<usize> = TEAMS.iter().map(|team| team.piece).collect();
+        pieces.sort_unstable();
+        pieces.dedup();
+        assert_eq!(pieces.len(), TEAMS.len());
+        let missing: Vec<usize> = (0..PIECES.len())
+            .filter(|i| !PIECES[*i].hangs && *i != *PEBBLE)
+            .collect();
+        assert_eq!(pieces, missing);
+    }
+
+    #[test]
+    fn stones_fall_into_the_moon_before_the_silence() {
+        for piece in PIECES.iter().filter(|p| !p.hangs && p.stone != 0) {
+            assert!(piece.lift >= LIFT && piece.go >= piece.lift);
+            assert!(piece.lock - APPROACH > piece.go);
+            assert!(piece.lock < HUSH);
+        }
+    }
+
+    #[test]
+    fn the_moon_is_whole_when_the_gold_runs() {
+        let moon = moon_frame(GOLD);
+        for piece in PIECES.iter() {
+            let is = piece.at(GOLD, &moon);
+            let center = MOON.stones[piece.stone].center;
+            assert!((is.at - (MOON_AT + center)).length() < 0.01, "{piece:?}");
+            assert!((is.turned.x - v3(1.0, 0.0, 0.0)).length() < 1e-3);
+        }
+    }
+
+    const STEP: f32 = 1.0 / 30.0;
+
+    /// Nothing jumps or flips over from one frame to the next, apart from the pebble that
+    /// the first bird carries.
+    #[test]
+    fn stones_move_smoothly() {
+        let at = |t: f32| {
+            let moon = moon_frame(t);
+            PIECES.iter().map(|p| p.at(t, &moon)).collect::<Vec<_>>()
+        };
+        let mut before = at(LIFT);
+        for frame in 1..(20.0 / STEP) as usize {
+            let t = LIFT + frame as f32 * STEP;
+            let now = at(t);
+            for (a, b) in before.iter().zip(&now).filter(|(a, _)| a.stone != 0) {
+                let step = (b.at - a.at).length();
+                assert!(step < 9.0, "stone {} moves {step} m at {t} s", a.stone);
+                let turn = turning(&a.turned, &b.turned).1;
+                assert!(turn < 0.12, "stone {} turns {turn} at {t} s", a.stone);
+            }
+            before = now;
+        }
+    }
+
+    #[test]
+    fn birds_fly_smoothly() {
+        let mut before = Plan::new(BURST);
+        for frame in 1..((STARS - BURST) / STEP) as usize {
+            let t = BURST + frame as f32 * STEP;
+            let now = Plan::new(t);
+            for j in (1..BIRDS).step_by(1_709) {
+                let step = (now.bird(j) - before.bird(j)).length();
+                assert!(step < 28.0, "bird {j} flies {step} m at {t} s");
+            }
+            before = now;
+        }
+    }
+
+    #[test]
+    fn arcs_go_around() {
+        let (a, b) = (v3(80.0, 0.0, 0.0), v3(-120.0, 0.0, 0.0));
+        assert!((around(a, b, V3::UP, 0.0) - a).length() < 1e-3);
+        assert!((around(a, b, V3::UP, 1.0) - b).length() < 1e-3);
+        for i in 0..=20 {
+            let p = around(a, b, V3::UP, i as f32 / 20.0);
+            assert!(p.length() > 79.9);
+        }
+        let turned = Frame3::IDENTITY.turn(V3::UP, 3.0);
+        let (axis, angle) = turning(&Frame3::IDENTITY, &turned);
+        assert!((axis - V3::UP).length() < 1e-3 && (angle - 3.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_last_star_is_there_before_the_bird_is_home() {
+        assert_eq!(ARRIVALS.len(), BIRDS);
+        assert!(ARRIVALS[0] > STARS);
+        assert!(ARRIVALS[BIRDS - 1] < LANDED);
     }
 }

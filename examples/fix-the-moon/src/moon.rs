@@ -465,10 +465,7 @@ impl Moon {
         let cracks = Cracks { seeds: seeds() };
         let data = stored("skin", &SOURCES, WIDTH * HEIGHT * 4, Skin::paint);
         let skin = Skin {
-            px: data
-                .chunks_exact(4)
-                .map(|p| [p[0], p[1], p[2], p[3]])
-                .collect(),
+            px: data.as_chunks::<4>().0.to_vec(),
             cracks: stored("cracks", &SOURCES, WIDTH * HEIGHT, || {
                 (0..WIDTH * HEIGHT)
                     .into_par_iter()
@@ -511,7 +508,9 @@ impl Moon {
                     normal[b] += n;
                     normal[c] += n;
                 }
-                normal.iter_mut().for_each(|n| *n = n.normalize());
+                for n in &mut normal {
+                    *n = n.normalize();
+                }
                 Stone {
                     ring: ring(i),
                     center,

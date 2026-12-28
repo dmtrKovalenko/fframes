@@ -31,7 +31,7 @@ fn quake(t: f32) -> V3 {
 }
 
 /// Dust that the closing cracks blow out, and sparks of the old light.
-pub fn dust<'a>(world: &mut World<'a>, t: f32) {
+pub fn dust(world: &mut World<'_>, t: f32) {
     const LIFE: f32 = 1.9;
     let moon = crate::plan::moon_frame(t);
     for (i, piece) in PIECES.iter().enumerate() {
