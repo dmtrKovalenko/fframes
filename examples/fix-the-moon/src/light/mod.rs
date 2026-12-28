@@ -5,6 +5,7 @@
 pub mod camera;
 pub mod image;
 pub mod ink;
+pub mod mirror;
 pub mod post;
 pub mod scene;
 pub mod sky;

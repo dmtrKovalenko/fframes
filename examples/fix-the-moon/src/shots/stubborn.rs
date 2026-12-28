@@ -107,34 +107,38 @@ pub fn skimming(now: Moment) -> Vec<u8> {
             );
         }
     }
-    embers(&mut world, skim, LOW - 1.0, t, 0.0020);
+    world.batches.push(embers(skim, LOW - 1.0, t, 0.0020));
     enter(&mut world, pose);
     world.render()
 }
 
-/// Sparks that a flying bird leaves in the air.
-pub fn embers(world: &mut World, way: impl Fn(f32) -> V3, from: f32, t: f32, radius: f32) {
-    let first = ((t - 1.6).max(from) * 12.0).ceil() as u32;
-    for k in first..=(t * 12.0) as u32 {
-        let start = k as f32 / 12.0;
-        world.batches.push(
-            Burst {
-                at: way(start),
-                start,
-                spread: 0.08,
-                count: 5,
-                seed: k,
-                wild: v3(0.28, 0.22, 0.28),
-                gravity: 0.35,
-                drag: 1.4,
-                life: 1.0,
-                radius,
-                color: AMBER.map(|c| c * 9.0),
-                ..Default::default()
-            }
-            .at(t, 0.015),
-        );
-    }
+/// Sparks that a flying bird leaves in the air, one after the other since `from`.
+pub fn embers<'a>(
+    way: impl Fn(f32) -> V3 + Sync + Send + 'a,
+    from: f32,
+    t: f32,
+    radius: f32,
+) -> Batch<'a> {
+    const PER_SECOND: f32 = 190.0;
+    let first = ((t - 1.6).max(from) * PER_SECOND) as usize;
+    let last = (t * PER_SECOND) as usize;
+    Batch::new(last - first + 1, move |i, out| {
+        let k = (first + i) as u32;
+        let start = (k as f32 + hash(k)) / PER_SECOND;
+        let spark = Burst {
+            at: way(start),
+            start,
+            seed: k,
+            wild: v3(0.28, 0.22, 0.28),
+            gravity: 0.35,
+            drag: 1.4,
+            life: 1.0,
+            radius,
+            color: AMBER.map(|c| c * 9.0),
+            ..Default::default()
+        };
+        out.extend(spark.one(0, t, 0.015));
+    })
 }
 
 // ---- the stone -----------------------------------------------------------------------

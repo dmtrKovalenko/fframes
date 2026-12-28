@@ -30,9 +30,10 @@ pub const RISE: f32 = swarm::RISE;
 
 /// Where the bird that answers note `i` lands.
 fn seat(i: usize) -> V3 {
-    // The first ones land where the camera sees them.
-    let order = [0.0f32, 1.0, -1.0, 2.0, -2.0, 3.0, -3.0];
-    let turn = 0.86 + order[i] * TAU / 7.0 + std::f32::consts::PI;
+    // To the left, to the right, and behind. The seat between the first bird and the camera
+    // is the last one: its light flies towards us, and the picture cuts.
+    let order = [0.0f32, -3.0, -1.0, 3.0, -2.0, 2.0, 1.0];
+    let turn = 0.51 + order[i] * TAU / 7.0 + std::f32::consts::PI;
     ROOT + v3(turn.cos(), 0.0, -turn.sin()) * (1.02 + 0.10 * hash(i as u32 ^ 0x77))
 }
 

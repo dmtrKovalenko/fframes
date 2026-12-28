@@ -180,7 +180,7 @@ pub fn fill(
                     out[k] = c[k] * alpha + out[k] * (1.0 - alpha);
                 }
                 if let Some(far) = far
-                    && alpha > 0.3
+                    && alpha > 0.02
                 {
                     out[3] = far;
                 }

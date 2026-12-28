@@ -61,30 +61,35 @@ impl Burst {
     pub fn at<'a>(self, t: f32, shutter: f32) -> Batch<'a> {
         let alive = t > self.start && t < self.start + self.spread + self.life * 1.6;
         Batch::new(if alive { self.count } else { 0 }, move |i, out| {
-            let id = self.seed.wrapping_mul(7919) ^ i as u32;
-            let age = t - self.start - self.spread * hash(id ^ 0x11);
-            let life = self.life * lerp(0.4, 1.6, hash(id ^ 0x12));
-            if age <= 0.0 || age > life {
-                return;
-            }
-            let v = self.speed * lerp(0.6, 1.25, hash(id ^ 0x16))
-                + self
-                    .wild
-                    .times(v3(bell(id ^ 0x13), bell(id ^ 0x14), bell(id ^ 0x15)));
-            let now = self.place(v, age);
-            if self.sinks && now.y < 0.0 {
-                return;
-            }
-            let before = self.place(v, (age - shutter).max(0.0));
-            let size = lerp(0.5, 1.5, hash(id ^ 0x17));
-            let light = size * (1.0 - ramp(0.55, 1.0, age / life));
-            let flicker = 0.8 + 0.4 * hash(id ^ (t * 30.0) as u32);
-            out.push(Stroke::line(
-                before,
-                now,
-                self.radius * size,
-                self.color.map(|c| c * light * flicker),
-            ));
+            out.extend(self.one(i, t, shutter));
         })
+    }
+
+    /// Number `i` of them, while it is in the air.
+    pub fn one(&self, i: usize, t: f32, shutter: f32) -> Option<Stroke> {
+        let id = self.seed.wrapping_mul(7919) ^ i as u32;
+        let age = t - self.start - self.spread * hash(id ^ 0x11);
+        let life = self.life * lerp(0.4, 1.6, hash(id ^ 0x12));
+        if age <= 0.0 || age > life {
+            return None;
+        }
+        let v = self.speed * lerp(0.6, 1.25, hash(id ^ 0x16))
+            + self
+                .wild
+                .times(v3(bell(id ^ 0x13), bell(id ^ 0x14), bell(id ^ 0x15)));
+        let now = self.place(v, age);
+        if self.sinks && now.y < 0.0 {
+            return None;
+        }
+        let before = self.place(v, (age - shutter).max(0.0));
+        let size = lerp(0.5, 1.5, hash(id ^ 0x17));
+        let light = size * (1.0 - ramp(0.55, 1.0, age / life));
+        let flicker = 0.8 + 0.4 * hash(id ^ (t * 30.0) as u32);
+        Some(Stroke::line(
+            before,
+            now,
+            self.radius * size,
+            self.color.map(|c| c * light * flicker),
+        ))
     }
 }

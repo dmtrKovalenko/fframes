@@ -310,7 +310,7 @@ impl Canvas<'_> {
         }
         match self.last {
             Last::Nothing => {}
-            Last::Distance if alpha <= 0.3 => {}
+            Last::Distance if alpha <= 0.02 => {}
             Last::Distance => out[3] = z,
             Last::Cover => out[3] = alpha + out[3] * (1.0 - alpha),
         }

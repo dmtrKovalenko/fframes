@@ -19,7 +19,7 @@ use crate::{
         Frame3, V3, bell, direction, flash, glide, hash, lerp, path, ramp, settle, spread, track,
         unit, v3, wander,
     },
-    moon::{MOON, RADIUS, wound},
+    moon::{BALLS, MOON, RADIUS, wound},
     plan::PEBBLE,
     sparks::Burst,
     stage::{MOON_AT, Moment},
@@ -139,37 +139,46 @@ fn hanging(t: f32, from: V3) -> Placed {
     }
 }
 
+/// The point on the pebble in the direction `d` from its middle.
+fn skin(placed: &Placed, d: V3) -> V3 {
+    let stone = &MOON.stones[0];
+    let local = placed.turned.into_local(d);
+    let (mut sum, mut weight) = (0.0, 1e-9);
+    for (ball, at) in BALLS[4].corners.iter().zip(&stone.at) {
+        let apart = 1.0 - ball.dot(local);
+        if apart < 0.01 {
+            let w = (-apart / 0.0015).exp();
+            sum += w * (*at - stone.center).length();
+            weight += w;
+        }
+    }
+    placed.at + d * (sum / weight)
+}
+
 /// The thread with the knot around the pebble.
 fn tie(world: &mut World, placed: &Placed, pose: &Pose, t: f32) {
-    let stone = &MOON.stones[0];
-    let knot = placed.at + V3::UP * 0.62;
+    const PARTS: usize = 64;
+    const THICK: f32 = 0.010;
+    // Two loops around the stone, tied together where they cross.
+    let loops = [v3(1.0, 0.0, 0.0), v3(0.0, 0.0, 1.0)].map(|axis| {
+        let around: Vec<V3> = (0..=PARTS)
+            .map(|k| {
+                let (sin, cos) = (k as f32 / PARTS as f32 * TAU).sin_cos();
+                let d = axis * sin + V3::UP * cos;
+                skin(placed, d) + d * (THICK * 1.8)
+            })
+            .collect();
+        around
+    });
+    let knot = loops[0][0];
     world
         .batches
         .push(thread(knot, heart(pose), 0.0, 0.004, 9.0, AMBER, t));
-    // Two loops around the stone.
-    let placed = *placed;
-    world.batches.push(Batch::new(72, move |i, out| {
-        let axis = if i < 36 {
-            v3(1.0, 0.0, 0.0)
-        } else {
-            v3(0.0, 0.0, 1.0)
-        };
-        let point = |k: f32| {
-            let (sin, cos) = (k * TAU).sin_cos();
-            let local = axis * sin + V3::UP * cos;
-            // The corner of the stone that lies furthest in this direction.
-            let far = |d: V3| {
-                stone
-                    .at
-                    .iter()
-                    .take(162)
-                    .map(|p| placed.turned.out(*p - stone.center).dot(d))
-                    .fold(0.0, f32::max)
-            };
-            placed.at + local * (far(local) * 0.93 + 0.02)
-        };
-        out.push(Stroke::link(i % 36, 36, |k| {
-            (point(k), 0.010, AMBER.map(|c| c * 5.0))
+    world.batches.push(Batch::new(2 * PARTS, move |i, out| {
+        let around = &loops[i / PARTS];
+        out.push(Stroke::link(i % PARTS, PARTS, |k| {
+            let at = around[(k * PARTS as f32).round() as usize];
+            (at, THICK, AMBER.map(|c| c * 5.0))
         }));
     }));
 }

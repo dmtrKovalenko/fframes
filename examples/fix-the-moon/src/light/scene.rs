@@ -8,6 +8,7 @@ use super::{
     camera::Camera,
     image::{Image, Px, add, mix, scale},
     ink::{self, Ink, Last},
+    mirror::Mirror,
     post::{self, Finish},
     sky::{STARS, Sky},
     stone::{Hit, Placed, Stones},
@@ -406,7 +407,7 @@ impl World<'_> {
     }
 
     /// The world upside down, as a perfect mirror would show it, in half the size.
-    fn reflection(&self, near: &[Vec<Lamp>]) -> Image {
+    fn reflection(&self, near: &[Vec<Lamp>]) -> Mirror {
         let [w, h] = self.camera.size;
         let camera = self.camera.resized([w / 2, h / 2]);
         let mut image = Image::new(w / 2, h / 2);
@@ -446,7 +447,7 @@ impl World<'_> {
             stroke::draw(&mut image, Some(&cover), &lens, batch.count, &batch.make);
         }
         self.feathers(&mut image, &depth, &lens);
-        image
+        Mirror::new(image)
     }
 
     fn feathers(&self, image: &mut Image, depth: &[f32], lens: &Lens) {
@@ -505,7 +506,7 @@ impl World<'_> {
     }
 
     /// Water at the pixel `(x, y)` whose ray `ray` points down.
-    fn water(&self, ray: V3, surface: &Surface, mirror: &Image, camera: &Camera) -> Px {
+    fn water(&self, ray: V3, surface: &Surface, mirror: &Mirror, camera: &Camera) -> Px {
         let eye = self.camera.eye;
         let long = ray.length();
         let u = ray * (1.0 / long);
@@ -538,11 +539,10 @@ impl World<'_> {
             };
             let fresnel = 0.10 + 0.90 * (1.0 - cos).powi(4);
             let (dx, dy) = (mx - here[0], my - here[1]);
-            let bent = *bent.get_or_insert_with(|| {
-                let z = mirror.sample(here[0], here[1])[3].min(mirror.sample(mx, my)[3]);
-                ((z - depth) / z).clamp(0.02, 1.0)
-            });
-            let light = mirror.sample(here[0] + dx * bent, here[1] + dy * bent);
+            let bent = *bent.get_or_insert_with(|| mirror.meets(here, [dx, dy], depth));
+            let light = mirror
+                .image
+                .sample(here[0] + dx * bent, here[1] + dy * bent);
             sum = add(sum, scale(light, weight * fresnel));
             shine += weight * fresnel;
             total += weight;

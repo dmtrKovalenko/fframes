@@ -180,7 +180,7 @@ pub fn stream(now: Moment) -> Vec<u8> {
     world.focus = (at - eye).length();
     world.aperture = 6.5;
     world.birds.extend((0..230).map(|k| companion(k, t)));
-    embers(&mut world, along, STREAM - 1.0, t, 0.0022);
+    world.batches.push(embers(along, STREAM - 1.0, t, 0.0022));
     let pose = Fly {
         at,
         velocity: v3(-13.0, -4.5, 1.5),

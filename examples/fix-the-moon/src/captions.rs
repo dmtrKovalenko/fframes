@@ -128,9 +128,9 @@ pub fn log<'a>(t: f32) -> Svgr<'a> {
                     <stop offset="1" stop-color="#02060a" stop-opacity="0" />
                 </radialGradient>
             </defs>
-            <ellipse cx="330" cy="978" rx="560" ry="112" fill="url(#dark)" />
-            <circle cx="104" cy="977" r="7" fill={note.light} opacity={pulse} />
-            <text x="130" y="988" font-family="JetBrains Mono" font-size="31" fill="#eef3f5">
+            <ellipse cx="380" cy="968" rx="660" ry="130" fill="url(#dark)" />
+            <circle cx="106" cy="967" r="9" fill={note.light} opacity={pulse} />
+            <text x="138" y="980" font-family="JetBrains Mono" font-size="38" fill="#eef3f5">
                 {text}
             </text>
         </g>
@@ -146,10 +146,10 @@ pub fn card<'a>(t: f32) -> Svgr<'a> {
     let below = unit(BLACK + 1.1, BLACK + 1.5, t) * (1.0 - ramp(119.4, 119.9, t));
     svgr!(
         <g font-family="JetBrains Mono" text-anchor="middle">
-            <text x="960" y="535" font-size="38" fill="#eef3f5" opacity={seen}>
+            <text x="960" y="532" font-size="46" fill="#eef3f5" opacity={seen}>
                 "1 prompt · 117,649 agents · 1 moon"
             </text>
-            <text x="960" y="598" font-size="24" fill="#7d8a92" opacity={below}>
+            <text x="960" y="604" font-size="29" fill="#93a1aa" opacity={below}>
                 "every pixel painted by fframes, in Rust"
             </text>
         </g>
