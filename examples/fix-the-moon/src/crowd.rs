@@ -10,6 +10,7 @@ use crate::{
     cast::Fly,
     clock::{IGNITION, STARS, TAUT},
     light::{
+        camera::SHUTTER,
         scene::{Batch, Lamp, World, lamp},
         stone::Placed,
         stroke::Stroke,
@@ -17,7 +18,7 @@ use crate::{
     math::{V3, bell, flash, hash, lerp, ramp, spread, v3},
     moon::MOON,
     plan::{BIRDS, HEAVEN, PIECES, Plan, TEAMS, moon_frame, team_of},
-    swarm::{FAMILIES, TOP, family, glyph, light, plumage},
+    swarm::{FAMILIES, TOP, colored, family, glyph, light},
 };
 
 /// Where a bird is, and how far it flew while the shutter was open.
@@ -53,7 +54,7 @@ impl Crowd {
     /// as in the world.
     pub fn new(t: f32, rate: f32) -> Self {
         let now = Plan::new(t);
-        let before = Plan::new(t - rate / 60.0);
+        let before = Plan::new(t - rate * SHUTTER);
         let seats = (0..BIRDS)
             .into_par_iter()
             .map(|j| {
@@ -97,24 +98,30 @@ impl Crowd {
             pan,
             ..
         } = self;
-        // Birds that are more than a few pixels large show their feathers.
+        // Birds that are more than a few pixels large show their feathers. They fade in while
+        // they come closer.
         let large = 26.0 * camera.size[1] as f32 / 1080.0;
         let near = 0.5 * camera.focal / large;
         let (wide, high) = (camera.size[0] as f32 + 200.0, camera.size[1] as f32 + 200.0);
         let feathered = move |at: V3| {
-            let z = (at - eye).dot(forward);
-            if !(room.max(0.25)..near).contains(&z) {
-                return false;
-            }
             let p = camera.project(at);
-            p.x > -200.0 && p.x < wide && p.y > -200.0 && p.y < high
+            let seen = (room.max(0.25)..near).contains(&p.z)
+                && (-200.0..wide).contains(&p.x)
+                && (-200.0..high).contains(&p.y);
+            if seen {
+                ramp(near, 0.8 * near, p.z)
+            } else {
+                0.0
+            }
         };
         let close: Vec<Pose> = seats
             .par_iter()
             .enumerate()
-            .filter(|(j, seat)| feathered(seat.at) && Some(*j) != without)
-            .map(|(j, seat)| Pose {
+            .map(|(j, seat)| (j, seat, feathered(seat.at)))
+            .filter(|(j, _, solid)| *solid > 0.0 && Some(*j) != without)
+            .map(|(j, seat, solid)| Pose {
                 way: seat.way - pan,
+                solid,
                 ..dressed(j, seat.at, course(j, &around), t)
             })
             .collect();
@@ -142,12 +149,12 @@ impl Crowd {
                     out.push(Stroke::link(n, PARTS, |k| (point(k), radius, c)));
                 }
             }
-            if z < room.max(0.3) || feathered(at) {
+            let solid = feathered(at);
+            if z < room.max(0.3) || solid >= 1.0 {
                 return;
             }
-            // The light of the moon turns them all into gold.
-            let warm = 0.72 * ramp(IGNITION, IGNITION + 0.5, t);
-            let c: [f32; 3] = std::array::from_fn(|k| lerp(c[k], team * GOLD[k], warm));
+            let power = power * (1.0 - solid);
+            let c = gilded(c, team, t);
             let star = now.star(j);
             if t > STARS && (star > 0.0 || way.length() > 0.5) {
                 heavenly(
@@ -160,7 +167,9 @@ impl Crowd {
                 );
                 return;
             }
-            let speed = way.length();
+            // Too fast for wings: a streak.
+            let fast = ramp(0.35, 0.65, way.length());
+            let seen = way - pan;
             let shine = (t * (0.8 + hash(id)) + hash(id ^ 3) * 9.0)
                 .sin()
                 .max(0.0)
@@ -168,12 +177,15 @@ impl Crowd {
             let power = power * (0.6 + 7.8 * shine * hash(id ^ 9).powi(3));
             let radius = 0.040 + 0.00022 * z;
             let c = c.map(|c| c * power);
-            if speed > 0.5 {
-                // Too fast for wings: a streak.
-                out.push(Stroke::line(at - way, at, radius, c.map(|c| c * 0.9)));
+            if fast > 0.0 {
+                let c = c.map(|c| c * 0.9 * fast);
+                out.push(Stroke::line(at - seen, at, radius, c));
+            }
+            if fast >= 1.0 {
                 return;
             }
-            let ahead = (way * 60.0 + own_look(id) * 1.5).normalize();
+            let c = c.map(|c| c * (1.0 - fast));
+            let ahead = (way * (1.0 / SHUTTER) + own_look(id) * 1.5).normalize();
             let flap = (t * (26.0 + 9.0 * hash(id ^ 5)) + hash(id) * TAU).sin();
             glyph(out, at, ahead, flap, 0.36, radius, c);
         }));
@@ -205,8 +217,13 @@ impl Crowd {
     }
 }
 
-/// The color of a bird in the light of the moon.
-const GOLD: [f32; 3] = [1.0, 0.68, 0.34];
+/// The light of the moon turns them all into gold: the color `c` of a bird at the second
+/// `t`, when gold is as bright as `power`.
+fn gilded(c: [f32; 3], power: f32, t: f32) -> [f32; 3] {
+    const GOLD: [f32; 3] = [1.0, 0.68, 0.34];
+    let warm = 0.72 * ramp(IGNITION, IGNITION + 0.5, t);
+    std::array::from_fn(|k| lerp(c[k], power * GOLD[k], warm))
+}
 
 /// A bird on its way into the sky: smaller and whiter, until it twinkles. `pixel` is the
 /// size of a pixel at its distance, `power` its light as a bird, `star` how much of a star
@@ -288,18 +305,19 @@ fn course(j: usize, around: &[Plan; TURN + 2]) -> (V3, f32) {
 fn dressed(j: usize, at: V3, (ahead, speed): (V3, f32), t: f32) -> Pose {
     let id = j as u32;
     let hovers = 1.0 - ramp(1.0, 5.0, speed);
+    let rate = 4.4 + 1.6 * hash(id ^ 6);
     let ahead = ahead + V3::UP * (0.3 * hovers);
     Fly {
         at,
         velocity: ahead,
         roll: 0.25 * (t * (1.0 + hash(id)) + hash(id ^ 7) * TAU).sin(),
-        beat: t * (4.4 + 1.6 * hash(id ^ 6)) + hash(id),
+        beat: t * rate + hash(id),
+        rate,
         power: lerp(0.95, 0.75, hovers),
         fan: lerp(0.15, 0.6, hovers),
         look: [0.25 * spread(id ^ 8), -0.2 * hovers],
-        plumage: plumage(family(TOP, j)),
-        // Against the bright moon they are only shadows.
-        glow: lerp(0.9, 0.12, ramp(IGNITION, IGNITION + 1.5, t)),
+        plumage: colored(gilded(FAMILIES[family(TOP, j)], 1.0, t)),
+        glow: 0.9,
         ..Default::default()
     }
     .pose()

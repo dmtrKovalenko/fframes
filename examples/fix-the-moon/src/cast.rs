@@ -3,7 +3,8 @@
 use std::f32::consts::{PI, TAU};
 
 use crate::{
-    bird::{Plumage, Pose, STAND},
+    bird::{Plumage, Pose, STAND, Wings},
+    light::camera::SHUTTER,
     math::{Frame3, V3, flash, lerp, ramp, ring, settle, unit, v3, wave_noise},
 };
 
@@ -126,6 +127,8 @@ pub struct Fly {
     pub pitch: f32,
     /// The wing beat in turns: whole numbers are the middle of the upstroke.
     pub beat: f32,
+    /// How many beats there are in a second. It only blurs the wings.
+    pub rate: f32,
     /// How far the wings swing. 0 glides.
     pub power: f32,
     /// How far the wings are spread at all.
@@ -147,6 +150,7 @@ impl Default for Fly {
             roll: 0.0,
             pitch: 0.0,
             beat: 0.0,
+            rate: 0.0,
             power: 1.0,
             open: 1.0,
             glow: 1.0,
@@ -161,7 +165,17 @@ impl Default for Fly {
 impl Fly {
     pub fn pose(&self) -> Pose {
         let (s, c) = (self.beat * TAU).sin_cos();
-        let (down, up) = ((-c).max(0.0) * self.power, c.max(0.0) * self.power);
+        let wings = |beat: f32| {
+            let (s, c) = (beat * TAU).sin_cos();
+            let (down, up) = ((-c).max(0.0) * self.power, c.max(0.0) * self.power);
+            Wings {
+                open: self.open * (1.0 - 0.34 * up),
+                flap: 0.14 + 0.92 * self.power * s,
+                bend: 0.12 + 0.22 * down - 0.80 * up,
+                twist: 0.42 * down - 0.30 * up,
+                load: 0.25 + 0.9 * down - 0.5 * up,
+            }
+        };
         let v = self.velocity;
         let yaw = yaw_of(v);
         let climb = v.y.atan2(v.x.hypot(v.z)) + self.pitch;
@@ -177,11 +191,7 @@ impl Fly {
                 self.roll * 0.35,
             ),
             neck: 1.0,
-            open: self.open * (1.0 - 0.34 * up),
-            flap: 0.14 + 0.92 * self.power * s,
-            bend: 0.12 + 0.22 * down - 0.80 * up,
-            twist: 0.42 * down - 0.30 * up,
-            load: 0.25 + 0.9 * down - 0.5 * up,
+            wings: [-0.5, 0.0, 0.5].map(|k| wings(self.beat + k * self.rate * SHUTTER)),
             fan: self.fan,
             tail: 0.04 - 0.05 * self.power * s,
             fluff: 0.12,
@@ -207,7 +217,9 @@ pub fn shake(pose: &mut Pose, start: f32, t: f32) {
     pose.fan = lerp(pose.fan, 0.5, k);
     pose.tail += swing * 0.12;
     // The wings hang a little out of the coat.
-    pose.open = pose.open.max(0.10 * k * (1.0 + swing.abs()));
+    for wings in &mut pose.wings {
+        wings.open = wings.open.max(0.10 * k * (1.0 + swing.abs()));
+    }
 }
 
 /// The body gives way when it lands.
@@ -225,11 +237,7 @@ pub fn between(a: &Pose, b: &Pose, k: f32) -> Pose {
         body: a.body.blend(&b.body, k),
         head: a.head.blend(&b.head, k),
         neck: f(a.neck, b.neck),
-        open: f(a.open, b.open),
-        flap: f(a.flap, b.flap),
-        bend: f(a.bend, b.bend),
-        twist: f(a.twist, b.twist),
-        load: f(a.load, b.load),
+        wings: std::array::from_fn(|i| a.wings[i].toward(&b.wings[i], k)),
         fan: f(a.fan, b.fan),
         tail: f(a.tail, b.tail),
         fluff: f(a.fluff, b.fluff),
@@ -238,6 +246,7 @@ pub fn between(a: &Pose, b: &Pose, k: f32) -> Pose {
         legs: f(a.legs, b.legs),
         glow: f(a.glow, b.glow),
         grown: f(a.grown, b.grown),
+        solid: f(a.solid, b.solid),
         plumage: a.plumage,
     }
 }

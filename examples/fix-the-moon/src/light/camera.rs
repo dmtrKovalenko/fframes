@@ -13,6 +13,15 @@ pub struct Camera {
     pub size: [usize; 2],
 }
 
+/// How long the shutter is open, in seconds.
+pub const SHUTTER: f32 = 1.0 / 60.0;
+
+/// How far something moves while the shutter is open around the second `t`. `at` tells where
+/// it is.
+pub fn travel(t: f32, at: impl Fn(f32) -> V3) -> V3 {
+    at(t + 0.5 * SHUTTER) - at(t - 0.5 * SHUTTER)
+}
+
 /// The height of the picture that focal lengths and pixel sizes refer to.
 pub const REFERENCE: f32 = 1080.0;
 

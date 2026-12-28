@@ -384,6 +384,7 @@ fn perched(level: usize, j: usize, t: f32) -> Pose {
     let mut flying = Fly {
         velocity: v + V3::UP * 0.02,
         beat: t * 7.0 + hash(id),
+        rate: 7.0,
         ..base
     }
     .pose();
@@ -398,10 +399,12 @@ fn perched(level: usize, j: usize, t: f32) -> Pose {
     }
     // They hover and look out.
     let yaw = hash(id ^ 5) * TAU + 0.4 * (t * 0.6 + hash(id) * 9.0).sin();
+    let rate = 4.2 + hash(id ^ 6);
     let mut pose = Fly {
         at: at + V3::UP * 0.08,
         velocity: v3(yaw.cos(), 0.45, -yaw.sin()),
-        beat: t * (4.2 + hash(id ^ 6)) + hash(id),
+        beat: t * rate + hash(id),
+        rate,
         power: 0.75,
         fan: 0.6,
         look: [0.0, -0.3],

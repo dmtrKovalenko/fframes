@@ -32,7 +32,11 @@ pub const FAMILIES: [[f32; 3]; SEVEN] = [
 
 /// What a bird of a family wears.
 pub fn plumage(family: usize) -> Plumage {
-    let c = FAMILIES[family];
+    colored(FAMILIES[family])
+}
+
+/// What a bird wears whose light has the color `c`.
+pub fn colored(c: [f32; 3]) -> Plumage {
     Plumage {
         breast: c,
         belly: c.map(|v| lerp(v, 0.85, 0.45)),

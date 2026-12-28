@@ -27,6 +27,8 @@ pub struct Line {
     /// Light and opacity at both ends.
     pub color: [[f32; 4]; 2],
     pub form: Form,
+    /// Its edges are softer by this much, in meters, because it moves.
+    pub soft: f32,
 }
 
 /// A feather: a bent shaft with a vane on both sides.
@@ -56,12 +58,37 @@ pub struct Vane {
     pub seed: u32,
     /// How far in front of its own place it is drawn, in meters.
     pub over: f32,
+    /// Its edges are softer by this much, in meters, because it moves.
+    pub soft: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub enum Ink {
     Line(Line),
     Vane(Vane),
+}
+
+impl Ink {
+    /// In another place, and on the way through `step` as `eye` sees it.
+    pub fn moved(self, by: V3, step: V3, eye: V3) -> Self {
+        let across = |at: V3| {
+            let view = (at - eye).normalize();
+            (step - view * view.dot(step)).length()
+        };
+        match self {
+            Self::Line(line) => Self::Line(Line {
+                a: line.a + by,
+                b: line.b + by,
+                soft: line.soft.hypot(across(line.a + by)),
+                ..line
+            }),
+            Self::Vane(vane) => Self::Vane(Vane {
+                root: vane.root + by,
+                soft: vane.soft.hypot(across(vane.root + by)),
+                ..vane
+            }),
+        }
+    }
 }
 
 impl Vane {
@@ -74,6 +101,8 @@ struct FlatLine {
     a: [f32; 2],
     b: [f32; 2],
     radius: [f32; 2],
+    /// It fades out over this many pixels, half of them inside.
+    soft: f32,
     color: [[f32; 4]; 2],
     form: Form,
 }
@@ -90,6 +119,8 @@ struct FlatVane {
     widths: [f32; 2],
     length: f32,
     blur: f32,
+    /// The widths as shares of the length.
+    slim: [f32; 2],
     vane: Vane,
 }
 
@@ -139,18 +170,20 @@ fn flatten_line(lens: &Lens, ink: &Line) -> Option<Flat> {
             1.0
         };
     }
-    let reach = radius[0].max(radius[1]) + 1.0;
+    let z = a.z.midpoint(b.z);
+    let soft = 2.0 * ink.soft * lens.camera.focal / z;
+    let reach = radius[0].max(radius[1]) + 1.0 + 0.5 * soft;
     let [w, h] = lens.camera.size;
     let (top, bottom) = (a.y.min(b.y) - reach, a.y.max(b.y) + reach);
     if a.x.max(b.x) < -reach || a.x.min(b.x) > w as f32 + reach || bottom < 0.0 || top > h as f32 {
         return None;
     }
-    let z = a.z.midpoint(b.z);
     Some(Flat {
         shape: Shape::Line(FlatLine {
             a: [a.x, a.y],
             b: [b.x, b.y],
             radius,
+            soft,
             color,
             form: ink.form,
         }),
@@ -168,13 +201,14 @@ fn flatten_vane(lens: &Lens, vane: &Vane) -> Option<Flat> {
         return None;
     }
     let scale = lens.camera.focal / middle.z;
-    let blur = lens.blur(middle.z);
+    let blur = lens.blur(middle.z).hypot(vane.soft * scale);
     let length = vane.length * scale;
     let widths = vane.widths.map(|w| w * scale);
     let joints = match length {
         l if l > 90.0 => JOINTS,
         l if l > 24.0 => 4,
-        _ => 3,
+        l if l > 9.0 => 3,
+        _ => 2,
     };
     let mut flat = Box::new(FlatVane {
         shaft: [[0.0; 2]; JOINTS],
@@ -184,9 +218,13 @@ fn flatten_vane(lens: &Lens, vane: &Vane) -> Option<Flat> {
         widths,
         length,
         blur,
+        slim: widths.map(|w| w / length.max(1e-3)),
         vane: *vane,
     });
     let soft = blur / scale;
+    // What moves is soft on the screen, however thin it looks from here.
+    let moves = vane.soft > 0.0;
+    let margin = if moves { 0.0 } else { soft };
     let [w, h] = lens.camera.size;
     let (mut x0, mut x1, mut top, mut bottom) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
     for k in 0..joints {
@@ -195,8 +233,8 @@ fn flatten_vane(lens: &Lens, vane: &Vane) -> Option<Flat> {
         let p = vane.point(s);
         let points = [
             p,
-            p + vane.across * (vane.widths[0] * MARGIN + soft),
-            p - vane.across * (vane.widths[1] * MARGIN + soft),
+            p + vane.across * (vane.widths[0] * MARGIN + margin),
+            p - vane.across * (vane.widths[1] * MARGIN + margin),
         ]
         .map(|p| {
             let p = lens.camera.project(flip(p));
@@ -211,14 +249,53 @@ fn flatten_vane(lens: &Lens, vane: &Vane) -> Option<Flat> {
     if x1 < 0.0 || x0 > w as f32 || bottom < 0.0 || top > h as f32 || !(x1 - x0).is_finite() {
         return None;
     }
+    let reach = if moves {
+        flat.widen();
+        1.0 + blur
+    } else {
+        1.0
+    };
     let p = flip(vane.point(0.35));
     Some(Flat {
         shape: Shape::Vane(flat),
         z: middle.z,
         order: (p - lens.camera.eye).dot(lens.camera.forward) - vane.over,
-        top: top - 1.0,
-        bottom: bottom + 1.0,
+        top: top - reach,
+        bottom: bottom + reach,
     })
+}
+
+impl FlatVane {
+    /// Makes room for the blur on both sides of the shaft.
+    fn widen(&mut self) {
+        let across: [[f32; 2]; JOINTS] = std::array::from_fn(|k| {
+            let k = k.min(self.joints - 1);
+            let from = self.shaft[k.saturating_sub(1)];
+            let to = self.shaft[(k + 1).min(self.joints - 1)];
+            let (x, y) = (to[0] - from[0], to[1] - from[1]);
+            let long = x.hypot(y).max(1e-3);
+            [-y / long, x / long]
+        });
+        let middle = self.joints / 2;
+        let away = |edge: [f32; 2]| {
+            (edge[0] - self.shaft[middle][0]) * across[middle][0]
+                + (edge[1] - self.shaft[middle][1]) * across[middle][1]
+        };
+        let [left, right] = [away(self.left[middle]), away(self.right[middle])];
+        let sign = if left >= right { 1.0 } else { -1.0 };
+        self.widths = [left, right].map(|w| w.abs() / MARGIN);
+        for (k, across) in across.iter().enumerate().take(self.joints) {
+            for i in 0..2 {
+                self.left[k][i] += across[i] * sign * self.blur;
+                self.right[k][i] -= across[i] * sign * self.blur;
+            }
+        }
+        // The light of a thin line on more pixels.
+        let (wide, soft) = (self.widths[0].midpoint(self.widths[1]), 0.5 + self.blur);
+        if soft > wide {
+            self.vane.alpha *= 4.0 * wide * soft / (wide + soft).powi(2);
+        }
+    }
 }
 
 const STRIP: usize = 24;
@@ -238,7 +315,8 @@ pub enum Last {
     Nothing,
     /// The distance of what the pixel shows, for the reflection.
     Distance,
-    /// How much of the pixel is covered, for a layer that goes over another picture.
+    /// How much of the pixel is covered, for a layer that goes over another picture. The
+    /// layer has to be empty: it is painted from the front, so what is hidden costs nothing.
     Cover,
 }
 
@@ -276,12 +354,17 @@ pub fn draw(image: &mut Image, depth: Option<&[f32]>, lens: &Lens, inks: &[Ink],
                 depth,
                 last,
             };
-            for i in bin {
+            let mut draw = |i: &u32| {
                 let flat = &flats[*i as usize];
                 match &flat.shape {
                     Shape::Line(line) => canvas.line(line, flat.z),
                     Shape::Vane(vane) => canvas.vane(vane, flat.z),
                 }
+            };
+            if last == Last::Cover {
+                bin.iter().rev().for_each(draw);
+            } else {
+                bin.iter().for_each(&mut draw);
             }
         });
 }
@@ -305,18 +388,41 @@ impl Canvas<'_> {
             return;
         }
         let out = &mut self.rows[(y - self.from) * self.width + x];
+        if self.last == Last::Cover {
+            // Behind everything that is there.
+            let left = (1.0 - out[3]) * alpha;
+            for i in 0..3 {
+                out[i] += c[i] * left;
+            }
+            out[3] += left;
+            return;
+        }
         for i in 0..3 {
             out[i] = c[i] * alpha + out[i] * (1.0 - alpha);
         }
-        match self.last {
-            Last::Nothing => {}
-            Last::Distance if alpha <= 0.02 => {}
-            Last::Distance => out[3] = z,
-            Last::Cover => out[3] = alpha + out[3] * (1.0 - alpha),
+        if self.last == Last::Distance && alpha > 0.02 {
+            out[3] = z;
         }
     }
 
+    /// Whether nothing behind this pixel can be seen any more.
+    #[inline]
+    fn full(&self, x: usize, y: usize) -> bool {
+        self.last == Last::Cover && self.rows[(y - self.from) * self.width + x][3] > 0.997
+    }
+
     fn vane(&mut self, f: &FlatVane, z: f32) {
+        if self.last == Last::Cover {
+            self.edge(f, z);
+            self.sheet(f, z);
+        } else {
+            self.sheet(f, z);
+            self.edge(f, z);
+        }
+    }
+
+    /// Both vanes of a feather.
+    fn sheet(&mut self, f: &FlatVane, z: f32) {
         let end = 1.04 + f.blur / f.length.max(1e-3);
         let step = end / (f.joints - 1) as f32;
         for k in 0..f.joints - 1 {
@@ -329,7 +435,10 @@ impl Canvas<'_> {
                 self.triangle([a, d, c], f, z);
             }
         }
-        // Seen from its edge a feather is only a line.
+    }
+
+    /// Seen from its edge a feather is only a line.
+    fn edge(&mut self, f: &FlatVane, z: f32) {
         let mid = f.joints / 2;
         let (l, r) = (f.left[mid], f.right[mid]);
         let (sx, sy) = (
@@ -338,32 +447,27 @@ impl Canvas<'_> {
         );
         let long = sx.hypot(sy).max(1e-3);
         let wide = ((r[0] - l[0]) * sy - (r[1] - l[1]) * sx).abs() / long;
-        if wide < 2.4 {
-            let v = &f.vane;
-            let shine: [f32; 4] = std::array::from_fn(|i| {
-                if i == 3 {
-                    v.alpha * (1.0 - wide / 2.4).clamp(0.0, 1.0)
-                } else {
-                    v.tones[1][i] + v.shaft[i] * 0.5
-                }
-            });
-            for k in 0..f.joints - 1 {
-                self.line(
-                    &FlatLine {
-                        a: f.shaft[k],
-                        b: f.shaft[k + 1],
-                        radius: [0.7 + f.blur; 2],
-                        color: [[
-                            shine[0],
-                            shine[1],
-                            shine[2],
-                            shine[3] * 0.7 / (0.7 + f.blur),
-                        ]; 2],
-                        form: Form::Hair,
-                    },
-                    z,
-                );
+        if wide >= 2.4 {
+            return;
+        }
+        let v = &f.vane;
+        let shine: [f32; 4] = std::array::from_fn(|i| {
+            if i == 3 {
+                v.alpha * (1.0 - wide / 2.4) * 0.7 / (0.7 + f.blur)
+            } else {
+                v.tones[1][i] + v.shaft[i] * 0.5
             }
+        });
+        for k in 0..f.joints - 1 {
+            let line = FlatLine {
+                a: f.shaft[k],
+                b: f.shaft[k + 1],
+                radius: [0.7 + f.blur; 2],
+                soft: if v.soft > 0.0 { 2.0 * f.blur } else { 0.0 },
+                color: [shine; 2],
+                form: Form::Hair,
+            };
+            self.line(&line, z);
         }
     }
 
@@ -376,8 +480,8 @@ impl Canvas<'_> {
         let width = f.widths[side].max(1e-3);
         let u = u.abs() * (MARGIN + f.blur / width);
         // Along a barb this stays the same: they leave the shaft towards the tip.
-        let slant = lerp(0.9, 1.5, s) * width / f.length.max(1e-3);
-        let b = (s - u * slant) * v.barbs;
+        let slant = lerp(0.9, 1.5, s) * f.slim[side];
+        let b = (s - u.min(MARGIN) * slant) * v.barbs;
         let seed = v.seed ^ (side as u32 * 0x5bd1);
         let hair = barb(seed, b);
         let tuft = barb(seed ^ 0x77, b * 0.23);
@@ -387,7 +491,9 @@ impl Canvas<'_> {
         let outline = (foot * (2.0 - foot)) * (1.0 - end * end).max(0.0).sqrt();
         let edge = outline * (1.0 + v.loose * (0.42 * (hair - 0.5) + 0.30 * (tuft - 0.5)));
         let soft = 0.5 + f.blur;
-        let inside = (edge - u) * width;
+        // How far the closer one of both edges is away.
+        let middle = 0.5 * edge * (width - f.widths[1 - side]);
+        let inside = 0.5 * edge * (width + f.widths[1 - side]) - (u * width - middle).abs();
         // Loose barbs stand apart at their ends.
         let gaps = 1.0 - v.loose * 0.55 * (u / outline.max(0.05)).min(1.0).powi(2) * (1.0 - hair);
         let mut alpha = ((inside + soft) / (2.0 * soft)).clamp(0.0, 1.0) * v.alpha;
@@ -437,14 +543,28 @@ impl Canvas<'_> {
         let owns = |a: [f32; 4], b: [f32; 4]| a[1] > b[1] || (a[1] == b[1] && a[0] < b[0]);
         let own = [owns(p[1], p[2]), owns(p[2], p[0]), owns(p[0], p[1])];
         for y in y0..y1 as usize {
-            for x in x0..x1 as usize {
+            // Where the sides cross this row, a little wider for the sake of rounding.
+            let (mut from, mut to) = (x0 as f32, x1);
+            for (a, b) in [(p[0], p[1]), (p[1], p[2]), (p[2], p[0])] {
+                let high = b[1] - a[1];
+                if high.abs() < 1e-3 {
+                    continue;
+                }
+                let x = a[0] + (b[0] - a[0]) * (y as f32 + 0.5 - a[1]) / high;
+                if high > 0.0 {
+                    to = to.min(x + 1.0);
+                } else {
+                    from = from.max(x - 1.5);
+                }
+            }
+            for x in from as usize..to.max(0.0) as usize {
                 let q = [x as f32 + 0.5, y as f32 + 0.5, 0.0, 0.0];
                 let w = [
                     area(p[1], p[2], q),
                     area(p[2], p[0], q),
                     area(p[0], p[1], q),
                 ];
-                if (0..3).any(|i| w[i] < 0.0 || (w[i] == 0.0 && !own[i])) {
+                if (0..3).any(|i| w[i] < 0.0 || (w[i] == 0.0 && !own[i])) || self.full(x, y) {
                     continue;
                 }
                 let at = |i: usize| (p[0][i] * w[0] + p[1][i] * w[1] + p[2][i] * w[2]) / whole;
@@ -458,7 +578,7 @@ impl Canvas<'_> {
 
     fn line(&mut self, f: &FlatLine, z: f32) {
         let height = self.rows.len() / self.width;
-        let reach = f.radius[0].max(f.radius[1]) + 1.0;
+        let reach = f.radius[0].max(f.radius[1]) + 1.0 + 0.5 * f.soft;
         let (dx, dy) = (f.b[0] - f.a[0], f.b[1] - f.a[1]);
         let length2 = (dx * dx + dy * dy).max(1e-6);
         let y0 = (f.a[1].min(f.b[1]) - reach).floor().max(self.from as f32) as usize;
@@ -491,8 +611,9 @@ impl Canvas<'_> {
                 let d = ox.hypot(oy);
                 let r = lerp(f.radius[0], f.radius[1], t);
                 // The share of the pixel under the line.
-                let share = (r - d + 0.5).clamp(0.0, (2.0 * r).min(1.0));
-                if share <= 0.0 {
+                let edge = 1.0 + f.soft;
+                let share = ((r - d) / edge + 0.5).clamp(0.0, (2.0 * r).min(1.0));
+                if share <= 0.0 || self.full(x, y) {
                     continue;
                 }
                 let c = f.inside([ox, oy], d, r, t, dx.abs() > dy.abs() * 0.2);
@@ -535,15 +656,19 @@ impl FlatLine {
                     let c = skin.map(|c| c * round * lerp(1.0, 0.10, line));
                     return [c[0], c[1], c[2], 1.0];
                 }
-                // A window of light above, a small second one below.
+                // A window of light above, a small second one below. The way of the eye spreads
+                // their light.
+                let way = self.soft / r.max(1.0);
                 let spot = |x: f32, y: f32, size: f32| {
-                    (1.25 - (h - x).hypot(v - y) / size).clamp(0.0, 1.0)
+                    let wide = size + 0.5 * way;
+                    (1.25 - (h - x).hypot(v - y) / wide).clamp(0.0, 1.0) * (size / wide).powi(2)
                 };
                 let window = spot(-0.30, 0.38, 0.16);
                 let second = spot(0.26, -0.30, 0.07);
                 // The lit water shows as a thin crescent at the lower edge.
-                let ground =
-                    (-((rim - 0.80) / 0.13).powi(2)).exp() * ((-v - 0.15) / 0.6).clamp(0.0, 1.0);
+                let ground = (-((rim - 0.80) / 0.13).powi(2)).exp()
+                    * ((-v - 0.15) / 0.6).clamp(0.0, 1.0)
+                    / (1.0 + 2.0 * way);
                 std::array::from_fn(|i| {
                     if i == 3 {
                         1.0
@@ -553,5 +678,73 @@ impl FlatLine {
                 })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        bird::{Around, Brush, Part},
+        cast::Fly,
+        light::camera::Camera,
+        math::v3,
+        stage::night,
+    };
+
+    /// A flying bird that is painted in `part` of the time.
+    fn picture(part: Part, last: Last) -> Image {
+        let lens = Lens {
+            camera: Camera::look_at(v3(0.4, 0.5, 3.0), V3::ZERO, 1080.0, 0.0, [240, 180]),
+            focus: 3.0,
+            aperture: 0.0,
+            haze: 0.0,
+            mirror: false,
+        };
+        let brush = Brush {
+            around: &Around::new(&night(), &[]),
+            eye: lens.camera.eye,
+            focal: lens.camera.focal,
+        };
+        let pose = Fly {
+            rate: 6.0,
+            beat: 0.2,
+            ..Default::default()
+        }
+        .pose();
+        let mut inks = Vec::new();
+        brush.body(&pose, &mut inks);
+        brush.wings(&pose, part, &mut inks);
+        let mut image = Image::new(240, 180);
+        draw(&mut image, None, &lens, &inks, last);
+        image
+    }
+
+    #[test]
+    fn from_the_front_and_from_the_back_it_is_one_picture() {
+        for part in [Part::STILL, Part::of(1, 3)] {
+            let back = picture(part, Last::Nothing);
+            let front = picture(part, Last::Cover);
+            let brightest = back
+                .px
+                .iter()
+                .flat_map(|p| &p[..3])
+                .copied()
+                .fold(0.0, f32::max);
+            assert!(brightest > 0.2, "nothing was drawn");
+            for (a, b) in back.px.iter().zip(&front.px) {
+                for (a, b) in a[..3].iter().zip(&b[..3]) {
+                    assert!((a - b).abs() < 0.01 * brightest, "{a} {b}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_layer_knows_how_much_it_covers() {
+        let image = picture(Part::STILL, Last::Cover);
+        let covered = |x: usize, y: usize| image.px[y * 240 + x][3];
+        assert!(covered(120, 90) > 0.99);
+        assert_eq!(covered(3, 3), 0.0);
     }
 }

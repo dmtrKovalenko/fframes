@@ -198,7 +198,18 @@ impl<'a> Stones<'a> {
             });
     }
 
-    /// The stones that pixel `(x, y)` sees, each with its share of the pixel.
+    /// Where a triangle faces.
+    fn faces(&self, id: u32) -> V3 {
+        let mesh = &self.meshes[(id >> 24) as usize];
+        let face = BALLS[mesh.level].faces[(id & 0xff_ffff) as usize];
+        let normal = MOON.stones[mesh.placed.stone].normal[face[0] as usize];
+        let normal = mesh.placed.turned.out(normal);
+        if self.mirror { normal.mirror() } else { normal }
+    }
+
+    /// The stones that pixel `(x, y)` sees, each with its share of the pixel. The two sides
+    /// of an edge count as two, and all samples count where one pixel covers a long way
+    /// because the stone is seen from the side.
     fn hits(&self, x: usize, y: usize, out: &mut Vec<(Hit, f32)>) {
         out.clear();
         let width = self.camera.size[0] * FINE;
@@ -219,7 +230,11 @@ impl<'a> Stones<'a> {
                 if (height < 0.0) != self.mirror {
                     continue;
                 }
-                let same = seen[..kinds].iter_mut().find(|s| s.0 >> 24 == id >> 24);
+                let faces = self.faces(id);
+                let flat = faces.dot(ray).abs() < 0.3 * ray.length();
+                let same = seen[..kinds]
+                    .iter_mut()
+                    .find(|s| !flat && s.0 >> 24 == id >> 24 && self.faces(s.0).dot(faces) > 0.9);
                 if let Some(s) = same {
                     s.3 += 1.0;
                 } else {

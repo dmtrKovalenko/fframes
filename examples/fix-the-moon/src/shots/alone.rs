@@ -398,6 +398,7 @@ fn leaving(t: f32) -> Fly {
         at: LANDING + way * run + V3::UP * (0.18 + 1.1 * age * (-1.2 * age).exp()),
         velocity: way * 10.0 + V3::UP * 4.0 * (1.0 - 2.4 * age),
         beat: age * 6.0,
+        rate: 6.0,
         ..Default::default()
     }
 }

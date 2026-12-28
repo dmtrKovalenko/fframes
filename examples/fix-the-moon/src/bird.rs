@@ -8,6 +8,7 @@ use std::{f32::consts::PI, sync::LazyLock};
 
 use crate::{
     light::{
+        camera::Camera,
         ink::{Form, Ink, Line, Vane},
         scene::Lamp,
         sky::Sky,
@@ -22,6 +23,8 @@ const HEART: V3 = v3(0.17, -0.06, 0.0);
 /// At rest the head looks down by this much compared to the body, because a sitting bird
 /// holds its body up.
 const BOW: f32 = 0.72;
+/// A bird of this many pixels has fewer but larger feathers.
+const TINY: f32 = 45.0;
 /// Ten long feathers at the hand and nine at the arm.
 const LONG_FEATHERS: usize = 19;
 
@@ -35,15 +38,8 @@ pub struct Pose {
     pub head: Frame3,
     /// How far the neck stretches ahead, 0 sitting, 1 flying.
     pub neck: f32,
-    /// The wings: 0 folded, 1 spread.
-    pub open: f32,
-    /// The angle of the arm above the shoulder, and that of the hand against the arm.
-    pub flap: f32,
-    pub bend: f32,
-    /// The front edge of the wing turned down.
-    pub twist: f32,
-    /// The air that bends the feathers, up when positive.
-    pub load: f32,
+    /// When the shutter opens, in the middle of that time, and when it closes.
+    pub wings: [Wings; 3],
     /// How wide and how high the tail is.
     pub fan: f32,
     pub tail: f32,
@@ -56,7 +52,30 @@ pub struct Pose {
     pub glow: f32,
     /// How much of the bird has unfolded out of its light.
     pub grown: f32,
+    /// How much it hides what is behind it. Less than 1 while it fades in.
+    pub solid: f32,
     pub plumage: Plumage,
+}
+
+/// How both wings are held.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Wings {
+    /// 0 folded, 1 spread.
+    pub open: f32,
+    /// The angle of the arm above the shoulder, and that of the hand against the arm.
+    pub flap: f32,
+    pub bend: f32,
+    /// The front edge of the wing turned down.
+    pub twist: f32,
+    /// The air that bends the feathers, up when positive.
+    pub load: f32,
+}
+
+/// A part of the time that the shutter is open. All of it is 1.
+#[derive(Clone, Copy, Debug)]
+pub struct Part {
+    pub middle: f32,
+    pub long: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -78,11 +97,7 @@ impl Default for Pose {
             body: Frame3::IDENTITY,
             head: Frame3::IDENTITY,
             neck: 0.0,
-            open: 0.0,
-            flap: 0.0,
-            bend: 0.0,
-            twist: 0.0,
-            load: 0.0,
+            wings: [Wings::default(); 3],
             fan: 0.0,
             tail: 0.0,
             fluff: 0.4,
@@ -91,8 +106,63 @@ impl Default for Pose {
             legs: 1.0,
             glow: 1.0,
             grown: 1.0,
+            solid: 1.0,
             plumage: Plumage::first(),
         }
+    }
+}
+
+impl Pose {
+    /// The wings while the shutter is open, `k` from 0 to 1.
+    fn wings(&self, k: f32) -> Wings {
+        let [from, middle, to] = self.wings;
+        // The parabola through all three.
+        let k = 2.0 * k - 1.0;
+        let bent = |a: f32, b: f32, c: f32| b + k * 0.5 * (c - a) + k * k * (a.midpoint(c) - b);
+        Wings {
+            open: bent(from.open, middle.open, to.open).clamp(0.0, 1.0),
+            flap: bent(from.flap, middle.flap, to.flap),
+            bend: bent(from.bend, middle.bend, to.bend),
+            twist: bent(from.twist, middle.twist, to.twist),
+            load: bent(from.load, middle.load, to.load),
+        }
+    }
+}
+
+impl Wings {
+    /// On the way from these wings to others.
+    pub fn toward(&self, o: &Self, k: f32) -> Self {
+        Self {
+            open: lerp(self.open, o.open, k),
+            flap: lerp(self.flap, o.flap, k),
+            bend: lerp(self.bend, o.bend, k),
+            twist: lerp(self.twist, o.twist, k),
+            load: lerp(self.load, o.load, k),
+        }
+    }
+}
+
+impl Part {
+    /// Only the moment in the middle.
+    pub const STILL: Self = Self {
+        middle: 0.5,
+        long: 0.0,
+    };
+
+    /// Part `i` of `n` equal ones.
+    pub fn of(i: usize, n: usize) -> Self {
+        Self {
+            middle: (i as f32 + 0.5) / n as f32,
+            long: 1.0 / n as f32,
+        }
+    }
+
+    /// Its share of the light. The shutter opens and closes softly.
+    pub fn light(&self) -> f32 {
+        if self.long >= 1.0 {
+            return 1.0;
+        }
+        2.0 * self.long * (self.middle * PI).sin().powi(2)
     }
 }
 
@@ -315,8 +385,52 @@ struct Arm {
     back: V3,
 }
 
+impl Arm {
+    fn new(p: &Pose, wings: &Wings, side: f32) -> Self {
+        let o = wings.open;
+        // Directions along the axes of the body, folded and spread.
+        let blend = |folded: V3, spread: V3| folded.lerp(spread, o).normalize();
+        let flap = |d: V3, angle: f32| d.turn(v3(1.0, 0.0, 0.0), -angle);
+        let up = wings.flap * o;
+        let hand_up = up + wings.bend * o;
+        let twist = |n: V3, angle: f32| n.turn(v3(0.0, 0.0, 1.0), -angle);
+        let shoulder = v3(0.135, lerp(0.085, 0.115, o), lerp(0.180, 0.155, o));
+        let upper = flap(blend(v3(-0.86, -0.30, 0.22), v3(-0.42, 0.05, 0.90)), up);
+        let fore = flap(blend(v3(0.92, 0.02, 0.10), v3(0.36, 0.0, 0.93)), up);
+        let hand = flap(
+            blend(v3(-0.96, -0.34, -0.02), v3(-0.10, 0.0, 0.995)),
+            hand_up,
+        );
+        let elbow = shoulder + upper * 0.155;
+        let wrist = elbow + fore * lerp(0.155, 0.215, o);
+        let tip = wrist + hand * lerp(0.16, 0.20, o);
+        let folded = v3(0.0, 0.30, 0.95).normalize();
+        let flat_arm = twist(flap(blend(folded, V3::UP), up), wings.twist * 0.5 * o);
+        let flat_hand = twist(flap(blend(folded, V3::UP), hand_up), wings.twist * o);
+        let world = |d: V3| p.body.out(v3(d.x, d.y, d.z * side));
+        let place = |d: V3| p.at + world(d) * p.scale;
+        Self {
+            shoulder: place(shoulder),
+            elbow: place(elbow),
+            wrist: place(wrist),
+            tip: place(tip),
+            flat: [world(flat_arm), world(flat_hand)],
+            back: world(blend(v3(-0.985, -0.17, -0.02), v3(-1.0, 0.0, 0.0))),
+        }
+    }
+
+    /// About where the longest feather ends.
+    fn end(&self) -> V3 {
+        self.tip + (self.tip - self.wrist) * 2.4
+    }
+}
+
 struct Painter<'a> {
     pose: &'a Pose,
+    part: Part,
+    wings: Wings,
+    /// Without this the feathers of the wings stay black.
+    lit: bool,
     around: &'a Around<'a>,
     heart: V3,
     /// Seen from here.
@@ -378,7 +492,8 @@ impl Painter<'_> {
             s if s > 260.0 => 1,
             s if s > 130.0 => 2,
             s if s > 60.0 => 4,
-            _ => 8,
+            s if s > TINY => 8,
+            _ => 14,
         };
         // Nothing shines through the bird from the other side.
         let c = &p.plumage;
@@ -406,6 +521,7 @@ impl Painter<'_> {
                     color: [color.map(|v| v * p.glow.max(0.2)); 2]
                         .map(|c| [c[0], c[1], c[2], full]),
                     form: Form::Hair,
+                    soft: 0.0,
                 }));
             }
         }
@@ -482,6 +598,7 @@ impl Painter<'_> {
                 round: 0.8,
                 seed: d.seed,
                 over: 0.0,
+                soft: 0.0,
             }));
         }
     }
@@ -515,6 +632,7 @@ impl Painter<'_> {
                 radius: [ra * p.scale, rb * p.scale],
                 color: [c, c],
                 form: Form::Rod,
+                soft: 0.0,
             })
         };
         let upper = v3(1.0, 0.0, 0.0).turn(v3(0.0, 0.0, 1.0), gape * 0.4 - 0.05);
@@ -544,6 +662,7 @@ impl Painter<'_> {
                 radius: [0.022 * p.scale, 0.012 * p.beak * p.scale],
                 color: [[c[0], c[1], c[2], 1.0]; 2],
                 form: Form::Hair,
+                soft: 0.0,
             }));
         }
         for side in [-1.0, 1.0] {
@@ -586,6 +705,7 @@ impl Painter<'_> {
                 radius: [radius * 1.18; 2],
                 color: [skin; 2],
                 form: Form::Hair,
+                soft: 0.0,
             }));
             out.push(Ink::Line(Line {
                 a: center,
@@ -593,41 +713,8 @@ impl Painter<'_> {
                 radius: [radius; 2],
                 color: [skin, mirror],
                 form: Form::Eye { lid: p.lid, up },
+                soft: 0.0,
             }));
-        }
-    }
-
-    fn arm(&self, side: f32) -> Arm {
-        let p = self.pose;
-        let o = p.open;
-        // Directions along the axes of the body, folded and spread.
-        let blend = |folded: V3, spread: V3| folded.lerp(spread, o).normalize();
-        let flap = |d: V3, angle: f32| d.turn(v3(1.0, 0.0, 0.0), -angle);
-        let up = p.flap * o;
-        let hand_up = up + p.bend * o;
-        let twist = |n: V3, angle: f32| n.turn(v3(0.0, 0.0, 1.0), -angle);
-        let shoulder = v3(0.135, lerp(0.085, 0.115, o), lerp(0.180, 0.155, o));
-        let upper = flap(blend(v3(-0.86, -0.30, 0.22), v3(-0.42, 0.05, 0.90)), up);
-        let fore = flap(blend(v3(0.92, 0.02, 0.10), v3(0.36, 0.0, 0.93)), up);
-        let hand = flap(
-            blend(v3(-0.96, -0.34, -0.02), v3(-0.10, 0.0, 0.995)),
-            hand_up,
-        );
-        let elbow = shoulder + upper * 0.155;
-        let wrist = elbow + fore * lerp(0.155, 0.215, o);
-        let tip = wrist + hand * lerp(0.16, 0.20, o);
-        let folded = v3(0.0, 0.30, 0.95).normalize();
-        let flat_arm = twist(flap(blend(folded, V3::UP), up), p.twist * 0.5 * o);
-        let flat_hand = twist(flap(blend(folded, V3::UP), hand_up), p.twist * o);
-        let world = |d: V3| p.body.out(v3(d.x, d.y, d.z * side));
-        let place = |d: V3| p.at + world(d) * p.scale;
-        Arm {
-            shoulder: place(shoulder),
-            elbow: place(elbow),
-            wrist: place(wrist),
-            tip: place(tip),
-            flat: [world(flat_arm), world(flat_hand)],
-            back: world(blend(v3(-0.985, -0.17, -0.02), v3(-1.0, 0.0, 0.0))),
         }
     }
 
@@ -663,6 +750,9 @@ impl Painter<'_> {
 
     /// The light on a feather of the wing or the tail, at its root, middle and tip.
     fn tones(&self, vane: &Vane, flat: V3, under: f32) -> [[f32; 3]; 3] {
+        if !self.lit {
+            return [[0.0; 3]; 3];
+        }
         let c = &self.pose.plumage;
         [0.12, 0.5, 0.95].map(|s| {
             let at = vane.point(s);
@@ -673,9 +763,9 @@ impl Painter<'_> {
             // A little of the light from the other side comes through.
             let behind = self
                 .light(at, seen * -1.0, 1.0)
-                .map(|c| c * lerp(0.02, 0.5, self.pose.open));
+                .map(|c| c * lerp(0.02, 0.5, self.wings.open));
             let warm = (self.lantern(at, seen) + 0.35 * self.lantern(at, seen * -1.0))
-                * lerp(0.12, 1.0, self.pose.open);
+                * lerp(0.12, 1.0, self.wings.open);
             let below = if above { 0.0 } else { under };
             std::array::from_fn(|i| {
                 let albedo = c.back[i] * lerp(1.0, 0.85, below) + 0.028 * c.belly[i] * below;
@@ -684,12 +774,32 @@ impl Painter<'_> {
         })
     }
 
+    /// The way of a wing across the view during this part of the time, for every meter from
+    /// the shoulder. This much softer, the feathers of all parts add up without stripes.
+    fn swing(&self, side: f32) -> f32 {
+        if self.part.long <= 0.0 {
+            return 0.0;
+        }
+        let half = 0.5 * self.part.long;
+        let [from, to] = [-half, half].map(|k| {
+            let wings = self.pose.wings(self.part.middle + k);
+            Arm::new(self.pose, &wings, side)
+        });
+        let view = (self.eye - from.shoulder).normalize();
+        let way = to.end() - from.end();
+        let across = way - view * way.dot(view);
+        across.length() / (from.end() - from.shoulder).length()
+    }
+
     fn wing(&self, side: f32, out: &mut Vec<Ink>) {
         let p = self.pose;
         let c = &p.plumage;
-        let o = p.open;
+        let o = self.wings.open;
         let s = p.scale;
-        let arm = self.arm(side);
+        let arm = Arm::new(p, &self.wings, side);
+        let swing = self.swing(side);
+        // It turns around the shoulder.
+        let soft = |at: V3| swing * (at - arm.shoulder).length();
         let detail = s / self.unit;
         let spine = |k: f32| {
             // From the elbow over the wrist to the end of the hand.
@@ -742,7 +852,7 @@ impl Painter<'_> {
                 across: flat.cross(along).normalize(),
                 length: length * grown,
                 curl: arm.back * (0.13 * fan * o)
-                    + flat * (p.load * (0.06 + 0.24 * k) * o - 0.05 * (1.0 - o)),
+                    + flat * (self.wings.load * (0.06 + 0.24 * k) * o - 0.05 * (1.0 - o)),
                 widths,
                 tones: [[0.0; 3]; 3],
                 rim: c.tips.map(|c| c * p.glow * lerp(0.06, 0.20 + 0.20 * k, o)),
@@ -753,11 +863,13 @@ impl Painter<'_> {
                 round: lerp(0.40, 0.55, fan * o),
                 seed: 4000 + i as u32 + left as u32 * 100,
                 over: over(root, flat, 0.9 - 0.9 * k),
+                soft: soft(root + along * (length * 0.9)),
             };
             vane.tones = self.tones(&vane, flat, 1.0);
             out.push(Ink::Vane(vane));
         }
         // Three rows that cover the roots of the long ones, above and below.
+        let skip = if detail > TINY { 1 } else { 2 };
         let rows = [
             (17usize, 0.40, 0.038, 0.030),
             (18, 0.25, 0.032, 0.050),
@@ -768,7 +880,7 @@ impl Painter<'_> {
                 if face < 0.0 && o < 0.3 {
                     continue;
                 }
-                for i in 0..count {
+                for i in (0..count).step_by(skip) {
                     let k = i as f32 / (count - 1) as f32;
                     let fan = ramp(0.45, 1.0, k);
                     let (r, a, n) = self.folded(side, k, 1.0 + row as f32);
@@ -790,7 +902,7 @@ impl Painter<'_> {
                         across: normal.cross(along).normalize(),
                         length: long * grown,
                         curl: normal * -0.10,
-                        widths: [wide * s * grown; 2],
+                        widths: [wide * skip as f32 * s * grown; 2],
                         tones: [[0.0; 3]; 3],
                         rim: c.tips.map(|c| c * glow),
                         shaft: c.tips.map(|c| c * glow * 0.6),
@@ -800,6 +912,7 @@ impl Painter<'_> {
                         round: 0.65,
                         seed: 5000 + (row * 200 + i) as u32 + if face > 0.0 { 0 } else { 100 },
                         over: over(root, normal, 1.8 + row as f32 - 0.5 * k),
+                        soft: soft(root + along * (long * 0.9)),
                     };
                     let own = 1.0 + 0.22 * spread(vane.seed);
                     vane.tones = self.tones(&vane, normal * face, 1.0);
@@ -811,7 +924,11 @@ impl Painter<'_> {
             }
         }
         // Small feathers over the bones, the front edge of the wing.
-        let small = if detail > 90.0 { 210 } else { 50 };
+        let small = match detail {
+            d if d > 90.0 => 210,
+            d if d > TINY => 50,
+            _ => 24,
+        };
         for i in 0..small {
             let id = 7000 + i as u32;
             let k = hash(id);
@@ -851,6 +968,7 @@ impl Painter<'_> {
                 round: 0.8,
                 seed: id,
                 over: over(root, normal, 5.0 + 0.5 * t),
+                soft: soft(root),
             };
             let own = 1.0 + 0.25 * spread(id ^ 0x71);
             vane.tones = self.tones(&vane, normal, 0.0);
@@ -889,7 +1007,7 @@ impl Painter<'_> {
                 along,
                 across: flat.cross(along).normalize(),
                 length: length * grown,
-                curl: flat * (-0.05 + p.load * 0.05) + p.body.out(v3(0.0, 0.0, 0.06 * k)),
+                curl: flat * (-0.05 + self.wings.load * 0.05) + p.body.out(v3(0.0, 0.0, 0.06 * k)),
                 widths: [0.032 * s * grown; 2],
                 tones: [[0.0; 3]; 3],
                 rim: c.tips.map(|c| c * p.glow * 0.10),
@@ -900,6 +1018,7 @@ impl Painter<'_> {
                 round: 0.32,
                 seed: 9000 + i as u32,
                 over: 0.012 * s * (1.0 - k.abs()) * flat.dot(self.eye - root).signum(),
+                soft: 0.0,
             };
             vane.tones = self.tones(&vane, flat, 0.4);
             out.push(Ink::Vane(vane));
@@ -927,6 +1046,7 @@ impl Painter<'_> {
                 radius: [ra * s, rb * s],
                 color: [tone; 2],
                 form: Form::Rod,
+                soft: 0.0,
             })
         };
         // The way ahead on the ground.
@@ -957,23 +1077,78 @@ impl Painter<'_> {
 /// How high the middle of a standing bird is above its feet.
 pub const STAND: f32 = 0.36;
 
-/// All feathers of a bird. `eye` is where the camera is, `focal` its focal length in
-/// pixels.
-pub fn draw(pose: &Pose, around: &Around, eye: V3, focal: f32, out: &mut Vec<Ink>) {
-    let far = (pose.at - eye).length().max(0.05);
-    let painter = Painter {
-        pose,
-        around,
-        heart: heart(pose),
-        eye,
-        unit: far / focal,
+/// Paints birds as the camera at `eye` sees them, `focal` is its focal length in pixels.
+#[derive(Clone, Copy)]
+pub struct Brush<'a> {
+    pub around: &'a Around<'a>,
+    pub eye: V3,
+    pub focal: f32,
+}
+
+impl Brush<'_> {
+    fn painter<'a>(&'a self, pose: &'a Pose, part: Part) -> Painter<'a> {
+        Painter {
+            pose,
+            part,
+            wings: pose.wings(part.middle),
+            lit: true,
+            around: self.around,
+            heart: heart(pose),
+            eye: self.eye,
+            unit: (pose.at - self.eye).length().max(0.05) / self.focal,
+        }
+    }
+
+    /// Everything but the wings.
+    pub fn body(&self, pose: &Pose, out: &mut Vec<Ink>) {
+        let painter = self.painter(pose, Part::STILL);
+        painter.tail(out);
+        painter.coat(out);
+        painter.legs(out);
+        painter.face(out);
+    }
+
+    /// Both wings during a part of the time that the shutter is open.
+    pub fn wings(&self, pose: &Pose, part: Part, out: &mut Vec<Ink>) {
+        let painter = self.painter(pose, part);
+        painter.wing(-1.0, out);
+        painter.wing(1.0, out);
+    }
+
+    /// The same wings in another part of this time, still in the light of `like`.
+    pub fn wings_like(&self, like: &[Ink], pose: &Pose, part: Part, out: &mut Vec<Ink>) {
+        let painter = Painter {
+            lit: false,
+            ..self.painter(pose, part)
+        };
+        let from = out.len();
+        painter.wing(-1.0, out);
+        painter.wing(1.0, out);
+        if out.len() - from != like.len() {
+            // A wing that opens gets more feathers.
+            out.truncate(from);
+            self.wings(pose, part, out);
+            return;
+        }
+        for (ink, like) in out[from..].iter_mut().zip(like) {
+            if let (Ink::Vane(vane), Ink::Vane(like)) = (ink, like) {
+                vane.tones = like.tones;
+            }
+        }
+    }
+}
+
+/// How far the wings of a bird swing across the picture while the shutter is open, in pixels.
+pub fn sweep(pose: &Pose, camera: &Camera) -> f32 {
+    let far = |side: f32| {
+        let [a, b, c] = pose.wings.map(|wings| {
+            let p = camera.project(Arm::new(pose, &wings, side).end());
+            [p.x, p.y]
+        });
+        let long = |a: [f32; 2], b: [f32; 2]| (b[0] - a[0]).hypot(b[1] - a[1]);
+        long(a, b) + long(b, c)
     };
-    painter.tail(out);
-    painter.coat(out);
-    painter.wing(-1.0, out);
-    painter.wing(1.0, out);
-    painter.legs(out);
-    painter.face(out);
+    far(-1.0).max(far(1.0))
 }
 
 /// No feather of a bird is further away from its place than this, times its scale.
@@ -990,6 +1165,14 @@ mod tests {
     use crate::{cast::Fly, stage::night};
 
     #[test]
+    fn the_parts_of_the_time_are_all_of_it() {
+        for n in [1, 2, 3, 7, 20, 32] {
+            let light: f32 = (0..n).map(|i| Part::of(i, n).light()).sum();
+            assert!((light - 1.0).abs() < 1e-4, "{n}: {light}");
+        }
+    }
+
+    #[test]
     fn no_feather_sticks_out() {
         let around = Around::new(&night(), &[]);
         let eye = v3(0.0, 1.0, 6.0);
@@ -1003,7 +1186,13 @@ mod tests {
             .pose();
             pose.fluff = 1.0;
             let mut inks = Vec::new();
-            draw(&pose, &around, eye, 1000.0, &mut inks);
+            let brush = Brush {
+                around: &around,
+                eye,
+                focal: 1000.0,
+            };
+            brush.body(&pose, &mut inks);
+            brush.wings(&pose, Part::STILL, &mut inks);
             assert!(!inks.is_empty());
             let far = inks
                 .iter()

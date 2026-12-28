@@ -4,7 +4,7 @@ use crate::{
     clock::{ASSEMBLY, HUSH, LOCKS, lock},
     crowd::Crowd,
     light::{
-        camera::Camera,
+        camera::{Camera, travel},
         scene::{Batch, World},
         stroke::Stroke,
     },
@@ -94,15 +94,20 @@ pub fn dust(world: &mut World<'_>, t: f32) {
 pub fn under(now: Moment) -> Vec<u8> {
     let t = now.t;
     let k = unit(ASSEMBLY, NEAR, t);
-    let eye = v3(
-        lerp(-44.0, 10.0, k),
-        lerp(9.0, 19.0, k),
-        lerp(-14.0, -20.0, k),
-    );
+    let path = |t: f32| {
+        let k = (t - ASSEMBLY) / (NEAR - ASSEMBLY);
+        v3(
+            lerp(-44.0, 10.0, k),
+            lerp(9.0, 19.0, k),
+            lerp(-14.0, -20.0, k),
+        )
+    };
+    let eye = path(t);
     let target = MOON_AT + v3(lerp(6.0, -2.0, k), -10.0, 0.0);
     let camera = Camera::look_at(eye, target, 800.0, lerp(-0.10, 0.06, k), now.size);
     let mut world = now.world(camera);
     let mut crowd = Crowd::new(t, 1.0);
+    crowd.pan = travel(t, path);
     crowd.power = 0.5;
     crowd.lamps = 0.55;
     world.stones.clone_from(&crowd.now.placed);
@@ -133,18 +138,22 @@ pub fn slam(now: Moment) -> Vec<u8> {
 /// The gap closes, until only the place of one pebble is left.
 pub fn gap(now: Moment) -> Vec<u8> {
     let t = now.t;
-    let k = glide(GAP - 1.0, HUSH + 0.4, t);
+    let glides = |t: f32| glide(GAP - 1.0, HUSH + 0.4, t);
+    let k = glides(t);
     let out = wound();
     let at = MOON_AT + out * RADIUS;
-    let far = lerp(58.0, 13.0, k);
+    let far = |k: f32| lerp(58.0, 13.0, k);
     let side = V3::UP.cross(out).normalize();
-    let eye = at
-        + (out + side * lerp(-0.42, -0.10, k) + V3::UP * lerp(-0.25, 0.05, k)).normalize() * far
-        + quake(t) * (0.16 * ramp(8.0, 40.0, far))
-        + wander(t * 0.5, 161) * 0.15;
+    let path = |t: f32| {
+        let k = glides(t);
+        let from = out + side * lerp(-0.42, -0.10, k) + V3::UP * lerp(-0.25, 0.05, k);
+        at + from.normalize() * far(k)
+    };
+    let eye = path(t) + quake(t) * (0.16 * ramp(8.0, 40.0, far(k))) + wander(t * 0.5, 161) * 0.15;
     let camera = Camera::look_at(eye, at, 1080.0, lerp(0.16, 0.0, k), now.size);
     let mut world = now.world(camera);
     let mut crowd = Crowd::new(t, 1.0);
+    crowd.pan = travel(t, path);
     crowd.power = 0.5;
     crowd.lamps = 0.45;
     world.stones.clone_from(&crowd.now.placed);

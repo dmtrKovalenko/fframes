@@ -1,19 +1,21 @@
 //! The first bird comes back to the line that it fell out of. It is the cursor again.
 
+use std::f32::consts::TAU;
+
 use super::{
     alone::enter,
     healed::{crowd, shining},
     prompt::{AMBER, WHITE},
 };
 use crate::{
-    bird::{Pose, STAND},
+    bird::{Pose, STAND, Wings},
     cast::{Fly, Stand, between, blinks, heading, jerk, landing},
     clock::{
         DIVE, DOUBLE_TAKE, HOME, LANDED, NEXT, NEXT_ENTER, NEXT_KEYS, NEXT_PROMPT, REPLY,
         REPLY_KEYS, REQUEST,
     },
     light::{
-        camera::Camera,
+        camera::{Camera, SHUTTER, travel},
         scene::{Lamp, World, lamp},
         water::Ring,
     },
@@ -96,6 +98,7 @@ fn coming(t: f32) -> Pose {
         velocity: v.normalize().lerp(v3(0.55, 0.75, 0.55), brake),
         roll: 0.25 * (t * 2.2).sin() * (1.0 - brake),
         beat: t * 7.6,
+        rate: 7.6,
         power: (1.0 - glides) * lerp(0.9, 1.15, brake),
         fan: lerp(0.2, 1.0, brake),
         look: [0.0, -0.35 * brake],
@@ -251,10 +254,15 @@ fn standing(t: f32) -> Pose {
         ramp(NEXT_ENTER, NEXT_ENTER + 0.04, t) * (1.0 - ramp(NEXT_ENTER + 0.17, 115.33, t));
     let wings = flutter.max(0.8 * thrown);
     if wings > 0.0 {
-        let beat = (t * 11.0 * std::f32::consts::TAU).sin();
-        pose.open = 0.85 * wings;
-        pose.flap = 0.35 + 0.9 * beat;
-        pose.bend = -0.25 * beat;
+        pose.wings = [-0.5, 0.0, 0.5].map(|k| {
+            let beat = ((t + k * SHUTTER) * 11.0 * TAU).sin();
+            Wings {
+                open: 0.85 * wings,
+                flap: 0.35 + 0.9 * beat,
+                bend: -0.25 * beat,
+                ..Default::default()
+            }
+        });
         pose.fan = 0.5 * wings;
     }
     pose
@@ -280,6 +288,7 @@ fn leaving(t: f32, eye: V3) -> Pose {
         scale: SIZE,
         velocity: to.normalize() + V3::UP * (0.8 * (1.0 - ramp(DIVE, DIVE + 0.2, t))),
         beat: (t - DIVE) * 9.0 + 0.5,
+        rate: 9.0,
         power: 1.15 * (1.0 - folded),
         open: lerp(1.0, 0.35, folded),
         roll: 0.9 * folded,
@@ -398,7 +407,11 @@ pub fn written(now: Moment) -> Vec<u8> {
     let mut world = now.world(camera);
     shining(&mut world, t);
     crowd(&mut world, t, 0.75, 14.0);
-    let pose = hero(t, eye);
+    let mut pose = hero(t, eye);
+    pose.way = travel(t, |t| {
+        let eye = self::camera(t, now.size).eye;
+        hero(t, eye).at - eye
+    });
     let away = (pose.at - eye).dot(camera.forward);
     world.focus = if t < 106.9 {
         lerp(

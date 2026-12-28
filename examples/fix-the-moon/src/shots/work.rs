@@ -14,7 +14,7 @@ use crate::{
     clock::{ALL_RISE, BURST, LIFT, STREAM, TAUT},
     crowd::{Crowd, foam, pouring, spray},
     light::{
-        camera::Camera,
+        camera::{Camera, travel},
         scene::{Batch, lamp},
         stone::corner,
         stroke::Stroke,
@@ -35,13 +35,16 @@ pub const AWAY: f32 = 67.3;
 pub fn burst(now: Moment) -> Vec<u8> {
     let t = now.t;
     let still = tree_camera(now);
-    let look = glide(BURST + 0.05, VISION + 0.3, t);
+    let turns = |t: f32| glide(BURST + 0.05, VISION + 0.3, t);
+    let look = turns(t);
     let from = still.eye + still.forward * 200.0;
     let target = from.lerp(MOON_AT + v3(14.0, -16.0, 0.0), look);
-    let eye = still.eye + v3(-6.0, 1.0, -9.0) * look;
+    let path = |t: f32| still.eye + v3(-6.0, 1.0, -9.0) * turns(t);
+    let eye = path(t);
     let camera = Camera::look_at(eye, target, lerp(1250.0, 1180.0, look), 0.0, now.size);
     let mut world = now.world(camera);
-    let crowd = Crowd::new(t, 1.0);
+    let mut crowd = Crowd::new(t, 1.0);
+    crowd.pan = travel(t, path);
     world.stones.clone_from(&crowd.now.placed);
     let flash = flash(BURST, 0.16, t);
     tree(
@@ -140,11 +143,13 @@ fn companion(k: usize, t: f32) -> Pose {
     }
     off += wander(t * 0.55 + hash(id) * 30.0, id % 61).times(v3(0.9, 0.5, 0.7));
     let v = v3(-13.0, -6.5, 1.5) + wander(t * 0.7, id % 53) * 2.0;
+    let rate = lerp(3.6, 4.8, hash(id ^ 3));
     Fly {
         at: along(t) + off,
         velocity: v,
         roll: 0.5 * wander(t * 0.8, id % 47).x,
-        beat: t * lerp(3.6, 4.8, hash(id ^ 3)) + hash(id ^ 4),
+        beat: t * rate + hash(id ^ 4),
+        rate,
         power: 0.95,
         look: [0.3 * spread(id ^ 5), 0.05],
         fan: 0.15,
@@ -174,7 +179,7 @@ pub fn stream(now: Moment) -> Vec<u8> {
     let mut world = now.world(camera);
     // The time of the others runs slower, so that one can see them.
     let mut crowd = Crowd::new(60.95 + 0.42 * (t - STREAM), 0.42);
-    crowd.pan = at - along(t - 1.0 / 60.0);
+    crowd.pan = travel(t, along);
     crowd.power = 0.5;
     world.stones.clone_from(&crowd.now.placed);
     crowd.enter(&mut world);
@@ -187,6 +192,7 @@ pub fn stream(now: Moment) -> Vec<u8> {
         velocity: v3(-13.0, -4.5, 1.5),
         roll: 0.18 * (t * 1.7).sin(),
         beat: t * 4.2,
+        rate: 4.2,
         look: [0.35 * (t * 1.9).sin(), 0.12],
         glow: 1.25,
         ..Default::default()
@@ -224,12 +230,14 @@ fn helper(k: usize, t: f32) -> (Pose, f32) {
     let shake = wander(t * 5.0 + hash(id) * 9.0, id % 41) * 0.035;
     let at = from.lerp(seat, come) + shake;
     let ahead = v3(0.62, 0.30, 0.76);
+    let rate = lerp(6.4, 8.0, hash(id ^ 5));
     let pose = Fly {
         at,
         velocity: ahead.lerp((seat - from).normalize(), 1.0 - come),
         roll: 0.2 * (t * 3.0 + hash(id) * TAU).sin(),
         pitch: 0.18 * come,
-        beat: t * lerp(6.4, 8.0, hash(id ^ 5)) + hash(id ^ 6),
+        beat: t * rate + hash(id ^ 6),
+        rate,
         power: 1.05,
         fan: 0.6 * come,
         look: [0.15 * spread(id ^ 7), -0.35 * come],
@@ -291,6 +299,7 @@ pub fn together(now: Moment) -> Vec<u8> {
         roll: 0.14 * (t * 3.1).sin(),
         pitch: 0.20,
         beat: t * 7.3,
+        rate: 7.3,
         power: 1.05,
         fan: 0.75,
         // It cannot believe it: to the left, to the right, and on.

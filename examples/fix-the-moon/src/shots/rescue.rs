@@ -8,7 +8,10 @@ use crate::{
     cast::{Fly, blinks, heading, jerk, yaw_of},
     clock::{ASSEMBLY, CAUGHT, FALTER},
     crowd::Crowd,
-    light::{camera::Camera, scene::lamp},
+    light::{
+        camera::{Camera, travel},
+        scene::lamp,
+    },
     math::{V3, flash, glide, hash, hermite3, lerp, ramp, settle, track, unit, v3, wander, window},
     plan::Plan,
     sparks::Burst,
@@ -86,6 +89,7 @@ fn fallen(t: f32) -> Pose {
             at: at + wander(t * 9.0, 141) * 0.03,
             velocity: TO + V3::UP * 0.35,
             beat: t * 6.1,
+            rate: 6.1,
             power: 0.85,
             fan: 0.6,
             look: [0.10, -0.75 * ramp(FALTER + 0.05, FALTER + 0.13, t)],
@@ -103,6 +107,7 @@ fn fallen(t: f32) -> Pose {
             at,
             velocity: TO,
             beat: t * 5.2 + 0.6 * (t * 9.0).sin(),
+            rate: 5.2 + 5.4 * (t * 9.0).cos(),
             power: 0.45 * (1.0 - 0.5 * k),
             fan: 0.5,
             plumage: plumage(ROSE),
@@ -116,9 +121,11 @@ fn fallen(t: f32) -> Pose {
             0.55 * (s * 6.2).sin() * k,
         );
         pose.head = heading(toward + 0.5 * s, 0.15 - 0.25 * k, 0.4 * (s * 5.0).sin() * k);
-        pose.flap = lerp(pose.flap, 0.85, k);
-        pose.bend = lerp(pose.bend, 0.25, k);
-        pose.load = 1.0;
+        for wings in &mut pose.wings {
+            wings.flap = lerp(wings.flap, 0.85, k);
+            wings.bend = lerp(wings.bend, 0.25, k);
+            wings.load = 1.0;
+        }
         pose.lid = 0.62 * k;
         pose.fluff = 0.35;
         return pose;
@@ -132,6 +139,7 @@ fn fallen(t: f32) -> Pose {
         velocity: TO.lerp(MOON_AT - at, 0.004 * ramp(ONWARD, ASSEMBLY, t))
             + V3::UP * (0.3 + 1.2 * ramp(ONWARD, ONWARD + 0.5, t)),
         beat: t * 6.6,
+        rate: 6.6,
         power: 0.95 * fly,
         fan: lerp(0.15, 0.6, fly),
         plumage: plumage(ROSE),
@@ -173,9 +181,11 @@ fn fallen(t: f32) -> Pose {
         ),
         jerk(&[(0.0, 0.35), (72.86, 0.0), (73.48, 0.18)], 0.12, t),
     );
-    pose.flap = lerp(-0.42 + 0.5 * swing, pose.flap, fly);
-    pose.bend = lerp(-0.25, pose.bend, fly);
-    pose.open = lerp(0.62, pose.open, fly);
+    for wings in &mut pose.wings {
+        wings.flap = lerp(-0.42 + 0.5 * swing, wings.flap, fly);
+        wings.bend = lerp(-0.25, wings.bend, fly);
+        wings.open = lerp(0.62, wings.open, fly);
+    }
     pose.lid = (1.0 - awake).max(blinks(&[73.08, 73.36], t));
     pose.fluff = 0.55 * hanging + 0.12;
     pose.beak = 0.9 * flash(73.52, 0.08, t).max(flash(73.8, 0.09, t));
@@ -260,6 +270,7 @@ impl Catcher {
             at,
             velocity: ahead,
             beat: t * 7.4 + self.side,
+            rate: 7.4,
             power: lerp(1.05, 0.12, dive),
             open: lerp(1.0, 0.45, dive),
             fan: lerp(0.65, 0.1, dive),
@@ -283,10 +294,8 @@ impl Catcher {
     }
 }
 
-pub fn caught(now: Moment) -> Vec<u8> {
-    let t = now.t;
-    let at = lost(t);
-    // The camera falls behind it.
+/// The camera falls behind it.
+fn path(t: f32) -> V3 {
     let follow = track(
         &[
             (FALTER, 0.0),
@@ -299,28 +308,49 @@ pub fn caught(now: Moment) -> Vec<u8> {
         ],
         t,
     );
-    let on = glide(ONWARD - 0.1, ASSEMBLY + 0.35, t);
-    // One step back when the threads catch it, so that all four are in the picture.
-    let back = window(72.05, 72.45, 72.75, 73.25, t);
-    let eye = *START
+    let back = back(t);
+    *START
         + TO * (lerp(2.35, 2.75, glide(SLIP, CAUGHT, t)) + 0.80 * back)
         + RIGHT * 0.28
-        + V3::UP * (follow - 0.30 - 0.5 * on)
-        + wander(t * 7.0, 142) * (0.03 * ramp(SLIP, SLIP + 0.3, t) * (1.0 - ramp(72.4, 72.7, t)));
+        + V3::UP * (follow - 0.30 - 0.5 * onward(t))
+}
+
+/// One step back when the threads catch it, so that all four are in the picture.
+fn back(t: f32) -> f32 {
+    window(72.05, 72.45, 72.75, 73.25, t)
+}
+
+/// At the end it looks up to the moon again.
+fn onward(t: f32) -> f32 {
+    glide(ONWARD - 0.1, ASSEMBLY + 0.35, t)
+}
+
+/// What the camera looks at, as far away as the bird.
+fn aim(t: f32) -> V3 {
+    let (at, eye) = (lost(t), path(t));
     let others = cradle().y + 0.72;
     let near = at
         + V3::UP
             * lerp(
                 0.22 * ramp(72.0, CAUGHT, t),
                 0.5 * (others - at.y) + 0.12,
-                back,
+                back(t),
             )
         - RIGHT * 0.1;
+    let far = near - eye;
     let ahead = (MOON_AT - v3(0.0, 24.0, 0.0) - eye).normalize();
-    let target = eye + (near - eye).normalize().lerp(ahead, on);
+    let way = far.normalize().lerp(ahead, onward(t)).normalize();
+    eye + way * far.length()
+}
+
+pub fn caught(now: Moment) -> Vec<u8> {
+    let t = now.t;
+    let on = onward(t);
+    let eye = path(t)
+        + wander(t * 7.0, 142) * (0.03 * ramp(SLIP, SLIP + 0.3, t) * (1.0 - ramp(72.4, 72.7, t)));
     let camera = Camera::look_at(
         eye,
-        target,
+        aim(t),
         lerp(1350.0, 1100.0, on),
         0.10 * ramp(SLIP, 72.2, t) * (1.0 - ramp(CAUGHT, 73.0, t)),
         now.size,
@@ -328,14 +358,16 @@ pub fn caught(now: Moment) -> Vec<u8> {
     let mut world = now.world(camera);
     let mut crowd = Crowd::new(t, 1.0);
     crowd.without = Some(LOST);
+    crowd.pan = travel(t, path);
     crowd.power = 0.5;
     let knot = crowd.now.knot(LOST);
     world.stones.clone_from(&crowd.now.placed);
     crowd.enter(&mut world);
-    world.focus = (at - eye).length();
+    world.focus = (lost(t) - eye).length();
     world.aperture = lerp(9.0, 1.5, on);
 
-    let pose = fallen(t);
+    let mut pose = fallen(t);
+    pose.way = travel(t, |t| lost(t) - aim(t));
     // Its own thread goes dark from the bird on, and falls.
     let gone = t - SLIP;
     if gone < 0.5 {
@@ -352,7 +384,8 @@ pub fn caught(now: Moment) -> Vec<u8> {
         ));
     }
     for (n, catcher) in CATCHERS.iter().enumerate() {
-        let other = catcher.pose(t);
+        let mut other = catcher.pose(t);
+        other.way = travel(t, |t| catcher.way(t) - aim(t));
         let color = catcher.family.map_or(AMBER, |f| FAMILIES[f]);
         let flight = unit(CAUGHT + catcher.late - 0.17, CAUGHT + catcher.late, t);
         let free = ramp(ONWARD + 0.1, ONWARD + 0.5, t);

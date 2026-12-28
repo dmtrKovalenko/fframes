@@ -76,15 +76,29 @@ impl Image {
             });
     }
 
+    /// Adds a share of another picture of the same size.
+    pub fn blend(&mut self, other: &Self, share: f32) {
+        let rows = self.width * BAND;
+        self.px
+            .par_chunks_mut(rows)
+            .zip(other.px.par_chunks(rows))
+            .for_each(|(to, from)| {
+                for (to, from) in to.iter_mut().zip(from) {
+                    *to = add(*to, scale(*from, share));
+                }
+            });
+    }
+
     /// Puts a layer over a part of the picture, its upper left corner at `corner`. A pixel of
     /// the layer is `coarse` pixels wide, and its last channel says how much it covers.
-    /// `seen` tells which pixels of the picture it reaches.
+    /// `last` gets the number of a pixel, how much of it is covered and its last channel, and
+    /// tells the new one. Without an answer the layer does not reach this pixel.
     pub fn cover(
         &mut self,
         layer: &Self,
         corner: [i32; 2],
         coarse: usize,
-        seen: impl Fn(usize) -> bool + Sync,
+        last: impl Fn(usize, f32, f32) -> Option<f32> + Sync,
     ) {
         let part = |from: i32, long: usize, size: usize| {
             let inside = |v: i32| v.clamp(0, size as i32) as usize;
@@ -100,8 +114,11 @@ impl Image {
             .for_each(|(row, y)| {
                 for x in columns.clone() {
                     let l = layer.sample(at(x, corner[0]), at(y, corner[1]));
-                    if l[3] > 0.0 && seen(y * width + x) {
+                    if l[3] > 0.0
+                        && let Some(last) = last(y * width + x, l[3], row[x][3])
+                    {
                         row[x] = add(l, scale(row[x], 1.0 - l[3]));
+                        row[x][3] = last;
                     }
                 }
             });
@@ -196,10 +213,10 @@ mod tests {
         ] {
             let mut image = Image::new(10, 8);
             image.px.fill([1.0; 4]);
-            image.cover(&layer, corner, 1, |_| true);
+            image.cover(&layer, corner, 1, |_, k, _| Some(k));
             let covered = image.px.iter().filter(|p| p[1] == 0.5).count();
             assert_eq!(covered, count, "{corner:?}");
-            image.cover(&layer, corner, 1, |_| false);
+            image.cover(&layer, corner, 1, |_, _, _| None);
             assert_eq!(image.px.iter().filter(|p| p[1] == 0.5).count(), count);
         }
     }
@@ -209,7 +226,7 @@ mod tests {
         let mut layer = Image::new(3, 2);
         layer.px.fill([0.5, 0.0, 0.0, 0.5]);
         let mut image = Image::new(20, 20);
-        image.cover(&layer, [2, 5], 4, |_| true);
+        image.cover(&layer, [2, 5], 4, |_, k, _| Some(k));
         let covered = |x: usize, y: usize| image.px[y * 20 + x][0] == 0.5;
         assert!(covered(2, 5) && covered(13, 12));
         assert!(!covered(1, 5) && !covered(14, 12) && !covered(13, 13));

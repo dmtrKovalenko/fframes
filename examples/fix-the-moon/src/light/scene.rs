@@ -5,7 +5,7 @@ use std::f32::consts::{PI, TAU};
 use rayon::prelude::*;
 
 use super::{
-    camera::Camera,
+    camera::{Camera, REFERENCE},
     image::{Image, Px, add, mix, scale},
     ink::{self, Ink, Last},
     mirror::Mirror,
@@ -17,7 +17,7 @@ use super::{
     water::{Ring, Surface},
 };
 use crate::{
-    bird::{self, Around, Pose},
+    bird::{self, Around, Brush, Part, Pose},
     clock::BAR,
     math::{V3, lerp, ramp, v3},
     moon::{HOLLOW, MOON, RADIUS, Skin, wound},
@@ -146,45 +146,120 @@ fn bumps(p: V3) -> V3 {
     v3(a - b - c + d, -a - b + c + d, -a + b - c + d) * (1.0 / (4.0 * E))
 }
 
-/// The part of the picture that a fast bird crosses while the shutter is open.
+/// How a bird moves in the picture, and how much of it is lost in the lens. All in pixels.
+struct Seen<'a> {
+    pose: &'a Pose,
+    /// Where it is, and how far away.
+    at: V3,
+    away: f32,
+    blur: f32,
+    /// The way that it flies while the shutter is open, and the one of its wings.
+    way: [f32; 2],
+    sweep: f32,
+    /// It comes closer or flies away, and not only past.
+    comes: bool,
+}
+
+impl<'a> Seen<'a> {
+    fn new(lens: &Lens, pose: &'a Pose) -> Self {
+        let camera = if lens.mirror {
+            lens.camera.mirrored()
+        } else {
+            lens.camera
+        };
+        let at = camera.project(pose.at);
+        let away = at.z.max(0.05);
+        let way = camera.moved(pose.at, pose.way);
+        let size = pose.scale * camera.focal / away;
+        // How much it grows on the way.
+        let grows = pose.way.dot(camera.forward).abs() / away;
+        let comes = grows > 0.02 && size > 0.1 * camera.size[1] as f32;
+        let sweep = bird::sweep(pose, &camera);
+        Self {
+            pose,
+            at,
+            away,
+            blur: lens.blur(away),
+            way,
+            sweep: if comes {
+                sweep.max(way[0].hypot(way[1]) + grows * size)
+            } else {
+                sweep
+            },
+            comes,
+        }
+    }
+
+    /// Whether it flies past, `unit` is the size of a pixel of the reference.
+    fn passes(&self, unit: f32) -> bool {
+        !self.comes && self.way.iter().any(|way| way.abs() > 2.5 * unit)
+    }
+
+    /// One picture of it is enough.
+    fn still(&self, unit: f32) -> bool {
+        self.blur <= 1.2 * unit
+            && self.sweep <= 2.0 * unit
+            && !self.passes(unit)
+            && self.pose.solid >= 1.0
+    }
+
+    /// How often it has to be painted, so that no eye sees it more than once.
+    fn parts(&self, sight: &Sight) -> usize {
+        let sweep = self.sweep / sight.coarse as f32;
+        // The softness of the lens hides large steps.
+        let sweep = sweep / (1.0 + 0.35 * sight.blur);
+        let steps = (sweep * 1.4).sqrt().max(sweep / 12.0);
+        (steps.ceil() as usize).clamp(1, 32)
+    }
+}
+
+/// The part of the picture that a bird with a layer of its own fills.
 struct Sight {
     camera: Camera,
     /// Its upper left corner in the whole picture.
     corner: [i32; 2],
-    /// How many pixels of the picture one of its own is wide. A soft smear needs only a few.
+    /// How many pixels of the picture one of its own is wide. A soft bird needs only a few.
     coarse: usize,
     way: [f32; 2],
     blur: f32,
+    /// The stones hide it feather by feather, not as a whole.
+    exact: bool,
 }
 
 impl Sight {
-    fn new(camera: &Camera, pose: &Pose, way: [f32; 2], blur: f32) -> Option<Self> {
-        let at = camera.project(pose.at);
-        let long = way[0].hypot(way[1]);
-        let way = way.map(|w| w * (camera.size[1] as f32 / long.max(1.0)).min(1.0));
+    fn new(camera: &Camera, seen: &Seen, passes: bool) -> Option<Self> {
+        let at = seen.at;
+        let long = seen.way[0].hypot(seen.way[1]);
+        let way = seen
+            .way
+            .map(|w| w * (camera.size[1] as f32 / long.max(1.0)).min(1.0));
         // The faster, the softer.
-        let blur = blur.hypot(0.035 * long.min(camera.size[1] as f32));
-        let reach = bird::REACH * pose.scale;
+        let speed = if passes { 0.035 } else { 0.0 };
+        let blur = seen.blur.hypot(speed * long.min(camera.size[1] as f32));
+        let reach = bird::REACH * seen.pose.scale;
         let coarse = [8, 4, 2].into_iter().find(|c| blur > 2.5 * *c as f32);
         let coarse = coarse.unwrap_or(1);
         let one = coarse as f32;
         let reach = reach * camera.focal / (at.z - reach).max(0.1) + 4.0 * blur + 3.0 * one;
-        // From where it was to where it is, as far as the picture can see any of it.
+        // All of its way, as far as the picture can see any of it.
         let sides = [0, 1].map(|i| {
-            let (now, size) = ([at.x, at.y][i], camera.size[i] as f32);
-            let (seen, past) = (way[i].abs() + 2.0 * one, now - way[i]);
-            let from = (now.min(past) - reach).max(-seen).floor();
-            let to = (now.max(past) + reach).min(size + seen).ceil();
+            let (at, size) = ([at.x, at.y][i], camera.size[i] as f32);
+            let seen = way[i].abs() + 2.0 * one;
+            let reach = reach + 0.5 * way[i].abs();
+            let from = (at - reach).max(-seen).floor();
+            let to = (at + reach).min(size + seen).ceil();
             (from, to)
         });
         if sides.iter().any(|(from, to)| to - from < 2.0) {
             return None;
         }
         let corner = sides.map(|(from, _)| from);
+        // A smear leads back from the end of the way.
+        let end = if passes { 0.5 } else { 0.0 };
         Some(Self {
             camera: Camera {
                 focal: camera.focal / one,
-                center: [0, 1].map(|i| (camera.center[i] - corner[i]) / one),
+                center: [0, 1].map(|i| (camera.center[i] - corner[i] + end * way[i]) / one),
                 size: sides.map(|(from, to)| ((to - from) as usize).div_ceil(coarse)),
                 ..*camera
             },
@@ -192,7 +267,24 @@ impl Sight {
             coarse,
             way: way.map(|w| w / one),
             blur: blur / one,
+            exact: coarse == 1 && !passes,
         })
+    }
+
+    /// The same part of the distances in a picture of the width `width`.
+    fn cut(&self, depth: &[f32], width: usize) -> Vec<f32> {
+        let [w, h] = self.camera.size;
+        let size = [width as i32, (depth.len() / width) as i32];
+        let mut out = vec![f32::INFINITY; w * h];
+        out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+            for (x, z) in row.iter_mut().enumerate() {
+                let (x, y) = (x as i32 + self.corner[0], y as i32 + self.corner[1]);
+                if (0..size[0]).contains(&x) && (0..size[1]).contains(&y) {
+                    *z = depth[y as usize * width + x as usize];
+                }
+            }
+        });
+        out
     }
 }
 
@@ -203,13 +295,18 @@ impl World<'_> {
         let r = hit.rest.length();
         let out = hit.rest * (1.0 / r);
         let pixel = hit.depth / self.camera.focal;
+        let view = (self.camera.eye - hit.world).normalize();
+        // Seen from the side, a pixel covers more of the stone. There it has two samples in a
+        // row.
+        let faces = placed.turned.out(hit.rest_normal).dot(view).abs();
+        let across = pixel.max(0.5 * pixel / faces.max(0.03));
         // The old surface of the moon, or fresh broken rock.
         let crust = ramp(0.25, 0.6, hit.rest_normal.dot(out)) * ramp(RADIUS - 2.4, RADIUS - 1.0, r);
         let place = MOON.skin.at(out);
-        let far = ramp(0.05, 0.5, pixel);
+        let far = ramp(0.05, 0.5, across);
         let mut rough = V3::ZERO;
         for (size, strength) in [(9.0, 0.16), (2.3, 0.15), (0.55, 0.12)] {
-            let seen = 1.0 - ramp(size * 0.10, size * 0.5, pixel);
+            let seen = 1.0 - ramp(size * 0.10, size * 0.5, across);
             if seen > 0.0 {
                 rough += bumps(hit.rest * (1.0 / size * 0.25)) * (strength * seen * 0.55);
             }
@@ -222,7 +319,6 @@ impl World<'_> {
         let rock = 0.13 + 0.055 * layers + 0.045 * grit;
         let albedo = lerp(rock, place.albedo * (1.0 + 0.12 * grit), crust).max(0.02);
         let normal = placed.turned.out(normal);
-        let view = (self.camera.eye - hit.world).normalize();
         // Hollows of the ground see less of the sky.
         let open = lerp(0.72 + 0.4 * grit, ramp(-3.4, 0.6, place.height), crust).clamp(0.15, 1.0);
         let mut light = [0.0f32; 3];
@@ -501,83 +597,61 @@ impl World<'_> {
     }
 
     fn feathers(&self, image: &mut Image, depth: &[f32], lens: &Lens) {
+        /// This many birds have their own layers at the same time.
+        const LAYERS: usize = 64;
         if self.birds.is_empty() {
             return;
         }
         let around = Around::new(&self.sky, &self.lamps);
-        // The reflection shows the bird from below the water.
-        let eye = if lens.mirror {
-            self.camera.eye.mirror()
-        } else {
-            self.camera.eye
+        let brush = Brush {
+            around: &around,
+            eye: if lens.mirror {
+                self.camera.eye.mirror()
+            } else {
+                self.camera.eye
+            },
+            focal: lens.camera.focal,
         };
-        let inks = |birds: &[&Pose]| -> Vec<Ink> {
+        let inks = |birds: &[Seen]| -> Vec<Ink> {
             birds
                 .par_iter()
-                .flat_map_iter(|pose| {
+                .flat_map_iter(|bird| {
                     let mut inks = Vec::new();
-                    bird::draw(pose, &around, eye, lens.camera.focal, &mut inks);
+                    brush.body(bird.pose, &mut inks);
+                    brush.wings(bird.pose, Part::STILL, &mut inks);
                     inks
                 })
                 .collect()
         };
-        let mut birds: Vec<&Pose> = self.birds.iter().collect();
-        if lens.mirror {
-            ink::draw(image, Some(depth), lens, &inks(&birds), Last::Distance);
-            return;
-        }
-        // From far to near, together with those that are equally out of focus.
-        let away = |pose: &Pose| (pose.at - eye).dot(lens.camera.forward).max(0.05);
-        birds.sort_by(|a, b| away(b).total_cmp(&away(a)));
-        let unit = lens.camera.size[1] as f32 / super::camera::REFERENCE;
-        // What flies past the lens is smeared, every bird in its own direction.
-        let smear = |pose: &Pose| lens.camera.moved(pose.at, pose.way);
-        let (fast, birds): (Vec<&Pose>, Vec<&Pose>) = birds
-            .into_iter()
-            .partition(|pose| smear(pose).into_iter().any(|way| way.abs() > 2.5 * unit));
-        let class = |pose: &&Pose| {
-            let blur = lens.blur(away(pose)) / unit;
-            [1.2, 2.4, 4.5, 8.0, 14.0, 24.0]
-                .iter()
-                .filter(|b| blur > **b)
-                .count()
+        let last = if lens.mirror {
+            Last::Distance
+        } else {
+            Last::Nothing
         };
-        for group in birds.chunk_by(|a, b| class(a) == class(b)) {
-            let inks = inks(group);
-            if class(&group[0]) == 0 {
-                ink::draw(image, Some(depth), lens, &inks, Last::Nothing);
+        let mut birds: Vec<Seen> = self.birds.iter().map(|p| Seen::new(lens, p)).collect();
+        birds.sort_by(|a, b| b.away.total_cmp(&a.away));
+        let unit = lens.camera.size[1] as f32 / REFERENCE;
+        for some in birds.chunk_by(|a, b| a.still(unit) == b.still(unit)) {
+            if some[0].still(unit) {
+                ink::draw(image, Some(depth), lens, &inks(some), last);
                 continue;
             }
-            let mut layer = Image::new(image.width, image.height);
-            ink::draw(&mut layer, Some(depth), lens, &inks, Last::Cover);
-            let blur = group.iter().map(|p| lens.blur(away(p))).sum::<f32>() / group.len() as f32;
-            let layer = post::defocus(&layer, |_, _| blur);
-            let width = image.width;
-            image.change(|x, y, p| {
-                let l = layer.px[y as usize * width + x as usize];
-                add(l, scale(p, 1.0 - l[3]))
-            });
-        }
-        let streaks: Vec<_> = fast
-            .par_iter()
-            .filter_map(|pose| {
-                let sight = Sight::new(&lens.camera, pose, smear(pose), lens.blur(away(pose)))?;
-                let mut layer = Image::new(sight.camera.size[0], sight.camera.size[1]);
-                let lens = Lens {
-                    camera: sight.camera,
-                    // Its blur counts from the height of the picture.
-                    aperture: lens.aperture * image.height as f32
-                        / (layer.height * sight.coarse) as f32,
-                    ..*lens
-                };
-                ink::draw(&mut layer, None, &lens, &inks(&[pose]), Last::Cover);
-                layer = post::defocus(&layer, |_, _| sight.blur);
-                layer = post::smear(layer, sight.way);
-                Some((away(pose), sight.corner, sight.coarse, layer))
-            })
-            .collect();
-        for (far, corner, coarse, layer) in &streaks {
-            image.cover(layer, *corner, *coarse, |i| depth[i] >= *far);
+            for some in some.chunks(LAYERS) {
+                let layers: Vec<_> = some
+                    .par_iter()
+                    .map(|bird| layer(bird, &brush, depth, lens))
+                    .collect();
+                for (bird, layer) in some.iter().zip(&layers) {
+                    let Some((sight, layer)) = layer else {
+                        continue;
+                    };
+                    image.cover(layer, sight.corner, sight.coarse, |i, covered, old| {
+                        let seen = sight.exact || depth[i] >= bird.away;
+                        let new = last == Last::Distance && covered > 0.02;
+                        seen.then_some(if new { bird.away } else { old })
+                    });
+                }
+            }
         }
     }
 
@@ -814,6 +888,67 @@ impl World<'_> {
     }
 }
 
+/// A bird as the open shutter and the lens see it, `None` if it is not in the picture.
+fn layer(bird: &Seen, brush: &Brush, depth: &[f32], lens: &Lens) -> Option<(Sight, Image)> {
+    let unit = lens.camera.size[1] as f32 / REFERENCE;
+    let passes = bird.passes(unit);
+    let sight = Sight::new(&lens.camera, bird, passes)?;
+    let [width, height] = sight.camera.size;
+    let own = Lens {
+        camera: sight.camera,
+        // Its blur counts from the height of the picture.
+        aperture: lens.aperture * lens.camera.size[1] as f32 / (height * sight.coarse) as f32,
+        ..*lens
+    };
+    let brush = Brush {
+        focal: sight.camera.focal,
+        ..*brush
+    };
+    let mut body = Vec::new();
+    brush.body(bird.pose, &mut body);
+    let mut wings = Vec::new();
+    brush.wings(bird.pose, Part::STILL, &mut wings);
+    let hidden = sight.exact.then(|| sight.cut(depth, lens.camera.size[0]));
+    let parts = bird.parts(&sight);
+    let paint = |image: &mut Image, part: Part| {
+        let mut inks = body.clone();
+        brush.wings_like(&wings, bird.pose, part, &mut inks);
+        if bird.comes {
+            let way = bird.pose.way;
+            for ink in &mut inks {
+                *ink = ink.moved(way * (part.middle - 0.5), way * part.long, brush.eye);
+            }
+        }
+        ink::draw(image, hidden.as_deref(), &own, &inks, Last::Cover);
+    };
+    let mut sum = Image::new(width, height);
+    if parts == 1 {
+        paint(&mut sum, Part::of(0, 1));
+    } else {
+        let mut one = Image::new(width, height);
+        for i in 0..parts {
+            let part = Part::of(i, parts);
+            if i > 0 {
+                one.reset(width, height);
+            }
+            paint(&mut one, part);
+            sum.blend(&one, part.light());
+        }
+    }
+    if sight.blur * sight.coarse as f32 > 1.2 * unit {
+        sum = post::defocus(&sum, |_, _| sight.blur);
+    }
+    if bird.pose.solid < 1.0 {
+        for px in &mut sum.px {
+            *px = scale(*px, bird.pose.solid);
+        }
+    }
+    if passes {
+        sum = post::smear(sum, sight.way);
+    }
+    Some((sight, sum))
+}
+
 /// Blends two colors.
 pub fn tint(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     let m = mix([a[0], a[1], a[2], 0.0], [b[0], b[1], b[2], 0.0], t);
@@ -833,4 +968,59 @@ pub fn lamp(at: V3, color: [f32; 3], power: f32, size: f32) -> Lamp {
 /// The share of a sphere that a disc of the radius `r` at the distance `d` covers.
 pub fn solid(r: f32, d: f32) -> f32 {
     PI * r * r / (d * d).max(r * r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reflection_hangs_below_its_bird() {
+        let level = v3(0.0, 1.0, 0.0);
+        let lens = |mirror| Lens {
+            camera: Camera::look_at(v3(0.0, 1.0, 6.0), level, 900.0, 0.0, [960, 540]),
+            focus: 6.0,
+            aperture: 0.0,
+            haze: 0.0,
+            mirror,
+        };
+        let pose = Pose {
+            at: v3(0.0, 2.0, 0.0),
+            way: v3(0.0, 0.1, 0.0),
+            ..Default::default()
+        };
+        let [bird, other] = [false, true].map(|mirror| Seen::new(&lens(mirror), &pose));
+        assert!(bird.at.y < 270.0 && other.at.y > 270.0);
+        // While the bird rises, its reflection sinks.
+        assert!(bird.way[1] < 0.0 && other.way[1] > 0.0);
+    }
+
+    #[test]
+    fn a_bird_that_comes_closer_gets_more_parts() {
+        let lens = Lens {
+            camera: Camera::look_at(v3(0.0, 1.0, 3.0), V3::UP, 1000.0, 0.0, [1920, 1080]),
+            focus: 3.0,
+            aperture: 0.0,
+            haze: 0.0,
+            mirror: false,
+        };
+        let parts = |way: V3| {
+            let pose = Pose {
+                at: V3::UP,
+                way,
+                ..Default::default()
+            };
+            let seen = Seen::new(&lens, &pose);
+            let passes = seen.passes(1.0);
+            (
+                passes,
+                seen.parts(&Sight::new(&lens.camera, &seen, passes).unwrap()),
+            )
+        };
+        assert_eq!(parts(V3::ZERO), (false, 1));
+        // One picture is smeared.
+        assert_eq!(parts(v3(0.3, 0.0, 0.0)), (true, 1));
+        let (passes, many) = parts(v3(0.0, 0.0, 0.6));
+        assert!(!passes && many > 4, "{many}");
+    }
 }

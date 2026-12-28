@@ -76,6 +76,7 @@ fn bird(t: f32) -> Pose {
         roll: 0.13 * (t * 2.7).sin(),
         pitch: 0.12 - 0.35 * tired,
         beat: t * 6.4,
+        rate: 6.4,
         power: 1.08 * (1.0 - tired),
         fan: 0.7,
         look: [0.0, -0.10 - 0.75 * tired],
@@ -83,8 +84,10 @@ fn bird(t: f32) -> Pose {
         ..Default::default()
     }
     .pose();
-    pose.flap = lerp(pose.flap, 0.55, tired);
-    pose.bend = lerp(pose.bend, -0.1, tired);
+    for wings in &mut pose.wings {
+        wings.flap = lerp(wings.flap, 0.55, tired);
+        wings.bend = lerp(wings.bend, -0.1, tired);
+    }
     // Eyes shut from the effort, longer and longer.
     let strain = 0.45 + 0.4 * ramp(88.4, 88.8, t);
     pose.lid = tired
@@ -224,10 +227,12 @@ fn watching(i: usize, t: f32) -> Pose {
         + wander(t * 0.7 + hash(id) * 20.0, id % 71) * 0.12;
     let to = climb(t) - at;
     let turn = yaw_of(to);
+    let rate = lerp(4.4, 5.6, hash(id ^ 3));
     let mut pose = Fly {
         at,
         velocity: (to.times(v3(1.0, 0.0, 1.0)).normalize() + right() * 0.5) + V3::UP * 0.45,
-        beat: t * lerp(4.4, 5.6, hash(id ^ 3)) + hash(id ^ 4),
+        beat: t * rate + hash(id ^ 4),
+        rate,
         power: 0.72,
         fan: 0.6,
         plumage: plumage(i % SEVEN),
@@ -394,6 +399,7 @@ fn pushing(t: f32) -> Pose {
         scale: SIZE,
         velocity: -out + V3::UP * lerp(0.05, 0.55, rest),
         beat: t * 7.0,
+        rate: 7.0,
         power: lerp(1.1, 0.72, rest),
         fan: 0.6,
         glow: 1.05 + 0.3 * flash(CLICK, 0.2, t) + 0.35 * ramp(90.6, 91.0, t),

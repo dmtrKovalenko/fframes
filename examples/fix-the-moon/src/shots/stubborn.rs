@@ -5,11 +5,11 @@ use std::f32::consts::TAU;
 
 use super::{alone::enter, prompt::AMBER};
 use crate::{
-    bird::{Pose, heart},
+    bird::{Pose, Wings, heart},
     cast::{Fly, Stand, blinks, heading, jerk, shake, yaw_of},
     clock::{BEAT, CALL, PULL, SNAP, TAKEOFF, TIE, TOUCHES},
     light::{
-        camera::Camera,
+        camera::{Camera, SHUTTER, travel},
         scene::{Batch, World, lamp},
         stone::{Placed, corner},
         stroke::Stroke,
@@ -56,6 +56,7 @@ pub fn skimming(now: Moment) -> Vec<u8> {
         roll: bank,
         // The wings are down whenever they touch the water.
         beat: (t - TOUCHES[0]) * 3.0 / BEAT + 0.75,
+        rate: 3.0 / BEAT,
         power: 0.95,
         look: [0.10 * (t * 2.3).sin(), 0.05],
         fan: 0.18,
@@ -210,6 +211,7 @@ fn puller(t: f32) -> Pose {
         roll: 0.16 * (t * 3.1).sin(),
         pitch: 0.20 + 0.10 * (t * 2.0).sin(),
         beat: t * 7.3,
+        rate: 7.3,
         power: 1.08,
         fan: 0.75,
         look: [0.12 * (t * 4.0).sin(), -0.25 - 0.12 * effort],
@@ -280,6 +282,7 @@ pub fn tie_and_pull(now: Moment) -> Vec<u8> {
             velocity,
             roll: 0.5 * (t * 5.0).sin(),
             beat: t * 6.4,
+            rate: 6.4,
             fan: 0.3 + 0.4 * ramp(PULL - 0.4, PULL, t),
             glow: 1.2,
             ..Default::default()
@@ -439,11 +442,11 @@ pub fn snapping(now: Moment) -> Vec<u8> {
         + wander(t * 15.0, 53) * (0.014 + 0.10 * shock);
     let bird = if t < SNAP { fighting(t).0 } else { thrown(t) };
     // It falls out of the picture. The stone stays.
-    let look = PLACE.lerp(bird, 0.30 * ramp(SNAP + 0.04, SNAP + 0.45, t));
+    let look = |bird: V3, t: f32| PLACE.lerp(bird, 0.30 * ramp(SNAP + 0.04, SNAP + 0.45, t));
     let away = 1.0 - ramp(SNAP, SNAP + 0.4, t);
     let camera = Camera::look_at(
         eye,
-        look + v3(-0.10, 0.02, -0.3) * away,
+        look(bird, t) + v3(-0.10, 0.02, -0.3) * away,
         1850.0,
         -0.05,
         now.size,
@@ -455,13 +458,23 @@ pub fn snapping(now: Moment) -> Vec<u8> {
     } else {
         let mut pose = puller(t);
         pose.at = bird;
+        pose.way = travel(t.max(SNAP + 0.5 * SHUTTER), |t| {
+            thrown(t) - look(thrown(t), t)
+        });
         let tumble = heading(yaw_of(v3(0.62, 0.0, 0.76)), 0.3 - 7.5 * age, 1.6 * age);
         pose.body = tumble;
         pose.head = tumble;
         pose.lid = 1.0;
         pose.fluff = 0.8;
-        pose.open = lerp(0.9, 0.5, ramp(0.0, 0.4, age));
-        pose.flap = 0.8;
+        // The air keeps them where they are.
+        let wings = Wings {
+            open: lerp(0.9, 0.5, ramp(0.0, 0.4, age)),
+            flap: 0.8,
+            bend: 0.3,
+            load: 0.6,
+            ..Default::default()
+        };
+        pose.wings = [wings; 3];
         pose.glow = lerp(1.3, 0.35, ramp(0.0, 0.7, age));
         pose
     };
