@@ -462,6 +462,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bookazoid"
+version = "1.5.0"
+dependencies = [
+ "fframes",
+ "fframes_native_player",
+ "fframes_skia_renderer",
+]
+
+[[package]]
 name = "built"
 version = "0.7.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
