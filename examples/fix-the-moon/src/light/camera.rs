@@ -45,6 +45,17 @@ impl Camera {
         )
     }
 
+    /// The way in the picture of something at `p` that moves by `way`.
+    pub fn moved(&self, p: V3, way: V3) -> [f32; 2] {
+        let at = self.project(p);
+        let closer = way.dot(self.forward);
+        let k = 1.0 / at.z.max(0.05);
+        [
+            (way.dot(self.right) * self.focal - (at.x - self.center[0]) * closer) * k,
+            (-way.dot(self.up) * self.focal - (at.y - self.center[1]) * closer) * k,
+        ]
+    }
+
     /// The direction through a pixel, scaled so that its depth is 1.
     #[inline]
     pub fn ray(&self, x: f32, y: f32) -> V3 {

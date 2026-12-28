@@ -220,6 +220,7 @@ pub fn between(a: &Pose, b: &Pose, k: f32) -> Pose {
     let f = |a: f32, b: f32| lerp(a, b, k);
     Pose {
         at: a.at.lerp(b.at, k),
+        way: a.way.lerp(b.way, k),
         scale: f(a.scale, b.scale),
         body: a.body.blend(&b.body, k),
         head: a.head.blend(&b.head, k),

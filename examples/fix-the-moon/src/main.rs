@@ -1,6 +1,9 @@
 use std::process::ExitCode;
 
-use fframes::{EncoderOptions, RenderOptions, StaticMediaProvider, Video, YuvMatrix, cli};
+use fframes::{
+    AudioMixOptions, EncoderOptions, LimiterOptions, RenderOptions, StaticMediaProvider, Video,
+    YuvMatrix, cli,
+};
 use fframes_skia_renderer::cli::SkiaRenderers;
 
 use fix_the_moon::{FixTheMoon, FixTheMoonMedia};
@@ -27,6 +30,15 @@ fn main() -> ExitCode {
             audio_encoder_options: EncoderOptions {
                 sample_rate: 48_000,
                 bitrate: Some(256_000),
+                ..Default::default()
+            },
+            // About -15 LUFS, with a true peak below -1 dB.
+            audio_mix: AudioMixOptions {
+                master_gain_db: 2.0,
+                limiter: Some(LimiterOptions {
+                    ceiling_db: -1.6,
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
             ..Default::default()

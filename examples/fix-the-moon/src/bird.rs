@@ -28,6 +28,8 @@ const LONG_FEATHERS: usize = 19;
 #[derive(Clone, Copy, Debug)]
 pub struct Pose {
     pub at: V3,
+    /// How far it flies past the camera while the shutter is open.
+    pub way: V3,
     pub scale: f32,
     pub body: Frame3,
     pub head: Frame3,
@@ -71,6 +73,7 @@ impl Default for Pose {
     fn default() -> Self {
         Self {
             at: V3::ZERO,
+            way: V3::ZERO,
             scale: 0.5,
             body: Frame3::IDENTITY,
             head: Frame3::IDENTITY,
@@ -973,7 +976,44 @@ pub fn draw(pose: &Pose, around: &Around, eye: V3, focal: f32, out: &mut Vec<Ink
     painter.face(out);
 }
 
+/// No feather of a bird is further away from its place than this, times its scale.
+pub const REACH: f32 = 1.6;
+
 /// Where the light of the bird is.
 pub fn heart(pose: &Pose) -> V3 {
     pose.at + pose.body.out(HEART) * pose.scale
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{cast::Fly, stage::night};
+
+    #[test]
+    fn no_feather_sticks_out() {
+        let around = Around::new(&night(), &[]);
+        let eye = v3(0.0, 1.0, 6.0);
+        for step in 0..16 {
+            let mut pose = Fly {
+                beat: step as f32 / 16.0,
+                fan: 1.0,
+                legs: 1.0,
+                ..Default::default()
+            }
+            .pose();
+            pose.fluff = 1.0;
+            let mut inks = Vec::new();
+            draw(&pose, &around, eye, 1000.0, &mut inks);
+            assert!(!inks.is_empty());
+            let far = inks
+                .iter()
+                .flat_map(|ink| match ink {
+                    Ink::Line(line) => vec![line.a, line.b],
+                    Ink::Vane(vane) => vec![vane.root, vane.point(1.0)],
+                })
+                .map(|p| (p - pose.at).length() / pose.scale)
+                .fold(0.0, f32::max);
+            assert!((0.8..REACH - 0.1).contains(&far), "{far}");
+        }
+    }
 }

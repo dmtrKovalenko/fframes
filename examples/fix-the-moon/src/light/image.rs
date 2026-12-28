@@ -76,6 +76,37 @@ impl Image {
             });
     }
 
+    /// Puts a layer over a part of the picture, its upper left corner at `corner`. A pixel of
+    /// the layer is `coarse` pixels wide, and its last channel says how much it covers.
+    /// `seen` tells which pixels of the picture it reaches.
+    pub fn cover(
+        &mut self,
+        layer: &Self,
+        corner: [i32; 2],
+        coarse: usize,
+        seen: impl Fn(usize) -> bool + Sync,
+    ) {
+        let part = |from: i32, long: usize, size: usize| {
+            let inside = |v: i32| v.clamp(0, size as i32) as usize;
+            inside(from)..inside(from + (long * coarse) as i32)
+        };
+        let columns = part(corner[0], layer.width, self.width);
+        let rows = part(corner[1], layer.height, self.height);
+        let (width, small) = (self.width, 1.0 / coarse as f32);
+        let at = |i: usize, from: i32| (i as f32 + 0.5 - from as f32) * small;
+        self.px[rows.start * width..rows.end * width]
+            .par_chunks_mut(width)
+            .zip(rows)
+            .for_each(|(row, y)| {
+                for x in columns.clone() {
+                    let l = layer.sample(at(x, corner[0]), at(y, corner[1]));
+                    if l[3] > 0.0 && seen(y * width + x) {
+                        row[x] = add(l, scale(row[x], 1.0 - l[3]));
+                    }
+                }
+            });
+    }
+
     /// Bilinear, pixel centers at .5, held at the border.
     #[inline]
     pub fn sample(&self, x: f32, y: f32) -> Px {
@@ -144,5 +175,43 @@ impl Image {
             out
         };
         pass(&pass(self, 1, true), 1, false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_layer_can_hang_over_every_side() {
+        let mut layer = Image::new(4, 4);
+        layer.px.fill([0.5, 0.0, 0.0, 0.5]);
+        for (corner, count) in [
+            ([-2, -3], 2),
+            ([8, 6], 4),
+            ([3, 3], 16),
+            ([-4, 0], 0),
+            ([0, 8], 0),
+            ([12, -9], 0),
+        ] {
+            let mut image = Image::new(10, 8);
+            image.px.fill([1.0; 4]);
+            image.cover(&layer, corner, 1, |_| true);
+            let covered = image.px.iter().filter(|p| p[1] == 0.5).count();
+            assert_eq!(covered, count, "{corner:?}");
+            image.cover(&layer, corner, 1, |_| false);
+            assert_eq!(image.px.iter().filter(|p| p[1] == 0.5).count(), count);
+        }
+    }
+
+    #[test]
+    fn a_coarse_layer_covers_more() {
+        let mut layer = Image::new(3, 2);
+        layer.px.fill([0.5, 0.0, 0.0, 0.5]);
+        let mut image = Image::new(20, 20);
+        image.cover(&layer, [2, 5], 4, |_| true);
+        let covered = |x: usize, y: usize| image.px[y * 20 + x][0] == 0.5;
+        assert!(covered(2, 5) && covered(13, 12));
+        assert!(!covered(1, 5) && !covered(14, 12) && !covered(13, 13));
     }
 }

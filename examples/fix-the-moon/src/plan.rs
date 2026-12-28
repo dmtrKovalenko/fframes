@@ -492,6 +492,9 @@ impl Plan {
 
     /// Where bird `j` is.
     pub fn bird(&self, j: usize) -> V3 {
+        /// How long the way from its stone into the ring takes.
+        const LONG: f32 = 2.4;
+        const PUSH: f32 = 0.18;
         let t = self.t;
         let id = j as u32;
         let duty = &DUTIES[j];
@@ -550,12 +553,13 @@ impl Plan {
             return self.risen(j);
         }
         let to = self.ring(id);
-        let done = free + 2.4;
-        if t >= done {
+        let age = t - free;
+        if age >= LONG {
             return to;
         }
         let from = self.hover(duty, id);
-        let u = settle(free, done, t);
+        // They need a moment to get up to speed.
+        let u = settle(0.0, LONG, age * age / (age + PUSH) * (1.0 + PUSH / LONG));
         // Out and around the moon.
         let bow = 4.0 * u * (1.0 - u);
         // All of them turn the way of the ring.

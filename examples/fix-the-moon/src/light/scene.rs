@@ -146,6 +146,56 @@ fn bumps(p: V3) -> V3 {
     v3(a - b - c + d, -a - b + c + d, -a + b - c + d) * (1.0 / (4.0 * E))
 }
 
+/// The part of the picture that a fast bird crosses while the shutter is open.
+struct Sight {
+    camera: Camera,
+    /// Its upper left corner in the whole picture.
+    corner: [i32; 2],
+    /// How many pixels of the picture one of its own is wide. A soft smear needs only a few.
+    coarse: usize,
+    way: [f32; 2],
+    blur: f32,
+}
+
+impl Sight {
+    fn new(camera: &Camera, pose: &Pose, way: [f32; 2], blur: f32) -> Option<Self> {
+        let at = camera.project(pose.at);
+        let long = way[0].hypot(way[1]);
+        let way = way.map(|w| w * (camera.size[1] as f32 / long.max(1.0)).min(1.0));
+        // The faster, the softer.
+        let blur = blur.hypot(0.035 * long.min(camera.size[1] as f32));
+        let reach = bird::REACH * pose.scale;
+        let coarse = [8, 4, 2].into_iter().find(|c| blur > 2.5 * *c as f32);
+        let coarse = coarse.unwrap_or(1);
+        let one = coarse as f32;
+        let reach = reach * camera.focal / (at.z - reach).max(0.1) + 4.0 * blur + 3.0 * one;
+        // From where it was to where it is, as far as the picture can see any of it.
+        let sides = [0, 1].map(|i| {
+            let (now, size) = ([at.x, at.y][i], camera.size[i] as f32);
+            let (seen, past) = (way[i].abs() + 2.0 * one, now - way[i]);
+            let from = (now.min(past) - reach).max(-seen).floor();
+            let to = (now.max(past) + reach).min(size + seen).ceil();
+            (from, to)
+        });
+        if sides.iter().any(|(from, to)| to - from < 2.0) {
+            return None;
+        }
+        let corner = sides.map(|(from, _)| from);
+        Some(Self {
+            camera: Camera {
+                focal: camera.focal / one,
+                center: [0, 1].map(|i| (camera.center[i] - corner[i]) / one),
+                size: sides.map(|(from, to)| ((to - from) as usize).div_ceil(coarse)),
+                ..*camera
+            },
+            corner: corner.map(|c| c as i32),
+            coarse,
+            way: way.map(|w| w / one),
+            blur: blur / one,
+        })
+    }
+}
+
 impl World<'_> {
     /// The light of a stone at one point, before the haze.
     fn stone(&self, hit: &Hit, near: &[Vec<Lamp>]) -> [f32; 3] {
@@ -480,6 +530,11 @@ impl World<'_> {
         let away = |pose: &Pose| (pose.at - eye).dot(lens.camera.forward).max(0.05);
         birds.sort_by(|a, b| away(b).total_cmp(&away(a)));
         let unit = lens.camera.size[1] as f32 / super::camera::REFERENCE;
+        // What flies past the lens is smeared, every bird in its own direction.
+        let smear = |pose: &Pose| lens.camera.moved(pose.at, pose.way);
+        let (fast, birds): (Vec<&Pose>, Vec<&Pose>) = birds
+            .into_iter()
+            .partition(|pose| smear(pose).into_iter().any(|way| way.abs() > 2.5 * unit));
         let class = |pose: &&Pose| {
             let blur = lens.blur(away(pose)) / unit;
             [1.2, 2.4, 4.5, 8.0, 14.0, 24.0]
@@ -502,6 +557,27 @@ impl World<'_> {
                 let l = layer.px[y as usize * width + x as usize];
                 add(l, scale(p, 1.0 - l[3]))
             });
+        }
+        let streaks: Vec<_> = fast
+            .par_iter()
+            .filter_map(|pose| {
+                let sight = Sight::new(&lens.camera, pose, smear(pose), lens.blur(away(pose)))?;
+                let mut layer = Image::new(sight.camera.size[0], sight.camera.size[1]);
+                let lens = Lens {
+                    camera: sight.camera,
+                    // Its blur counts from the height of the picture.
+                    aperture: lens.aperture * image.height as f32
+                        / (layer.height * sight.coarse) as f32,
+                    ..*lens
+                };
+                ink::draw(&mut layer, None, &lens, &inks(&[pose]), Last::Cover);
+                layer = post::defocus(&layer, |_, _| sight.blur);
+                layer = post::smear(layer, sight.way);
+                Some((away(pose), sight.corner, sight.coarse, layer))
+            })
+            .collect();
+        for (far, corner, coarse, layer) in &streaks {
+            image.cover(layer, *corner, *coarse, |i| depth[i] >= *far);
         }
     }
 

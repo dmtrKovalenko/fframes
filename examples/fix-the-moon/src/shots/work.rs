@@ -174,6 +174,7 @@ pub fn stream(now: Moment) -> Vec<u8> {
     let mut world = now.world(camera);
     // The time of the others runs slower, so that one can see them.
     let mut crowd = Crowd::new(60.95 + 0.42 * (t - STREAM), 0.42);
+    crowd.pan = at - along(t - 1.0 / 60.0);
     crowd.power = 0.5;
     world.stones.clone_from(&crowd.now.placed);
     crowd.enter(&mut world);

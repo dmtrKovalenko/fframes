@@ -194,6 +194,34 @@ pub fn defocus(image: &Image, radius: impl Fn(f32, f32) -> f32 + Sync) -> Image 
     out
 }
 
+/// What the open shutter sees of a layer that has moved by `way` pixels until now. The layer
+/// needs an empty border.
+pub fn smear(mut layer: Image, way: [f32; 2]) -> Image {
+    const STEPS: usize = 7;
+    /// The shutter opens and closes softly.
+    const OPEN: [f32; STEPS] = [0.05, 0.14, 0.20, 0.22, 0.20, 0.14, 0.05];
+    const EVEN: [f32; STEPS] = [1.0 / STEPS as f32; STEPS];
+    let long = way[0].hypot(way[1]);
+    let (mut share, mut weights) = (1.0, OPEN);
+    while long * share > 1.0 {
+        share /= STEPS as f32;
+        let mut next = Image::new(layer.width, layer.height);
+        next.paint(|x, y| {
+            let mut sum = [0.0; 4];
+            for (step, weight) in weights.iter().enumerate() {
+                let k = step as f32 * share;
+                let seen = layer.sample(x + way[0] * k, y + way[1] * k);
+                sum = add(sum, scale(seen, *weight));
+            }
+            sum
+        });
+        layer = next;
+        // Now what lies between the steps.
+        weights = EVEN;
+    }
+    layer
+}
+
 /// Shafts of light: smears what is bright in `source` away from the point `from`.
 pub fn shafts(source: &Image, from: [f32; 2], reach: f32) -> Image {
     let mut image = source.clone();
@@ -215,4 +243,33 @@ pub fn shafts(source: &Image, from: [f32; 2], reach: f32) -> Image {
         step /= 8.0;
     }
     image
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_smear_is_as_bright_as_the_thing() {
+        let mut layer = Image::new(120, 40);
+        layer.px[20 * 120 + 90] = [2.0, 1.0, 0.5, 1.0];
+        let seen = smear(layer, [60.0, -10.0]);
+        let light: f32 = seen.px.iter().map(|p| p[0]).sum();
+        assert!((light - 2.0).abs() < 0.05, "{light}");
+        // It came from the lower left, and is brightest in the middle of its way.
+        let (mut x, mut y) = (0.0, 0.0);
+        for (i, p) in seen.px.iter().enumerate() {
+            x += p[3] * (i % 120) as f32;
+            y += p[3] * (i / 120) as f32;
+            assert!(p[3] == 0.0 || (28..=91).contains(&(i % 120)));
+        }
+        assert!((x - 60.0).abs() < 5.0 && (y - 25.0).abs() < 1.0, "{x} {y}");
+    }
+
+    #[test]
+    fn what_stands_still_stays_sharp() {
+        let mut layer = Image::new(8, 8);
+        layer.px[27] = [1.0; 4];
+        assert_eq!(smear(layer.clone(), [0.3, 0.2]).px, layer.px);
+    }
 }

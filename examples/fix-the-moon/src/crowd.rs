@@ -1,7 +1,7 @@
 //! How the swarm looks: feathers close by, small wings of light further away, streaks when
 //! they are fast, and the threads that they hold.
 
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 use rayon::prelude::*;
 
@@ -30,6 +30,8 @@ struct Seat {
 /// All the birds of the swarm, their threads and their light.
 pub struct Crowd {
     pub now: Plan,
+    /// The plan shortly before and after, for the turns of the birds.
+    around: [Plan; TURN + 2],
     seats: Vec<Seat>,
     /// The light of a bird and of a thread.
     pub power: f32,
@@ -42,6 +44,8 @@ pub struct Crowd {
     pub without: Option<usize>,
     /// Nobody comes closer to the camera than this.
     pub room: f32,
+    /// How far the camera flies while the shutter is open.
+    pub pan: V3,
 }
 
 impl Crowd {
@@ -62,6 +66,7 @@ impl Crowd {
             .collect();
         Self {
             now,
+            around: around(t, rate),
             seats,
             power: 0.42,
             thread: 0.035,
@@ -69,6 +74,7 @@ impl Crowd {
             teams: vec![1.0; TEAMS.len()],
             without: None,
             room: 0.0,
+            pan: V3::ZERO,
         }
     }
 
@@ -81,12 +87,14 @@ impl Crowd {
         self.shine(world);
         let Self {
             now,
+            around,
             seats,
             power,
             thread,
             teams,
             without,
             room,
+            pan,
             ..
         } = self;
         // Birds that are more than a few pixels large show their feathers.
@@ -105,7 +113,10 @@ impl Crowd {
             .par_iter()
             .enumerate()
             .filter(|(j, seat)| feathered(seat.at) && Some(*j) != without)
-            .map(|(j, seat)| dressed(j, seat.at, seat.way * 60.0, t))
+            .map(|(j, seat)| Pose {
+                way: seat.way - pan,
+                ..dressed(j, seat.at, course(j, &around), t)
+            })
             .collect();
         world.birds.extend(close);
         world.batches.push(Batch::new(BIRDS, move |j, out| {
@@ -162,11 +173,7 @@ impl Crowd {
                 out.push(Stroke::line(at - way, at, radius, c.map(|c| c * 0.9)));
                 return;
             }
-            let ahead = if speed > 0.02 {
-                way * (1.0 / speed)
-            } else {
-                out_look(id)
-            };
+            let ahead = (way * 60.0 + own_look(id) * 1.5).normalize();
             let flap = (t * (26.0 + 9.0 * hash(id ^ 5)) + hash(id) * TAU).sin();
             glyph(out, at, ahead, flap, 0.36, radius, c);
         }));
@@ -241,21 +248,47 @@ fn heavenly(
 }
 
 /// Where a hovering bird looks.
-fn out_look(id: u32) -> V3 {
+fn own_look(id: u32) -> V3 {
     let turn = hash(id ^ 5) * TAU;
     v3(turn.cos(), 0.35, turn.sin()).normalize()
 }
 
+/// A bird turns over this many steps, of this many seconds each.
+const TURN: usize = 13;
+const STEP: f32 = 0.06;
+
+/// The plan at all the steps of a turn, with one more at both ends.
+fn around(t: f32, rate: f32) -> [Plan; TURN + 2] {
+    let middle = 0.5 * (TURN + 1) as f32;
+    std::array::from_fn(|k| Plan::new(t + (k as f32 - middle) * STEP * rate))
+}
+
+/// Where bird `j` points, and how fast it is. It turns softly: it knows a moment before
+/// where it will fly, and needs a moment longer to come around.
+fn course(j: usize, around: &[Plan; TURN + 2]) -> (V3, f32) {
+    let own = own_look(j as u32);
+    let at = around.each_ref().map(|plan| plan.bird(j));
+    let (mut ahead, mut speeds, mut all) = (V3::ZERO, 0.0, 0.0);
+    for k in 0..TURN {
+        let velocity = (at[k + 2] - at[k]) * (0.5 / STEP);
+        let speed = velocity.length();
+        let flies = ramp(2.0, 9.0, speed);
+        let weight = ((k + 1) as f32 / (TURN + 1) as f32 * PI).sin().powi(2);
+        ahead += (own * (1.0 - flies) + velocity * (flies / speed.max(0.01))) * weight;
+        speeds += speed * weight;
+        all += weight;
+    }
+    let ahead = ahead * (1.0 / all);
+    // The more it has to turn back, the shorter is the sum. Then it rears up.
+    let rears = V3::UP * (0.9 * (1.0 - ahead.length()));
+    ((ahead + rears).normalize(), speeds / all)
+}
+
 /// Bird `j` with all its feathers.
-pub fn dressed(j: usize, at: V3, velocity: V3, t: f32) -> Pose {
+fn dressed(j: usize, at: V3, (ahead, speed): (V3, f32), t: f32) -> Pose {
     let id = j as u32;
-    let speed = velocity.length();
     let hovers = 1.0 - ramp(1.0, 5.0, speed);
-    let ahead = if speed > 0.6 {
-        velocity * (1.0 / speed) + V3::UP * (0.4 * hovers)
-    } else {
-        out_look(id)
-    };
+    let ahead = ahead + V3::UP * (0.3 * hovers);
     Fly {
         at,
         velocity: ahead,
@@ -400,4 +433,32 @@ pub fn spray<'a>(at: V3, wide: f32, from: f32, to: f32, t: f32) -> Batch<'a> {
             [0.010, 0.021, 0.026].map(|c| c * k),
         ));
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::{ASSEMBLY, HUSH};
+
+    #[test]
+    fn birds_turn_softly() {
+        let (mut turns, mut hard) = (0, 0);
+        let mut worst: f32 = 0.0;
+        let mut before: Option<Vec<V3>> = None;
+        for frame in 0..=((HUSH - ASSEMBLY) * 30.0) as usize {
+            let plans = around(ASSEMBLY + frame as f32 / 30.0, 1.0);
+            let now: Vec<V3> = (0..BIRDS)
+                .step_by(1009)
+                .map(|j| course(j, &plans).0)
+                .collect();
+            for (a, b) in before.iter().flatten().zip(&now) {
+                let angle = a.dot(*b).clamp(-1.0, 1.0).acos();
+                worst = worst.max(angle);
+                turns += 1;
+                hard += usize::from(angle > 0.6);
+            }
+            before = Some(now);
+        }
+        assert!(hard * 1000 < turns, "{hard} of {turns}, worst {worst}");
+    }
 }
