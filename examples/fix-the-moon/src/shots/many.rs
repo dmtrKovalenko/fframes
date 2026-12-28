@@ -1,12 +1,12 @@
 //! One bird calls seven, and each of them calls seven more. The threads between them grow
 //! into a tree of light.
 
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 use super::{alone::enter, prompt::AMBER, stubborn::sulking};
 use crate::{
     bird::Pose,
-    cast::{Fly, Stand, blinks, jerk},
+    cast::{Fly, Stand, between, blinks, jerk},
     clock::{BEAT, BURST, CALL, COMPLETE, LEVELS, answer},
     light::{
         camera::Camera,
@@ -33,7 +33,7 @@ fn seat(i: usize) -> V3 {
     // To the left, to the right, and behind. The seat between the first bird and the camera
     // is the last one: its light flies towards us, and the picture cuts.
     let order = [0.0f32, -3.0, -1.0, 3.0, -2.0, 2.0, 1.0];
-    let turn = 0.51 + order[i] * TAU / 7.0 + std::f32::consts::PI;
+    let turn = 0.51 + order[i] * TAU / 7.0 + PI;
     ROOT + v3(turn.cos(), 0.0, -turn.sin()) * (1.02 + 0.10 * hash(i as u32 ^ 0x77))
 }
 
@@ -73,7 +73,7 @@ fn singer(t: f32) -> Stand {
     look.extend((0..SEVEN).map(|i| {
         let d = seat(i) - ROOT;
         let turn = (-d.z).atan2(d.x) - yaw;
-        let turn = (turn + std::f32::consts::PI).rem_euclid(TAU) - std::f32::consts::PI;
+        let turn = (turn + PI).rem_euclid(TAU) - PI;
         (answer(i) - 0.10, yaw + turn.clamp(-1.7, 1.7) * 0.8)
     }));
     look.push((done, yaw - 0.45));
@@ -85,6 +85,12 @@ fn singer(t: f32) -> Stand {
     stand.glow = 1.0 + 0.9 * sing;
     stand.pitch = 0.70 + 0.10 * sing;
     stand
+}
+
+/// How far bird `i` of the first seven has come out of its light.
+fn unfolded(i: usize, t: f32) -> f32 {
+    let came = answer(i) + 0.55;
+    unit(came - 0.08, came + 0.42, t)
 }
 
 /// The seven while they sit around the first bird.
@@ -129,9 +135,32 @@ fn answering(i: usize, t: f32) -> Pose {
         ..Default::default()
     }
     .pose(t);
-    pose.grown = unit(came - 0.08, came + 0.42, t);
+    pose.grown = unfolded(i, t);
     pose.legs = ramp(0.8, 1.0, pose.grown);
     pose
+}
+
+/// The rings of the call on the water: one for every note, one for every bird that lands.
+fn echoes(world: &mut World, t: f32) {
+    for (i, c) in FAMILIES.into_iter().enumerate() {
+        let (start, landed) = (answer(i), answer(i) + 0.55);
+        if t >= start {
+            world.rings.push(Ring {
+                speed: 2.2,
+                length: 0.42,
+                light: AMBER.map(|c| c * 0.55),
+                ..Ring::touch(ROOT, start, 0.09)
+            });
+        }
+        if t >= landed {
+            world.rings.push(Ring {
+                speed: 1.5,
+                length: 0.30,
+                light: c.map(|v| v * 0.8),
+                ..Ring::touch(seat(i), landed, 0.12)
+            });
+        }
+    }
 }
 
 pub fn calling(now: Moment) -> Vec<u8> {
@@ -150,17 +179,12 @@ pub fn calling(now: Moment) -> Vec<u8> {
     let pose = singer(t).pose(t);
     world.focus = (pose.at - eye).length() - 0.05;
     world.aperture = lerp(5.0, 3.0, back);
+    echoes(&mut world, t);
     for (i, c) in FAMILIES.into_iter().enumerate() {
         let start = answer(i);
         if t < start {
             continue;
         }
-        world.rings.push(Ring {
-            speed: 2.2,
-            length: 0.42,
-            light: AMBER.map(|c| c * 0.55),
-            ..Ring::touch(ROOT, start, 0.09)
-        });
         let k = arrival(i, t);
         // The light crosses over, and leaves a thread that stays.
         let glow = 0.16 + 1.0 * flash(start + 0.55, 0.22, t);
@@ -178,12 +202,6 @@ pub fn calling(now: Moment) -> Vec<u8> {
             world.lamps.push(lamp(arc(i, k), c, 0.30, 0.1));
         } else {
             let landed = start + 0.55;
-            world.rings.push(Ring {
-                speed: 1.5,
-                length: 0.30,
-                light: c.map(|v| v * 0.8),
-                ..Ring::touch(seat(i), landed, 0.12)
-            });
             world.batches.push(
                 Burst {
                     at: seat(i) + V3::UP * 0.15,
@@ -224,11 +242,54 @@ fn wave(at: V3, t: f32) -> f32 {
     (1.0 + 2.6 * (-front * front).exp()) * breath
 }
 
+/// When bird `i` of the first seven leaves its seat. The picture cuts while they start.
+fn lift(i: usize) -> f32 {
+    RISE - 0.12 + 0.035 * i as f32
+}
+
+/// The way of bird `i` of the first seven from its seat to its place in the tree, as a share.
+fn risen(i: usize, t: f32) -> f32 {
+    ramp(lift(i), lift(i) + 0.90, t)
+}
+
+/// The point at `s` of the thread between the first bird and one of its seven. They go
+/// around it while they rise, and their threads become the trunk.
+fn bough(i: usize, s: f32, t: f32) -> V3 {
+    let there = place(branch(1, i, s), t);
+    let k = risen(i, t);
+    if k >= 1.0 {
+        return there;
+    }
+    let heading = |v: V3| (-v.z).atan2(v.x);
+    let turn = heading(TREE[1][i].at) - heading(seat(i) - ROOT);
+    let turn = (turn + PI).rem_euclid(TAU) - PI;
+    let from = ROOT + (arc(i, s) - ROOT).turn(V3::UP, turn * k);
+    from.lerp(there, k)
+}
+
+/// The point at `s` of the thread to node `j` of a level, at the time `t`.
+fn thread(level: usize, j: usize, s: f32, t: f32) -> V3 {
+    match level {
+        1 => bough(j, s, t),
+        // The first of them are called while the seven are still on their way.
+        2 => {
+            let i = j / SEVEN;
+            place(branch(level, j, s), t) + bough(i, 1.0, t) - place(TREE[1][i].at, t)
+        }
+        _ => place(branch(level, j, s), t),
+    }
+}
+
+/// How far bird `j` of a level is away from its parent, as a share.
+fn away(level: usize, j: usize, t: f32) -> f32 {
+    if level == 1 { 1.0 } else { grown(level, j, t) }
+}
+
 /// The threads of one level, `parts` pieces each.
 fn threads<'a>(level: usize, parts: usize, t: f32, power: f32, radius: f32) -> Batch<'a> {
     let on = t > born(level);
     Batch::new(if on { count(level) } else { 0 }, move |j, out| {
-        let k = grown(level, j, t);
+        let k = away(level, j, t);
         if k <= 0.0 {
             return;
         }
@@ -242,7 +303,7 @@ fn threads<'a>(level: usize, parts: usize, t: f32, power: f32, radius: f32) -> B
         let beat = (t / BEAT).fract();
         let point = |n: usize| {
             let s = n as f32 / parts as f32;
-            let at = place(branch(level, j, s * k), t);
+            let at = thread(level, j, s * k, t);
             let rise = (at.y - ROOT.y) / (62.0 * size(t)).max(0.5);
             let pulse = 1.0 + 1.4 * (-((rise - beat * 1.25) / 0.09).powi(2)).exp();
             let power = power * pulse * wave(at, t);
@@ -288,7 +349,13 @@ pub fn tree(world: &mut World, t: f32, fade: f32) {
         if t > start {
             // The newest threads are the brightest.
             let new = 1.0 + 2.2 * flash(start + 0.8, 1.4, t.max(start + 0.8));
-            let power = power * new * fade;
+            // The threads of the seven are thin until they carry something.
+            let load = if level == 1 {
+                lerp(0.2, 1.0, ramp(RISE, 40.2, t))
+            } else {
+                1.0
+            };
+            let power = power * new * load * fade;
             world
                 .batches
                 .push(threads(level, parts, t, power, radius * wide));
@@ -298,8 +365,13 @@ pub fn tree(world: &mut World, t: f32, fade: f32) {
 
 /// The bird on node `j` of a level.
 fn perched(level: usize, j: usize, t: f32) -> Pose {
-    let at = leaf(level, j, t);
-    let k = grown(level, j, t);
+    let on = |t: f32| thread(level, j, away(level, j, t), t);
+    let at = on(t);
+    let k = if level == 1 {
+        risen(j, t)
+    } else {
+        grown(level, j, t)
+    };
     let id = (j * 13 + level) as u32;
     let base = Fly {
         at,
@@ -308,14 +380,19 @@ fn perched(level: usize, j: usize, t: f32) -> Pose {
         glow: 0.62,
         ..Default::default()
     };
-    if k < 0.97 || level == 0 {
-        let v = leaf(level, j, t + 0.02) - leaf(level, j, t - 0.02);
-        return Fly {
-            velocity: v + V3::UP * 0.02,
-            beat: t * 7.0 + hash(id),
-            ..base
-        }
-        .pose();
+    let v = on(t + 0.02) - on(t - 0.02);
+    let mut flying = Fly {
+        velocity: v + V3::UP * 0.02,
+        beat: t * 7.0 + hash(id),
+        ..base
+    }
+    .pose();
+    if level == 1 {
+        // The last of the seven opens its feathers on the way.
+        flying.grown = unfolded(j, t);
+    }
+    if k < 0.8 {
+        return flying;
     }
     // They hover and look out.
     let yaw = hash(id ^ 5) * TAU + 0.4 * (t * 0.6 + hash(id) * 9.0).sin();
@@ -337,7 +414,7 @@ fn perched(level: usize, j: usize, t: f32) -> Pose {
         pose.beak = 0.9 * call;
         pose.glow += 0.5 * call;
     }
-    pose
+    between(&flying, &pose, ramp(0.8, 1.0, k))
 }
 
 /// Lights at the ends of the branches: for the water, the stones and the clouds.
@@ -353,6 +430,7 @@ fn crown(world: &mut World, t: f32, fade: f32) {
     for (i, node) in TREE[1].iter().enumerate() {
         let c = FAMILIES[i];
         let at = ROOT + (node.at * 1.35 + V3::UP * 4.0) * s;
+        let at = bough(i, 1.0, t).lerp(at, risen(i, t));
         let c: [f32; 3] = std::array::from_fn(|k| lerp(c[k], [1.0, 0.72, 0.45][k], 0.35));
         world.lamps.push(Lamp {
             // The more lights there are, the clearer is the air that they need.
@@ -438,6 +516,15 @@ pub fn growing(now: Moment) -> Vec<u8> {
     world.focus = (ROOT - world.camera.eye).length();
     let pose = singer(t.min(39.3)).pose(t);
     enter(&mut world, pose);
+    echoes(&mut world, t);
+    for (i, c) in FAMILIES.into_iter().enumerate() {
+        world.rings.push(Ring {
+            speed: 1.7,
+            length: 0.32,
+            light: c.map(|v| v * 0.8),
+            ..Ring::touch(seat(i), lift(i), 0.12)
+        });
+    }
     grow(&mut world, t, 9.0);
     world.render()
 }
@@ -501,9 +588,14 @@ pub fn tree_camera(now: Moment) -> Camera {
     let far = 2.6 + 142.0 * s.powf(0.94);
     // The last time it comes closer again.
     let far = far * (1.0 + 0.13 * ramp(LEVELS[3], LEVELS[4], t) * (1.0 - glide(50.0, 57.0, t)));
+    // It starts where the birds sat, close to them.
+    let close = lerp(0.42, 0.66, ramp(RISE, LEVELS[1], t));
+    let close = if t < LEVELS[1] { close } else { 1.0 };
+    let far = far * close;
     let turn = lerp(1.75, 0.80, glide(RISE, COMPLETE + 1.2, t));
     let high = 0.9 + 7.0 * s;
     let eye = ROOT + v3(turn.cos() * far, high, turn.sin() * far) + wander(t * 0.3, 71) * (0.1 * s);
-    let target = ROOT + V3::UP * (0.3 + 25.0 * s) + v3(26.0, 0.0, -26.0) * s;
+    let high = lerp(0.42, 0.3 + 25.0 * s, ramp(RISE - 0.1, RISE + 1.1, t));
+    let target = ROOT + V3::UP * high + v3(26.0, 0.0, -26.0) * (s * close);
     Camera::look_at(eye, target, 1250.0, 0.0, now.size)
 }
