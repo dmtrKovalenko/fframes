@@ -317,12 +317,12 @@ fn corner(x: i32, y: i32, z: i32, wrap: i32, seed: u32) -> u32 {
 /// Gradient noise in space, about -1 to 1. It repeats every `wrap` cells when `wrap > 0`.
 pub fn noise3(p: V3, wrap: i32, seed: u32) -> f32 {
     let (fx, fy, fz) = (p.x.floor(), p.y.floor(), p.z.floor());
-    let (ix, iy, iz) = (fx as i32, fy as i32, fz as i32);
+    let cell = [fx, fy, fz].map(|v| v as i32);
     let (x, y, z) = (p.x - fx, p.y - fy, p.z - fz);
     let fade = |t: f32| t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
     let (u, v, w) = (fade(x), fade(y), fade(z));
     let grad = |dx: i32, dy: i32, dz: i32| {
-        let h = corner(ix + dx, iy + dy, iz + dz, wrap, seed);
+        let h = corner(cell[0] + dx, cell[1] + dy, cell[2] + dz, wrap, seed);
         let (a, b, c) = (x - dx as f32, y - dy as f32, z - dz as f32);
         let sign = |bit: u32, v: f32| if h & bit == 0 { v } else { -v };
         match (h >> 4) % 3 {
@@ -352,12 +352,12 @@ pub fn fbm(p: V3, octaves: u32, wrap: i32, seed: u32) -> f32 {
 
 /// The distance to the closest of the points scattered one per cell, 0 to about 1.
 pub fn cells(p: V3, wrap: i32, seed: u32) -> f32 {
-    let (ix, iy, iz) = (p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32);
+    let cell = [p.x, p.y, p.z].map(|v| v.floor() as i32);
     let mut best = 9.0f32;
     for dz in -1..=1 {
         for dy in -1..=1 {
             for dx in -1..=1 {
-                let (cx, cy, cz) = (ix + dx, iy + dy, iz + dz);
+                let (cx, cy, cz) = (cell[0] + dx, cell[1] + dy, cell[2] + dz);
                 let h = corner(cx, cy, cz, wrap, seed);
                 let q = v3(
                     cx as f32 + hash(h),
