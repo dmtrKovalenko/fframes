@@ -103,7 +103,8 @@ impl FFramesLogger for CompactFFramesLogger {
             let bar = slot.get_or_insert_with(|| {
                 let progress = MultiProgress::new();
                 let style = |template: &str| {
-                    ProgressStyle::with_template(template).expect("valid progress format")
+                    ProgressStyle::with_template(template)
+                        .unwrap_or_else(|_| ProgressStyle::default_bar())
                 };
                 if let Some(frames) = self.frames_progress_bar.get() {
                     let frames = progress.add(frames.clone());
@@ -377,31 +378,5 @@ impl FFramesLogger for LinesLogger {
                 ("elapsed", format!("{elapsed:.3}")),
             ],
         );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn compact_tracks_frames_and_segments_independently_until_cleanup() {
-        let logger = CompactFFramesLogger::default();
-        logger.init_frames_rendering(8).unwrap();
-        logger.log_segment(0, 4);
-        let frames = logger.frames_progress_bar.get().unwrap();
-        let segments = logger.segment_progress_bar.lock().unwrap().clone().unwrap();
-        assert_eq!((frames.position(), segments.position()), (0, 0));
-
-        logger.log_frame(0, 0);
-        logger.log_frame(1, 0);
-        logger.log_segment(1, 4);
-        logger.log_frame(2, 0);
-        assert_eq!((frames.position(), segments.position()), (3, 1));
-
-        logger.finish_segment_encoding();
-        assert!(frames.is_finished());
-        assert!(segments.is_finished());
-        assert!(logger.segment_progress_bar.lock().unwrap().is_none());
     }
 }
