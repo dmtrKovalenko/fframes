@@ -63,7 +63,13 @@ impl RgbaFrame {
     }
 
     pub fn save_png(&self, path: impl AsRef<Path>) -> FFramesRendererResult<()> {
-        let path = path.as_ref();
+        self.save_png_to_path(path.as_ref())
+    }
+
+    // Keep image encoder dispatch in the engine. A generic entry point alone
+    // makes each video's CLI compile the encoders again for its path types.
+    #[inline(never)]
+    fn save_png_to_path(&self, path: &Path) -> FFramesRendererResult<()> {
         image::save_buffer(
             path,
             &self.pixels,
