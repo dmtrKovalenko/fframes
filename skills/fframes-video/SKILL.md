@@ -93,10 +93,10 @@ sudo apt-get install -y yasm nasm ffmpeg libx264-dev libx265-dev libopus-dev lib
 sudo pacman -S ninja yasm nasm ffmpeg x264 x265 opus clang
 ```
 
-Windows links a prebuilt FFmpeg 9 shared build instead (set `FFMPEG_DIR` to the unzipped
-`ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0` build from BtbN/FFmpeg-Builds, add its `bin` to `PATH`,
-install LLVM with `winget install LLVM.LLVM` and set `LIBCLANG_PATH`). Details are in the
-fframes README.
+On Windows (x86_64) install the MSVC build tools and LLVM (`winget install LLVM.LLVM`, then set
+`LIBCLANG_PATH` to `C:\Program Files\LLVM\bin`). A static FFmpeg with the `h264` and `h265` features
+is downloaded. For other codecs set `FFMPEG_DIR` to an FFmpeg 9 shared build and add its `bin` to
+`PATH`. Details are in the fframes README.
 
 ## 2. Create a project
 
@@ -246,6 +246,9 @@ impl Video for MyVideo<'_> {
   motion with fixed values. `svgr!` lifts these animations into cached statics. Define easings
   inline in the timeline, including `Easing::Spring { mass: 1.0, stiffness: 180.0, damping: 20.0 }`;
   named easing constants are optional. Leave the end time off a spring so it settles on its own.
+- For motion on a whole-pixel grid, use integer endpoints such as `animate 0_i64 => 1000`.
+  The spring can finish once no future swing can change the pixel index. Use floats or
+  `Transform` when you want subpixel motion or when one SVG unit spans several pixels.
 - For dynamic values or calls outside that optimized pattern (including `animate_loop`),
   construct timelines once on `self` and sample them by reference. Use cached
   `AnimationRuntime` values for starts that change after construction or custom/subframe

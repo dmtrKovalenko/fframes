@@ -50,7 +50,7 @@ These are the homepage events.
 | Event | What it counts |
 | --- | --- |
 | `GitHub click` | Repository links, with `placement` set to `header`, `hero`, `star` or `footer`. A click does not confirm a GitHub star. |
-| `Outbound click` | Other external links, including Docs, Sources and Benchmark. Includes `location`, `host` and `path`. |
+| `Outbound click` | Other external links, including Docs and Sources. Includes `location`, `host` and `path`. |
 | `Copy command` | A successful copy. The `command` is `prompt` (Agent), `skill` (skills.sh) or `cargo` (Rust). |
 | `Film play` | Requested playback. Muted autoplay and hover previews are excluded. |
 | `Intro unmuted` | First audible playback of Introducing fframes or Made of Motion. |
@@ -59,6 +59,8 @@ These are the homepage events.
 | `Film error` | Playback failed after trying the stream and MP4. |
 | `Default film shown` | The visitor saw the randomly assigned showcase film. |
 | `Default film watched` | That showcase film reached the end with at least 95% played. |
+
+The Benchmark link opens `/fframes-vs-remotion/` on the same site. Use the page path in Plausible to measure visits to the comparison.
 
 Film goals count once per film and player per page load. Filter by `film` and `from`
 (`review` or `showcase`). Finishes include `playback` (`manual` or `autoplay`) and

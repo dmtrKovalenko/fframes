@@ -32,24 +32,29 @@ Both fframes backends use 100,000-entry text caches. Skia also uses 100,000
 geometry entries with a 51.2 MB budget per generation. GPU runs are skipped
 when hardware is unavailable.
 
-Measured on an M5 Max, one run each, except fframes + Skia GPU, which is one run on an
-M4 Max with fast shapes (usvgr 0.46.1):
+## Apple M4 Max
 
-| Pipeline                   | Complete MP4 export | fframes GPU speedup |
-| -------------------------- | ------------------: | ------------------: |
-| fframes + Skia GPU         |             4.074 s |                   — |
-| fframes CPU (tiny-skia)    |            69.740 s |              17.12× |
-| Remotion + FFmpeg, 18 tabs |           109.227 s |              26.81× |
-| Remotion + MediaBunny      |           121.132 s |              29.73× |
+One run per pipeline on the same machine with fast shapes (usvgr 0.46.1).
+The final column divides each export time by the Skia GPU time before rounding.
 
-CPU uses software x264 encoding. The FFmpeg browser used default software
-rasterization with hardware encoding; MediaBunny's Chrome reported Metal.
-An eight-tab FFmpeg check was faster at 98.759 s (24.24× versus fframes GPU).
-The fixed comparison above uses the requested 18 tabs.
+| Pipeline                   | Complete MP4 export | Relative time |
+| -------------------------- | ------------------: | ------------: |
+| fframes + Skia GPU         |             4.074 s |         1.00× |
+| fframes CPU (tiny-skia)    |            81.141 s |        19.92× |
+| Remotion + FFmpeg, 16 tabs |           118.680 s |        29.13× |
+| Remotion + MediaBunny      |           131.637 s |        32.31× |
 
-The M4 Max run measured every pipeline on the slower chip: fframes CPU 81.141 s,
-Remotion + FFmpeg 118.680 s and Remotion + MediaBunny 131.637 s, so the same-machine
-speedups are higher than the ones above ([raw results](measurements/m4-max-skia-fast-shapes.json)).
+[Raw M4 Max results](measurements/m4-max-skia-fast-shapes.json) ·
+[4K benchmark chart, file sizes and CSV](https://fframes.studio/fframes-vs-remotion/)
+
+## Apple M5 Max
+
+In the October 2, 2026 run with a different renderer build, fframes + Skia GPU
+took 7.225 s, fframes CPU took 69.740 s, Remotion + FFmpeg with 18 tabs took
+109.227 s and Remotion + MediaBunny took 121.132 s.
+An eight-tab FFmpeg check was faster at 98.759 s.
+The FFmpeg browser used default software rasterization with hardware
+encoding. MediaBunny’s Chrome reported Metal.
 
 [Raw measurements and source hashes](measurements/m5-max-4k-circles.json)
 include the separate `usvgr` optimization used by the host build. To reproduce

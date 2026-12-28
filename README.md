@@ -21,7 +21,9 @@ https://github.com/user-attachments/assets/9fdfd7b6-121b-4b49-bbf4-6f34d240f3a5
 
 ## What is it for 
 
-fframes is a framework for rendering videos from code. Assuming you are not going to write the thousands lines of code for a video yourself our goal is **quick and efficient** iteration speed for your AI agent, **great and useful real time preview for you**, and **fastest in industry rendering speed** (we are over 30x faster than remotion).
+[fframes](https://fframes.studio/) is a Rust framework for rendering videos from code. You can work with an AI agent, preview changes in real time and export the finished video on the GPU.
+
+In our [4K SVG export benchmark](https://fframes.studio/fframes-vs-remotion/), fframes with Skia GPU exported a 10-second animation in 4.07 seconds. Remotion with FFmpeg took 118.68 seconds on the same M4 Max. Each pipeline ran once on this scene.
 
 ## Get started 
 
@@ -400,8 +402,9 @@ cd my-cpu-video && cargo run --release -- frame 1s
 ## Requirements
 
 [Rust](https://www.rust-lang.org/learn/get-started) and, for working on the editor, [NodeJS](https://nodejs.org/en/download/).
-fframes links ffmpeg's libav libraries statically. A prebuilt build is downloaded for macOS and Linux (arm64 and x86_64) and
-compiled from source for other targets or `FFMPEG_FORCE_BUILD=1`; either way the system encoders they link against have to be installed.
+fframes links ffmpeg's libav libraries statically. A prebuilt build that includes x264 and x265 is downloaded for macOS and Linux
+(arm64 and x86_64) and Windows (x86_64). Other targets, other codec features and `FFMPEG_FORCE_BUILD=1` compile FFmpeg from source,
+which needs the encoders to be installed.
 
 The examples enable `fframes/build-portable` on native non-Windows targets. CI builds the
 whole workspace, combining the examples' x264, x265, VPX and Opus features; no published
@@ -420,7 +423,7 @@ fframes = { workspace = true, features = ["build-portable"] }
 ```
 
 `build-portable` also enables FFmpeg's source-build support, so the examples exclude Windows
-(which links a shared FFmpeg installation) and browser targets. Setting `FFMPEG_MARCH` or
+(where FFmpeg can't be compiled from source) and browser targets. Setting `FFMPEG_MARCH` or
 `FFMPEG_MTUNE`, even to an empty string, bypasses prebuilt downloads; prefer the feature when
 you want portable source fallbacks and prebuilt downloads.
 
@@ -456,22 +459,22 @@ nix-shell
 <details>
 <summary><b>Windows</b></summary>
 
-On Windows ffmpeg is not compiled from source. Instead fframes links a prebuilt **FFmpeg 9.0** shared build
-(for example [`ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0.zip`](https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59/ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0.zip)
-from the month-end [BtbN/FFmpeg-Builds `autobuild-2026-10-31-12-59` release](https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-10-31-12-59), the same archive Windows CI uses; the `latest` release no longer has FFmpeg 9.0 builds)
-and needs LLVM for bindgen:
+Install the MSVC build tools and LLVM (for bindgen). A static FFmpeg with the `h264` and `h265` features is downloaded:
 
 ```powershell
 winget install LLVM.LLVM
-# unzip the ffmpeg build somewhere, then point the build to it:
-$env:FFMPEG_DIR = "C:\ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0"
 $env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"
+```
+
+There are no prebuilt binaries with other codec or hardware features, and compiling FFmpeg from source is not supported on Windows.
+For those, point `FFMPEG_DIR` to an FFmpeg 9 shared build, for example from
+[BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases), and leave the codec features off:
+
+```powershell
+$env:FFMPEG_DIR = "C:\ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0"
 # the ffmpeg DLLs must be reachable when building (proc macros load them) and running
 $env:PATH = "$env:FFMPEG_DIR\bin;$env:PATH"
 ```
-
-`vcpkg install ffmpeg` works as well instead of `FFMPEG_DIR`. Codecs come from the prebuilt build, so leave the
-codec features (`h264`, `h265`, ...) off: they request a from-source ffmpeg build which is not supported on Windows.
 
 </details>
 
