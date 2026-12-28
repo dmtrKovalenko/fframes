@@ -206,7 +206,8 @@ times with commas.
 | `audio render [RANGE] -o a.wav` | the mix as a WAV file |
 
 Run `F inspect Intro --json` to check each frame in a range. A repeated warning is one
-finding with the first frame's boxes in pixels. Low contrast is one finding per color pair. Check flagged frames
+finding with the first frame's boxes in pixels. Low contrast is one finding per color pair.
+A solid rectangle that covers part of a word in the same color is reported too. Check flagged frames
 with `F frame TIME --ids`. Overlapping word boxes can be intentional. Contrast checks need
 opaque text on a solid background. They skip images, gradients and masked groups.
 

@@ -288,11 +288,11 @@ fn stats(frame: &mut Frame, ctx: &FFramesContext, lb: f32) -> Svgr<'static> {
         let num_w = measure(frame, ctx, DISPLAY, 400, 400, false, &num) - 10.0 * num.len() as f32;
         let unit_s = snap(local - 0.5);
         let unit_w = measure(frame, ctx, DISPLAY, 110, 400, false, unit) - 3.0 * unit.len() as f32;
-        // the unit goes next to the number when it fits, below it otherwise
+        // the unit goes next to the number when it fits, otherwise below it and its comma
         let (ux, uy, cap_y) = if 150.0 + num_w + 40.0 + unit_w < 1770.0 {
             (num_w + 40.0, 0.0, 0.0)
         } else {
-            (8.0, 130.0, 130.0)
+            (8.0, 176.0, 176.0)
         };
         let cap = prog(local, 1.0, 1.4);
         let shown = thousands((value as f32 * expo_out(prog(local, 0.0, 1.3))).round() as u64);

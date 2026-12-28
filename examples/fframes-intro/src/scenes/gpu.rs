@@ -33,8 +33,8 @@ fn slam(lb: f32) -> Svgr<'static> {
         <g>
             <rect width="1920" height="1080" fill={ORANGE} />
             <g transform={t}>
-                <text x="120" y="880" font-family={DISPLAY} font-size="760" letter-spacing="-40" fill={INK}>"GPU"</text>
-                <rect x="1605" y="765" width="115" height="115" fill={INK} transform={format!("translate(0 {})", (1.0 - dot) * -300.0)} opacity={prog(lb, 1.0, 1.05)} />
+                <text x="120" y="880" font-family={DISPLAY} font-size="690" letter-spacing="-36" fill={INK}>"GPU"</text>
+                <rect x="1672" y="762" width="118" height="118" fill={INK} transform={format!("translate(0 {})", (1.0 - dot) * -300.0)} opacity={prog(lb, 1.0, 1.05)} />
             </g>
             <g font-family={MONO} font-weight="600" font-size="22" letter-spacing="4" fill={INK}>
                 <text x="130" y="170">"SKIA"</text>

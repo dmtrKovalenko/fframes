@@ -17,6 +17,11 @@ pub(super) enum Detail {
         bbox: [f32; 4],
         other_bbox: [f32; 4],
     },
+    ShapeOverlap {
+        text: String,
+        bbox: [f32; 4],
+        shape_bbox: [f32; 4],
+    },
     LowContrast {
         text: String,
         bbox: [f32; 4],
@@ -154,9 +159,17 @@ fn motion(older: Option<Pose>, prev: Pose, now: Pose, diagonal: f32) -> Option<&
 /// descenders touch the next line stay readable.
 const MIN_OVERLAP: f32 = 0.25;
 
+/// The part of a word's height that a shape in the same color must cover in both
+/// directions. An underline or a strikethrough is thinner.
+const MIN_SHAPE_OVERLAP: f32 = 0.15;
+
 struct Word {
     /// The place in the paint order.
     order: usize,
+    /// The number of layers painted before it.
+    layer: usize,
+    /// `None` when it is not one opaque color.
+    color: Option<Color>,
     key: String,
     text: String,
     rect: Rect,
@@ -223,6 +236,7 @@ pub(super) fn scan(
     };
     layout.visit(tree.root(), 1.);
     layout.overlaps();
+    layout.merged_shapes();
     layout.snapshot
 }
 
@@ -347,6 +361,11 @@ impl Layout<'_> {
                 }
                 self.words.push(Word {
                     order: self.words.len(),
+                    layer: self.layers.len(),
+                    color: match fill.paint() {
+                        Paint::Color(color) if alpha == 1. => Some(*color),
+                        _ => None,
+                    },
                     key,
                     text: content,
                     rect,
@@ -368,6 +387,46 @@ impl Layout<'_> {
         }
     }
 
+    /// A solid rectangle between the two words hides the part of the lower one.
+    fn hidden_between(&self, a: &Word, b: &Word, hit: Rect) -> bool {
+        self.layers[a.layer.min(b.layer)..a.layer.max(b.layer)]
+            .iter()
+            .any(|(rect, color)| color.is_some() && rect.intersect(&hit) == Some(hit))
+    }
+
+    /// Solid rectangles that cover a part of a word in the word's own color: the two
+    /// become one shape, like a period that lands on the last letter.
+    fn merged_shapes(&mut self) {
+        // the first layer is the background of the video
+        for (shape, color) in self.layers.iter().skip(1) {
+            let Some(color) = color else { continue };
+            for word in &self.words {
+                let min = MIN_SHAPE_OVERLAP * word.rect.height();
+                if word.color == Some(*color)
+                    && let Some(hit) = shape.intersect(&word.rect)
+                    && hit != word.rect
+                    && hit.width() >= min
+                    && hit.height() >= min
+                {
+                    self.snapshot.warnings.push((
+                        format!("shape:{}", word.key),
+                        format!(
+                            "a shape at {:.0},{:.0} covers part of {:?} in the same color, so they look like one",
+                            hit.x(),
+                            hit.y(),
+                            word.text
+                        ),
+                        Detail::ShapeOverlap {
+                            text: word.text.clone(),
+                            bbox: bounds(word.rect),
+                            shape_bbox: bounds(*shape),
+                        },
+                    ));
+                }
+            }
+        }
+    }
+
     fn overlaps(&mut self) {
         self.words
             .sort_by(|a, b| a.rect.left().total_cmp(&b.rect.left()));
@@ -382,6 +441,7 @@ impl Layout<'_> {
                     && hit.width() > 1.
                     && hit.height() > 1.
                     && hit.height() >= MIN_OVERLAP * a.rect.height().min(b.rect.height())
+                    && !self.hidden_between(a, b, hit)
                 {
                     self.snapshot.warnings.push((
                         // one finding for a title over a list, not one for every line
@@ -511,6 +571,35 @@ mod tests {
             ),
         ] {
             assert_eq!(snapshot(svg).warnings.len(), count, "{svg}");
+        }
+    }
+
+    #[test]
+    fn a_shape_in_the_color_of_a_word_must_not_cover_part_of_it() {
+        let text = r#"<text x="10" y="48">GPU</text>"#;
+        for (shape, count) in [
+            (r#"<rect x="50" y="38" width="10" height="10"/>"#, 1),
+            // another color, an underline, next to the word
+            (
+                r#"<rect x="50" y="38" width="10" height="10" fill="red"/>"#,
+                0,
+            ),
+            (r#"<rect x="10" y="46" width="60" height="2"/>"#, 0),
+            (r#"<rect x="120" y="38" width="10" height="10"/>"#, 0),
+        ] {
+            let result = snapshot(&format!("{text}{shape}"));
+            assert_eq!(result.warnings.len(), count, "{shape}");
+        }
+    }
+
+    #[test]
+    fn words_behind_a_solid_panel_do_not_overlap() {
+        let panel = r#"<rect width="400" height="100" fill="white"/>"#;
+        for (panel, count) in [("", 1), (panel, 0)] {
+            let svg = format!(
+                r#"<text x="10" y="48">Behind</text>{panel}<text x="10" y="48">Title</text>"#
+            );
+            assert_eq!(snapshot(&svg).warnings.len(), count);
         }
     }
 
