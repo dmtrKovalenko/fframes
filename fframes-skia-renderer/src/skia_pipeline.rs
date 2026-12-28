@@ -283,14 +283,15 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
         for _ in 0..gpu_contexts {
             let frame_sender = frame_sender.clone();
             let tree_receiver = Arc::clone(&tree_receiver);
-            let (buffers, failed, writer) = (&buffers, &failed, &writer);
+            let (buffers, failed, logger, writer) = (&buffers, &failed, &logger, &writer);
             #[cfg(feature = "debug")]
             let metrics = metrics.renderer_metrics.clone();
             handles.push(scope.spawn(move || {
                 mark_failed(render_frames(
                     skia,
                     frame_export,
-                    writer,
+                    writer.encoder_input(),
+                    logger,
                     &tree_receiver,
                     frame_sender,
                     buffers,
@@ -454,7 +455,8 @@ fn receive<T>(receiver: &Mutex<Receiver<T>>) -> Option<T> {
 fn render_frames<TBackend: SkiaBackend>(
     backend: &TBackend,
     frame_export: SkiaFrameExport,
-    writer: &SegmentWriter,
+    encoder_input: &fframes::EncoderInput,
+    logger: &Arc<dyn FFramesLogger>,
     tree_receiver: &Mutex<Receiver<(FrameClaim, usvgr::Tree)>>,
     frame_sender: SyncSender<RenderedFrame>,
     buffers: &BufferPool,
@@ -469,7 +471,7 @@ fn render_frames<TBackend: SkiaBackend>(
     let mut renderer = SkiaEncoderFrameRenderer::new(
         backend,
         frame_export,
-        writer.encoder_input(),
+        encoder_input,
         ctx.current_video_size.width as u32,
         ctx.current_video_size.height as u32,
     )?
@@ -500,7 +502,7 @@ fn render_frames<TBackend: SkiaBackend>(
 
         let rendered = renderer.render(&tree, background_color, |size| buffers.take(size))?;
 
-        writer.log_frame(claim.frame, 0);
+        logger.log_frame(claim.frame, 0);
 
         #[cfg(feature = "debug")]
         {

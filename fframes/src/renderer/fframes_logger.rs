@@ -2,7 +2,7 @@ use super::renderer_error::{FFramesRendererError, FFramesRendererResult};
 use crate::media::ffmpeg_sys_fframes::AV_LOG_FATAL;
 use colored::*;
 use core::fmt::Debug;
-use indicatif::{ProgressBar, ProgressStyle};
+use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use once_cell::sync::OnceCell;
 use std::fmt::Write as _;
 use std::{
@@ -28,8 +28,7 @@ pub trait FFramesLogger: Sync + Send {
     }
     fn log_frame(&self, index: usize, thread_number: usize) {}
 
-    /// Video segments committed so far, starting when all frames have been drawn.
-    /// The first count includes any segments that finished during drawing.
+    /// Called with zero before drawing starts, then after each completed video segment.
     fn log_segment(&self, completed: usize, total: usize) {}
     /// Clears the encoding indicator even if the render failed or was cancelled.
     fn finish_segment_encoding(&self) {}
@@ -64,6 +63,7 @@ pub trait FFramesLogger: Sync + Send {
     }
 }
 
+#[derive(Default)]
 pub struct CompactFFramesLogger {
     frames_progress_bar: OnceCell<ProgressBar>,
     media_progress_bar: OnceCell<ProgressBar>,
@@ -101,11 +101,18 @@ impl FFramesLogger for CompactFFramesLogger {
     fn log_segment(&self, completed: usize, total: usize) {
         if let Ok(mut slot) = self.segment_progress_bar.lock() {
             let bar = slot.get_or_insert_with(|| {
-                let style = ProgressStyle::with_template(
-                    "Encoding video segments [{wide_bar}] {pos}/{len}",
-                )
-                .expect("valid segment progress format");
-                ProgressBar::new(total as u64).with_style(style)
+                let progress = MultiProgress::new();
+                let style = |template: &str| {
+                    ProgressStyle::with_template(template).expect("valid progress format")
+                };
+                if let Some(frames) = self.frames_progress_bar.get() {
+                    let frames = progress.add(frames.clone());
+                    frames.set_style(style("Rendering frames  [{wide_bar}] {pos}/{len}"));
+                    frames.tick();
+                }
+                let segments = progress.add(ProgressBar::new(total as u64));
+                segments.set_style(style("Encoding segments [{wide_bar}] {pos}/{len}"));
+                segments
             });
             bar.set_position(completed as u64);
         }
@@ -116,6 +123,9 @@ impl FFramesLogger for CompactFFramesLogger {
             && let Some(bar) = slot.take()
         {
             bar.finish_and_clear();
+            if let Some(frames) = self.frames_progress_bar.get() {
+                frames.finish_and_clear();
+            }
         }
     }
 
@@ -223,12 +233,7 @@ pub fn make_logger(variant: FFramesLoggerVariant) -> Arc<dyn FFramesLogger> {
         FFramesLoggerVariant::Quiet => Arc::new(QuietLogger) as Arc<dyn FFramesLogger>,
         // TODO: Implement custom verbose debugging logger
         FFramesLoggerVariant::Compact | FFramesLoggerVariant::Debug => {
-            Arc::new(CompactFFramesLogger {
-                frames_progress_bar: OnceCell::new(),
-                media_progress_bar: OnceCell::new(),
-                audio_progress_bar: Mutex::new(None),
-                segment_progress_bar: Mutex::new(None),
-            }) as Arc<dyn FFramesLogger>
+            Arc::new(CompactFFramesLogger::default()) as Arc<dyn FFramesLogger>
         }
         FFramesLoggerVariant::Lines => Arc::new(LinesLogger::new(false)),
         FFramesLoggerVariant::Json => Arc::new(LinesLogger::new(true)),
@@ -372,5 +377,31 @@ impl FFramesLogger for LinesLogger {
                 ("elapsed", format!("{elapsed:.3}")),
             ],
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_tracks_frames_and_segments_independently_until_cleanup() {
+        let logger = CompactFFramesLogger::default();
+        logger.init_frames_rendering(8).unwrap();
+        logger.log_segment(0, 4);
+        let frames = logger.frames_progress_bar.get().unwrap();
+        let segments = logger.segment_progress_bar.lock().unwrap().clone().unwrap();
+        assert_eq!((frames.position(), segments.position()), (0, 0));
+
+        logger.log_frame(0, 0);
+        logger.log_frame(1, 0);
+        logger.log_segment(1, 4);
+        logger.log_frame(2, 0);
+        assert_eq!((frames.position(), segments.position()), (3, 1));
+
+        logger.finish_segment_encoding();
+        assert!(frames.is_finished());
+        assert!(segments.is_finished());
+        assert!(logger.segment_progress_bar.lock().unwrap().is_none());
     }
 }

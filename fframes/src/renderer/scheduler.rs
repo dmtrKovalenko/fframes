@@ -181,8 +181,8 @@ impl FrameScheduler {
     }
 
     /// Progress uses the same segment boundaries as the scheduler, including a short last GOP.
-    pub(super) fn totals(&self) -> (usize, usize) {
-        (self.segments.total_frames, self.segments.count)
+    pub(super) fn segment_count(&self) -> usize {
+        self.segments.count
     }
 
     /// The next frame `worker` should render, or `None` when it has no more work.

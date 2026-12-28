@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use super::FFramesLogger;
@@ -38,51 +38,25 @@ impl Segment {
 
 type SegmentSlot = Arc<Mutex<Option<Segment>>>;
 
-/// Only pipelined backends can have outstanding encoding after the last draw.
+/// Report segment completions independently of the order in which frames are drawn.
 struct SegmentProgress<'a> {
     logger: &'a dyn FFramesLogger,
-    frames_left: AtomicUsize,
     total: usize,
-    // Serializes the handoff and completion callbacks, independently of encoder locks.
-    counts: Mutex<SegmentCounts>,
-}
-
-#[derive(Default)]
-struct SegmentCounts {
-    drawing_done: bool,
-    completed: usize,
+    completed: Mutex<usize>,
 }
 
 impl SegmentProgress<'_> {
-    fn drawn(&self) {
-        // Several renderers can draw out of order. The highest frame index may
-        // arrive first. Only the final draw needs to synchronize with encoders.
-        if self.frames_left.fetch_sub(1, Ordering::Relaxed) == 1 {
-            let mut counts = self.counts.lock().unwrap();
-            counts.drawing_done = true;
-            self.logger.log_segment(counts.completed, self.total);
-        }
-    }
-
     fn completed(&self) {
-        let mut counts = self.counts.lock().unwrap();
-        counts.completed += 1;
-        if counts.drawing_done {
-            self.logger.log_segment(counts.completed, self.total);
-        }
+        // Serialize callbacks so concurrent encoders cannot report a stale count.
+        let mut completed = self.completed.lock().unwrap();
+        *completed += 1;
+        self.logger.log_segment(*completed, self.total);
     }
 }
 
 impl Drop for SegmentProgress<'_> {
     fn drop(&mut self) {
-        // A logger can panic while holding the lock after the handoff.
-        let counts = self
-            .counts
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner);
-        if counts.drawing_done {
-            self.logger.finish_segment_encoding();
-        }
+        self.logger.finish_segment_encoding();
     }
 }
 
@@ -201,25 +175,17 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
         writer
     }
 
-    /// Track the tail of a pipeline that draws and encodes on separate threads.
+    /// Start both indicators before the pipeline launches its workers.
     #[must_use]
     pub fn with_segment_progress(mut self, scheduler: &FrameScheduler) -> Self {
-        let (frames, total) = scheduler.totals();
+        let total = scheduler.segment_count();
         self.progress = Some(SegmentProgress {
             logger: self.logger.as_ref(),
-            frames_left: AtomicUsize::new(frames),
             total,
-            counts: Mutex::default(),
+            completed: Mutex::default(),
         });
+        self.logger.log_segment(0, total);
         self
-    }
-
-    /// Report a drawn frame, before handing it to the encoder.
-    pub fn log_frame(&self, index: usize, worker: usize) {
-        self.logger.log_frame(index, worker);
-        if let Some(progress) = &self.progress {
-            progress.drawn();
-        }
     }
 
     /// Opens the encoders for the frames a backend negotiated, see [`Self::encoder_info`].
@@ -527,36 +493,31 @@ mod tests {
         let result = std::panic::catch_unwind(|| {
             let progress = SegmentProgress {
                 logger: &log,
-                frames_left: AtomicUsize::new(1),
                 total: 1,
-                counts: Mutex::default(),
+                completed: Mutex::default(),
             };
-            progress.drawn();
+            progress.completed();
         });
         assert!(result.is_err());
         assert!(log.cleared.load(Ordering::Relaxed));
     }
 
     #[test]
-    fn progress_waits_for_every_draw_and_includes_earlier_completions() {
+    fn progress_starts_before_drawing_and_reports_each_completion() {
         let log = Arc::new(RecordingLogger::default());
         let logger: Arc<dyn FFramesLogger> = log.clone();
         let options = RenderOptions::default();
         let writer = SegmentWriter::new(Path::new("."), "mp4", (64, 64, 24), &options, &logger)
             .with_segment_progress(&FrameScheduler::new(7, 2, 2));
 
-        for frame in [6, 0, 1, 2, 3, 5] {
-            writer.log_frame(frame, 0);
-        }
-        writer.progress.as_ref().unwrap().completed();
-        assert!(log.segments.lock().unwrap().is_empty());
-        writer.log_frame(4, 1);
         // The last frame joins the preceding segment.
-        assert_eq!(*log.segments.lock().unwrap(), [(1, 3)]);
+        assert_eq!(*log.segments.lock().unwrap(), [(0, 3)]);
+        writer.progress.as_ref().unwrap().completed();
+        assert_eq!(*log.segments.lock().unwrap(), [(0, 3), (1, 3)]);
         // Cancellation drops the writer without claiming the remaining segments.
         drop(writer);
         assert!(log.cleared.load(Ordering::Relaxed));
-        assert_eq!(*log.segments.lock().unwrap(), [(1, 3)]);
+        assert_eq!(*log.segments.lock().unwrap(), [(0, 3), (1, 3)]);
     }
 
     #[cfg(feature = "h264")]
@@ -580,9 +541,6 @@ mod tests {
         let scheduler = FrameScheduler::new(frames, 1, 1);
         let writer = SegmentWriter::new(&directory, "mp4", (64, 64, 24), &options, &logger)
             .with_segment_progress(&scheduler);
-        for index in 0..frames {
-            writer.log_frame(index, 0);
-        }
         run(writer, &scheduler);
         assert!(log.cleared.load(Ordering::Relaxed));
         std::fs::remove_dir_all(directory).unwrap();
