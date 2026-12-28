@@ -2294,6 +2294,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "murmuration"
+version = "1.5.0"
+dependencies = [
+ "fframes",
+ "fframes_native_player",
+ "fframes_skia_renderer",
+ "kurbo",
+ "rayon",
+]
+
+[[package]]
 name = "mutate_once"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

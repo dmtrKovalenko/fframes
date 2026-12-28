@@ -57,6 +57,7 @@ members = [
     "examples/anamorphic-video",
     "examples/ripple",
     "examples/ripple/editor/editor-bridge",
+    "examples/murmuration",
 ]
 
 [workspace.lints.rust]
