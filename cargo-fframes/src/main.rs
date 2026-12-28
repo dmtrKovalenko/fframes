@@ -21,7 +21,7 @@ const GITIGNORE: &str = include_str!("../templates/gitignore.tmpl");
 const FONT: &[u8] = include_bytes!("../templates/DMSans-Medium.ttf");
 
 #[derive(Debug, Parser)]
-#[command(name = "cargo-fframes", about = "fframes project tools")]
+#[command(name = "cargo-fframes", version, about = "fframes project tools")]
 struct Cli {
     #[command(subcommand)]
     command: Command,

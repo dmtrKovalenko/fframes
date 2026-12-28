@@ -146,8 +146,8 @@ Validate video content with the CLI and rendered frames. Skip test harnesses for
 
 ### Follow live preview comments
 
-Unless the user opts out, open the first cut with `F preview --json`. Start revisions
-just before the change, for example `F preview 8.5s --json`. If a window cannot open,
+Unless the user opts out, open the first cut with `cargo run --release -- preview --json`.
+Start revisions just before the change, for example `cargo run --release -- preview 8.5s --json`. If a window cannot open,
 show a strip. In the player, right-click to comment, right-drag to draw and press
 Enter to submit.
 

@@ -151,7 +151,17 @@ i = frame, t = progress [0,1), VOL[i] = audio level (f64). WIDTH, HEIGHT, FPS, F
 Root SVG provided. Node is an owned Svgr. Coordinates are f64 and colors are &str.
 rect(x,y,w,h,radius,color), dot(x,y,r,color), path(d,color), poly(&[(x,y),...],color),
 label(x,y,px,text,color) centered DM Sans 500. Use backdrop(ctx, || vec![...]) once for a
-fixed background, svgr!(<.../>) for custom SVG or rgba_layer(unique_key,w_usize,h_usize,&bytes,x,y).""")
+fixed background, svgr!(<.../>) for custom SVG, rgba_layer(unique_key,w_usize,h_usize,&bytes,x,y)
+for pixels or soft_layer(unique_key,w,h,step,x,y,|px,py| [r,g,b,a]) for smooth ones (references/cpu.md).
+
+film/src/scene.rs   the only file most videos change
+film/src/config.rs  FPS, FRAMES, WIDTH, HEIGHT, SOUND, FOOTAGE, VOL (generated)
+film/src/kit.rs     the helpers above
+film/src/lib.rs     root SVG, audio track and footage
+film/src/main.rs    EncoderOptions
+film/media/         DM Sans and embedded audio
+render.sh           writes out.mp4 with the binary that scripts/check built
+Dependencies, release profile and Cargo.lock are set up.""")
 
 
 if __name__ == "__main__":

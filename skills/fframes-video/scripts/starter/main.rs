@@ -7,8 +7,8 @@
 use fframes_dylib as _;
 
 use fframes::{
-    CombinedMediaProvider, EncoderOptions, MediaDirectory, MediaProvider, RenderOptions,
-    StaticMediaProvider, cli,
+    CombinedMediaProvider, EncoderOptions, MediaDirectory, MediaProcessingOptions, MediaProvider,
+    RenderOptions, StaticMediaProvider, cli,
 };
 use film::{FOOTAGE, FRAMES, FilmMedia, FilmVideo};
 use std::process::ExitCode;
@@ -21,7 +21,12 @@ fn main() -> ExitCode {
     let provider: &dyn MediaProvider = if FOOTAGE.is_some() {
         files = MediaDirectory::read_folder(concat!(env!("CARGO_MANIFEST_DIR"), "/assets"))
             .expect("footage folder");
-        live = files.process_media_source().expect("footage");
+        // The clip is silent, so skip its soundtrack.
+        live = files
+            .process_media_source_with_options(MediaProcessingOptions {
+                decode_video_audio: false,
+            })
+            .expect("footage");
         combined = CombinedMediaProvider::from([&media as &dyn MediaProvider, &live]);
         &combined
     } else {

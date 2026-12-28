@@ -52,6 +52,5 @@ Recheck after changing source or embedded media. Move `out.mp4` before rendering
 Each render draws new frames. To save drawing time, put one expensive, invariant layer
 in `backdrop(ctx, || vec![...])`. Leave moving objects and camera-dependent layers outside.
 
-The starter uses one libx264 segment, four encoder threads, CRF 16, the ultrafast preset
-and animation tuning. This favors turnaround for short clips and can increase file size.
+The [encoder defaults](../SKILL.md#new-headless-cpu-short) use one libx264 segment. This favors turnaround for short clips and can increase file size.
 Adjust `film/src/main.rs` and recheck to change these settings.
