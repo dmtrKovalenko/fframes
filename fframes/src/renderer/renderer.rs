@@ -217,11 +217,23 @@ impl<'a, 'media: 'a> FFramesRendererRuntime<'a> {
     }
 }
 
-/// Renders fframes video to the output destination path. Uses the provided video and media
-/// implementations as long as the reneder backend implementation.
+/// Maximum length of the selected GIF range in seconds.
+pub const GIF_MAX_SECONDS: usize = 10;
+/// Maximum frame rate for GIF output.
+pub const GIF_MAX_FPS: usize = 30;
+
+pub(super) fn is_gif(output: &Path) -> bool {
+    output
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gif"))
+}
+
+/// Renders a video with the given backend and encoder options.
 ///
-/// The `RenderOptions::encoder_options` field might be used to configure all the final
-/// video file properties like bitrate, quality, video and audio codecs options, etc.
+/// A `.gif` extension selects the `FFmpeg` GIF encoder and a fixed RGB8 palette,
+/// replacing the video encoder options. The animation loops without audio.
+/// The selected [frame range](RenderOptions::frame_range) must fit within
+/// [`GIF_MAX_SECONDS`] and the output rate after [`RenderOptions::override_fps`] must be in `1..=GIF_MAX_FPS`.
 pub fn render<
     'a,
     'media: 'a,
@@ -237,7 +249,12 @@ pub fn render<
     crate::log::ensure_init();
     let logger = fframes_logger::make_logger(options.logger.clone());
 
-    let output = PathBuf::from(output.as_ref());
+    let output = output.as_ref();
+    let gif = is_gif(output);
+    let fps = options.fps(TVideo::FPS)?;
+    if gif && !(1..=GIF_MAX_FPS).contains(&fps) {
+        return Err(super::FFramesRendererError::InvalidGifFps { fps });
+    }
     let scenes = video.define_scenes();
 
     let FFramesRendererRuntime {
@@ -246,13 +263,36 @@ pub fn render<
         mut font_source,
     } = FFramesRendererRuntime::new(
         TimeBase {
-            fps: options.fps(TVideo::FPS)?,
+            fps,
             sample_rate: options.audio_encoder_options.sample_rate,
         },
         video,
         &scenes,
         options.media,
     )?;
+
+    let frame_range = options.output_frame_range(timeline.duration_in_frames);
+    if frame_range.is_empty() {
+        return Err(super::FFramesRendererError::Custom(format!(
+            "frame range {:?} is empty or outside the video (0..{})",
+            options.frame_range, timeline.duration_in_frames
+        )));
+    }
+
+    let mut options = std::borrow::Cow::Borrowed(options);
+    if gif {
+        if frame_range.len() > GIF_MAX_SECONDS * time_base.fps {
+            return Err(super::FFramesRendererError::GifDurationExceeded {
+                frames: frame_range.len(),
+                fps: time_base.fps,
+            });
+        }
+        // Projects often set an explicit video encoder (e.g. libx264) and codec parameters.
+        options.to_mut().video_encoder_options = EncoderOptions {
+            pixel_format: super::AVPixelFormat::AV_PIX_FMT_RGB8,
+            ..Default::default()
+        };
+    }
 
     let mut image_source = HashMap::new();
     if let Some(media) = options.media {
@@ -268,14 +308,6 @@ pub fn render<
 
     if options.load_system_fonts {
         font_source.load_system_fonts();
-    }
-
-    let frame_range = options.output_frame_range(timeline.duration_in_frames);
-    if frame_range.is_empty() {
-        return Err(super::FFramesRendererError::Custom(format!(
-            "frame range {:?} is empty or outside the video (0..{})",
-            options.frame_range, timeline.duration_in_frames
-        )));
     }
 
     logger.init_frames_rendering(frame_range.len())?;
@@ -295,11 +327,11 @@ pub fn render<
     };
 
     render_backend.render(
-        &output,
+        output,
         video,
         logger.clone(),
         &usvg_options,
-        options,
+        &options,
         font_source.as_db_ref(),
         &timeline,
         &ctx,

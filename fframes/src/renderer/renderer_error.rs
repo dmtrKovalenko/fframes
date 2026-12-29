@@ -87,6 +87,15 @@ pub enum FFramesRendererError {
     ConcurrencyError,
     Internal(String),
     InvalidOutput,
+    /// GIF output requires a positive frame rate up to [`crate::GIF_MAX_FPS`].
+    InvalidGifFps {
+        fps: usize,
+    },
+    /// The selected range is longer than [`crate::GIF_MAX_SECONDS`].
+    GifDurationExceeded {
+        frames: usize,
+        fps: usize,
+    },
     Utf8Error(Utf8Error),
     Aborted,
     // specific for fframes_skia_render_backend
@@ -145,6 +154,14 @@ impl fmt::Debug for FFramesRendererError {
                     format!("Can not decode image {file}. Error {err:?}"),
                 Self::ConcurrencyError => "Something not correct happened while trying concurrently access one of the resources".to_owned(),
                 Self::Internal(err) | Self::Custom(err) => err.to_owned(),
+                Self::InvalidGifFps { fps } => format!(
+                    "GIF output requires 1 to {} FPS, got {fps} FPS. Set RenderOptions::override_fps to a supported rate.",
+                    super::GIF_MAX_FPS
+                ),
+                Self::GifDurationExceeded { frames, fps } => format!(
+                    "GIF output is limited to {} seconds. Selected {frames} frames at {fps} FPS. Choose a shorter frame range.",
+                    super::GIF_MAX_SECONDS
+                ),
                 Self::InvalidOutput => "Invalid output file. Path does not exist or does not the valid file".to_owned(),
                 Self::Utf8Error(err) => format!("Failed to convert bytes to utf8 string: {err:?}"),
                 Self::MediaError(err) => format!("Media processing error: {err:?}"),

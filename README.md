@@ -95,6 +95,18 @@ impl Video for HelloWorldVideo<'_> {
 
 </details>
 
+## Animated GIFs
+
+Run `cargo run --release -- render 0s..3s -o preview.gif` or pass a `.gif` path to
+`fframes::render`. Both CPU and Skia render directly through FFmpeg's built-in GIF encoder.
+The GIF loops indefinitely, has no audio, and uses a fixed 256-color palette. Transparent
+pixels are composited over black.
+
+The selected range can be up to **10 seconds** at **1–30 FPS**. Longer ranges return
+`FFramesRendererError::GifDurationExceeded`. An output rate outside that range returns
+`FFramesRendererError::InvalidGifFps`. To render a 60 FPS project at 15 FPS, set
+`RenderOptions::override_fps` to `Some(15)`.
+
 ## Native preview
 
 Play your project with `cargo run --release -- preview`. Click the video to pause, then use

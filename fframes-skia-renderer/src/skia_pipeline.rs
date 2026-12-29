@@ -5,7 +5,7 @@ use fframes::{
     AudioTimelineSamples, FFramesContext, FrameClaim, FrameScheduler, RenderOptions,
     ResolvedRenderingTimeline, SegmentWriter, TextCache, Video, VideoDecodersWorker, usvgr,
 };
-use fframes::{FFramesLogger, FFramesRendererError, FFramesRendererResult, concatenator};
+use fframes::{FFramesLogger, FFramesRendererError, FFramesRendererResult};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -143,28 +143,8 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
     let gpu_contexts = pipeline_config.gpu_contexts();
     let queue_size = pipeline_config.buffer_queue_size.max(1);
 
-    let extension = output
-        .extension()
-        .ok_or(FFramesRendererError::InvalidOutput)?
-        .to_string_lossy()
-        .into_owned();
     let tmp_path = std::env::temp_dir().join(format!("fframes-skia-{}", uuid::Uuid::new_v4()));
-    let directory = render_options.tmp_files_directory.unwrap_or(&tmp_path);
-    if !directory.exists() {
-        std::fs::create_dir(directory)?;
-    }
-
-    let writer = SegmentWriter::new(
-        directory,
-        &extension,
-        (
-            ctx.current_video_size.width as i32,
-            ctx.current_video_size.height as i32,
-            ctx.time_base.fps as i32,
-        ),
-        render_options,
-        &logger,
-    );
+    let writer = SegmentWriter::for_output(output, &tmp_path, ctx, render_options, &logger)?;
     let encoder_input = writer
         .encoder_info()
         .and_then(|encoder| crate::frame_export::negotiate(skia, frame_export, &encoder))
@@ -195,13 +175,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
     // video frames when only a range is rendered.
     let frame_range = render_options.output_frame_range(ctx.duration_in_frames);
     let frame_offset = frame_range.start;
-    let scheduler = FrameScheduler::new(
-        frame_range.len(),
-        generators,
-        render_options
-            .video_encoder_options
-            .min_segment_frames(ctx.time_base.fps),
-    );
+    let scheduler = writer.scheduler(frame_range.len(), generators);
     // Each generator has its own decoders. Stealing a single frame can require
     // decoding a whole source GOP again. The GPU contexts still draw in parallel.
     let scheduler = if ctx
@@ -348,24 +322,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
     #[cfg(feature = "debug")]
     metrics.print_stats();
 
-    let files = writer
-        .finish()
-        .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
-
-    unsafe {
-        concatenator::concat_video_files_with_audio(
-            files.as_slice(),
-            output,
-            timeline.audio_map.as_ref(),
-            render_options,
-            ctx,
-            &logger,
-        )
-        .map_err(FFramesRendererError::ConcatChunkError)?;
-    }
-
-    logger.success(output, Some(directory));
-    Ok(())
+    writer.finish_render(output, timeline.audio_map.as_ref(), ctx)
 }
 
 #[allow(clippy::too_many_arguments)]

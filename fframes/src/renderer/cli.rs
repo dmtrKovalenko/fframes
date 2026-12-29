@@ -163,6 +163,7 @@ pub struct RenderArgs {
     /// Only render this range, e.g. `Intro`, `10s..20s`.
     pub range: Option<String>,
     /// Output file, `out.mp4` unless the video sets another default.
+    /// Use `.gif` for a silent loop of up to 10 seconds at 1–30 FPS.
     #[arg(short, long)]
     pub output: Option<PathBuf>,
     /// Fast low quality preview: half resolution (unless --scale) and fastest encoder preset.

@@ -554,6 +554,14 @@ impl Encoder {
                 }
                 av_packet_rescale_ts(packet, (*stream.enc).time_base, (*stream.st).time_base);
 
+                // GIF delays are in centiseconds. The muxer can infer every delay
+                // except the last from successive timestamps. Round the end time
+                // too, so a two-frame GIF at 30 FPS lasts 7 ticks instead of 6.
+                if (*stream.enc).codec_id == AVCodecID::AV_CODEC_ID_GIF {
+                    let end =
+                        av_rescale_q(pts + 1, (*stream.enc).time_base, (*stream.st).time_base);
+                    (*packet).duration = end - (*packet).pts;
+                }
                 (*packet).stream_index = (*stream.st).index;
                 av_interleaved_write_frame(oc, packet)
             })

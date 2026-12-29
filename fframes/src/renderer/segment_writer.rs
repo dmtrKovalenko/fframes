@@ -9,8 +9,11 @@ use super::concatenator::AvPacketAutoFree;
 use super::encoder::{Encoder, EncoderOutput};
 use super::frame_export::{EncoderInput, RgbaFrameConverter, VideoEncoderInfo, VideoFrame};
 use super::renderer_error::{RenderEncodingError, RenderEncodingResult};
-use super::scheduler::FrameClaim;
-use crate::RenderOptions;
+use super::scheduler::{FrameClaim, FrameScheduler};
+use crate::{
+    AudioTimelineSamples, FFramesContext, FFramesRendererError, FFramesRendererResult,
+    RenderOptions, ResolvedAudioMap,
+};
 
 struct Segment {
     encoder: Encoder,
@@ -100,13 +103,20 @@ const ENCODER_RETRY_PAUSES_MS: [u64; 8] = [10, 20, 40, 80, 160, 320, 640, 1280];
 /// The tries of a segment that can wait for another segment to finish instead.
 const ENCODER_RETRIES_BEFORE_WAITING: usize = 3;
 
-/// Encodes the frames handed out by a [`super::FrameScheduler`] into one intermediate
-/// file per segment. Frames of a segment may arrive out of order from several threads;
+enum Destination<'a> {
+    Segments {
+        directory: &'a Path,
+        extension: String,
+    },
+    Gif(&'a Path),
+}
+
+/// Encodes the frames handed out by a [`super::FrameScheduler`].
+/// Frames of a segment may arrive out of order from several threads;
 /// they are encoded in order and the file is finalized as soon as its last frame is in.
 #[doc(hidden)]
 pub struct SegmentWriter<'a, 'o, 'm> {
-    directory: &'a Path,
-    extension: String,
+    destination: Destination<'a>,
     width: i32,
     height: i32,
     fps: i32,
@@ -126,13 +136,71 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
     pub fn new(
         directory: &'a Path,
         extension: &str,
+        dimensions: (i32, i32, i32),
+        render_options: &'a RenderOptions<'o, 'm>,
+        logger: &'a Arc<dyn FFramesLogger>,
+    ) -> Self {
+        Self::with_destination(
+            Destination::Segments {
+                directory,
+                extension: extension.to_owned(),
+            },
+            dimensions,
+            render_options,
+            logger,
+        )
+    }
+
+    /// GIF frames share one palette and one encoder for the entire animation.
+    /// Only segmented video needs a temporary directory and a final muxing pass.
+    pub fn for_output(
+        output: &'a Path,
+        tmp_path: &'a Path,
+        ctx: &FFramesContext,
+        render_options: &'a RenderOptions<'o, 'm>,
+        logger: &'a Arc<dyn FFramesLogger>,
+    ) -> FFramesRendererResult<Self> {
+        let size = &ctx.current_video_size;
+        let dimensions = (
+            size.width as i32,
+            size.height as i32,
+            ctx.time_base.fps as i32,
+        );
+        if super::renderer::is_gif(output) {
+            return Ok(Self::with_destination(
+                Destination::Gif(output),
+                dimensions,
+                render_options,
+                logger,
+            ));
+        }
+
+        let extension = output
+            .extension()
+            .ok_or(FFramesRendererError::InvalidOutput)?;
+        let directory = render_options
+            .tmp_files_directory
+            .map_or(tmp_path, PathBuf::as_path);
+        if !directory.exists() {
+            std::fs::create_dir(directory)?;
+        }
+        Ok(Self::new(
+            directory,
+            &extension.to_string_lossy(),
+            dimensions,
+            render_options,
+            logger,
+        ))
+    }
+
+    fn with_destination(
+        destination: Destination<'a>,
         (width, height, fps): (i32, i32, i32),
         render_options: &'a RenderOptions<'o, 'm>,
         logger: &'a Arc<dyn FFramesLogger>,
     ) -> Self {
         let mut writer = Self {
-            directory,
-            extension: extension.to_owned(),
+            destination,
             width,
             height,
             fps,
@@ -149,6 +217,18 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
             .encoder_info()
             .is_ok_and(|encoder| encoder.is_hardware());
         writer
+    }
+
+    /// Keeps GIF frames in a single segment while still allowing workers to render in parallel.
+    pub fn scheduler(&self, frames: usize, workers: usize) -> FrameScheduler {
+        let minimum = match self.destination {
+            Destination::Gif(_) => frames,
+            Destination::Segments { .. } => self
+                .render_options
+                .video_encoder_options
+                .min_segment_frames(self.fps as usize),
+        };
+        FrameScheduler::new(frames, workers, minimum)
     }
 
     /// Opens the encoders for the frames a backend negotiated, see [`Self::encoder_info`].
@@ -178,8 +258,13 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
     }
 
     fn segment_path(&self, segment: usize) -> PathBuf {
-        self.directory
-            .join(format!("{segment:010}.{}", self.extension))
+        match &self.destination {
+            Destination::Gif(output) => output.to_path_buf(),
+            Destination::Segments {
+                directory,
+                extension,
+            } => directory.join(format!("{segment:010}.{extension}")),
+        }
     }
 
     /// Encodes a claimed frame.
@@ -319,9 +404,13 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
     }
 
     fn new_encoder(&self, id: usize) -> RenderEncodingResult<Encoder> {
+        let output = match self.destination {
+            Destination::Gif(_) => EncoderOutput::Final { with_audio: false },
+            Destination::Segments { .. } => EncoderOutput::IntermediateChunk,
+        };
         unsafe {
             Encoder::new_with_input(
-                EncoderOutput::IntermediateChunk,
+                output,
                 self.width,
                 self.height,
                 self.fps,
@@ -399,6 +488,33 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
                 .send_video_frame(frame, index as i64, segment.packet.get())?;
         }
         segment.next_frame = index + 1;
+        Ok(())
+    }
+
+    /// Finalizes the output, adding audio only for segmented video.
+    pub fn finish_render(
+        self,
+        output: &Path,
+        audio_map: Option<&ResolvedAudioMap<AudioTimelineSamples>>,
+        ctx: &FFramesContext,
+    ) -> FFramesRendererResult<()> {
+        let (options, logger) = (self.render_options, self.logger);
+        let directory = match self.destination {
+            Destination::Gif(_) => None,
+            Destination::Segments { directory, .. } => Some(directory.to_path_buf()),
+        };
+        let files = self
+            .finish()
+            .map_err(|err| FFramesRendererError::from_chunk(0, err))?;
+        if directory.is_some() {
+            unsafe {
+                super::concatenator::concat_video_files_with_audio(
+                    &files, output, audio_map, options, ctx, logger,
+                )
+                .map_err(FFramesRendererError::ConcatChunkError)?;
+            }
+        }
+        logger.success(output, directory.as_ref());
         Ok(())
     }
 

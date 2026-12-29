@@ -1,6 +1,6 @@
 use super::{
-    EncoderFrameRenderer, EncoderInput, FrameRenderer, FrameScheduler, RgbaFrameConverter,
-    SegmentWriter, VideoFrame, get_thread_count, render_backend::FFramesRenderBackend,
+    EncoderFrameRenderer, EncoderInput, FrameRenderer, RgbaFrameConverter, SegmentWriter,
+    VideoFrame, get_thread_count, render_backend::FFramesRenderBackend,
     renderer_error::RenderEncodingError,
 };
 use crate::{
@@ -19,7 +19,6 @@ use usvgr::fontdb;
 use uuid::Uuid;
 
 use super::{
-    concatenator,
     fframes_logger::FFramesLogger,
     renderer_error::{FFramesRendererError, FFramesRendererResult},
 };
@@ -170,16 +169,8 @@ impl FFramesRenderBackend for CpuRenderingBackend {
         ctx: &'a crate::FFramesContext<'a, 'media>,
     ) -> FFramesRendererResult<()> {
         let output = output.as_ref();
-        let extension = output
-            .extension()
-            .ok_or(FFramesRendererError::InvalidOutput)?;
-
-        let session = Uuid::new_v4();
-        let tmp_path = std::env::temp_dir().join(format!("fframes-{session}"));
-        let directory = render_options.tmp_files_directory.unwrap_or(&tmp_path);
-        if !directory.exists() {
-            std::fs::create_dir(directory)?;
-        }
+        let tmp_path = std::env::temp_dir().join(format!("fframes-{}", Uuid::new_v4()));
+        let writer = SegmentWriter::for_output(output, &tmp_path, ctx, render_options, &logger)?;
 
         // The scheduler and segments work in output frames; `frame_offset` maps them back to
         // video frames when only a range is rendered.
@@ -187,24 +178,7 @@ impl FFramesRenderBackend for CpuRenderingBackend {
         let frame_offset = frame_range.start;
 
         let video_size = &ctx.current_video_size;
-        let scheduler = FrameScheduler::new(
-            frame_range.len(),
-            self.concurrency,
-            render_options
-                .video_encoder_options
-                .min_segment_frames(ctx.time_base.fps),
-        );
-        let writer = SegmentWriter::new(
-            directory,
-            extension.to_string_lossy().as_ref(),
-            (
-                video_size.width as i32,
-                video_size.height as i32,
-                ctx.time_base.fps as i32,
-            ),
-            render_options,
-            &logger,
-        );
+        let scheduler = writer.scheduler(frame_range.len(), self.concurrency);
         let encoder_input = writer
             .encoder_info()
             .and_then(|encoder| self.negotiate_encoder_input(&encoder))
@@ -315,24 +289,7 @@ impl FFramesRenderBackend for CpuRenderingBackend {
                 .collect::<FFramesRendererResult<Vec<_>>>()
         })?;
 
-        let files = writer
-            .finish()
-            .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
-
-        unsafe {
-            concatenator::concat_video_files_with_audio(
-                files.as_slice(),
-                output,
-                timeline.audio_map.as_ref(),
-                render_options,
-                ctx,
-                &logger,
-            )
-            .map_err(FFramesRendererError::ConcatChunkError)?;
-        }
-
-        logger.success(output, Some(directory));
-        Ok(())
+        writer.finish_render(output, timeline.audio_map.as_ref(), ctx)
     }
 
     fn render_frame<'a, 'media: 'a, TVideo: Video + Sync + Sized>(
