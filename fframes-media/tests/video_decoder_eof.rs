@@ -70,6 +70,24 @@ impl VideoFixture {
     fn path(&self) -> PathBuf {
         self.0.join("video.mp4")
     }
+
+    /// The same encoded frames in an AVI file, which has no presentation timestamps.
+    fn remux_to_avi(&self) -> PathBuf {
+        let avi = self.0.join("video.avi");
+        let output = Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+            .arg(self.path())
+            .args(["-c", "copy", "-bsf:v", "h264_mp4toannexb"])
+            .arg(&avi)
+            .output()
+            .expect("ffmpeg is required for video decoder tests");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        avi
+    }
 }
 
 impl Drop for VideoFixture {
@@ -397,6 +415,35 @@ fn convert_frame(decoder: &mut FFmpegDecoder, index: i64, size: Option<(u32, u32
             "wrong data length for frame {index} at {width}x{height}"
         );
         image.data.to_vec()
+    }
+}
+
+#[test]
+fn avi_with_b_frames_plays_every_frame() {
+    let video = VideoFixture::with_rate(2, FPS, 90);
+    let avi = video.remux_to_avi();
+    let mut mp4 = unsafe { FFmpegDecoder::new(&video.path(), FPS, 1) }.unwrap();
+    let source: Vec<_> = (0..90)
+        .map(|index| convert_frame(&mut mp4, index, None))
+        .collect();
+
+    // libav counts from the first packet, so the first frame comes the B-frame delay late.
+    let source_index = |offset: i64| (offset - 2).max(0) as usize;
+    let mut decoder = unsafe { FFmpegDecoder::new(&avi, FPS, 1) }.unwrap();
+    for offset in 0..90 {
+        assert!(
+            convert_frame(&mut decoder, offset, None) == source[source_index(offset)],
+            "wrong picture at offset {offset}"
+        );
+    }
+    assert_eq!(decoder.seeks(), 0);
+
+    // Going back and jumping ahead land on the same pictures.
+    for offset in [10, 85, 40] {
+        assert!(
+            convert_frame(&mut decoder, offset, None) == source[source_index(offset)],
+            "wrong picture at offset {offset} after a seek"
+        );
     }
 }
 
