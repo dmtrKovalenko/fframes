@@ -401,6 +401,47 @@ fn convert_frame(decoder: &mut FFmpegDecoder, index: i64, size: Option<(u32, u32
 }
 
 #[test]
+fn avi_without_presentation_times_plays_in_order() {
+    // Large enough that every picture of the test source is different
+    let size = Some((64, 64));
+    // AVI has no presentation times, so libav times the pictures late by the frames that the
+    // codec holds back to reorder B-frames.
+    for (b_frames, delay) in [(0, 0), (1, 1), (3, 2)] {
+        let video = VideoFixture::with_size(b_frames, FPS, 90, (64, 64));
+        let avi = video.0.join("video.avi");
+        // The same encoded frames, so the pixels are equal too
+        let output = Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+            .arg(video.path())
+            .args(["-c", "copy", "-bsf:v", "h264_mp4toannexb"])
+            .arg(&avi)
+            .output()
+            .expect("ffmpeg is required for video decoder tests");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let mut mp4 = unsafe { FFmpegDecoder::new(&video.path(), FPS, 1) }.unwrap();
+        let source: Vec<_> = (0..90)
+            .map(|index| convert_frame(&mut mp4, index, size))
+            .collect();
+        assert!(source.windows(2).all(|pair| pair[0] != pair[1]));
+
+        let mut decoder = unsafe { FFmpegDecoder::new(&avi, FPS, 1) }.unwrap();
+        // In order to the end, then back and ahead with seeks
+        for offset in (0..90).chain([10, 89, 40]) {
+            let expected = (offset - delay).max(0) as usize;
+            assert!(
+                convert_frame(&mut decoder, offset, size) == source[expected],
+                "wrong picture at offset {offset} with {b_frames} B-frames"
+            );
+        }
+    }
+}
+
+#[test]
 fn frames_can_be_requested_at_a_larger_size_than_before() {
     let video = VideoFixture::new(0);
     // The 32x32 stream at its own size, grown and shrunk, four frames each.
