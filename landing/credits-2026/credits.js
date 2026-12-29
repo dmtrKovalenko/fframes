@@ -137,6 +137,7 @@ function showHash() {
     if (dialog.open) dialog.close();
     return;
   }
+  const focused = document.activeElement;
   const title = document.createElement("h2");
   title.id = "name";
   previous.hidden = next.hidden = !film;
@@ -169,7 +170,13 @@ function showHash() {
       byId("credits").querySelector(".info").cloneNode(true)
     );
   }
-  if (!dialog.open) dialog.showModal();
+  if (!dialog.open) {
+    dialog.showModal();
+  } else if (!dialog.contains(focused) || focused.hidden || focused.disabled) {
+    // Cross-links disappear on navigation, and the boundary buttons become disabled.
+    title.tabIndex = -1;
+    title.focus({ preventScroll: true });
+  }
   dialog.scrollTop = 0;
 }
 
@@ -208,7 +215,7 @@ if (dialog.showModal) {
     if (event.target === dialog) closeCredit();
   });
   window.addEventListener("hashchange", showHash);
-  showHash();
+  window.addEventListener("pageshow", showHash);
 }
 
 document.addEventListener("keydown", event => {
