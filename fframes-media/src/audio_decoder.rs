@@ -124,6 +124,8 @@ impl AudioDecoder {
             }
 
             avcodec_parameters_to_context(decoding_ctx, audio_stream.codecpar);
+            // Lets libav move the time of a frame by the samples it skips (Opus, AAC).
+            (*decoding_ctx).pkt_timebase = audio_stream.time_base;
             let ret = avcodec_open2(decoding_ctx, codec, ptr::null_mut());
             if ret < 0 {
                 avcodec_free_context(&raw mut decoding_ctx);
@@ -239,11 +241,12 @@ impl AudioDecoder {
     /// one of the audio. 0 for a file without video and for audio that starts first.
     unsafe fn leading_silence(&self) -> usize {
         unsafe {
+            // Selected like in the video decoder, so it is the video that is shown.
             let video_idx = av_find_best_stream(
                 self.fmt_context,
                 AVMediaType::AVMEDIA_TYPE_VIDEO,
                 -1,
-                self.stream_idx,
+                -1,
                 ptr::null_mut(),
                 0,
             );
