@@ -121,7 +121,7 @@ The template content is placeholder code that shows the API. Replace its layout,
 fonts and decorations with a design made for the video the user asked for.
 
 Use `--backend cpu` for a CPU-only project without the native player. The
-[CPU starter](build-and-render.md) sets this flag explicitly. Use it for a new
+[CPU starter](cpu-workflow.md) sets this flag explicitly. Use it for a new
 headless short or a CPU-only request. A noninteractive shell, a local checkout
 or a warm CPU build cache is not evidence that the user lacks a desktop.
 

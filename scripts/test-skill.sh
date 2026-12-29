@@ -8,6 +8,14 @@ trap 'rm -rf "$work"' EXIT
 cd "$work"
 export CARGO_BUILD_BUILD_DIR="${CARGO_BUILD_BUILD_DIR:-$PWD/build}"
 
+# Both paths must be reachable in the installed skill through links and scripts/ref.
+for backend in gpu cpu; do
+    grep -Fq "(references/$backend-workflow.md)" "$tools/../SKILL.md"
+    python3 "$tools/ref" "$backend-workflow" project | grep -q '^## Project$'
+done
+python3 "$tools/ref" gpu-workflow live | grep -Fq 'preview --json'
+python3 "$tools/ref" cpu-workflow check | grep -Fq './render.sh'
+
 # A local engine checkout must keep the platform GPU and the native review window.
 # Check the scaffold without requiring a GPU or opening a window on CI.
 checkout=$(cd "$tools/../../.." && pwd)
@@ -37,6 +45,10 @@ check_render() {
 mkdir plain sound footage
 cd plain
 python3 "$tools/start" 12 1 landscape "$@"
+if grep -q 'fframes_native_player' film/Cargo.toml; then
+    echo "CPU starter unexpectedly requires the native player" >&2
+    exit 1
+fi
 cat > film/src/scene.rs <<'RS'
 fn art(ctx: &FFramesContext, i: usize, t: f64) -> Vec<Node> {
     vec![

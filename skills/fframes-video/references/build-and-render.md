@@ -1,9 +1,8 @@
 # CPU starter
 
-Use this starter for headless shorts or explicit CPU-only requests. It always
-passes `--backend cpu`, even with `--fframes-path`. On a desktop,
-[create a Skia project](full-guide.md#2-create-a-project) and
-[launch live review](full-guide.md#follow-live-preview-comments) by default.
+See the [CPU workflow](cpu-workflow.md) for the starter commands. This starter
+always requests `--backend cpu`, even when using a checkout. On the desktop,
+default to [Skia and live review](gpu-workflow.md).
 
 ## Setup
 
@@ -12,20 +11,8 @@ Follow [installation](full-guide.md#1-install), then run
 a POSIX shell. FFmpeg measures audio levels and ffprobe reads footage dimensions.
 ImageMagick is optional for the smaller review image.
 
-Set `SKILL` to the absolute path of the installed `fframes-video` directory. Run these
-commands in a fresh directory outside the engine repository.
-
-```sh
-python3 "$SKILL/scripts/start" 30 4 landscape
-# Replace the empty art function in film/src/scene.rs with the scene.
-sh "$SKILL/scripts/check"
-# Inspect check.jpg or proof.png and repeat the check after edits.
-./render.sh
-ffprobe -v error -show_entries stream=codec_name,width,height,r_frame_rate,nb_frames,duration out.mp4
-```
-
-The CLI supplies the manifest, build script, font and release profile. By default it
-uses the published engine matching its version. Append `--fframes-path /path/to/fframes`
+The CLI supplies the manifest, build script, font and release profile. By default
+it uses the published engine matching its version. Append `--fframes-path "/path/to/fframes"`
 to `start` to build against a specific checkout, including unreleased changes.
 
 ## Inputs
@@ -57,7 +44,7 @@ Recheck after changing source or embedded media. Move `out.mp4` before rendering
 Each render draws new frames. To save drawing time, put one expensive, invariant layer
 in `backdrop(ctx, || vec![...])`. Leave moving objects and camera-dependent layers outside.
 
-The [encoder defaults](../SKILL.md#new-headless-cpu-short) use one libx264 segment. This favors turnaround for short clips and can increase file size.
+The [encoder defaults](cpu-workflow.md#encoder-defaults) use one libx264 segment. This favors turnaround for short clips and can increase file size.
 For overrides, edit `EncoderOptions` in `film/src/main.rs` and recheck. Its fields
 include `gop_size`, `qmin`, `qmax`, `color_matrix`, `pixel_format` and `bitrate`.
 Set x264 options such as `crf` in `codec_params`.
