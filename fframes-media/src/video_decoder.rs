@@ -67,6 +67,35 @@ unsafe fn duration_tag(stream: *mut AVStream) -> Option<i64> {
     (total > 0).then_some(total)
 }
 
+/// The clock of an AVI stream. AVI numbers its packets in decoding order and stores no
+/// presentation times, so libav times each picture late by the frames the decoder holds back
+/// to reorder B-frames, and the last pictures not at all.
+#[derive(Debug, Clone, Copy)]
+struct AviTiming {
+    /// The duration of a frame, in the stream's time base.
+    frame: i64,
+    /// How late libav times a picture, in the stream's time base.
+    delay: i64,
+}
+
+impl AviTiming {
+    /// `None` for a stream of another container.
+    unsafe fn of(fmt_ctx: *mut AVFormatContext, stream: *mut AVStream) -> Option<Self> {
+        unsafe {
+            let rate = (*stream).r_frame_rate;
+            if (*fmt_ctx).iformat != av_find_input_format(c"avi".as_ptr())
+                || rate.num <= 0
+                || rate.den <= 0
+            {
+                return None;
+            }
+            let frame = av_rescale_q(1, av_inv_q(rate), (*stream).time_base);
+            let delay = i64::from((*(*stream).codecpar).video_delay) * frame;
+            Some(Self { frame, delay })
+        }
+    }
+}
+
 const FFRAMES_VIDEO_PATH_TAG: &str = "___fframes_internal_video_frame_pts___";
 // just a little bit faster than the format! macro
 pub fn encode_video_resource(resource: &str, pts: i64) -> String {
@@ -126,6 +155,7 @@ struct VideoStreamInfo {
     time_base: AVRational,
     frame_rate: AVRational,
     duration: i64,
+    avi_timing: Option<AviTiming>,
 }
 
 #[derive(Debug)]
@@ -424,6 +454,9 @@ pub struct FFmpegDecoder {
     target_fps: i32,
     /// The stream position of the previous decode or seek, in the stream's time base.
     last_pts: Option<i64>,
+    /// The time of the next frame of an AVI stream when libav gives none: one frame after the
+    /// previous one, or the first packet after a seek.
+    next_avi_pts: Option<i64>,
     /// A null packet has been sent; receive delayed frames until decoder EOF.
     draining: bool,
     /// The target frame holds a frame decoded since the last seek.
@@ -845,6 +878,7 @@ impl FFmpegDecoder {
                 target_fps: target_fps as i32,
                 current_loop: 0,
                 last_pts: None,
+                next_avi_pts: None,
                 draining: false,
                 has_decoded_frame: false,
                 recent: VecDeque::new(),
@@ -989,6 +1023,7 @@ impl FFmpegDecoder {
                     time_base: (*stream).time_base,
                     duration: stream_duration(fmt_ctx, stream),
                     frame_rate: (*stream).r_frame_rate,
+                    avi_timing: AviTiming::of(fmt_ctx, stream),
                 },
                 gpu_frames,
             ))
@@ -1023,11 +1058,26 @@ impl FFmpegDecoder {
             self.last_pts = Some(timestamp);
             self.draining = false;
             self.has_decoded_frame = false;
+            self.next_avi_pts = None;
             self.seeks += 1;
             self.forget_recent();
             av_packet_unref(self.pkt);
 
             Ok(())
+        }
+    }
+
+    /// Gives the received frame of an AVI stream its presentation time, see [`AviTiming`].
+    unsafe fn set_avi_pts(&mut self, timing: AviTiming) {
+        unsafe {
+            let time = (*self.recv_frame).best_effort_timestamp;
+            let pts = if time == AV_NOPTS_VALUE {
+                self.next_avi_pts.unwrap_or(0)
+            } else {
+                time - timing.delay
+            };
+            (*self.recv_frame).pts = pts;
+            self.next_avi_pts = Some(pts + timing.frame);
         }
     }
 
@@ -1328,10 +1378,8 @@ impl FFmpegDecoder {
                 let ret = avcodec_receive_frame(self.codec_ctx, self.recv_frame);
                 match ret {
                     0 => {
-                        // AVI stores no presentation times, so a stream with B-frames gives
-                        // frames without a pts. libav derives their time from the packets.
-                        if (*self.recv_frame).pts == AV_NOPTS_VALUE {
-                            (*self.recv_frame).pts = (*self.recv_frame).best_effort_timestamp;
+                        if let Some(timing) = self.video_stream_info.avi_timing {
+                            self.set_avi_pts(timing);
                         }
                         av_frame_unref(target_frame);
                         av_frame_move_ref(target_frame, self.recv_frame);
@@ -1389,6 +1437,7 @@ impl FFmpegDecoder {
                 let packet = if read_result == AVERROR_EOF {
                     ptr::null()
                 } else {
+                    self.next_avi_pts.get_or_insert((*self.pkt).dts);
                     self.pkt.cast_const()
                 };
                 let ret = avcodec_send_packet(self.codec_ctx, packet);
@@ -1823,6 +1872,7 @@ mod color_tests {
             time_base: AVRational { num: 1, den: 30 },
             frame_rate: AVRational { num: 30, den: 1 },
             duration: 1,
+            avi_timing: None,
         })
     }
 

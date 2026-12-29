@@ -71,13 +71,13 @@ impl VideoFixture {
         self.0.join("video.mp4")
     }
 
-    /// The same encoded frames in an AVI file, which has no presentation timestamps.
-    fn remux_to_avi(&self) -> PathBuf {
+    /// The video in an AVI file, which has no presentation timestamps.
+    fn to_avi(&self, codec: &[&str]) -> PathBuf {
         let avi = self.0.join("video.avi");
         let output = Command::new("ffmpeg")
             .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
             .arg(self.path())
-            .args(["-c", "copy", "-bsf:v", "h264_mp4toannexb"])
+            .args(codec)
             .arg(&avi)
             .output()
             .expect("ffmpeg is required for video decoder tests");
@@ -420,31 +420,42 @@ fn convert_frame(decoder: &mut FFmpegDecoder, index: i64, size: Option<(u32, u32
 
 #[test]
 fn avi_with_b_frames_plays_every_frame() {
-    let video = VideoFixture::with_rate(2, FPS, 90);
-    let avi = video.remux_to_avi();
-    let mut mp4 = unsafe { FFmpegDecoder::new(&video.path(), FPS, 1) }.unwrap();
-    let source: Vec<_> = (0..90)
-        .map(|index| convert_frame(&mut mp4, index, None))
-        .collect();
+    // Large enough that every picture of the test source is different
+    let size = Some((64, 64));
+    for b_frames in [0, 1, 3] {
+        let video = VideoFixture::with_size(b_frames, FPS, 90, (64, 64));
+        // The same encoded frames, so the pixels are equal too
+        let avi = video.to_avi(&["-c", "copy", "-bsf:v", "h264_mp4toannexb"]);
+        let mut mp4 = unsafe { FFmpegDecoder::new(&video.path(), FPS, 1) }.unwrap();
+        let source: Vec<_> = (0..90)
+            .map(|index| convert_frame(&mut mp4, index, size))
+            .collect();
+        assert!(source.windows(2).all(|pair| pair[0] != pair[1]));
 
-    // libav counts from the first packet, so the first frame comes the B-frame delay late.
-    let source_index = |offset: i64| (offset - 2).max(0) as usize;
+        let mut decoder = unsafe { FFmpegDecoder::new(&avi, FPS, 1) }.unwrap();
+        // In order to the end, then back and ahead with seeks
+        for offset in (0..90).chain([10, 89, 40, 30, 88]) {
+            assert!(
+                convert_frame(&mut decoder, offset, size) == source[offset as usize],
+                "wrong picture at offset {offset} with {b_frames} B-frames"
+            );
+        }
+        assert!(!unsafe { decoder.decode_up_to(90) }.unwrap());
+    }
+}
+
+#[test]
+fn mpeg4_avi_with_b_frames_shows_each_frame_at_its_time() {
+    // As Xvid and DivX files: libav gives a pts to the B-frames only.
+    let video = VideoFixture::with_rate(0, FPS, 90);
+    let avi = video.to_avi(&["-c:v", "mpeg4", "-bf", "2", "-g", "30"]);
     let mut decoder = unsafe { FFmpegDecoder::new(&avi, FPS, 1) }.unwrap();
     for offset in 0..90 {
-        assert!(
-            convert_frame(&mut decoder, offset, None) == source[source_index(offset)],
-            "wrong picture at offset {offset}"
-        );
+        assert_frame(&mut decoder, offset);
     }
-    assert_eq!(decoder.seeks(), 0);
-
-    // Going back and jumping ahead land on the same pictures.
-    for offset in [10, 85, 40] {
-        assert!(
-            convert_frame(&mut decoder, offset, None) == source[source_index(offset)],
-            "wrong picture at offset {offset} after a seek"
-        );
-    }
+    let last = convert_frame(&mut decoder, 89, None);
+    assert_frame(&mut decoder, 10);
+    assert!(convert_frame(&mut decoder, 89, None) == last);
 }
 
 #[test]
