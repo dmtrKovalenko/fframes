@@ -1,5 +1,10 @@
 # CPU starter
 
+Use this starter for headless shorts or explicit CPU-only requests. It always
+passes `--backend cpu`, even with `--fframes-path`. On a desktop,
+[create a Skia project](full-guide.md#2-create-a-project) and
+[launch live review](full-guide.md#follow-live-preview-comments) by default.
+
 ## Setup
 
 Follow [installation](full-guide.md#1-install), then run
@@ -53,4 +58,6 @@ Each render draws new frames. To save drawing time, put one expensive, invariant
 in `backdrop(ctx, || vec![...])`. Leave moving objects and camera-dependent layers outside.
 
 The [encoder defaults](../SKILL.md#new-headless-cpu-short) use one libx264 segment. This favors turnaround for short clips and can increase file size.
-Adjust `film/src/main.rs` and recheck to change these settings.
+For overrides, edit `EncoderOptions` in `film/src/main.rs` and recheck. Its fields
+include `gop_size`, `qmin`, `qmax`, `color_matrix`, `pixel_format` and `bitrate`.
+Set x264 options such as `crf` in `codec_params`.

@@ -8,6 +8,14 @@ trap 'rm -rf "$work"' EXIT
 cd "$work"
 export CARGO_BUILD_BUILD_DIR="${CARGO_BUILD_BUILD_DIR:-$PWD/build}"
 
+# A local engine checkout must keep the platform GPU and the native review window.
+# Check the scaffold without requiring a GPU or opening a window on CI.
+checkout=$(cd "$tools/../../.." && pwd)
+cargo fframes new desktop --yes --fframes-path "$checkout"
+grep -Fq "$checkout/fframes-native-player" desktop/Cargo.toml
+grep -Fq '.preview(fframes_native_player::cli_preview)' desktop/src/main.rs
+grep -Eq 'Skia(Metal|Vulkan)Ctx::new' desktop/src/main.rs
+
 python3 "$tools/ref" api text | grep -q '^## Text$'
 python3 "$tools/ref" cpu depth | grep -q '^## Depth$'
 ffmpeg -v error -f lavfi -i anoisesrc=d=0.25 -ac 1 "short sound.wav"

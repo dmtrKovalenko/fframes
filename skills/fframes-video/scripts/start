@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Create a standalone, single-scene CPU project without editing an existing crate."""
+"""Create a headless CPU project without a native player.
+For local preview use cargo fframes new <name> --yes, optionally with --fframes-path.
+"""
 import argparse
 import array
 import json
@@ -109,7 +111,7 @@ def main():
     parser.add_argument("format", choices=SIZES, nargs="?", default="landscape")
     parser.add_argument("input", type=Path, nargs="?", help="audio (%s) or silent footage (%s)"
                         % (", ".join(sorted(AUDIO)), ", ".join(sorted(VIDEO))))
-    parser.add_argument("--fframes-path", type=Path, help="use this local fframes checkout")
+    parser.add_argument("--fframes-path", type=Path, help="use this checkout for the CPU build")
     parser.add_argument("--lockfile", type=Path, help="reuse a matching starter's Cargo.lock")
     args = parser.parse_args()
     if args.fps <= 0 or args.seconds <= 0:

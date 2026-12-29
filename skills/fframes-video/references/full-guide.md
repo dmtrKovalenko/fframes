@@ -6,45 +6,22 @@ returns an SVG tree, built with the `svgr!` macro (SVG markup with `{rust expres
 Scenes split the timeline, `timeline!` and springs animate values, an audio map places sound,
 and ffmpeg encodes the result.
 
-Each project gets a command line (from `fframes::cli`). Use it to render a video,
-open the real-time preview window, and look at frames, contact sheets and loudness numbers as
-files you can read. Read `references/design.md` before designing, `references/api.md` while
-writing code, `references/audio.md` for sound and `references/3d.md` for 3D shots
-(`fframes::three_d`).
+## Plan the video
 
-When matching a supplied video, first follow the reference-analysis guidance in
-`references/design.md`. Its cuts, pacing and motion take precedence over design defaults.
-Preserve intentional fast edits and black frames.
+1. Identify the audience, format, main action and mood. Preserve existing art
+   direction when editing. Ask only for missing information that affects the result.
+2. Follow the user's brief, brand assets and [reference video](design.md#matching-an-existing-video).
+   Preserve deliberate pauses, fast cuts or black frames. If the brief leaves the
+   style open, choose one visual approach that fits the subject.
+3. Decide what the viewer sees first, what moves and where the eye should land.
+   For speech or music, map phrases or beats before placing cuts. Save large
+   camera moves for changes that benefit from them.
+4. Replace the sample artwork and copy. Check that each label is necessary, each
+   gesture has room to finish and the subject stays visible. Leave out scene
+   counters and progress bars unless the brief calls for them.
 
-## IMPORTANT: Plan before you write code
-
-Do not open the template and start animating. First:
-
-1. Pin down the brief: who watches it and where (the platform decides format and length), the
-   one thing the viewer must remember, the tone, and the assets that exist (logo, product
-   shots, footage, music, voice-over). Ask the user for what is missing and matters.
-2. When the video is cut to music or a voice, choose the sound first. Its tempo, beats and
-   phrases set the timing of everything else.
-3. Plan the motion design first, sync the motion design to the audio beat and flow to make a single
-   unique flow: where the elements will appear from, how they will transform, align it with the pace.
-   Create a unique motion design for every scene so it looks unique, detailed, and interesting.
-   The video shouldn't look like a slide show or presentation, unless the user asks for a slide show.
-4. Try to reason about the feeling for the person that is watching the final video need to feel and adjust
-   every piece of design & motion you do accordingly: the flow, tempo, beats, motion, and colors.
-
-### No slop
-
-Slop is a video made of default choices: it could be about any product with only the text
-changed, and viewers recognise it within a second. Unless the user asks for it, do not ship:
-
-- Template leftovers: the starter layout, colors, font or decorations, placeholder text, fake logos, invented numbers.
-- Beat spam: the whole frame zooming, shaking or flashing on every beat. Sync small things to
-  the beat (a stroke, a word, a spark) and change the whole frame only at a few cuts.
-- One motion for everything: every element fading up 40 px with the same easing and duration.
-- Static scenes: one thing appears, holds and fades while nothing else moves.
-- Large amount of text: people can't preserve much of a text on a screen, try to limit the text to absolute bare minimum required to represent the thought
-- Bottom progressbar of a current scene / video
-- Corner text with a current scene number or name
+See [design](design.md) for layout, typography, color and motion techniques,
+[API](api.md) for code, [audio](audio.md) for sound and [3D](3d.md) for 3D shots.
 
 ### The video is the Rust crate and `media/`
 
@@ -93,7 +70,12 @@ is downloaded. For other codecs set `FFMPEG_DIR` to an FFmpeg 9 shared build and
 
 ## 2. Create a project
 
-For a new project, install or update `cargo-fframes` to get the latest template. Skip setup for existing projects.
+For an existing video, skip scaffolding. Keep its dependency sources, backend and
+project commands. For a new desktop video, use the platform default Skia backend.
+It provides the native review window on Metal (macOS) or Vulkan (Linux and Windows).
+The window is part of the local workflow even when the user only asked for an export.
+
+For a published release, install `cargo-fframes` if needed and create a project.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/dmtrKovalenko/fframes/main/scripts/new-video.sh | FFRAMES_REINSTALL=1 bash -s -- my-video --yes
@@ -106,9 +88,28 @@ cargo install --locked cargo-fframes &&
   cargo fframes new my-video --format landscape --fps 30 --yes
 ```
 
-Options: `--template single-scene|multi-scene`, `--format landscape|portrait|square|uhd`,
-`--fps`, `--title`, `--backend`, `--dir`. The project depends on the fframes release that
-matches the installed `cargo-fframes`; `--git` uses the repository's `main` branch instead. Always pass `--yes` so nothing waits for input.
+### Local engine checkout
+
+When the user supplies a local engine, use its root directory (the one containing
+`fframes/Cargo.toml`). For a standalone project, run this from **outside** that
+checkout. Replace the sample path with the actual absolute path.
+
+```sh
+cargo fframes new my-video --yes --fframes-path "/absolute/path/to/fframes"
+cd my-video
+```
+
+This uses the checkout for the engine, Skia renderer and native player. The platform
+still selects the GPU backend. Use the matching CLI from the checkout if needed
+(`cargo install --locked --path "/absolute/path/to/fframes/cargo-fframes"`).
+Creating a video inside the engine workspace can register a new workspace member.
+Do that only when adding an in-repository example is intended.
+
+### Project options
+
+Choose `--template single-scene|multi-scene`, `--format landscape|portrait|square|uhd`,
+`--fps`, `--title`, `--backend`, `--dir`. The default dependency matches
+the installed `cargo-fframes`. Use `--git` only for upstream `main`. Always pass `--yes` so nothing waits for input.
 
 Templates:
 - `single-scene` (default): one scene. It adapts to every format; start here for single-shot
@@ -119,9 +120,13 @@ Templates:
 The template content is placeholder code that shows the API. Replace its layout, colors,
 fonts and decorations with a design made for the video the user asked for.
 
-The default Skia backend supports native preview on Metal (macOS) and Vulkan
-(Linux and Windows). Use `--backend cpu` for a headless project without Skia.
-Start `cargo build --release` early so dependencies compile while you work.
+Use `--backend cpu` for a CPU-only project without the native player. The
+[CPU starter](build-and-render.md) sets this flag explicitly. Use it for a new
+headless short or a CPU-only request. A noninteractive shell, a local checkout
+or a warm CPU build cache is not evidence that the user lacks a desktop.
+
+From the video directory, start `cargo build --release` early so dependencies
+compile while you work.
 
 Use `cargo run --release -- <command>` for CPU and GPU work, including frame checks.
 The generated project already configures fast release rebuilds. For repeated commands, use
@@ -146,19 +151,45 @@ Validate video content with the CLI and rendered frames. Skip test harnesses for
 
 ### Follow live preview comments
 
-Unless the user opts out, open the first cut with `cargo run --release -- preview --json`.
-Start revisions just before the change, for example `cargo run --release -- preview 8.5s --json`. If a window cannot open,
-show a strip. In the player, right-click to comment, right-drag to draw and press
-Enter to submit.
+On a user's desktop, launch the native preview yourself unless the user opts out.
+Run the first command from the video project as soon as the first cut plays. Use
+the second for a revision, replacing the time with a point just before the edit.
 
-Keep reading stdout until the window closes, including the last lines on exit, unless
-the user only wants the preview launched. Each `fframes.review` line is a separate
-comment, even on the same frame. Use its zero-based frame and inspect `image_path`
-when present. Coordinates are video pixels from the top left. **Copy all** recovers
-comments while the window is open if the stream is unavailable.
+```sh
+cargo run --release -- preview --json
+cargo run --release -- preview 8.5s --json
+```
 
-Act on clear edit requests as they arrive. Leave the current preview available during
-review, then verify and reopen the revised cut.
+For a workspace use `cargo run --release -p <package> -- preview --json`, adding
+`--bin <name>` before `--` as needed. Use the project's preview feature if it has one.
+Keep the process running in a session you can read. A strip or a printed command
+does not give the user a live window.
+
+Tell the user they can right-click to comment, right-drag to draw and press Enter
+to submit. Read stdout while the window is open and drain it on exit. Each
+`fframes.review` line is a separate submission, even at the same frame.
+Use its zero-based frame and inspect any `image_path`. Coordinates start at the
+top left in video pixels. If the stream breaks, **Copy all** in the player
+recovers submissions while the window is open.
+
+Apply clear edits as comments arrive. Keep the current window available during
+review, then verify and open the revised cut. If the user asked only to launch
+the player, leave it open for them.
+
+If startup fails, check stderr, the display and the selected binary. Fix the
+cause and retry. Distinguish two uses of `--backend cpu`.
+
+- In a **player-enabled binary**, `preview --backend cpu --json` selects the
+  window's Skia software renderer. Try it if GPU presentation fails. It cannot
+  fix a failure that occurs before the player starts.
+- At **project creation**, `cargo fframes new --backend cpu` omits the player.
+  If an existing project has a separate preview target or feature, use it and
+  keep the export backend intact. The CLI can offer `preview --help` even when
+  no player was registered. Look for `.preview(fframes_native_player::cli_preview)`
+  in the selected binary.
+
+If a user-visible window is still unavailable, explain the specific limitation
+and share a strip or draft render. In a headless session use file checks directly.
 
 ### Check the revision
 
@@ -192,7 +223,7 @@ times with commas.
 | `frame TIMES [-o dir] [--svg] [--crop x,y,w,h] [--zoom N] [--ids]` | full-size PNGs (and the laid-out SVG) of chosen frames, sharp crops, labelled elements |
 | `onion RANGE -n N` | see a movement's trajectory and easing |
 | `svg TIME` | read a frame's final SVG as text (positions, text, colors) |
-| `preview [TIME] [--paused] [--mute] [--json]` | real-time window with sound and live review events |
+| `preview [TIME] [--paused] [--mute] [--backend auto\|metal\|vulkan\|cpu] [--json]` | real-time window with sound and live review events |
 | `render [RANGE] [-o out.mp4] [--draft]` | encode the video or a part of it (audio cut to match) |
 | `audio analyze [RANGE] [--waveform w.png]` | loudness (LUFS), true peak, clipping, silence, per scene |
 | `audio at TIMES` | which sounds play at a moment, where in their file and how loud |
@@ -276,7 +307,7 @@ AudioMap::from([
 Time sound effects from the same constants that drive the animation. Check levels with
 `F audio analyze --waveform w.png` (about -14 LUFS integrated for web video, true peak below
 -1 dBTP, no unintended silence) and `F audio at 3.1s` for what plays at an event. Then let
-the user listen in `F preview`.
+the user listen in the same `F preview --json` window.
 
 ## 6. Deliver
 
