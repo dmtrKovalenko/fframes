@@ -1,0 +1,259 @@
+"""Run after the editor build with Python Playwright and Chromium installed (or set CHROMIUM_PATH)."""
+
+import os
+from pathlib import Path
+from subprocess import check_output
+
+from playwright.sync_api import sync_playwright
+
+root = Path(__file__).resolve().parents[1]
+bundle = check_output(
+    [
+        "node_modules/.bin/esbuild",
+        "tests/studio.jsx",
+        "--bundle",
+        '--define:process.env.NODE_ENV="production"',
+    ],
+    cwd=root,
+)
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(
+        executable_path=os.getenv("CHROMIUM_PATH"),
+        args=["--autoplay-policy=document-user-activation-required"],
+    )
+    page = browser.new_page()
+    page.set_default_timeout(5000)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(error.stack))
+    page.on(
+        "console",
+        lambda message: (
+            errors.append(message.text) if message.type == "error" else None
+        ),
+    )
+    page.add_init_script("""
+        window.clocks = [];
+        window.AudioContext = class extends AudioContext {
+            constructor(...args) {super(...args); clocks.push(this)}
+            createBufferSource() {
+                const node = super.createBufferSource();
+                const start = node.start.bind(node);
+                node.start = (when, offset, duration) => {
+                    this.offset = offset;
+                    start(when, offset, duration);
+                };
+                return node;
+            }
+            createGain() {
+                const gain = super.createGain();
+                this.analyser = this.createAnalyser();
+                gain.connect(this.analyser);
+                return gain;
+            }
+        };
+    """)
+    page.route(
+        "http://localhost/",
+        lambda route: route.fulfill(
+            content_type="text/html",
+            body='<form id="root"></form><h1 class="hidden">Host</h1>',
+        ),
+    )
+    page.route(
+        "http://localhost/audio.mp3",
+        lambda route: route.fulfill(
+            path=root.parent / "examples/audio-announce/dynamic_media/audio.mp3"
+        ),
+    )
+    page.goto("http://localhost/")
+    heading = page.get_by_role("heading", name="Host")
+    host_font = heading.evaluate("node => getComputedStyle(node).fontSize")
+    page.add_style_tag(path=root / "dist/fframes-editor.css")
+    assert heading.evaluate("node => getComputedStyle(node).fontSize") == host_font
+    assert heading.is_visible()
+    page.add_script_tag(content=bundle.decode())
+    page.evaluate("testReady")
+    page.wait_for_function(
+        "async () => await pixelAtSource(200, 0) >= 0 && await pixelAtSource(280, 0) > 220"
+    )
+    # The playhead is still on the black frame. Later thumbnails must show green.
+    page.wait_for_function("""() => {
+        const film = document.querySelector(".ff-film");
+        const pixels = film.getContext("2d").getImageData(0, film.height * 0.64, film.width, 1).data;
+        for (let x = Math.floor(film.width * 2 / 3); x < film.width; x++)
+            if (pixels[4 * x + 1] > 200) return true;
+        return false;
+    }""")
+    assert 0 <= page.evaluate("pixelAtSource(200, 0)") < 20
+    assert page.locator("#root button:not([type=button])").count() == 0
+    page.get_by_role("button", name="Play", exact=True).click()
+    page.wait_for_function(
+        "clocks.length === 1 && clocks[0].state === 'running' && clocks[0].currentTime > 0.18"
+    )
+    page.wait_for_function("""() => {
+        const samples = new Float32Array(1024);
+        clocks[0].analyser.getFloatTimeDomainData(samples);
+        return samples.some(value => Math.abs(value) > 0.01);
+    }""")
+    page.evaluate("clocks[0].suspend()")
+    page.wait_for_function(
+        "clocks[0].currentTime + 0.1 < Number(document.querySelector('.ff-scrub').ariaValueNow) / 12"
+    )
+    page.evaluate("clocks[0].resume()")
+    page.wait_for_function("clocks[0].offset > 0.25", timeout=2000)
+    page.get_by_role("button", name="Pause", exact=True).click()
+    assert page.evaluate("clocks[0].onstatechange === null")
+    assert "Frame 0" not in page.locator("#editor-preview").inner_text()
+    page.evaluate("editor.seek(0)")
+    page.wait_for_function(
+        "async () => await pixelAtSource() >= 0 && await pixelAtSource() < 20"
+    )
+    page.get_by_text("Outro", exact=True).click()
+    page.wait_for_function("async () => await pixelAtSource() > 220")
+    assert page.locator(".ff-scenes button").count() == 2
+    page.keyboard.press("[")
+    assert "Frame 0" in page.locator("#editor-preview").inner_text()
+    page.keyboard.press("]")
+    assert "Frame 6" in page.locator("#editor-preview").inner_text()
+    page.get_by_text("Blue", exact=True).click()
+    assert page.locator("#editor-preview rect").get_attribute("fill") == "blue"
+    assert "Frame 6" in page.locator("#editor-preview").inner_text()
+    page.locator(".ff-studio").focus()
+    page.keyboard.press("=")
+    page.locator(".ff-tracks").hover()
+    page.locator(".ff-hover").wait_for()
+    page.mouse.wheel(120, 0)
+    page.locator(".ff-hover").wait_for(state="detached")
+    page.keyboard.press("-")
+    page.evaluate("testPlayers()")
+    host_css = page.add_style_tag(content="svg { max-width: 20px }")
+    assert page.evaluate(
+        "other.shadow.querySelector('.ff-preview svg').getBoundingClientRect().width > 100"
+    )
+    host_css.evaluate("node => node.remove()")
+    page.evaluate("other.shadow.querySelector('.ff-studio').focus()")
+    page.keyboard.press("Space")
+    page.wait_for_function("other.events.includes('Broken frame')")
+    assert page.evaluate("other.events") == ["play", "pause", "Broken frame"]
+    assert page.evaluate("clocks[1].onstatechange === null")
+    page.evaluate("other.recover()")
+    page.wait_for_function("other.events.includes('ended')")
+    assert page.evaluate("other.events.slice(3, 6)") == ["Edited", 4, "play"]
+    assert page.evaluate("other.events.slice(-3)") == [11, "pause", "ended"]
+    assert page.evaluate("other.mixers") == 1
+    assert "Frame 6" in page.locator("#editor-preview").inner_text()
+    page.evaluate("other.player.dispose()")
+    page.wait_for_function("other.released === 1 && clocks[1].state === 'closed'")
+    page.evaluate("other.shadow.host.remove()")
+    page.evaluate("testDecoderCancel()")
+    assert page.evaluate("testCancel()") == "AbortError"
+    codec, audio, count, last = page.evaluate("testRender('webm')")
+    assert (codec, audio, count) == ("vp9", "opus", 12)
+    assert abs(last - 11 / 12) < 0.002
+    assert page.evaluate("testRender('webm', 'svg')") == [codec, audio, count, last]
+    if page.evaluate(
+        "VideoEncoder.isConfigSupported({codec:'avc1.42001f',width:640,height:360,bitrate:1000000,framerate:12}).then(r=>r.supported)"
+    ) and page.evaluate(
+        "AudioEncoder.isConfigSupported({codec:'mp4a.40.2',numberOfChannels:2,sampleRate:48000,bitrate:192000}).then(r=>r.supported)"
+    ):
+        assert page.evaluate("testRender('mp4')")[:3] == ["avc", "aac", 12]
+        print("MP4 verified")
+    page.evaluate("editor.play()")
+    page.wait_for_function(
+        "document.querySelector('#editor-preview').innerText !== 'Frame 6'"
+    )
+    page.evaluate("editor.dispose()")
+    page.wait_for_function("clocks[0].state === 'closed'")
+    assert page.locator("#fframes-editor").count() == 0
+    page.evaluate("""() => {
+        Object.defineProperty(window, 'localStorage', {
+            get() {throw new DOMException('Storage disabled', 'SecurityError')}
+        });
+        window.AudioContext = class {
+            constructor() {throw new DOMException('Audio disabled', 'NotAllowedError')}
+        };
+    }""")
+    page.evaluate("() => {window.late = disposeWhileLoading(); return testEmbed()}")
+    assert page.evaluate("late") == "AbortError"
+    page.wait_for_function("document.querySelector('.ff-scrub').ariaValueNow === '15'")
+    assert page.locator(".ff-workspace").get_attribute("data-vertical") == "true"
+    assert page.locator(".ff-lane").count() == 2
+    assert page.locator(".ff-scenes").count() == 0
+    assert page.locator(".ff-project-logo").inner_text() == "Custom mark"
+    assert page.locator(".ff-counter img").count() == 0
+    assert page.locator(".ff-strip").bounding_box()["width"] > 180
+    page.locator(".ff-studio").focus()
+    page.keyboard.press("]")
+    assert page.locator(".ff-scrub").get_attribute("aria-valuenow") == "15"
+    page.wait_for_function("""() => {
+        const film = document.querySelector(".ff-film");
+        return film.getContext("2d").getImageData(2,10,1,1).data[0] > 220;
+    }""")
+    assert page.locator(".ff-studio").get_attribute("data-theme") == "dark"
+    assert page.locator("html").get_attribute("data-theme") == "light"
+    page.get_by_role("button", name="Play", exact=True).click()
+    page.wait_for_function(
+        "Number(document.querySelector('.ff-scrub').ariaValueNow) > 16"
+    )
+    page.get_by_role("button", name="Pause", exact=True).click()
+    assert page.evaluate("testStream(true)") == "aborted"
+    assert page.evaluate("testStream('pending')") == "aborted"
+    assert page.evaluate("testStream('failure')") == "failed"
+    assert page.evaluate("testStream(false)") == 30
+    page.evaluate("embedded.dispose()")
+    print("Embedded portrait editor, gradient fallback and streaming render verified")
+    page.evaluate("testModules()")
+    page.evaluate("testRenderer()")
+    page.evaluate("testParameters()")
+    align = page.get_by_role("combobox", name="align")
+    assert align.input_value() == "RIGHT"
+    align.select_option("left")
+    assert page.evaluate("parameterPlayer.getValues().align") == "left"
+    page.get_by_role("slider", name="frames").fill("5")
+    page.wait_for_function("document.querySelector('.ff-scrub').ariaValueNow === '4'")
+    assert page.locator(".ff-scenes").count() == 0
+    assert page.locator(".ff-counter").inner_text().strip().endswith("/ 4")
+    text = page.get_by_role("textbox", name="title")
+    text.fill("New title")
+    page.wait_for_function(
+        "document.querySelector('#editor-preview text').textContent === 'New title'"
+    )
+    assert text.evaluate("input => input === document.activeElement")
+    greeting = page.get_by_role("textbox", name="greeting")
+    greeting.fill("Hi")
+    greeting.fill("")
+    dark = page.get_by_role("checkbox", name="dark")
+    dark.check()
+    dark.uncheck()
+    page.get_by_label("accent", exact=True).fill("#00ff00")
+    page.get_by_role("slider", name="size", exact=True).fill("3")
+    values = page.evaluate("parameterPlayer.getValues()")
+    assert values["greeting"] == "" and values["dark"] is False
+    assert values["accent"] == "#00ff00" and values["size"] == 3
+    for name in ("greeting", "dark", "accent", "size"):
+        page.get_by_role("button", name="Unset " + name).click()
+        del values[name]
+        assert page.evaluate("parameterPlayer.getValues()") == values
+    page.evaluate("parameterPlayer.update({frames: 0})")
+    page.get_by_role("alert").filter(has_text="Invalid frame count").wait_for()
+    assert page.locator("#editor-preview text").text_content() == "New title"
+    reset = page.get_by_role("button", name="Reset changes")
+    assert reset.locator("svg").is_visible()
+    assert page.get_by_role("button", name="Close project").locator("svg").is_visible()
+    reset.click()
+    page.wait_for_function(
+        "document.querySelector('#editor-preview text').textContent === 'Default'"
+    )
+    assert page.locator(".ff-scenes").count() == 1
+    assert page.get_by_role("alert").count() == 0
+    assert align.input_value() == "RIGHT"
+    page.evaluate("parameterProject.dispose()")
+    page.evaluate("testEarlyAbort()")
+    print(
+        "Concurrent inputs, renderer reuse, reset and independent player disposal verified"
+    )
+    assert not errors, errors
+    print(
+        "WebM, playback, seek, media, live controls, cancellation and teardown verified"
+    )
+    browser.close()

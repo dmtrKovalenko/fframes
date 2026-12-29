@@ -43,7 +43,7 @@ module AudioBuffer = {
 }
 
 module AudioNode = {
-  type t = {"gain": {@set "value": float}}
+  type t = {"gain": {@set "value": float}, "playbackRate": {@set "value": float}}
 
   @send external connect: (t, t) => unit = "connect"
   @send external disconnect: t => unit = "disconnect"

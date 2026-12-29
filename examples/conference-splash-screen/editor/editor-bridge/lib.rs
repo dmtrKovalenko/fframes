@@ -1,33 +1,36 @@
 #![cfg(target_arch = "wasm32")]
 
-use conference_splash_screen::{ConferenceMedia, ConferenceVideo, SpeakerScene, SponsorScene};
-use fframes_editor_controller::{
-    impl_wasm_bridge_for,
-    prelude::{lazy_static, *},
-};
+use std::sync::LazyLock;
 
-impl_wasm_bridge_for!(ConferenceVideo<'static>, ConferenceMedia);
+use conference_splash_screen::{ConferenceMedia, ConferenceVideo, talks};
+use fframes::params::clap;
+use fframes_editor_controller::prelude::*;
 
-lazy_static! {
-    static ref MEDIA: ConferenceMedia = ConferenceMedia::prepare().unwrap();
+static MEDIA: LazyLock<ConferenceMedia> =
+    LazyLock::new(|| ConferenceMedia::prepare().expect("Conference media"));
+
+#[derive(Debug, clap::Args)]
+struct Selection {
+    /// Speaker
+    #[arg(long, default_value = talks::TALKS[0].speaker_name.as_str(),
+        value_parser = clap::builder::PossibleValuesParser::new(
+            talks::TALKS.iter().map(|talk| talk.speaker_name.as_str())
+        ))]
+    speaker: String,
+}
+
+impl_wasm_bridge_for!(ConferenceVideo<'static>, ConferenceMedia; params = Selection, build = build_video);
+
+fn build_video(selection: Selection) -> ConferenceVideo<'static> {
+    let talk = talks::TALKS
+        .iter()
+        .find(|talk| talk.speaker_name == selection.speaker)
+        .expect("validated speaker");
+    talks::video(&MEDIA, talk)
 }
 
 #[wasm_bindgen]
-pub fn create_wasm_bridge() -> WasmBridge {
+pub fn create_wasm_bridge() -> Result<WasmBridge, JsValue> {
     console_error_panic_hook::set_once();
-
-    WasmBridge::new(
-        ConferenceVideo {
-            media: &MEDIA,
-            sponsor_scene: SponsorScene { media: &MEDIA },
-            speaker_scene: SpeakerScene {
-                avatar: Some("antonio.jpg"),
-                media: &MEDIA,
-                speaker_name: "David Sancho Moreno", 
-                talk_title: "My Awesome talk about OCaml and something else to make the title long enough",
-                talk_description: "This is a description of the talk that is long enough to wrap into multiple lines. It should be long enough to test the wrapping of the text in the video. More text is needed to make sure the text is wrapped correctly. This is a description of the talk that is long enough to wrap into multiple lines. It should be long enough to test the wrapping of the text in the video. More text is needed to make sure the text is wrapped correctly.",
-            },
-        },
-        &MEDIA
-    )
+    WasmBridge::from_params(&MEDIA)
 }

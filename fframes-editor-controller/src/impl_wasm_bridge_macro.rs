@@ -1,5 +1,49 @@
+/// Add `; params = VideoArgs, build = build_video` to expose a clap schema and
+/// live updates. The builder takes owned arguments and returns the video.
+/// Use `WasmBridge::from_params` to start with the same defaults as the CLI.
 #[macro_export]
 macro_rules! impl_wasm_bridge_for {
+    ($x:ty $(, $media:ty)?; params = $args:ty, build = $build:path $(,)?) => {
+        $crate::impl_wasm_bridge_for!($x $(, $media)?);
+
+        impl WasmBridge {
+            fn video_from_params(json: &str) -> Result<$x, JsValue> {
+                $crate::fframes::params::from_json::<$args>(json)
+                    .map($build)
+                    .map_err(|e| JsValue::from_str(&e.to_string()))
+            }
+
+            /// Construct the initial video from the same defaults as the CLI.
+            pub fn from_params($(media: &'static $media)?) -> Result<Self, JsValue> {
+                Ok(Self::new(Self::video_from_params("{}")? $(, media as &'static $media)?))
+            }
+        }
+
+        #[wasm_bindgen]
+        impl WasmBridge {
+            /// Return the ordered controls, defaults and validation limits as JSON.
+            #[wasm_bindgen]
+            pub fn parameter_schema(&self) -> Result<String, JsValue> {
+                $crate::fframes::params::schema_json::<$args>()
+                    .map_err(|e| JsValue::from_str(&e.to_string()))
+            }
+
+            /// Validate a complete set of overrides and replace the live video.
+            /// Omitted arguments take their CLI defaults. Invalid edits leave the previous video intact.
+            #[wasm_bindgen]
+            pub async fn update_params(&self, json: String) -> Result<VideoMetadata, JsValue> {
+                self.update_video(Self::video_from_params(&json)?).await
+            }
+
+            /// Create a separate video for a render. Call prepare before drawing
+            /// frames and free the returned bridge when the job finishes.
+            #[wasm_bindgen]
+            pub fn snapshot_params(&self, json: &str) -> Result<WasmBridge, JsValue> {
+                let video = Self::video_from_params(json)?;
+                Ok(Self(self.0.fork_video(video)))
+            }
+        }
+    };
     ($x:ty) => {
         #[wasm_bindgen]
         pub struct WasmBridge(fframes_editor_controller::WasmEditor<$x, ()>);
@@ -56,8 +100,22 @@ macro_rules! internal_impl_wasm_bridge {
             }
 
             #[wasm_bindgen]
-            pub fn add_audio_source(&self, file: String, sample_rate: i32, input: &[f32]) {
-                self.0.add_audio_source(file, sample_rate, input);
+            pub fn add_audio_source(
+                &self,
+                file: String,
+                sample_rate: u32,
+                input: Vec<f32>,
+                right: Option<Vec<f32>>,
+            ) {
+                self.0.add_audio_source(file, sample_rate, input, right);
+            }
+
+            /// Allocate a mixer for a single playback or render session.
+            #[wasm_bindgen]
+            pub fn create_audio_mixer(
+                &self,
+            ) -> Result<fframes_editor_controller::wasm_audio::WebAudioMixer, JsValue> {
+                self.0.create_audio_mixer()
             }
 
             #[wasm_bindgen]
@@ -114,12 +172,25 @@ macro_rules! internal_impl_wasm_bridge {
                 self.0.render_frame(frame)
             }
 
+            /// Draw an interactive preview, allowing cheaper 3D rasterization.
+            #[wasm_bindgen]
+            pub fn render_player_frame(&self, frame: i64, playing: Option<bool>) -> String {
+                self.0.render_player_frame(frame, playing.unwrap_or(false))
+            }
+
             #[wasm_bindgen]
             pub fn render_preview_frame(&self, frame: i64) -> String {
                 self.0.render_preview_frame(frame)
             }
 
+            /// Read the shader layers referenced by the last SVG returned by this bridge.
             #[wasm_bindgen]
+            pub fn take_shader_draws(&self) -> Result<JsValue, JsValue> {
+                self.0.take_shader_draws()
+            }
+
+            /// Register a font and return its properties, or undefined for invalid bytes.
+            #[wasm_bindgen(unchecked_return_type = "FontInfo | undefined")]
             pub fn ingest_font(&self, slice: &[u8]) -> JsValue {
                 self.0.ingest_font(slice)
             }
@@ -135,6 +206,12 @@ macro_rules! internal_impl_wasm_bridge {
                 index: usize,
             ) -> Option<wasm_font_source::StaticFontFace> {
                 self.0.get_static_font_data_by_index(index)
+            }
+
+            /// Read the original compressed bytes of an embedded image on first use.
+            #[wasm_bindgen]
+            pub fn get_static_image(&self, href: &str) -> Option<Vec<u8>> {
+                $crate::fframes::media::embedded_web_image(href).map(<[u8]>::to_vec)
             }
 
             #[wasm_bindgen]

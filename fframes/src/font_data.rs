@@ -90,7 +90,46 @@ pub trait FontFace<'a>: Sync + Send + std::fmt::Debug {
     }
 }
 
+/// Match a registered family with the same weight, style and stretch rules
+/// in the native renderer and in the browser.
+#[doc(hidden)]
+pub fn query_font(
+    db: &usvgr::fontdb::Database,
+    font_name: &str,
+    font_weight: u16,
+    font_style: FontStyle,
+    font_stretch: FontStretch,
+) -> Option<usvgr::fontdb::ID> {
+    use usvgr::fontdb::{self, Family, Query, Weight};
+    db.query(&Query {
+        families: &[Family::Name(font_name)],
+        weight: Weight(font_weight),
+        style: match font_style {
+            FontStyle::Normal => fontdb::Style::Normal,
+            FontStyle::Italic => fontdb::Style::Italic,
+            FontStyle::Oblique => fontdb::Style::Oblique,
+        },
+        stretch: match font_stretch {
+            FontStretch::ExtraCondensed => fontdb::Stretch::ExtraCondensed,
+            FontStretch::UltraCondensed => fontdb::Stretch::UltraCondensed,
+            FontStretch::Condensed => fontdb::Stretch::Condensed,
+            FontStretch::SemiCondensed => fontdb::Stretch::SemiCondensed,
+            FontStretch::Normal => fontdb::Stretch::Normal,
+            FontStretch::SemiExpanded => fontdb::Stretch::SemiExpanded,
+            FontStretch::Expanded => fontdb::Stretch::Expanded,
+            FontStretch::ExtraExpanded => fontdb::Stretch::ExtraExpanded,
+            FontStretch::UltraExpanded => fontdb::Stretch::UltraExpanded,
+        },
+    })
+}
+
 pub trait FontSource<'a>: Sync + Send + std::fmt::Debug {
+    /// The editor's registered faces for nested SVG rendering.
+    #[cfg(target_arch = "wasm32")]
+    fn font_db(&self) -> Option<&usvgr::fontdb::Database> {
+        None
+    }
+
     fn add_font(&mut self, filename: String, font_data: Arc<dyn AsRef<[u8]> + Sync + Send>);
 
     fn resolve_font(

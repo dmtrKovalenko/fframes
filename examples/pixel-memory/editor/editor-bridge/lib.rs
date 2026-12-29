@@ -1,33 +1,45 @@
 #![cfg(target_arch = "wasm32")]
+use std::sync::LazyLock;
+
 use fframes_editor_controller::prelude::*;
-use pixel_memory_example::rand::SeedableRng;
-use pixel_memory_example::{rand, PixelMedia, PixelVideo, RandomPhotos};
+use pixel_memory_example::{
+    PixelVideo, RandomPhotos,
+    rand::{SeedableRng, rngs::StdRng},
+};
 
-impl_wasm_bridge_for!(PixelVideo<'static>, PixelMedia);
+impl_wasm_bridge_for!(PixelVideo<'static>);
 
-lazy_static! {
-    static ref MEDIA: PixelMedia = PixelMedia::prepare().unwrap();
-    static ref PHOTOS_LIST: Vec<String> = (2..=235).map(|i| format!("{i}.jpg")).collect();
-    static ref VIDEOS_LIST: Vec<String> = (1..=22).map(|i| format!("{i}.mp4")).collect();
+static PHOTOS: LazyLock<Vec<String>> = LazyLock::new(|| filenames("jpg"));
+static VIDEOS: LazyLock<Vec<String>> = LazyLock::new(|| filenames("mp4"));
+
+fn filenames(extension: &str) -> Vec<String> {
+    include_str!(concat!(env!("OUT_DIR"), "/filenames.txt"))
+        .lines()
+        .filter(|name| {
+            name.rsplit_once('.')
+                .is_some_and(|(_, ext)| ext == extension)
+        })
+        .map(String::from)
+        .collect()
 }
 
 #[wasm_bindgen]
-pub fn create_wasm_bridge() -> WasmBridge {
+pub fn create_wasm_bridge(include_clips: Option<bool>) -> WasmBridge {
     console_error_panic_hook::set_once();
-
-    // for more predictable results, you can use a fixed seed:
-    // let mut range = rand::rngs::StdRng::seed_from_u64(28);
-    let mut range = rand::thread_rng();
-
-    let photos = RandomPhotos::new_from_static_list(&mut range, &PHOTOS_LIST, &VIDEOS_LIST);
-    WasmBridge::new(
-        PixelVideo::new_random_scenes(
-            "naruto_grief.mp3",
-            "Sometimes the smallest things take up the most room in your heart",
-            &mut range,
-            None::<&()>,
-            photos,
-        ),
-        &MEDIA,
-    )
+    // Match the seed and inputs used by the native snapshot suite.
+    let mut rng = StdRng::seed_from_u64(48);
+    let photos = RandomPhotos::new_from_static_list(&mut rng, &PHOTOS, &VIDEOS);
+    WasmBridge::new(PixelVideo::new_random_scenes(
+        "revenge.mp3",
+        "They say dogs live shorter lives because they already know how to love unconditionally",
+        &mut rng,
+        // The native example skips clips with no static duration. Opt in to
+        // planning those scenes before the browser loads their metadata.
+        if include_clips.unwrap_or(false) {
+            None
+        } else {
+            Some(&())
+        },
+        photos,
+    ))
 }

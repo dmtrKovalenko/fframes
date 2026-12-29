@@ -1,6 +1,6 @@
 use fframes::{
     AudioMap, Color, FFramesContext, Frame, Shader, ShaderUniforms, Svgr, Transform, Video,
-    animation::Easing, include_media_dir,
+    animation::Easing, include_media_dir, params::ArgExt,
 };
 
 include_media_dir!(pub struct ShadersMedia, "examples/shaders/media");
@@ -8,19 +8,35 @@ include_media_dir!(pub struct ShadersMedia, "examples/shaders/media");
 pub const AURORA_SKSL: &str = include_str!("shaders/aurora.sksl");
 pub const TORUS_SHADERTOY: &str = include_str!("shaders/torus.glsl");
 
+/// The same controls drive the native CLI and the browser project.
+#[derive(Debug, Clone, clap::Args)]
+pub struct ShaderArgs {
+    /// Heading
+    #[arg(long, default_value = "GPU shaders", global = true)]
+    pub title: String,
+    /// Aurora speed
+    #[arg(long, default_value_t = 0.6, global = true, slider(0.0..=2.0, 0.05))]
+    pub speed: f32,
+    /// Aurora tint
+    #[arg(long, default_value = "#f472b6", global = true, color())]
+    pub tint: String,
+}
+
 /// GPU shader layers composed with regular SVG: an `SkSL` background, a
 /// Shadertoy raymarcher clipped into a card, and text drawn on top.
 #[derive(Debug)]
 pub struct ShadersVideo<'a> {
     pub media: &'a ShadersMedia,
+    args: ShaderArgs,
     aurora: Shader,
     torus: Shader,
 }
 
 impl<'a> ShadersVideo<'a> {
-    pub fn new(media: &'a ShadersMedia) -> Self {
+    pub fn new(media: &'a ShadersMedia, args: ShaderArgs) -> Self {
         Self {
             media,
+            args,
             aurora: Shader::sksl(AURORA_SKSL),
             torus: Shader::shadertoy(TORUS_SHADERTOY),
         }
@@ -50,8 +66,8 @@ impl Video for ShadersVideo<'_> {
                         at 0. => 8., animate Color::hex("#22d3ee") => Color::hex("#a855f7"), Easing::EaseInOut
                     )),
                 )
-                .color("uColorB", Color::hex("#f472b6"))
-                .float("uSpeed", 0.6),
+                .color("uColorB", Color::hex(&self.args.tint))
+                .float("uSpeed", self.args.speed),
         );
         let torus = self.torus.draw(&frame, ShaderUniforms::new());
 
@@ -93,7 +109,7 @@ impl Video for ShadersVideo<'_> {
 
                 <g opacity={title_opacity}>
                     <text x="120" y="500" font-family="DM Sans" font-weight="500" font-size="128" fill="#ffffff">
-                        "GPU shaders"
+                        {Svgr::text(self.args.title.as_str())}
                     </text>
                     <text x="126" y="580" font-family="DM Sans" font-weight="500" font-size="40" fill="#f5f3ff" fill-opacity="0.8">
                         "SkSL and Shadertoy, drawn by Skia"

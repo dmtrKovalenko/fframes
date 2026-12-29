@@ -1,0 +1,173 @@
+import type { CanvasKit, RuntimeEffect, Shader, Surface } from "canvaskit-wasm";
+import type { ShaderDraw, ShaderRenderer } from "./renderer.js";
+
+// CanvasKit exposes uniform offsets but does not list the child shaders.
+// SkSL binds these in declaration order.
+function children(source: string) {
+  const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
+  return Array.from(
+    code.matchAll(/\buniform\s+shader\s+(\w+)\s*;/g),
+    m => m[1]
+  );
+}
+
+function uniforms(
+  effect: RuntimeEffect,
+  draw: ShaderDraw,
+  width: number,
+  height: number
+) {
+  const values = new Map(draw.uniforms);
+  values.set("iTime", draw.time);
+  values.set("iTimeDelta", draw.time_delta);
+  values.set("iFrame", draw.frame);
+  values.set("iResolution", [width, height, 1]);
+  const packed = new Float32Array(effect.getUniformFloatCount());
+  for (let i = 0; i < effect.getUniformCount(); i++) {
+    const value = values.get(effect.getUniformName(i));
+    if (value === undefined || typeof value === "string") continue;
+    const { slot, columns, rows } = effect.getUniform(i);
+    const parts = typeof value === "number" ? [value] : value;
+    if (parts.length === columns * rows) packed.set(parts, slot);
+  }
+  return packed;
+}
+
+/**
+ * Run Rust SkSL and Shadertoy layers on a CanvasKit WebGL surface.
+ * Initialize CanvasKit once and share the factory across projects.
+ * No CanvasKit code is loaded by the player or the headless renderer.
+ *
+ * @example
+ * const kit = await CanvasKitInit({ locateFile: () => wasmUrl });
+ * const renderer = await loadRenderer(import("./video.js"), { shaders: skiaShaders(kit) });
+ */
+export function skiaShaders(kit: CanvasKit): () => ShaderRenderer {
+  let shared: ReturnType<typeof openSurface> | undefined;
+  let users = 0;
+  return () => {
+    users++;
+    let disposed = false;
+    return {
+      draw(...args) {
+        if (disposed) throw new Error("Shader renderer has been disposed");
+        const surface = (shared ??= openSurface(kit));
+        try {
+          if (!surface.lost()) {
+            const canvas = surface.draw(...args);
+            if (!surface.lost()) return canvas;
+          }
+        } finally {
+          if (surface.lost()) {
+            shared = undefined;
+            surface.dispose();
+          }
+        }
+        throw new DOMException(
+          "WebGL context lost while drawing a shader",
+          "WebGLContextLostError"
+        );
+      },
+      dispose() {
+        if (disposed) return;
+        disposed = true;
+        if (--users === 0) {
+          shared?.dispose();
+          shared = undefined;
+        }
+      },
+    };
+  };
+}
+
+function openSurface(kit: CanvasKit): ShaderRenderer & { lost(): boolean } {
+  const canvas = document.createElement("canvas");
+  const handle = kit.GetWebGLContext(canvas, {
+    majorVersion: 2,
+    antialias: 0,
+  });
+  const context = handle > 0 ? kit.MakeWebGLContext(handle) : null;
+  if (!context) {
+    if (handle > 0) kit.deleteContext(handle);
+    throw new Error("Skia shader rendering requires WebGL 2");
+  }
+  const gl = canvas.getContext("webgl2");
+  let surface: Surface | null = null;
+  const effects = new Map<string, RuntimeEffect>();
+  function compile(source: string) {
+    const cached = effects.get(source);
+    if (cached) return cached;
+    let message = "";
+    const effect = kit.RuntimeEffect.Make(source, error => {
+      message = error;
+    });
+    if (!effect) throw new Error("Cannot compile shader: " + message);
+    effects.set(source, effect);
+    return effect;
+  }
+
+  return {
+    lost: () => !gl || gl.isContextLost(),
+    draw(layer, width, height, scale, images) {
+      const w = Math.max(1, Math.round(width * scale));
+      const h = Math.max(1, Math.round(height * scale));
+      if (!surface || canvas.width !== w || canvas.height !== h) {
+        surface?.dispose();
+        canvas.width = w;
+        canvas.height = h;
+        surface = kit.MakeOnScreenGLSurface(context, w, h, kit.ColorSpace.SRGB);
+        if (!surface) throw new Error("Cannot create a Skia shader surface");
+      }
+      const effect = compile(layer.shader);
+      const packed = uniforms(effect, layer, width, height);
+      const inputs: Shader[] = [];
+      const paint = new kit.Paint();
+      let shader: Shader | undefined;
+      try {
+        const values = new Map(layer.uniforms);
+        for (const name of children(layer.shader)) {
+          const url = values.get(name);
+          const source = typeof url === "string" && images.get(url);
+          if (!source) throw new Error("Missing shader image: " + name);
+          const image = kit.MakeImageFromCanvasImageSource(source);
+          try {
+            inputs.push(
+              image.makeShaderOptions(
+                kit.TileMode.Clamp,
+                kit.TileMode.Clamp,
+                kit.FilterMode.Linear,
+                kit.MipmapMode.None
+              )
+            );
+          } finally {
+            image.delete();
+          }
+        }
+        shader = inputs.length
+          ? effect.makeShaderWithChildren(packed, inputs)
+          : effect.makeShader(packed);
+        if (!shader) throw new Error("Skia rejected the shader uniforms");
+        paint.setShader(shader);
+        const target = surface.getCanvas();
+        target.clear(kit.TRANSPARENT);
+        target.save();
+        target.scale(w / width, h / height);
+        target.drawRect(kit.XYWHRect(0, 0, width, height), paint);
+        target.restore();
+        surface.flush();
+        return canvas;
+      } finally {
+        paint.delete();
+        shader?.delete();
+        for (const input of inputs) input.delete();
+      }
+    },
+    dispose() {
+      for (const effect of effects.values()) effect.delete();
+      surface?.dispose();
+      context.releaseResourcesAndAbandonContext();
+      context.delete();
+      kit.deleteContext(handle);
+    },
+  };
+}

@@ -481,8 +481,8 @@ impl Frame {
     /// Video frame is decoded and timebase (fps) is synced with the target fframe's video frame.
     /// Each frame shows the source frame at `(seconds - start_from) * speed`.
     ///
-    /// **Make sure this function is not working in the editor for now. Editor will automatically fallback to
-    /// `{your_video_file}.{your_extension}_fallback.{jpg|png}` image file for preview if it exists
+    /// The browser decodes video through `WebCodecs`. While seeking, the player
+    /// can show `input.editor_fallback_image` until the requested frame arrives.
     pub fn get_synced_video_frame<'media>(
         &self,
         ctx: &crate::FFramesContext<'_, 'media>,

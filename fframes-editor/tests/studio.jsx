@@ -1,0 +1,766 @@
+import * as React from "react";
+import {
+  load_audio_wasm_callback,
+  renderEditor,
+} from "../dist/fframes-editor.js";
+import { createRenderer, loadRenderer } from "../dist/renderer.js";
+import {
+  Input,
+  BlobSource,
+  ALL_FORMATS,
+  CanvasSink,
+  Output,
+  BufferTarget,
+  CanvasSource,
+  WebMOutputFormat,
+  AudioBufferSink,
+} from "mediabunny";
+
+const meta = {
+  name: "Test::Studio",
+  width: 640,
+  height: 360,
+  fps: 12,
+  durationInFrames: 12,
+  hasAudio: true,
+  audioMap: [{ name: "tone.wav", start: 0, end: 12 }],
+  scenesTimeline: [
+    { name: "Intro", start: 0, end: 6 },
+    { name: "Outro", start: 6, end: 12 },
+  ],
+};
+async function makeClip() {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 64;
+  const context = canvas.getContext("2d");
+  const target = new BufferTarget();
+  const output = new Output({ target, format: new WebMOutputFormat() });
+  const source = new CanvasSource(canvas, { codec: "vp9", bitrate: 200000 });
+  output.addVideoTrack(source);
+  await output.start();
+  // A delayed first packet, fractional milliseconds and two clips of one file.
+  for (let i = 0; i < 32; i++) {
+    context.fillStyle = `rgb(${i >= 12 ? 255 : 0}, ${i >= 6 && i < 12 ? 255 : 0}, ${i % 2 ? 232 : 0})`;
+    context.fillRect(0, 0, 64, 64);
+    await source.add(i ? i / meta.fps : 0.04, 1 / meta.fps);
+  }
+  source.close();
+  await output.finalize();
+  return URL.createObjectURL(new Blob([target.buffer], { type: "video/webm" }));
+}
+
+function render(frame) {
+  const clip = window.__fframes_get_video_frame(
+    bridge.clipName,
+    Number(frame),
+    false
+  );
+  const inset = window.__fframes_get_video_frame(
+    bridge.clipName,
+    14 + Math.floor(Number(frame) * 1.5),
+    false
+  );
+  const layer = [clip, inset]
+    .map((source, i) =>
+      source
+        ? `<image x="${200 + i * 80}" y="200" width="64" height="64" href="${source.url}"/>`
+        : ""
+    )
+    .join("");
+  // The second half needs SVG for the overlay. Both paths must retain the video.
+  const opacity = Number(frame) >= 6 ? ' opacity="0.7"' : "";
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360">
+    ${layer}
+    <rect width="640" height="180" fill="red"/>
+    <text x="50" y="90" fill="white" font-family="Arial" font-size="42"${opacity}>Frame ${frame}</text>
+  </svg>`;
+}
+const bridge = {
+  prepare: async () => meta,
+  render_frame: render,
+  render_preview_frame: render,
+  add_video_source_placeholder(_name, path) {
+    // The Rust bridge requests frames by the basename of the registered path.
+    this.clipName = path.split("/").pop();
+  },
+  populate_static_fonts_db_with_static_fonts() {},
+  get_static_font_data_by_index: () => null,
+  get_static_audio_data_by_index: i =>
+    i
+      ? null
+      : {
+          name: "tone.wav",
+          sample_rate: 48000,
+          fltp_data: Float32Array.from(
+            { length: 48000 },
+            (_, j) => 0.1 * Math.sin(j * 0.1)
+          ),
+        },
+};
+let clipUrl;
+async function mount() {
+  clipUrl = await makeClip();
+  return renderEditor(bridge, {
+    dynamicMediaFolder: { "./clip.webm": clipUrl },
+    initialValues: { color: "red" },
+    Controls({ update }) {
+      const [label] = React.useState("Blue");
+      return (
+        <button type="button" onClick={() => update({ color: "blue" })}>
+          {label}
+        </button>
+      );
+    },
+    transformFrame: (svg, { color }) => svg.replace("red", color),
+  });
+}
+const mounted = mount();
+window.testReady = mounted.then(async editor => {
+  await editor.ready;
+  window.editor = editor;
+  // Both standalone bridges and the mounted editor use the same filename.
+  await Promise.all(
+    [2, 3].map(async seconds => {
+      const renderer = createRenderer({
+        ...bridge,
+        get_static_audio_data_by_index: i =>
+          i
+            ? null
+            : {
+                name: "tone.wav",
+                sample_rate: 48000,
+                fltp_data: new Float32Array(48000 * seconds),
+              },
+        async prepare() {
+          await Promise.resolve();
+          if ((await load_audio_wasm_callback("tone.wav")) !== seconds)
+            throw Error("Used another project's audio");
+          return meta;
+        },
+      });
+      try {
+        await renderer.ready;
+      } finally {
+        renderer.dispose();
+      }
+    })
+  );
+});
+window.pixelAtSource = async (x = 200, channel = 1) => {
+  const url = document
+    .querySelector(`#editor-preview image[x="${x}"]`)
+    ?.getAttribute("href");
+  if (!url) return -1;
+  const picture = new Image();
+  picture.src = url;
+  await picture.decode();
+  const context = document.createElement("canvas").getContext("2d");
+  context.drawImage(picture, 0, 0);
+  return context.getImageData(20, 20, 1, 1).data[channel];
+};
+window.testRender = async (format, renderer = "auto") => {
+  const editor = await mounted;
+  const pending = editor.render({ format, renderer });
+  editor.update({ color: "red" });
+  const blob = await pending;
+  editor.update({ color: "blue" });
+  const input = new Input({
+    source: new BlobSource(blob),
+    formats: ALL_FORMATS,
+  });
+  try {
+    const video = await input.getPrimaryVideoTrack();
+    const audio = await input.getPrimaryAudioTrack();
+    const sound = await new AudioBufferSink(audio).getBuffer(0.2);
+    if (!sound?.buffer.getChannelData(0).some(value => Math.abs(value) > 0.01))
+      throw Error("Missing audio samples");
+    const frames = [];
+    for await (const item of new CanvasSink(video).canvases()) {
+      const pixel = item.canvas.getContext("2d").getImageData(2, 2, 1, 1).data;
+      if (pixel[2] < 200) throw Error("Wrong color");
+      const ctx = item.canvas.getContext("2d");
+      const [, green, blue] = ctx.getImageData(220, 220, 1, 1).data;
+      const [red, , insetBlue] = ctx.getImageData(300, 220, 1, 1).data;
+      if (
+        green > 150 !== frames.length >= 6 ||
+        blue > 120 !== Boolean(frames.length % 2) ||
+        red < 220 ||
+        insetBlue > 120 !== Boolean(Math.floor(frames.length * 1.5) % 2)
+      )
+        throw Error("Wrong video source frame " + frames.length);
+      frames.push(item.timestamp);
+      if (Math.abs(item.timestamp - (frames.length - 1) / meta.fps) > 0.002)
+        throw Error("Unexpected timestamp at frame " + frames.length);
+    }
+    return [video.codec, audio.codec, frames.length, frames.at(-1)];
+  } finally {
+    input.dispose();
+  }
+};
+window.testDecoderCancel = async () => {
+  const original = window.fetch;
+  const controller = new AbortController();
+  let request;
+  window.fetch = (url, init) => {
+    if (String(url) !== clipUrl) return original(url, init);
+    request = init.signal;
+    return new Promise((_, reject) => {
+      request.addEventListener("abort", () => reject(request.reason), {
+        once: true,
+      });
+      queueMicrotask(() => controller.abort());
+    });
+  };
+  try {
+    const render = window.editor.render({
+      format: "webm",
+      signal: controller.signal,
+    });
+    const error = await Promise.race([
+      render.catch(reason => reason),
+      new Promise(resolve => setTimeout(resolve, 3000)),
+    ]);
+    if (!request?.aborted || error !== controller.signal.reason)
+      throw Error("Cancellation left a video request pending");
+  } finally {
+    window.fetch = original;
+  }
+};
+
+window.testCancel = async () => {
+  const editor = await mounted;
+  const controller = new AbortController();
+  try {
+    await editor.render({
+      format: "webm",
+      signal: controller.signal,
+      onProgress: () => controller.abort(),
+    });
+  } catch (error) {
+    return error.name;
+  }
+};
+
+window.disposeWhileLoading = () => {
+  const url = URL.createObjectURL(
+    new Blob(["WEBVTT\n\n"], { type: "text/vtt" })
+  );
+  const pending = renderEditor(
+    {
+      ...bridge,
+      add_subtitles_source() {
+        throw Error("Used a disposed bridge");
+      },
+    },
+    { dynamicMediaFolder: { "./late.vtt": url } }
+  );
+  pending.dispose();
+  return pending.ready
+    .then(
+      () => "ready",
+      error => error.name
+    )
+    .finally(() => URL.revokeObjectURL(url));
+};
+
+function gradient() {
+  return '<svg xmlns="http://www.w3.org/2000/svg" width="180" height="320" viewBox="0 0 180 320"><defs><linearGradient id="ramp"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs><rect width="180" height="320" fill="url(#ramp)"/></svg>';
+}
+
+window.testPlayers = async () => {
+  const host = document.createElement("main");
+  host.style.cssText = "width:700px;height:520px";
+  document.body.append(host);
+  const shadow = host.attachShadow({ mode: "open" });
+  shadow.append(document.querySelector("style").cloneNode(true));
+  const events = [];
+  let mixers = 0;
+  let released = 0;
+  let fail = true;
+  const source = {
+    ...bridge,
+    render_frame: gradient,
+    render_preview_frame: gradient,
+    create_audio_mixer() {
+      mixers++;
+      return {
+        mix() {},
+        free() {
+          released++;
+        },
+      };
+    },
+  };
+  const player = renderEditor(source, {
+    container: shadow,
+    initialValues: { title: "First" },
+    volume: 30,
+    muted: true,
+    hideDock: true,
+    transformFrame(svg, values, i) {
+      if (fail && i > 0) throw Error("Broken frame");
+      return svg;
+    },
+    onFrame: i => events.push(i),
+    onPlay: () => events.push("play"),
+    onPause: () => events.push("pause"),
+    onEnded: () => events.push("ended"),
+    onError: error => events.push(error.message),
+    onChange: values => events.push(values.title),
+  });
+  await player.ready;
+  window.other = {
+    events,
+    shadow,
+    player,
+    get mixers() {
+      return mixers;
+    },
+    get released() {
+      return released;
+    },
+    recover() {
+      fail = false;
+      player.update({ title: "Edited" });
+      player.setMuted(false);
+      player.setPlaybackRate(2);
+      player.setLoop(false);
+      player.seek(4);
+      player.play();
+    },
+  };
+};
+
+window.testEmbed = async () => {
+  const host = document.createElement("main");
+  host.style.cssText = "width:800px;height:640px";
+  document.body.append(host);
+  document.documentElement.dataset.theme = "light";
+  const embedded = renderEditor(
+    {
+      ...bridge,
+      render_frame: gradient,
+      render_preview_frame: gradient,
+      prepare: async () => ({
+        ...meta,
+        width: 180,
+        height: 320,
+        durationInFrames: 30,
+        name: "Test::Portrait",
+        scenesTimeline: [{ name: "Only scene", start: 0, end: 30 }],
+        audioMap: [
+          { name: "tone.wav", start: 6, end: 18 },
+          { name: "tone.wav", start: 12, end: 24 },
+        ],
+      }),
+    },
+    { container: host, theme: "dark", logo: <span>Custom mark</span> }
+  );
+  await embedded.ready;
+  embedded.seek(15);
+  window.embedded = embedded;
+};
+
+window.testStream = async cancel => {
+  const data = new Uint8Array(2_000_000);
+  let length = 0;
+  let state = "open";
+  const failure = new Error("Disk full");
+  let interrupted = false;
+  const stream = new WritableStream({
+    write(chunk, sink) {
+      if (cancel === "failure") throw failure;
+      if (cancel === "pending") {
+        return new Promise((_, reject) => {
+          sink.signal.addEventListener(
+            "abort",
+            () => {
+              interrupted = true;
+              reject(sink.signal.reason);
+            },
+            { once: true }
+          );
+          queueMicrotask(() => controller.abort());
+          setTimeout(
+            () => reject(Error("Write never received cancellation")),
+            3000
+          );
+        });
+      }
+      data.set(chunk.data, chunk.position);
+      length = Math.max(length, chunk.position + chunk.data.length);
+    },
+    close() {
+      state = "closed";
+    },
+    abort() {
+      state = "aborted";
+    },
+  });
+  const controller = new AbortController();
+  const progress = [];
+  try {
+    await window.embedded.renderTo(stream, {
+      format: "webm",
+      signal: controller.signal,
+      onProgress: fraction => {
+        if (fraction <= (progress.at(-1) ?? 0))
+          throw Error("Progress went backwards");
+        progress.push(fraction);
+        if (cancel === true) controller.abort();
+      },
+    });
+  } catch (error) {
+    if (stream.locked || (cancel === "pending" && !interrupted)) throw error;
+    if (cancel === "failure" && error === failure) return "failed";
+    if (error === controller.signal.reason && cancel) return state;
+    throw error;
+  }
+  if (stream.locked || state !== "closed" || progress.at(-1) !== 1)
+    throw Error("Incomplete stream");
+  const input = new Input({
+    source: new BlobSource(new Blob([data.subarray(0, length)])),
+    formats: ALL_FORMATS,
+  });
+  try {
+    const video = await input.getPrimaryVideoTrack();
+    const audio = await input.getPrimaryAudioTrack();
+    const sound = new AudioBufferSink(audio);
+    for (const seconds of [0.2, 0.65, 1.25, 1.85, 2.25]) {
+      const sample = await sound.getBuffer(seconds);
+      const audible = sample?.buffer
+        .getChannelData(0)
+        .some(value => Math.abs(value) > 0.01);
+      if (audible !== (seconds > 0.5 && seconds < 2))
+        throw Error("Incorrect audio at " + seconds);
+    }
+    let frames = 0;
+    for await (const item of new CanvasSink(video).canvases()) {
+      const ctx = item.canvas.getContext("2d");
+      if (
+        ctx.getImageData(5, 100, 1, 1).data[0] < 200 ||
+        ctx.getImageData(170, 100, 1, 1).data[2] < 200
+      )
+        throw Error("Missing SVG gradient");
+      frames++;
+    }
+    return frames;
+  } finally {
+    input.dispose();
+  }
+};
+
+async function checkColor(blob, channel, expected = meta.durationInFrames) {
+  const input = new Input({
+    source: new BlobSource(blob),
+    formats: ALL_FORMATS,
+  });
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    let count = 0;
+    for await (const { canvas } of new CanvasSink(track).canvases()) {
+      const pixel = canvas.getContext("2d").getImageData(1, 1, 1, 1).data;
+      if (
+        pixel[channel] < 220 ||
+        pixel[(channel + 1) % 3] > 20 ||
+        pixel[(channel + 2) % 3] > 20
+      )
+        throw Error("Leaked data between jobs at frame " + count);
+      count++;
+    }
+    if (count !== expected) throw Error("Incomplete render");
+  } finally {
+    input.dispose();
+  }
+}
+
+window.testModules = async () => {
+  let initialized = false;
+  let released = 0;
+  let sampleRate;
+  let fail = true;
+  const module = Promise.resolve({
+    async default() {
+      initialized = true;
+    },
+    create_wasm_bridge() {
+      if (!initialized) throw Error("Created bridge before initialization");
+      return {
+        ...bridge,
+        add_audio_source(_name, rate) {
+          sampleRate = rate;
+        },
+        async prepare() {
+          if (fail) throw "Missing input";
+          return meta;
+        },
+        free() {
+          released++;
+        },
+      };
+    },
+  });
+  const error = await loadRenderer(module).catch(reason => reason);
+  if (
+    !(error instanceof Error) ||
+    error.message !== "Missing input" ||
+    released !== 1
+  )
+    throw Error(
+      "Failed project did not release its bridge and report the error"
+    );
+  fail = false;
+  const video = await loadRenderer(module, {
+    dynamicMediaFolder: { "audio.mp3": "/audio.mp3" },
+  });
+  if (sampleRate !== 44100) throw Error("Resampled before audio analysis");
+  if ((await video.ready).durationInFrames !== 12) throw Error("Wrong project");
+  video.dispose();
+  video.dispose();
+  if (released !== 2) throw Error("Expected exactly one release per project");
+};
+
+window.testRenderer = async () => {
+  const source = {
+    ...bridge,
+    get_static_audio_data_by_index: () => null,
+    prepare: async () => ({
+      ...meta,
+      audioMap: [],
+      scenesTimeline: [],
+      width: 64,
+      height: 64,
+    }),
+    render_frame: () =>
+      '<svg xmlns="http://www.w3.org/2000/svg"><rect width="64" height="64"/></svg>',
+  };
+  source.render_preview_frame = source.render_frame;
+  const renderer = createRenderer(source, {
+    editFrame(svg, data) {
+      svg.querySelector("rect").setAttribute("fill", data.style.fill);
+    },
+  });
+  const original = { style: { fill: "red" } };
+  let progress = 0;
+  const config = { format: "webm" };
+  const initial = renderer.render(original, config);
+  const player = renderEditor(renderer, {
+    initialValues: original,
+    onRenderProgress: value => {
+      progress = value;
+    },
+    logo: false,
+    presets: [{ label: "Red", values: original }],
+  });
+  original.style.fill = "blue";
+  await player.ready;
+  if (document.querySelector(".ff-project-logo, .ff-counter img"))
+    throw Error("Logo was not hidden");
+  const saved = player.getValues();
+  saved.style.fill = "lime";
+  if (player.getValues().style.fill !== "red")
+    throw Error("Player values leaked");
+  const green = renderer.render(saved, config);
+  player.update(original);
+  const blue = player.render(config);
+  player.reset();
+  if (player.getValues().style.fill !== "red")
+    throw Error("Reset lost initial values");
+  await Promise.all([
+    initial.then(blob => checkColor(blob, 0)),
+    green.then(blob => checkColor(blob, 1)),
+    blue.then(blob => checkColor(blob, 2)),
+  ]);
+  if (progress !== 1) throw Error("Missing player render progress");
+
+  const direct = renderer.render(original, config);
+  const fromPlayer = player.render(config);
+  player.dispose();
+  const reason = await fromPlayer.then(
+    () => "success",
+    err => err.name
+  );
+  if (reason !== "AbortError")
+    throw Error("Disposing the player did not cancel its job");
+  await checkColor(await direct, 2);
+  await checkColor(await renderer.render(saved, config), 1);
+
+  const attached = renderEditor(renderer, { initialValues: original });
+  await attached.ready;
+  renderer.dispose();
+  renderer.dispose();
+  if (document.getElementById("fframes-editor"))
+    throw Error("Detached UI still mounted");
+  const disposed = await renderer.render(saved).then(
+    () => "success",
+    err => err.name
+  );
+  if (disposed !== "AbortError") throw Error("Disposed renderer accepted work");
+  if (window.__fframes_get_video_frame) throw Error("Leaked WASM callback");
+};
+
+window.testParameters = async () => {
+  let legacyError;
+  try {
+    createRenderer({ ...bridge, parameter_schema: () => '{"params":[]}' });
+  } catch (error) {
+    legacyError = error;
+  }
+  if (!legacyError?.message.includes("Rebuild"))
+    throw Error("An outdated bridge must not silently ignore the input");
+  const defaults = {
+    title: "Default",
+    frames: 12,
+    color: "#ff0000",
+    align: "RIGHT",
+  };
+  const parameters = [
+    { name: "title", type: "string", control: "text" },
+    {
+      name: "frames",
+      type: "integer",
+      control: "slider",
+      range: [1, 12],
+      step: 1,
+    },
+    { name: "color", type: "string", control: "color" },
+    { name: "greeting", type: "string", control: "text" },
+    {
+      name: "align",
+      type: "string",
+      control: "select",
+      choices: ["left", "right"],
+    },
+    { name: "dark", type: "boolean", control: "checkbox" },
+    { name: "accent", type: "string", control: "color" },
+    { name: "size", type: "integer", control: "slider", range: [1, 8] },
+  ].map(p => ({
+    choices: [],
+    ...p,
+    default: defaults[p.name] ?? null,
+    value: defaults[p.name] ?? null,
+  }));
+
+  let active = defaults;
+  let snapshots = 0;
+  function metadata(data) {
+    return {
+      ...meta,
+      name: "Test::Parameters",
+      hasAudio: false,
+      audioMap: [],
+      durationInFrames: data.frames,
+      scenesTimeline: data.frames === 12 ? meta.scenesTimeline : [],
+    };
+  }
+  function frame(data) {
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360">
+      <rect width="640" height="360" fill="${data.color}"/><text y="80">${data.title}</text>
+    </svg>`;
+  }
+  const project = createRenderer({
+    ...bridge,
+    get_static_audio_data_by_index: () => null,
+    parameter_schema: () => JSON.stringify({ params: parameters }),
+    prepare: async () => metadata(defaults),
+    render_frame: () => frame(active),
+    render_preview_frame: () => frame(active),
+    async update_params(json) {
+      const data = { ...defaults, ...JSON.parse(json) };
+      if (data.frames < 1) throw Error("Invalid frame count");
+      await new Promise(resolve => setTimeout(resolve, 8));
+      active = data;
+      return metadata(data);
+    },
+    snapshot_params(json) {
+      const data = { ...defaults, ...JSON.parse(json) };
+      snapshots++;
+      return {
+        prepare: async () => metadata(data),
+        render_frame() {
+          if (data.title === "trap") throw new WebAssembly.RuntimeError("trap");
+          return frame(data);
+        },
+        free() {
+          snapshots--;
+          if (data.title === "trap")
+            throw Error(
+              "attempted to take ownership of Rust value while it was borrowed"
+            );
+        },
+      };
+    },
+  });
+  const player = renderEditor(project);
+  player.update({ title: "Before ready" });
+  await player.ready;
+  if (active.title !== "Before ready") throw Error("Lost early edit");
+  player.seek(10);
+  player.update({ title: "First" });
+  player.update({ title: "Second" });
+  player.update({ title: "Last" });
+  const config = { format: "webm" };
+  const trap = await project
+    .render({ title: "trap" }, config)
+    .catch(error => error);
+  if (!(trap instanceof WebAssembly.RuntimeError))
+    throw Error("Lost WASM frame error");
+  const first = project.render(
+    { ...project.defaults, frames: 6, color: "#0000ff" },
+    config
+  );
+  const second = player.render(config);
+  await Promise.all([
+    first.then(blob => checkColor(blob, 2, 6)),
+    second.then(blob => checkColor(blob, 0)),
+  ]);
+  if (active.title !== "Last" || snapshots !== 0)
+    throw Error("Stale parameter snapshot");
+  const controller = new AbortController();
+  const error = await project
+    .render(project.defaults, {
+      ...config,
+      signal: controller.signal,
+      onProgress: () => controller.abort(),
+    })
+    .then(
+      () => null,
+      reason => reason
+    );
+  if (error?.name !== "AbortError" || snapshots !== 0)
+    throw Error("Leaked cancelled snapshot");
+  window.parameterPlayer = player;
+  window.parameterProject = project;
+};
+
+window.testEarlyAbort = async () => {
+  let release;
+  const waiting = new Promise(resolve => {
+    release = resolve;
+  });
+  const renderer = createRenderer({ ...bridge, prepare: () => waiting });
+  const job = new AbortController();
+  let aborted;
+  const stream = new WritableStream({
+    write() {
+      throw Error("Wrote a frame before media was ready");
+    },
+    abort(error) {
+      aborted = error;
+    },
+  });
+  const promise = renderer.renderTo({}, stream, { signal: job.signal });
+  if (!stream.locked) throw Error("File was left open for other writers");
+  job.abort();
+  const error = await promise.catch(reason => reason);
+  if (error !== aborted || error?.name !== "AbortError" || stream.locked)
+    throw Error("Cancelling before ready must abort and release the file");
+  release(meta);
+  await renderer.ready;
+  const unsupported = await renderer
+    .render({}, { format: "invalid" })
+    .catch(reason => reason);
+  if (!(unsupported instanceof TypeError))
+    throw Error("Invalid format silently changed");
+  renderer.dispose();
+};

@@ -86,7 +86,8 @@ pub struct AudioTimelineSamples(pub(crate) usize);
 
 impl AudioTimelineUnit for AudioTimelineSamples {
     fn from_frames(frames: usize, tb: &TimeBase) -> Self {
-        AudioTimelineSamples(frames * tb.sample_rate / tb.fps)
+        // The product can exceed 32 bits for ordinary videos on wasm32.
+        AudioTimelineSamples((frames as u64 * tb.sample_rate as u64 / tb.fps as u64) as usize)
     }
     fn from_seconds(seconds: f64, tb: &TimeBase) -> Self {
         AudioTimelineSamples((seconds.max(0.) * tb.sample_rate as f64).round() as usize)
@@ -98,7 +99,7 @@ impl AudioTimelineUnit for AudioTimelineSamples {
         AudioTimelineSamples(val)
     }
     fn to_frames(&self, tb: &TimeBase) -> usize {
-        self.0 * tb.fps / tb.sample_rate
+        (self.0 as u64 * tb.fps as u64 / tb.sample_rate as u64) as usize
     }
     fn to_seconds(&self, tb: &TimeBase) -> f64 {
         self.0 as f64 / tb.sample_rate as f64

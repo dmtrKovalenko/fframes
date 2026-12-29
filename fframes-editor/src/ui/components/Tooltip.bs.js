@@ -47,7 +47,7 @@ function Tooltip(Props) {
                 }), React.createElement(ReactTooltip.Portal, {
                   children: React.createElement(ReactTooltip.Content, {
                         children: null,
-                        className: "z-50 flex max-w-[300px] select-none items-center gap-2 rounded-md bg-gray-700 px-2 py-0.5 text-sm text-gray-0 shadow-md animate-tooltip-in",
+                        className: "ff-tooltip z-50 flex max-w-[300px] select-none items-center gap-2 rounded-md bg-gray-700 px-2 py-0.5 text-sm text-gray-0 shadow-md animate-tooltip-in",
                         sideOffset: 8
                       }, content, shortcut !== undefined ? React.createElement("kbd", {
                               className: "font-sans text-xs text-gray-300"

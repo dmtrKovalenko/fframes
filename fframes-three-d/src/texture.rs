@@ -138,6 +138,17 @@ impl Texture {
         }
     }
 
+    /// A color texture from an embedded image or nested SVG in the browser.
+    /// An external URL has no synchronous pixel data and renders transparent.
+    #[cfg(target_arch = "wasm32")]
+    pub fn from_image(image: &fframes_media::ImageData<'_>) -> Self {
+        image
+            .get_container_bytes()
+            .ok()
+            .and_then(|bytes| Self::decode(&bytes).ok())
+            .unwrap_or_else(|| Self::from_rgba8(1, 1, &[0; 4], true))
+    }
+
     /// Decodes a PNG, JPEG or WebP image of linear data: a normal, roughness, metalness or
     /// ambient occlusion map.
     pub fn decode_linear(bytes: &[u8]) -> Result<Self, image::ImageError> {

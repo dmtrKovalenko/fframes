@@ -797,9 +797,7 @@ impl<'s> App<'s> {
         self.pressed = control.filter(|control| {
             matches!(
                 control,
-                Control::PreviousFrame
-                    | Control::NextFrame
-                    | Control::Back
+                Control::Back
                     | Control::PlayPause
                     | Control::Forward
                     | Control::Loop
@@ -824,8 +822,6 @@ impl<'s> App<'s> {
                 }
             }
             Some(Control::Review(i)) => self.review_action(Action::View(i)),
-            Some(Control::PreviousFrame) => self.step(frame - 1),
-            Some(Control::NextFrame) => self.step(frame + 1),
             Some(Control::Back) => self.seek_to_frame(frame - second),
             Some(Control::Forward) => self.seek_to_frame(frame + second),
             Some(control @ (Control::Seek | Control::Timeline)) => {
@@ -966,7 +962,7 @@ impl ApplicationHandler<FrameReady> for App<'_> {
                 let height = StudioLayout::window_height(
                     video_height as f32,
                     available as f32,
-                    self.config.studio.audio_rows(),
+                    self.config.studio.tracks(),
                 );
                 (f64::from(self.config.window_size.width), f64::from(height))
             };

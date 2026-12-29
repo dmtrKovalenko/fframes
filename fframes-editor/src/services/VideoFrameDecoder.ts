@@ -1,127 +1,126 @@
-import { Input, CanvasSink, UrlSource, ALL_FORMATS } from "mediabunny";
+import {
+  Input,
+  CanvasSink,
+  UrlSource,
+  ALL_FORMATS,
+  type InputVideoTrack,
+  type WrappedCanvas,
+} from "mediabunny";
+
+/** Use the same retry and cancellation policy for probing and decoding. */
+export function videoInput(url: string, signal: AbortSignal) {
+  const source = new UrlSource(url, {
+    getRetryDelay: attempts =>
+      !signal.aborted && attempts === 1 ? 0.25 : null,
+    fetchFn(resource, init) {
+      // Keep Mediabunny's range cancellation and also interrupt a stalled
+      // request before the first response headers arrive.
+      const combined =
+        init?.signal &&
+        "any" in AbortSignal &&
+        typeof AbortSignal.any === "function"
+          ? AbortSignal.any([init.signal, signal])
+          : signal;
+      return fetch(resource, { ...init, signal: combined });
+    },
+  });
+  return new Input({ source, formats: ALL_FORMATS });
+}
+
+// One forward cursor per simultaneous clip. The two canvases belong to the
+// current frame and the next one, even when another clip reads the same file.
+class ClipCursor {
+  private readonly sink: CanvasSink;
+  private sequence?: ReturnType<CanvasSink["canvases"]>;
+  private current?: WrappedCanvas;
+  private next?: WrappedCanvas;
+  private position = 0;
+
+  constructor(track: InputVideoTrack) {
+    this.sink = new CanvasSink(track, { alpha: true, poolSize: 2 });
+  }
+
+  async read(time: number) {
+    if (!this.sequence || time < this.position || time - this.position > 1) {
+      await this.sequence?.return();
+      this.sequence = this.sink.canvases(time);
+      this.current = this.next = undefined;
+    }
+    this.position = time;
+    while (!this.current || this.current.timestamp < time) {
+      if (!this.next) {
+        const result = await this.sequence.next();
+        if (result.done) break;
+        this.next = result.value;
+      }
+      if (this.current && this.next.timestamp > time) break;
+      this.current = this.next;
+      this.next = undefined;
+    }
+    return (this.current?.canvas as HTMLCanvasElement | undefined) ?? null;
+  }
+
+  dispose() {
+    void this.sequence?.return().catch(() => {});
+    this.sequence = this.current = this.next = undefined;
+  }
+}
 
 export class VideoFrameDecoder {
-  private input: Input | null = null;
-  private sink: CanvasSink | null = null;
-  private width: number = 0;
-  private height: number = 0;
-  private initialized: boolean = false;
-  private failed: boolean = false;
+  private input?: Input;
+  private track?: InputVideoTrack;
+  private first = 0;
+  private ticks = 0;
+  private transparent = false;
+  private readonly clips: ClipCursor[] = [];
 
-  isAvailable(): boolean {
-    return typeof VideoDecoder !== "undefined";
-  }
-
-  isFailed(): boolean {
-    return this.failed;
-  }
-
-  async initialize(videoUrl: string): Promise<void> {
-    if (!this.isAvailable()) {
+  async initialize(videoUrl: string, signal: AbortSignal) {
+    if (typeof VideoDecoder === "undefined")
       throw new Error("WebCodecs is not available in this browser");
-    }
-
     try {
-      const source = new UrlSource(videoUrl);
-      this.input = new Input({ source, formats: ALL_FORMATS });
-
-      const videoTrack = await this.input.getPrimaryVideoTrack();
-      if (!videoTrack) {
-        throw new Error("No video track found");
-      }
-
-      const canDecode = await videoTrack.canDecode();
-      if (!canDecode) {
-        const codec = videoTrack.codec;
-        const internalId = videoTrack.internalCodecId;
+      this.input = videoInput(videoUrl, signal);
+      const track = await this.input.getPrimaryVideoTrack();
+      if (!track) throw new Error("No video track found");
+      if (!(await track.canDecode()))
         throw new Error(
-          `Codec not supported by this browser (${internalId || codec || "unknown"})`
+          `Codec not supported by this browser (${(await track.getInternalCodecId()) || (await track.getCodec()) || "unknown"})`
         );
-      }
-
-      this.sink = new CanvasSink(videoTrack, { alpha: true, poolSize: 4 });
-      this.width = videoTrack.codedWidth;
-      this.height = videoTrack.codedHeight;
-      this.initialized = true;
+      this.ticks = await track.getTimeResolution();
+      this.first = await track.getFirstTimestamp();
+      this.transparent = await track.canBeTransparent();
+      signal.throwIfAborted();
+      this.track = track;
     } catch (error) {
-      this.failed = true;
       this.dispose();
       throw error;
     }
   }
 
-  private async decodeToCanvas(
-    timeSeconds: number
-  ): Promise<HTMLCanvasElement | null> {
-    if (!this.initialized || !this.sink) {
-      return null;
-    }
-
-    const wrapped = await this.sink.getCanvas(timeSeconds);
-    if (!wrapped) return null;
-
-    // The sink recycles its canvases (`poolSize`), so copy the frame out
-    // before the next decode overwrites it.
-    const srcCanvas = wrapped.canvas as HTMLCanvasElement;
-    const tmp = document.createElement("canvas");
-    tmp.width = srcCanvas.width;
-    tmp.height = srcCanvas.height;
-    const ctx = tmp.getContext("2d");
-    if (!ctx) return null;
-    ctx.drawImage(srcCanvas, 0, 0);
-    return tmp;
+  /** Read a clip serially. The canvas stays valid until its next read. */
+  async decodeToCanvas(pts: number, fps: number, slot: number) {
+    if (!this.track) return null;
+    // WebM timestamps are usually stored in milliseconds. Asking even a
+    // fraction of a tick early would select the preceding frame.
+    const ticks = this.ticks;
+    const time = Math.max(this.first, Math.round((pts * ticks) / fps) / ticks);
+    const clip = (this.clips[slot] ??= new ClipCursor(this.track));
+    return clip.read(time);
   }
 
-  /**
-   * Decodes one frame into a blob URL. The caller owns the URL and must
-   * revoke it (see `VideoFrameBufferManager.evictOldFrames`).
-   */
-  async decodeFrameAtTime(timeSeconds: number): Promise<string | null> {
-    try {
-      const canvas = await this.decodeToCanvas(timeSeconds);
-      if (!canvas) return null;
-
-      const blob = await new Promise<Blob | null>(resolve =>
-        canvas.toBlob(resolve, "image/jpeg", 0.85)
-      );
-      if (!blob) return null;
-
-      // Ownership of the URL passes to the caller, which revokes it.
-      return URL.createObjectURL(blob);
-    } catch (error) {
-      console.warn(`Frame decode error at ${timeSeconds}s:`, error);
-      return null;
-    }
+  /** The caller owns the URL and must revoke it when the frame is evicted. */
+  async decodeFrame(pts: number, fps: number, slot: number) {
+    const canvas = await this.decodeToCanvas(pts, fps, slot);
+    if (!canvas) return null;
+    const blob = await new Promise<Blob | null>(resolve =>
+      canvas.toBlob(resolve, this.transparent ? "image/png" : "image/jpeg", 0.9)
+    );
+    return blob && URL.createObjectURL(blob);
   }
 
-  async decodeFrameAsDataUrl(timeSeconds: number): Promise<string | null> {
-    try {
-      const canvas = await this.decodeToCanvas(timeSeconds);
-      if (!canvas) return null;
-      return canvas.toDataURL("image/jpeg", 0.85);
-    } catch (error) {
-      console.warn(`Poster frame decode error at ${timeSeconds}s:`, error);
-      return null;
-    }
-  }
-
-  getWidth(): number {
-    return this.width;
-  }
-
-  getHeight(): number {
-    return this.height;
-  }
-
-  dispose(): void {
-    if (this.input) {
-      try {
-        this.input.dispose();
-      } catch {}
-      this.input = null;
-    }
-
-    this.sink = null;
-    this.initialized = false;
+  dispose() {
+    for (const clip of this.clips) clip?.dispose();
+    this.clips.length = 0;
+    this.input?.dispose();
+    this.input = this.track = undefined;
   }
 }

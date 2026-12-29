@@ -1,11 +1,60 @@
+use std::{collections::HashMap, rc::Rc};
+
 use fframes::error::FFramesError;
 use fframes::{
-    AudioTimelineFrames, Duration, ResolvedAudioMap, ResolvedRenderingTimeline,
-    ResolvedScenesTimeline, Scenes, ScenesWithAudio, StaticMediaProvider, TimeBase, Video,
+    AudioMixer, AudioTimelineFrames, AudioTimelineSamples, Duration, DynamicMediaProvider,
+    ResolvedAudioMap, ResolvedRenderingTimeline, ResolvedScenesTimeline, Scenes, ScenesWithAudio,
+    StaticMediaProvider, TimeBase, Video,
 };
 use futures::future::join_all;
-use std::collections::HashMap;
 use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
+
+// The native mixer borrows the input channels. Keep their immutable snapshot
+// alive across JS calls without copying a project's media for every render.
+self_cell::self_cell! {
+    struct Mixer {
+        owner: Rc<DynamicMediaProvider<'static>>,
+        #[covariant]
+        dependent: AudioMixer,
+    }
+}
+
+/// An independent stereo mix with its own effect and lookahead limiter state.
+#[wasm_bindgen]
+pub struct WebAudioMixer(Mixer);
+
+impl WebAudioMixer {
+    pub(crate) fn new(
+        media: Rc<DynamicMediaProvider<'static>>,
+        map: &ResolvedAudioMap<AudioTimelineSamples>,
+        rate: usize,
+        samples: usize,
+    ) -> Result<Self, JsValue> {
+        let mixer = Mixer::new(media, |media| {
+            AudioMixer::new(
+                Some(map),
+                Some(media.as_ref()),
+                rate,
+                0..samples,
+                samples,
+                fframes::AudioMixOptions::default(),
+            )
+        });
+        if let Some(file) = mixer.borrow_dependent().missing_files().first() {
+            return Err(JsValue::from_str(&format!("Missing audio: {file}")));
+        }
+        Ok(Self(mixer))
+    }
+}
+
+#[wasm_bindgen]
+impl WebAudioMixer {
+    /// Write a block at an absolute sample offset. A seek resets the limiter.
+    pub fn mix(&mut self, start: usize, left: &mut [f32], right: &mut [f32]) {
+        self.0
+            .with_dependent_mut(|_, mixer| mixer.render(start, left, right));
+    }
+}
 
 #[wasm_bindgen(module = "@fframes/editor")]
 extern "C" {
@@ -27,7 +76,7 @@ impl AudioData {
             fframes::AudioData::Lazy => panic!("Lazy audio is not supported in wasm"),
         };
 
-        // The editor plays one channel: mix stereo files down instead of dropping the right.
+        // The media panel uses mono waveforms. The mixer keeps both original channels.
         let fltp_data = match &preloaded_data.right {
             Some(right) => {
                 let mixed: Vec<f32> = preloaded_data
@@ -86,10 +135,10 @@ async fn resolve_used_media_durations<'a, 'media: 'a, TStaticMedia: StaticMediaP
         .unwrap_or_default();
 
     if let Some(duration_audios) = duration.used_audio_files() {
-        all_used_files.extend(duration_audios.into_iter());
+        all_used_files.extend(duration_audios);
     }
     if let Some(duration_audios) = scene_audios.used_audio_files() {
-        all_used_files.extend(duration_audios.into_iter());
+        all_used_files.extend(duration_audios);
     }
 
     // The editor registers video metadata while `prepare` is already
@@ -104,7 +153,7 @@ async fn resolve_used_media_durations<'a, 'media: 'a, TStaticMedia: StaticMediaP
     {
         match resolve_video_duration(file) {
             Some(seconds) => {
-                video_durations.insert(file.to_string(), seconds as f64);
+                video_durations.insert(file.to_string(), f64::from(seconds));
             }
             None => all_used_files.push(file),
         }
@@ -125,7 +174,7 @@ async fn resolve_used_media_durations<'a, 'media: 'a, TStaticMedia: StaticMediaP
             // if audio is not static than we need to fetch and load it through the browser xhr
             static_audio
                 .map(|audio| {
-                    duration_map.insert(file.to_string(), audio.duration_in_seconds() as f64);
+                    duration_map.insert(file.to_string(), f64::from(audio.duration_in_seconds()));
                 })
                 .is_none()
         })
@@ -143,7 +192,7 @@ async fn resolve_used_media_durations<'a, 'media: 'a, TStaticMedia: StaticMediaP
     )
     .await
     .into_iter()
-    .zip(all_used_files.into_iter())
+    .zip(all_used_files)
     .try_for_each(|(js_value, file)| match js_value {
         Ok(val) => val
             .as_f64()
@@ -159,11 +208,9 @@ async fn resolve_used_media_durations<'a, 'media: 'a, TStaticMedia: StaticMediaP
     Ok(duration_map)
 }
 
-pub async fn prepare_video_with_audio<
-    'a,
-    TVideo: Video,
-    TStaticMedia: StaticMediaProvider<'static>,
->(
+/// Legacy timeline resolver for bridges that fetch audio through the editor
+/// callback. New bridges should register media and use [`crate::WasmEditor::prepare`].
+pub async fn prepare_video_with_audio<TVideo: Video, TStaticMedia: StaticMediaProvider<'static>>(
     video: &TVideo,
     tb: &TimeBase,
     static_media: &'static TStaticMedia,

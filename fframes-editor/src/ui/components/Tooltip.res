@@ -48,7 +48,7 @@ let make = (~children: React.element, ~content, ~shortcut: option<string>=?, ~as
     <RadixTooltip.Portal>
       <RadixTooltip.Content
         sideOffset={8}
-        className="z-50 flex max-w-[300px] select-none items-center gap-2 rounded-md bg-gray-700 px-2 py-0.5 text-sm text-gray-0 shadow-md animate-tooltip-in">
+        className="ff-tooltip z-50 flex max-w-[300px] select-none items-center gap-2 rounded-md bg-gray-700 px-2 py-0.5 text-sm text-gray-0 shadow-md animate-tooltip-in">
         {content}
         {switch shortcut {
         | Some(shortcut) =>

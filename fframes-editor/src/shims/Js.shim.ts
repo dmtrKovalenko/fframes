@@ -1,5 +1,7 @@
 export type Js_Dict_t<T> = { [id: string]: T };
 
+export type Js_Error_t = Error;
+
 export type Js_BigInt_t = bigint;
 
 export type Js_Promise_t<T> = Promise<T>;

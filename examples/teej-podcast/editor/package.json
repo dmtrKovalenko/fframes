@@ -5,7 +5,9 @@
     "dev": "vite"
   },
   "dependencies": {
-    "@fframes/editor": "workspace:*"
+    "@fframes/editor": "workspace:*",
+    "react": "^19.x",
+    "react-dom": "^19.x"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.1",

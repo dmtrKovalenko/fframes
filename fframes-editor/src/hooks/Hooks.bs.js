@@ -3,7 +3,6 @@
 import * as Curry from "rescript/lib/es6/curry.js";
 import * as React from "react";
 import * as UseDimensions from "./useDimensions.bs.js";
-import * as UseEditorLayout from "./useEditorLayout.bs.js";
 
 function useEvent(fn) {
   var ref = React.useRef(fn);
@@ -54,28 +53,10 @@ var getDimensions = UseDimensions.getDimensions;
 
 var useDimensions = UseDimensions.useDimensions;
 
-var min_timeline_height = UseEditorLayout.min_timeline_height;
-
-var min_media_controls_width = UseEditorLayout.min_media_controls_width;
-
-var emptySize = UseEditorLayout.emptySize;
-
-var sizeToStyle = UseEditorLayout.sizeToStyle;
-
-var calculatePreviewSize = UseEditorLayout.calculatePreviewSize;
-
-var useEditorLayout = UseEditorLayout.useEditorLayout;
-
 export {
   DocumentEvent ,
   getDimensions ,
   useDimensions ,
-  min_timeline_height ,
-  min_media_controls_width ,
-  emptySize ,
-  sizeToStyle ,
-  calculatePreviewSize ,
-  useEditorLayout ,
   useEvent ,
   useToggle ,
   

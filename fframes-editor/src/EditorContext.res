@@ -1,12 +1,7 @@
-open Webapi
-
-module DocumentEvent = Dom.EventTarget.Impl(Dom.Window)
-
-@genType
 type editorContext = {
-  wasmController: WasmController.t,
   videoMeta: WasmController.videoMeta,
   options: WasmController.options,
+  media: Belt.Map.String.t<MediaLoader.processedMedia>,
   @uncurry
   usePlayer: unit => (Player.state, Player.action => unit),
 }
@@ -28,19 +23,7 @@ module MakeEditorContext = (Wasm: WasmController.WasmBridge) => {
 
   @react.component @genType
   let make = (~children) => {
-    React.useLayoutEffect0(() => {
-      Some(
-        MediaLoader.MediaLoaderObserver.subscribe(state => {
-          let player = PlayerObserver.get()
-
-          if state.allMediaLoaded && player.playState === CantPlay {
-            PlayerObserver.dispatch(AllowPlay)
-            PlayerObserver.dispatch(NewFrame(player.frame))
-          }
-        }),
-      )
-    })
-
+    React.useEffect0(() => Some(PlayerObserver.AudioRuntime.dispose))
     let usePlayer = () => {
       (PlayerObserver.useObservable(), PlayerObserver.dispatch)
     }
@@ -49,10 +32,10 @@ module MakeEditorContext = (Wasm: WasmController.WasmBridge) => {
       providerElement,
       {
         "value": Some({
-          wasmController: Wasm.controller,
           videoMeta: Wasm.videoMeta,
           usePlayer: usePlayer,
           options: Wasm.options,
+          media: Wasm.media,
         }),
         "children": children,
       },
@@ -62,14 +45,20 @@ module MakeEditorContext = (Wasm: WasmController.WasmBridge) => {
 
 @genType.as("EditorContext")
 let makeEditorContextComponent = (
-  ~wasmController: WasmController.t,
+  ~renderFrame: (int, bool) => string,
   ~videoMeta: WasmController.videoMeta,
   ~options: WasmController.options,
+  ~entries: array<(string, MediaLoader.processedMedia)>,
+  ~notify: (string, int) => unit,
+  ~onError: Js.Error.t => unit,
 ) => {
   module Bridge = {
-    let controller = wasmController
+    let renderFrame = renderFrame
     let videoMeta = videoMeta
     let options = options
+    let media = Belt.Map.String.fromArray(entries)
+    let notify = notify
+    let onError = onError
   }
 
   module Context = MakeEditorContext(Bridge)

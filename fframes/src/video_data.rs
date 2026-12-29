@@ -35,7 +35,7 @@ pub struct VideoFrameData {
 }
 
 /// Function pointer type for resolving video frames from JS.
-/// Called synchronously during render_frame to get a decoded frame.
+/// Called synchronously during `render_frame` to get a decoded frame.
 /// The last argument tells whether the frame is requested for a timeline
 /// preview (which only needs the poster and must not steer the decode queue).
 #[cfg(target_arch = "wasm32")]
@@ -43,11 +43,11 @@ pub type VideoFrameResolver = fn(&str, i64, bool) -> Option<VideoFrameData>;
 
 #[cfg(target_arch = "wasm32")]
 thread_local! {
-    static VIDEO_FRAME_RESOLVER: Cell<Option<VideoFrameResolver>> = Cell::new(None);
+    static VIDEO_FRAME_RESOLVER: Cell<Option<VideoFrameResolver>> = const { Cell::new(None) };
 }
 
 /// Set the video frame resolver callback. Called once during editor setup.
-/// The resolver is invoked synchronously from WASM during render_frame.
+/// The resolver is invoked synchronously from WASM during `render_frame`.
 #[cfg(target_arch = "wasm32")]
 pub fn set_video_frame_resolver(resolver: VideoFrameResolver) {
     VIDEO_FRAME_RESOLVER.with(|r| r.set(Some(resolver)));
@@ -95,8 +95,7 @@ pub struct SyncVideoFrameInput<'media> {
     /// The speed is constant: each speed of a file has its own decoder, and the
     /// renderer keeps the 4 used last.
     pub speed: f32,
-    /// The wasm preview editor is not supporting decoding video frames in runtime
-    /// so this allows to provide a fallback image for the debugging
+    /// Optional poster for the web player while its decoder is seeking.
     pub editor_fallback_image: Option<&'media ImageData<'media>>,
 }
 
@@ -422,27 +421,16 @@ impl VideoDecodersWorker {
         ctx: &FFramesContext<'_, 'media>,
         options: &SyncVideoFrameInput<'media>,
     ) -> crate::error::Result<Option<SourceFrame<'media>>> {
-        let Some(metadata) = media_ref.metadata else {
-            return Ok(None);
-        };
-
-        // The editor decodes on the grid of the video's frames.
-        let speed = i64::from(PlaybackSpeed::new(options.speed).thousandths());
-        let scale = i64::from(PlaybackSpeed::SCALE);
-        let offset = (offset * speed + scale - 1) / scale;
-
-        let last_frame_to_display_image = metadata.duration * ctx.time_base.fps as f32;
-        if offset > last_frame_to_display_image as i64 && !options.looping {
-            return Ok(None);
-        }
-
-        Ok(editor_frame(
+        let speed = f64::from(PlaybackSpeed::new(options.speed).thousandths())
+            / f64::from(PlaybackSpeed::SCALE);
+        self.get_frame_at_source(
             media_ref,
-            metadata,
-            offset,
+            offset as f64 * speed / ctx.time_base.fps as f64,
+            options.looping.then_some(0.0),
+            0,
             ctx,
             options.editor_fallback_image,
-        ))
+        )
     }
 
     /// The frame at `seconds` of the file in the editor: the frame of the decode queue
@@ -462,17 +450,15 @@ impl VideoDecodersWorker {
             return Ok(None);
         };
         let duration = f64::from(metadata.duration);
-        let seconds = match loop_start {
-            Some(loop_start) if duration > loop_start => {
-                loop_start + (seconds - loop_start).rem_euclid(duration - loop_start)
-            }
-            _ => seconds,
-        };
-        if seconds >= duration {
-            return Ok(None);
+        if !duration.is_finite() || duration <= 0.0 {
+            return Err(crate::error::FFramesError::UserError(
+                "Cannot seek a video without a finite positive duration".to_owned(),
+            ));
         }
-
-        let offset = (seconds * ctx.time_base.fps as f64).round() as i64;
+        let Some(offset) = editor_source_frame(seconds, duration, loop_start, &ctx.time_base)
+        else {
+            return Ok(None);
+        };
         Ok(editor_frame(
             media_ref,
             metadata,
@@ -569,6 +555,27 @@ impl VideoDecodersWorker {
     }
 }
 
+/// Loop in source time before sampling the editor's frame grid. Metadata is
+/// stored as f32, so exact multiples can fall just short of the loop boundary.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn editor_source_frame(
+    seconds: f64,
+    duration: f64,
+    loop_start: Option<f64>,
+    time_base: &crate::TimeBase,
+) -> Option<i64> {
+    let tolerance = seconds.abs().max(duration) * f64::from(f32::EPSILON);
+    let position = if let Some(start) = loop_start.filter(|&start| start < duration) {
+        let t = start + (seconds - start).rem_euclid(duration - start);
+        if duration - t <= tolerance { start } else { t }
+    } else if seconds + tolerance >= duration {
+        return None;
+    } else {
+        seconds
+    };
+    i64::try_from(time_base.seconds_to_frames(position)).ok()
+}
+
 /// The frame at `offset` (frames of the video's fps) from the editor's decode queue, or
 /// the fallback image while it is not decoded.
 #[cfg(target_arch = "wasm32")]
@@ -582,7 +589,7 @@ fn editor_frame<'f>(
     use crate::media::{ImageMetadata, OwnedSharedString};
 
     // Call into JS to get a decoded video frame from the buffer manager.
-    // The callback is synchronous — it returns a buffered frame or None.
+    // The callback returns a buffered frame or None synchronously.
     if let Some(filename) = media_ref.path.file_name().map(|f| f.to_string_lossy()) {
         let is_preview = matches!(ctx.mode, crate::FFramesMode::EditorTimelinePreview);
         let frame_data = VIDEO_FRAME_RESOLVER.with(|resolver| {
@@ -601,7 +608,7 @@ fn editor_frame<'f>(
                 fallback_image: ImageData::new_from_web_source(
                     OwnedSharedString::new_owned(preview_source.to_owned()),
                     data.url,
-                    format!("__video_frame_{}_{}", filename, offset),
+                    format!("__video_frame_{filename}_{offset}"),
                     ImageMetadata {
                         width: data.width,
                         height: data.height,
@@ -622,6 +629,23 @@ fn editor_frame<'f>(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod decoder_pool_tests {
     use super::*;
+
+    #[test]
+    fn editor_seeks_use_the_same_frame_grid_at_every_loop() {
+        let tb = crate::TimeBase {
+            fps: 30,
+            sample_rate: 48_000,
+        };
+        let duration = f64::from(137.0_f32 / 30.0);
+        let frame = |offset: f64, start| editor_source_frame(offset / 30.0, duration, start, &tb);
+        assert_eq!(frame(0.5, None), Some(0));
+        assert_eq!(frame(136.9, None), Some(136));
+        assert_eq!(frame(137.0, None), None);
+        assert_eq!(frame(137.0, Some(0.0)), Some(0));
+        assert_eq!(frame(304.0, Some(0.0)), Some(30));
+        assert_eq!(frame(137.0, Some(1.0)), Some(30));
+        assert_eq!(frame(244.0, Some(1.0)), Some(30));
+    }
 
     #[test]
     fn clips_age_out_without_evicting_active_layers_or_in_flight_work() {

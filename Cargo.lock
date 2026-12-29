@@ -230,6 +230,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "arm-bridge"
+version = "1.5.0"
+dependencies = [
+ "arm-example",
+ "fframes-editor-controller",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "arm-example"
 version = "1.5.0"
 dependencies = [
@@ -1300,6 +1309,7 @@ dependencies = [
  "getrandom 0.2.15",
  "js-sys",
  "lazy_static",
+ "self_cell",
  "serde-wasm-bindgen",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -1341,7 +1351,6 @@ dependencies = [
 name = "fframes-media-dir-macro"
 version = "1.5.0"
 dependencies = [
- "base64 0.22.1",
  "bytemuck",
  "fframes-media",
  "proc-macro-crate",
@@ -3706,6 +3715,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "self_cell"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813"
+
+[[package]]
 name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4058,6 +4073,15 @@ name = "strsim"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
+
+[[package]]
+name = "svg-in-3d-bridge"
+version = "1.5.0"
+dependencies = [
+ "fframes-editor-controller",
+ "svg-in-3d-example",
+ "wasm-bindgen",
+]
 
 [[package]]
 name = "svg-in-3d-example"

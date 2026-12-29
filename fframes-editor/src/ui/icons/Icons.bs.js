@@ -33,10 +33,6 @@ var AnimationIcon = {};
 
 var FontIcon = {};
 
-var ListViewIcon = {};
-
-var GridViewIcon = {};
-
 var PlusIcon = {};
 
 var MinusIcon = {};
@@ -60,8 +56,6 @@ export {
   CaptionsIcon ,
   AnimationIcon ,
   FontIcon ,
-  ListViewIcon ,
-  GridViewIcon ,
   PlusIcon ,
   MinusIcon ,
   ImageIcon ,

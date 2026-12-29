@@ -1,0 +1,130 @@
+// A single host application loads independently compiled video projects.
+import { loadRenderer, renderEditor } from "@fframes/editor";
+import { skiaShaders } from "@fframes/editor/skia";
+import "@fframes/editor/dist/fframes-editor.css";
+import CanvasKitInit from "canvaskit-wasm";
+
+let kit;
+let renderer;
+let player;
+
+window.checkMissingBackend = async () => {
+  const url = "/shaders/index.js";
+  const video = await loadRenderer(import(url), { lockFps: 1 });
+  try {
+    const ui = renderEditor(video);
+    const error = await ui.ready.then(() => "", String);
+    if (!error.includes("skiaShaders"))
+      throw Error("Missing shader setup was hidden: " + error);
+    ui.dispose();
+    const output = await video
+      .render({}, { format: "webm" })
+      .then(() => "", String);
+    if (!output.includes("skiaShaders"))
+      throw Error("Render accepted a missing backend: " + output);
+  } finally {
+    video.dispose();
+  }
+};
+
+window.checkUniforms = () => {
+  const create = skiaShaders(kit);
+  const backend = create();
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  const draw = {
+    shader: `uniform int iFrame; uniform int index; uniform float3 iResolution;
+      uniform float iTime; uniform float iTimeDelta; uniform shader photo;
+      half4 main(float2 p) {
+        if (iFrame != 7 || index != 3 || iTime != 2.0 || iTimeDelta != 0.5 ||
+            iResolution.x != 64.0 || iResolution.y != 32.0) return half4(1, 0, 0, 1);
+        return photo.eval(p);
+      }`,
+    uniforms: [
+      ["index", 3],
+      ["photo", "source"],
+    ],
+    frame: 7,
+    time: 2,
+    time_delta: 0.5,
+  };
+  ctx.fillStyle = "lime";
+  ctx.fillRect(0, 0, 64, 32);
+  try {
+    const result = backend.draw(
+      draw,
+      64,
+      32,
+      0.5,
+      new Map([["source", canvas]])
+    );
+    ctx.drawImage(result, 0, 0);
+    if (result.width !== 32 || ctx.getImageData(0, 0, 1, 1).data[1] < 245)
+      throw Error("Incorrect shader uniforms or child image");
+    const other = create();
+    const images = new Map([["source", canvas]]);
+    const shared = other.draw(draw, 64, 32, 0.5, images);
+    other.dispose();
+    if (shared !== result)
+      throw Error("Projects created separate WebGL contexts");
+    const loss = result.getContext("webgl2").getExtension("WEBGL_lose_context");
+    if (loss) {
+      loss.loseContext();
+      let error;
+      try {
+        backend.draw(draw, 64, 32, 0.5, images);
+      } catch (e) {
+        error = e;
+      }
+      if (error?.name !== "WebGLContextLostError")
+        throw Error("Lost WebGL context produced a blank frame");
+      const fresh = backend.draw(draw, 64, 32, 0.5, images);
+      ctx.clearRect(0, 0, 32, 16);
+      ctx.drawImage(fresh, 0, 0);
+      if (ctx.getImageData(0, 0, 1, 1).data[1] < 245)
+        throw Error("WebGL context did not recover");
+    }
+  } finally {
+    backend.dispose();
+  }
+};
+
+window.openProject = async (name, fps, dynamicMediaFolder) => {
+  const options = { lockFps: fps, dynamicMediaFolder };
+  if (name === "shaders" || name === "neon-triangle") {
+    kit ??= await CanvasKitInit({ locateFile: () => "/canvaskit.wasm" });
+    options.shaders = skiaShaders(kit);
+  }
+  renderer = await loadRenderer(import(`/${name}/index.js`), options);
+  player = renderEditor(renderer);
+  return player.ready;
+};
+
+window.closeProject = () => renderer.dispose();
+window.seek = frame => player.seek(frame);
+window.edit = changes => player.update(changes);
+window.resetProject = () => player.reset();
+
+window.renderProject = async () => {
+  const data = player.getValues();
+  player.dispose();
+  try {
+    let progress = 0;
+    const blob = await renderer.render(data, {
+      format: "webm",
+      onProgress(fraction) {
+        if (fraction <= progress || fraction > 1)
+          throw Error("Invalid progress");
+        progress = fraction;
+      },
+    });
+    if (progress !== 1) throw Error("Unfinished render");
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = "render.webm";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  } finally {
+    renderer.dispose();
+  }
+};

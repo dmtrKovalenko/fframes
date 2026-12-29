@@ -6,7 +6,10 @@
   },
   "type": "module",
   "dependencies": {
-    "@fframes/editor": "workspace:*"
+    "@fframes/editor": "workspace:*",
+    "react": "^19.x",
+    "react-dom": "^19.x",
+    "canvaskit-wasm": "^0.42.0"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.1",

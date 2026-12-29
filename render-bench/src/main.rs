@@ -629,10 +629,7 @@ fn main() {
     {
         use hello_world_example::{HelloWorldMedia, HelloWorldVideo};
         let media = HelloWorldMedia::prepare().unwrap();
-        let video = HelloWorldVideo {
-            media: &media,
-            slug: "Renderer!",
-        };
+        let video = HelloWorldVideo::with_slug(&media, "Renderer!");
         bench.run(Spec::new("hello-world", 5), &video, &media);
     }
 
@@ -761,10 +758,10 @@ fn main() {
                     audio_track: "beta.mp3",
                     media: &marketing_media,
                 }),
-                hello_world_video: Arc::new(HelloWorldVideo {
-                    media: &hello_media,
-                    slug: "Hello, Beta!",
-                }),
+                hello_world_video: Arc::new(HelloWorldVideo::with_slug(
+                    &hello_media,
+                    "Hello, Beta!",
+                )),
                 podcast_video: Arc::new(PodcastVideo {
                     duck_audio: "beta.mp3",
                     goose_audio: "beta.mp3",

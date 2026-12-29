@@ -18,10 +18,12 @@ wasm-bindgen = { workspace = true, features = ["serde-serialize"] }
 js-sys = "0.3.77"
 futures = "0.3.31"
 serde-wasm-bindgen = "0.6.5"
+self_cell = "1.2.2"
 fframes = { workspace = true }
 getrandom = { version = "0.2.15", features = ["js"] }
 
 [features]
+params = ["fframes/params"]
 # Optional SVG word-caption renderer; subtitle parsing is always available.
 captions = ["fframes/captions"]
 # Lottie `.json` files of the dynamic media folder (`fframes/lottie`)

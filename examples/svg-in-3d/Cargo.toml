@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 # `3d`: `fframes::three_d`; `wgpu`: the 3D renders on the GPU
-fframes = { workspace = true, features = ["3d", "wgpu"] }
+fframes = { workspace = true, features = ["3d"] }
 
 # Skia on Metal on macOS, on Vulkan everywhere else.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -20,7 +20,7 @@ fframes_native_player = { workspace = true, features = ["vulkan", "audio"] }
 
 [features]
 default = ["renderer"]
-renderer = ["fframes/compile-time-svgtree", "fframes/cli"]
+renderer = ["fframes/compile-time-svgtree", "fframes/cli", "fframes/wgpu"]
 
 [lib]
 name = "svg_in_3d_example"

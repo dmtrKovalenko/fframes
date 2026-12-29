@@ -98,18 +98,6 @@ module FontIcon = {
     "Text"
 }
 
-module ListViewIcon = {
-  @react.component @module("@openai/apps-sdk-ui/components/Icon")
-  external make: (~className: string=?, @as("aria-hidden") ~ariaHidden: bool=?) => React.element =
-    "VideoList"
-}
-
-module GridViewIcon = {
-  @react.component @module("@openai/apps-sdk-ui/components/Icon")
-  external make: (~className: string=?, @as("aria-hidden") ~ariaHidden: bool=?) => React.element =
-    "VideoGrid"
-}
-
 module PlusIcon = {
   @react.component @module("@openai/apps-sdk-ui/components/Icon")
   external make: (~className: string=?, @as("aria-hidden") ~ariaHidden: bool=?) => React.element =

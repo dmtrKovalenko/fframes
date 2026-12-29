@@ -35,6 +35,7 @@ clap = { version = "4.5", features = ["derive", "unstable-ext"], optional = true
 
 # fframes dependencies
 usvgr.workspace = true
+svgr = { workspace = true, optional = true }
 svgr-macro.workspace = true
 fframes-media.workspace = true
 fframes-media-dir-macro.workspace = true
@@ -43,7 +44,6 @@ fframes_three_d = { workspace = true, optional = true }
 
 # these are renderer/encoder specific dependnecies
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-svgr = { workspace = true, optional = true }
 rayon = "1.5.1"
 colored = "2"
 futures = "0.3.24"
@@ -63,6 +63,7 @@ criterion = "0.5"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2.100"
+image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg", "webp"] }
 # The capture of converter warnings for `diagnostics`. Native targets use `fframes::log`.
 log = "0.4"
 
@@ -70,7 +71,7 @@ log = "0.4"
 # by default we enable only platform specific encoders that 
 # would be always populated by the platform sysroot itself
 default = ["cpu_renderer"]
-cpu_renderer = ["svgr"]
+cpu_renderer = ["svgr", "dep:image"]
 # `fframes::cli`: a ready made command line (render, frames, contact sheets, inspect, audio)
 cli = ["cpu_renderer", "params"]
 # Shared clap controls for native binaries and the WASM editor.

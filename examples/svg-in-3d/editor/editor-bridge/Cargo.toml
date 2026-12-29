@@ -1,0 +1,17 @@
+[package]
+name = "svg-in-3d-bridge"
+version = "1.5.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "lib.rs"
+
+[dependencies]
+fframes-editor-controller = { path = "../../../../fframes-editor-controller" }
+svg-in-3d-example = { path = "../..", default-features = false }
+wasm-bindgen.workspace = true
+
+[lints]
+workspace = true

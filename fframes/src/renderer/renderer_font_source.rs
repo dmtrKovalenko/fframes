@@ -1,4 +1,4 @@
-use crate::usvgr::fontdb::{self, Family, Query, Weight};
+use crate::usvgr::fontdb;
 use crate::{FontFace, FontStretch, FontStyle};
 use parking_lot::RwLock;
 use std::collections::HashMap;
@@ -184,27 +184,13 @@ impl<'a> crate::FontSource<'a> for RendererFontSource {
         font_style: FontStyle,
         font_stretch: FontStretch,
     ) -> Option<Box<dyn FontFace<'a> + 'a>> {
-        let font_id = self.fontdb.query(&Query {
-            families: &[Family::Name(font_name)],
-            weight: Weight(font_weight),
-            style: match font_style {
-                FontStyle::Normal => fontdb::Style::Normal,
-                FontStyle::Italic => fontdb::Style::Italic,
-                FontStyle::Oblique => fontdb::Style::Oblique,
-            },
-            stretch: match font_stretch {
-                FontStretch::ExtraCondensed => fontdb::Stretch::ExtraCondensed,
-                FontStretch::UltraCondensed => fontdb::Stretch::UltraCondensed,
-                FontStretch::Condensed => fontdb::Stretch::Condensed,
-                FontStretch::SemiCondensed => fontdb::Stretch::SemiCondensed,
-                FontStretch::Normal => fontdb::Stretch::Normal,
-                FontStretch::SemiExpanded => fontdb::Stretch::SemiExpanded,
-                FontStretch::Expanded => fontdb::Stretch::Expanded,
-                FontStretch::ExtraExpanded => fontdb::Stretch::ExtraExpanded,
-                FontStretch::UltraExpanded => fontdb::Stretch::UltraExpanded,
-            },
-        })?;
-
+        let font_id = crate::query_font(
+            &self.fontdb,
+            font_name,
+            font_weight,
+            font_style,
+            font_stretch,
+        )?;
         Some(Box::new(RendererFont(self.load_face(font_id)?)))
     }
 

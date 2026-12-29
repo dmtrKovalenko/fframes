@@ -144,7 +144,10 @@ impl<'a, 'media: 'a> FFramesContext<'a, 'media> {
     ///   return pixels or, on Vulkan with the `wgpu` feature, a texture that stays on the GPU.
     /// - An svgr tree without `{}` renders once per render and size. Later calls return the
     ///   same image.
-    /// - `None` in the editor, and when the tree does not convert (the problem is logged).
+    /// - The WASM editor uses the built-in CPU renderer when enabled. Nested
+    ///   images need embedded bytes or a data URL. Network URLs cannot be
+    ///   fetched synchronously while rendering a texture.
+    /// - Returns `None` without a rasterizer or when the tree cannot be converted.
     /// - `<image href>` of the image needs the `compile-time-svgtree` feature.
     ///
     /// To show a [`Scene`](crate::Scene) at its own time, render it into an `<svg>`.
@@ -168,11 +171,97 @@ impl<'a, 'media: 'a> FFramesContext<'a, 'media> {
     ) -> Option<ImageData<'static>> {
         #[cfg(not(target_arch = "wasm32"))]
         return crate::svgr_image::render_svgr(svgr, width, height);
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", feature = "cpu_renderer"))]
+        {
+            let divisor = (crate::media::WEB_IMAGE_DIVISOR.get() / 2).max(1);
+            let width = width.div_ceil(divisor);
+            let height = height.div_ceil(divisor);
+            let empty = usvgr::fontdb::Database::new();
+            let fonts = self
+                .font_source
+                .and_then(FontSource::font_db)
+                .unwrap_or(&empty);
+            let xml = usvgr::roxmltree::Document::parse(&svgr.value)
+                .inspect_err(|e| crate::log::warn!("render_svgr cannot read the tree: {e}"))
+                .ok()?;
+            let images = self.nested_images(&xml);
+            let options = usvgr::Options {
+                image_data: Some(&images),
+                ..Default::default()
+            };
+            let tree = usvgr::Tree::from_xmltree(&xml, &options, fonts)
+                .inspect_err(|e| crate::log::warn!("render_svgr cannot convert the tree: {e}"))
+                .ok()?;
+            let mut pixels = svgr::tiny_skia::Pixmap::new(width, height)?;
+            let context = svgr::Context::new_from_pixmap_unsafe(&pixels);
+            let size = tree.size();
+            svgr::render(
+                &tree,
+                usvgr::Transform::from_scale(
+                    width as f32 / size.width(),
+                    height as f32 / size.height(),
+                ),
+                &mut pixels.as_mut(),
+                &mut svgr::SvgrCache::none(),
+                &svgr::PixmapPool::new(),
+                &context,
+            );
+            Some(ImageData::from_web_png(
+                &pixels.encode_png().ok()?,
+                width,
+                height,
+            ))
+        }
+        #[cfg(all(target_arch = "wasm32", not(feature = "cpu_renderer")))]
         {
             let _ = (svgr, width, height);
             None
         }
+    }
+
+    // On wasm svgr is a string. usvgr resolves its image hrefs through this map.
+    #[cfg(all(target_arch = "wasm32", feature = "cpu_renderer"))]
+    fn nested_images(
+        &self,
+        xml: &usvgr::roxmltree::Document<'_>,
+    ) -> std::collections::HashMap<String, std::sync::Arc<usvgr::PreloadedImageData>> {
+        let mut images = std::collections::HashMap::new();
+        let mut media = None;
+        for node in xml.descendants().filter(|node| node.has_tag_name("image")) {
+            let Some(href) = node
+                .attribute("href")
+                .or_else(|| node.attribute(("http://www.w3.org/1999/xlink", "href")))
+            else {
+                continue;
+            };
+            if images.contains_key(href) {
+                continue;
+            }
+            let bytes = if href.starts_with("data:") || href.starts_with("fframes:asset-") {
+                crate::media::web_image_bytes(href).ok()
+            } else if let Some(provider) = self.media_source {
+                media
+                    .get_or_insert_with(|| provider.get_all_image_data())
+                    .iter()
+                    .find(|(img, name)| img.web_url == href || *name == href)
+                    .and_then(|(image, _)| image.get_container_bytes().ok())
+            } else {
+                None
+            };
+            let Some(image) = bytes.and_then(|bytes| image::load_from_memory(&bytes).ok()) else {
+                crate::log::warn!("render_svgr cannot resolve image {:.80}", href);
+                continue;
+            };
+            let rgba = image.into_rgba8();
+            let data = usvgr::PreloadedImageData::new(
+                format!("nested-{}", images.len()),
+                rgba.width(),
+                rgba.height(),
+                &rgba,
+            );
+            images.insert(href.to_owned(), std::sync::Arc::new(data));
+        }
+        images
     }
 
     /// Finds the scene layout and duration information based on the layout of defined in `define_scenes` of the `Video`.
