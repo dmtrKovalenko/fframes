@@ -65,10 +65,10 @@ pub fn soft_layer(
         for (n, cell) in row.iter_mut().enumerate() {
             *cell = mix(grid[top + n], grid[top + across + n], k);
         }
-        for (px, pixel) in line.chunks_exact_mut(4).enumerate() {
+        for (px, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let n = px / step;
             let color = mix(row[n], row[n + 1], (px % step) as f32 / step as f32);
-            pixel.copy_from_slice(&color.map(|v| (v + 0.5) as u8));
+            *pixel = color.map(|v| (v + 0.5) as u8);
         }
     }
     rgba_layer(key, w, h, &bytes, x, y)
