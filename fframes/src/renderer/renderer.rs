@@ -251,10 +251,15 @@ pub fn render<
 
     let output = output.as_ref();
     let gif = is_gif(output);
-    let fps = options.fps(TVideo::FPS)?;
-    if gif && !(1..=GIF_MAX_FPS).contains(&fps) {
-        return Err(super::FFramesRendererError::InvalidGifFps { fps });
-    }
+    let fps = if gif {
+        let fps = options.override_fps.unwrap_or(TVideo::FPS);
+        if !(1..=GIF_MAX_FPS).contains(&fps) {
+            return Err(super::FFramesRendererError::InvalidGifFps { fps });
+        }
+        fps
+    } else {
+        options.fps(TVideo::FPS)?
+    };
     let scenes = video.define_scenes();
 
     let FFramesRendererRuntime {

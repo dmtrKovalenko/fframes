@@ -299,9 +299,7 @@ impl Drop for Encoder {
                 // lookahead only to throw it away.
                 // An encoder can fail after the device session opened. Release
                 // it on every exit, but never write a trailer without a header.
-                if self.header_written {
-                    av_write_trailer(self.oc);
-                }
+                let _ = self.write_trailer();
                 self.video_stream.free();
 
                 if let Some(mut audio_stream) = self.audio_stream.take() {
@@ -333,6 +331,30 @@ pub enum EncoderOutput {
 }
 
 impl Encoder {
+    fn write_trailer(&mut self) -> RenderEncodingResult<()> {
+        if self.header_written {
+            // Even a failed write consumes the muxer state. Drop must not retry it.
+            self.header_written = false;
+            unsafe {
+                crate::ffmpeg_loggable_action!(av_write_trailer(self.oc));
+            }
+        }
+        Ok(())
+    }
+
+    /// Finish a flushed output explicitly so callers see errors from the last
+    /// buffered frame (notably GIF) and the file close.
+    pub(super) fn finish(mut self) -> RenderEncodingResult<()> {
+        self.write_trailer()?;
+        unsafe {
+            // avio_closep clears pb, so Drop only has the streams and context left.
+            if !(*self.oc).pb.is_null() {
+                crate::ffmpeg_loggable_action!(avio_closep(&raw mut (*self.oc).pb));
+            }
+        }
+        Ok(())
+    }
+
     pub unsafe fn new(
         output: EncoderOutput,
         width: i32,

@@ -86,17 +86,17 @@ fn check_animation<const FPS: usize>(frames: usize, override_fps: Option<usize>)
         .collect_frames()
         .unwrap();
     assert_eq!(decoded.len(), frames);
-    let mut elapsed_ms = 0;
+    let mut elapsed = std::time::Duration::ZERO;
     for (i, frame) in decoded.iter().enumerate() {
         let buffer = frame.buffer();
         assert_eq!(buffer.dimensions(), (16, 12));
         let [r, _, b, _] = buffer.get_pixel(8, 6).0;
         assert_eq!(b > r, i.is_multiple_of(2), "frame {i}");
-        let (ms, denominator) = frame.delay().numer_denom_ms();
-        elapsed_ms += ms / denominator;
+        elapsed += std::time::Duration::from(frame.delay());
+        let elapsed_ms = elapsed.as_secs_f64() * 1000.;
         let expected_ms = ((i + 1) * 1000) as f64 / override_fps.unwrap_or(FPS) as f64;
         assert!(
-            (f64::from(elapsed_ms) - expected_ms).abs() <= 5.,
+            (elapsed_ms - expected_ms).abs() <= 5.,
             "frame {i}: {elapsed_ms}ms"
         );
     }
@@ -120,13 +120,40 @@ fn gif_limits_are_checked_before_opening_the_output() {
         render(&path, &Alternating::<0>(1), cpu, &options),
         Err(FFramesRendererError::InvalidGifFps { fps: 0 })
     ));
-    let too_fast = RenderOptions {
-        override_fps: Some(60),
-        ..options
-    };
-    assert!(matches!(
-        render(&path, &Alternating::<15>(1), cpu, &too_fast),
-        Err(FFramesRendererError::InvalidGifFps { fps: 60 })
-    ));
+    for fps in [0, 60] {
+        let overridden = RenderOptions {
+            override_fps: Some(fps),
+            ..options.clone()
+        };
+        assert!(matches!(
+            render(&path, &Alternating::<15>(1), cpu, &overridden),
+            Err(FFramesRendererError::InvalidGifFps { fps: actual }) if actual == fps
+        ));
+    }
     assert!(!path.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn gif_reports_a_failed_final_write() {
+    // One small frame fits in the output buffer until the trailer is written.
+    let path = std::env::temp_dir().join(format!("fframes-{}.gif", uuid::Uuid::new_v4()));
+    std::os::unix::fs::symlink("/dev/full", &path).unwrap();
+    let result = render(
+        &path,
+        &Alternating::<15>(1),
+        CpuRenderingBackend {
+            concurrency: 1,
+            ..Default::default()
+        },
+        &RenderOptions::default(),
+    );
+    fs::remove_file(path).unwrap();
+    assert!(matches!(
+        result,
+        Err(FFramesRendererError::RenderChunkError(
+            _,
+            crate::RenderEncodingError::FFmpegError(..)
+        ))
+    ));
 }

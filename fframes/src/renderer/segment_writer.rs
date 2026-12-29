@@ -460,8 +460,7 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
                     .encoder
                     .flush_stream(&segment.encoder.video_stream)?;
             }
-            // dropping the encoder writes the trailer
-            drop(segment);
+            segment.encoder.finish()?;
 
             self.open.lock().unwrap().remove(&claim.segment);
             self.finished
