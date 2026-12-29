@@ -71,14 +71,14 @@ impl VideoFixture {
         self.0.join("video.mp4")
     }
 
-    /// The video in an AVI file, which has no presentation timestamps.
-    fn to_avi(&self, codec: &[&str]) -> PathBuf {
-        let avi = self.0.join("video.avi");
+    /// The video converted to another file next to it.
+    fn convert(&self, name: &str, codec: &[&str]) -> PathBuf {
+        let path = self.0.join(name);
         let output = Command::new("ffmpeg")
             .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
             .arg(self.path())
             .args(codec)
-            .arg(&avi)
+            .arg(&path)
             .output()
             .expect("ffmpeg is required for video decoder tests");
         assert!(
@@ -86,7 +86,7 @@ impl VideoFixture {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        avi
+        path
     }
 }
 
@@ -425,7 +425,7 @@ fn avi_with_b_frames_plays_every_frame() {
     for b_frames in [0, 1, 3] {
         let video = VideoFixture::with_size(b_frames, FPS, 90, (64, 64));
         // The same encoded frames, so the pixels are equal too
-        let avi = video.to_avi(&["-c", "copy", "-bsf:v", "h264_mp4toannexb"]);
+        let avi = video.convert("video.avi", &["-c", "copy", "-bsf:v", "h264_mp4toannexb"]);
         let mut mp4 = unsafe { FFmpegDecoder::new(&video.path(), FPS, 1) }.unwrap();
         let source: Vec<_> = (0..90)
             .map(|index| convert_frame(&mut mp4, index, size))
@@ -445,17 +445,28 @@ fn avi_with_b_frames_plays_every_frame() {
 }
 
 #[test]
-fn mpeg4_avi_with_b_frames_shows_each_frame_at_its_time() {
+fn mpeg4_avi_with_b_frames_plays_every_frame() {
     // As Xvid and DivX files: libav gives a pts to the B-frames only.
-    let video = VideoFixture::with_rate(0, FPS, 90);
-    let avi = video.to_avi(&["-c:v", "mpeg4", "-bf", "2", "-g", "30"]);
+    let size = Some((64, 64));
+    let video = VideoFixture::with_size(0, FPS, 90, (64, 64));
+    // The same pictures in an MP4, which stores the presentation times. A fixed quantizer,
+    // because the rate control does not give both files the same bits.
+    let codec = ["-c:v", "mpeg4", "-q:v", "4", "-bf", "2", "-g", "30"];
+    let mp4 = video.convert("mpeg4.mp4", &codec);
+    let avi = video.convert("mpeg4.avi", &codec);
+    let mut reference = unsafe { FFmpegDecoder::new(&mp4, FPS, 1) }.unwrap();
     let mut decoder = unsafe { FFmpegDecoder::new(&avi, FPS, 1) }.unwrap();
-    for offset in 0..90 {
-        assert_frame(&mut decoder, offset);
+    let source: Vec<_> = (0..90)
+        .map(|index| convert_frame(&mut reference, index, size))
+        .collect();
+    assert!(source.windows(2).all(|pair| pair[0] != pair[1]));
+
+    for offset in (0..90).chain([10, 89, 40]) {
+        assert!(
+            convert_frame(&mut decoder, offset, size) == source[offset as usize],
+            "wrong picture at offset {offset}"
+        );
     }
-    let last = convert_frame(&mut decoder, 89, None);
-    assert_frame(&mut decoder, 10);
-    assert!(convert_frame(&mut decoder, 89, None) == last);
 }
 
 #[test]
