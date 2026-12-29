@@ -163,7 +163,7 @@ pub struct RenderArgs {
     /// Only render this range, e.g. `Intro`, `10s..20s`.
     pub range: Option<String>,
     /// Output file, `out.mp4` unless the video sets another default.
-    /// Use `.gif` for a silent loop of up to 10 seconds at 1–30 FPS.
+    /// Use `.gif` for a silent loop of up to 10 seconds. Rates above 30 FPS are capped automatically.
     #[arg(short, long)]
     pub output: Option<PathBuf>,
     /// Fast low quality preview: half resolution (unless --scale) and fastest encoder preset.
@@ -792,6 +792,10 @@ fn render<'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend>(
     backend: B,
 ) -> CliResult {
     let started = Instant::now();
+    let output = args.output.unwrap_or_else(|| PathBuf::from("out.mp4"));
+    if super::renderer::is_gif(&output) {
+        options.apply_gif_fps(V::FPS).map_err(err)?;
+    }
     let previewer = Previewer::new(video, &options).map_err(err)?;
     let timeline = previewer.timeline().clone();
     drop(previewer);
@@ -813,7 +817,6 @@ fn render<'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend>(
         }
     }
 
-    let output = args.output.unwrap_or_else(|| PathBuf::from("out.mp4"));
     ensure_parent(&output)?;
     super::render(&output, video, backend, &options).map_err(err)?;
 

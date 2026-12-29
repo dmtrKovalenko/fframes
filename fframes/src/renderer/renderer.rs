@@ -28,6 +28,7 @@ pub struct RenderOptions<'a, 'media> {
     pub video_encoder_options: EncoderOptions<'a>,
     /// Renders and encodes at this frame rate instead of `Video::FPS`. `Frame::seconds`
     /// follows it, so a 2 s video at `Some(30)` has 60 frames whatever `Video::FPS` is.
+    /// GIF output caps the effective rate at [`GIF_MAX_FPS`].
     /// `Some(0)` makes rendering return an error.
     pub override_fps: Option<usize>,
     /// Directory used to store temporary files and artifacts generated for rendering and encoding.
@@ -60,6 +61,16 @@ pub struct RenderOptions<'a, 'media> {
 }
 
 impl RenderOptions<'_, '_> {
+    /// Apply before resolving either the CLI range or the render timeline.
+    pub(super) fn apply_gif_fps(&mut self, video_fps: usize) -> FFramesRendererResult<()> {
+        let fps = self.override_fps.unwrap_or(video_fps);
+        if fps == 0 {
+            return Err(super::FFramesRendererError::InvalidGifFps { fps });
+        }
+        self.override_fps = Some(fps.min(GIF_MAX_FPS));
+        Ok(())
+    }
+
     /// The frame rate to render at: `override_fps`, or `video_fps` when it is `None`.
     pub(crate) fn fps(&self, video_fps: usize) -> FFramesRendererResult<usize> {
         match self.override_fps {
@@ -233,7 +244,8 @@ pub(super) fn is_gif(output: &Path) -> bool {
 /// A `.gif` extension selects the `FFmpeg` GIF encoder and a fixed RGB8 palette,
 /// replacing the video encoder options. The animation loops without audio.
 /// The selected [frame range](RenderOptions::frame_range) must fit within
-/// [`GIF_MAX_SECONDS`] and the output rate after [`RenderOptions::override_fps`] must be in `1..=GIF_MAX_FPS`.
+/// [`GIF_MAX_SECONDS`]. Rates above [`GIF_MAX_FPS`] are automatically reduced
+/// through [`RenderOptions::override_fps`]. Lower rates are preserved.
 pub fn render<
     'a,
     'media: 'a,
@@ -251,15 +263,16 @@ pub fn render<
 
     let output = output.as_ref();
     let gif = is_gif(output);
-    let fps = if gif {
-        let fps = options.override_fps.unwrap_or(TVideo::FPS);
-        if !(1..=GIF_MAX_FPS).contains(&fps) {
-            return Err(super::FFramesRendererError::InvalidGifFps { fps });
-        }
-        fps
-    } else {
-        options.fps(TVideo::FPS)?
-    };
+    let mut options = std::borrow::Cow::Borrowed(options);
+    if gif {
+        let options = options.to_mut();
+        options.apply_gif_fps(TVideo::FPS)?;
+        // Projects often set an explicit video encoder (e.g. libx264) and codec parameters.
+        options.video_encoder_options = EncoderOptions {
+            pixel_format: super::AVPixelFormat::AV_PIX_FMT_RGB8,
+            ..Default::default()
+        };
+    }
     let scenes = video.define_scenes();
 
     let FFramesRendererRuntime {
@@ -268,7 +281,7 @@ pub fn render<
         mut font_source,
     } = FFramesRendererRuntime::new(
         TimeBase {
-            fps,
+            fps: options.fps(TVideo::FPS)?,
             sample_rate: options.audio_encoder_options.sample_rate,
         },
         video,
@@ -284,19 +297,11 @@ pub fn render<
         )));
     }
 
-    let mut options = std::borrow::Cow::Borrowed(options);
-    if gif {
-        if frame_range.len() > GIF_MAX_SECONDS * time_base.fps {
-            return Err(super::FFramesRendererError::GifDurationExceeded {
-                frames: frame_range.len(),
-                fps: time_base.fps,
-            });
-        }
-        // Projects often set an explicit video encoder (e.g. libx264) and codec parameters.
-        options.to_mut().video_encoder_options = EncoderOptions {
-            pixel_format: super::AVPixelFormat::AV_PIX_FMT_RGB8,
-            ..Default::default()
-        };
+    if gif && frame_range.len() > GIF_MAX_SECONDS * time_base.fps {
+        return Err(super::FFramesRendererError::GifDurationExceeded {
+            frames: frame_range.len(),
+            fps: time_base.fps,
+        });
     }
 
     let mut image_source = HashMap::new();

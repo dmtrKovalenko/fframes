@@ -102,10 +102,10 @@ Run `cargo run --release -- render 0s..3s -o preview.gif` or pass a `.gif` path 
 The GIF loops indefinitely, has no audio, and uses a fixed 256-color palette. Transparent
 pixels are composited over black.
 
-The selected range can be up to **10 seconds** at **1–30 FPS**. Longer ranges return
-`FFramesRendererError::GifDurationExceeded`. An output rate outside that range returns
-`FFramesRendererError::InvalidGifFps`. To render a 60 FPS project at 15 FPS, set
-`RenderOptions::override_fps` to `Some(15)`.
+GIF output automatically caps the frame rate at **30 FPS** and preserves lower rates.
+For example, a 60 FPS project renders at 30 FPS by default. Set `RenderOptions::override_fps`
+to `Some(15)` for a 15 FPS GIF. The selected range can be up to **10 seconds**.
+Longer ranges return `FFramesRendererError::GifDurationExceeded`.
 
 ## Native preview
 

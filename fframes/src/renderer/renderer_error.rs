@@ -87,7 +87,7 @@ pub enum FFramesRendererError {
     ConcurrencyError,
     Internal(String),
     InvalidOutput,
-    /// GIF output requires a positive frame rate up to [`crate::GIF_MAX_FPS`].
+    /// GIF output requires a positive frame rate.
     InvalidGifFps {
         fps: usize,
     },
@@ -155,8 +155,7 @@ impl fmt::Debug for FFramesRendererError {
                 Self::ConcurrencyError => "Something not correct happened while trying concurrently access one of the resources".to_owned(),
                 Self::Internal(err) | Self::Custom(err) => err.to_owned(),
                 Self::InvalidGifFps { fps } => format!(
-                    "GIF output requires 1 to {} FPS, got {fps} FPS. Set RenderOptions::override_fps to a supported rate.",
-                    super::GIF_MAX_FPS
+                    "GIF output requires a positive frame rate, got {fps} FPS. Set RenderOptions::override_fps to a positive value."
                 ),
                 Self::GifDurationExceeded { frames, fps } => format!(
                     "GIF output is limited to {} seconds. Selected {frames} frames at {fps} FPS. Choose a shorter frame range.",

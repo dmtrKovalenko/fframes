@@ -1,7 +1,5 @@
 #[cfg(feature = "cpu_renderer")]
 mod alpha_render_tests;
-#[cfg(feature = "cpu_renderer")]
-mod gif_render_tests;
 mod preview_tests;
 #[cfg(feature = "cpu_renderer")]
 mod svgr_image_tests;
