@@ -103,6 +103,7 @@ mod animation;
 mod camera;
 mod color;
 mod environment;
+mod exposure;
 mod geometry;
 mod gltf;
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
@@ -120,6 +121,7 @@ pub use animation::{AnimationClip, Channel, Interpolation, Keyframes};
 pub use camera::{Camera, Focus};
 pub use color::Rgb;
 pub use environment::{Environment, EnvironmentMap, SoftBox, Studio};
+pub use exposure::{Aperture, Shutter};
 pub use geometry::{
     Geometry, Glyph, GlyphShapes, MorphTarget, Shape, SkinWeights, StlError, TextError,
 };

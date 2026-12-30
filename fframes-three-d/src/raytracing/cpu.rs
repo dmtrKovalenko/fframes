@@ -21,6 +21,7 @@ impl PathTracer {
         let camera = camera.rays(w as f32 / h as f32);
         let size = Vec2::new(w as f32, h as f32);
         let step = 2. * camera.half_size.y / h as f32;
+        let sensor = camera.half_size.normalize_or_zero();
         let cone = if camera.ortho {
             Vec2::new(step, 0.)
         } else {
@@ -42,9 +43,16 @@ impl PathTracer {
                         } else {
                             Vec2::splat(0.5)
                         }) / size;
-                        let pupil = rng.disk();
+                        let pupil = self.aperture.sample(rng.pair());
                         let ray = camera.ray(uv, pupil);
-                        sum += scene.radiance(ray, cone, &mut rng, self);
+                        let light = scene.radiance(ray, cone, &mut rng, self);
+                        let field =
+                            ((uv - Vec2::splat(0.5)) * Vec2::new(2., -2.) - camera.shift) * sensor;
+                        sum += if camera.radius > 0. && self.aperture.clipped(pupil, field) {
+                            Vec4::W * light.w
+                        } else {
+                            light
+                        };
                     }
                     *pixel = sum / self.samples as f32;
                 }

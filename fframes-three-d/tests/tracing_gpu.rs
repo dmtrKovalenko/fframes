@@ -488,3 +488,26 @@ fn posed_mesh_lights_and_soft_sun_match_the_cpu() {
         }
     }
 }
+
+#[test]
+fn shaped_pupil_and_clipped_corners_match_the_cpu() {
+    let mut scene = Scene::new().background(Background::Color(Rgb::WHITE));
+    scene.add(
+        Node::mesh(Geometry::sphere(0.3, 24, 16), Material::unlit(0x0000_67aa)).at(0.5, 0., 1.),
+    );
+    let camera = Camera::perspective(45.).at(0., 0., 2.).focus(2., 80.);
+    for backend in [
+        TraceBackend::Compute,
+        #[cfg(feature = "ray-query")]
+        TraceBackend::RayQuery,
+    ] {
+        let tracer = Renderer::new(43, 29)
+            .ray_traced()
+            .backend(backend)
+            .samples(29)
+            .aperture(Aperture::polygon(7).rotate(0.4).aspect(0.7).vignetting(0.8));
+        if available(&tracer) {
+            compare(&tracer, &scene, &camera, 0.0002);
+        }
+    }
+}

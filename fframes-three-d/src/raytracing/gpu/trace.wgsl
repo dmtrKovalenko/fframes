@@ -172,21 +172,42 @@ fn radiance(primary: Ray, rng: ptr<function,Rng>) -> vec4f {
     return vec4f(clamp(color,vec3f(0.),vec3f(30000.)),coverage);
 }
 
-fn camera_ray(pixel: vec2u, rng: ptr<function,Rng>) -> Ray {
+// Clip radiance against the off-axis stop, but keep the alpha coverage
+// from the same camera ray for composition over a different background.
+struct Exposure { ray: Ray, clipped: bool }
+
+fn aperture(rng: ptr<function,Rng>) -> vec2f {
+    let n = cfg.aperture.x;
+    let aspect = vec2f(cfg.aperture.z,1.);
+    if n<3. { return disk(rng)*aspect; }
+    let radius = sqrt(random(rng));
+    let sector = n*random(rng);
+    let angle = cfg.aperture.y+(TAU/n)*floor(sector);
+    let a = vec2f(cos(angle),sin(angle));
+    let b = vec2f(cos(angle+TAU/n),sin(angle+TAU/n));
+    return mix(a,b,fract(sector))*radius*aspect;
+}
+
+fn camera_ray(pixel: vec2u, rng: ptr<function,Rng>) -> Exposure {
     let jx = random(rng);
     let jy = random(rng);
     let jitter = select(vec2f(0.5),vec2f(jx,jy),cfg.up.w!=0.);
     let uv = (vec2f(pixel)+jitter)/vec2f(cfg.size.xy);
-    let pupil = disk(rng);
+    let pupil = aperture(rng);
     let plane = ((uv-0.5)*vec2f(2.,-2.)-cfg.frame.zw)*cfg.frame.xy;
     let offset = plane.x*cfg.right.xyz+plane.y*cfg.up.xyz;
     if cfg.origin.w!=0. {
-        return Ray(cfg.origin.xyz+offset,cfg.lens.x,cfg.forward.xyz,cfg.lens.y);
+        return Exposure(Ray(cfg.origin.xyz+offset,cfg.lens.x,cfg.forward.xyz,cfg.lens.y),false);
     }
     let lens = (pupil.x*cfg.right.xyz+pupil.y*cfg.up.xyz)*cfg.forward.w;
     let direction = normalize(cfg.forward.xyz+offset-lens/cfg.right.w);
     let clip = cfg.lens.xy/dot(direction,cfg.forward.xyz);
-    return Ray(cfg.origin.xyz+lens,clip.x,direction,clip.y);
+    var clipped = false;
+    if cfg.forward.w>0. && cfg.aperture.w>0. {
+        let gate = pupil/vec2f(cfg.aperture.z,1.)+plane*(cfg.aperture.w/length(cfg.frame.xy));
+        clipped = dot(gate,gate)>1.;
+    }
+    return Exposure(Ray(cfg.origin.xyz+lens,clip.x,direction,clip.y),clipped);
 }
 
 @compute @workgroup_size(8,8,1)
@@ -197,8 +218,9 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
     var sum = vec4f(0);
     for (var i=0u; i<cfg.samples.y; i++) {
         var rng = Rng(key,cfg.samples.x+i,0u);
-        let ray = camera_ray(pixel,&rng);
-        sum += radiance(ray,&rng);
+        let exposure = camera_ray(pixel,&rng);
+        let light = radiance(exposure.ray,&rng);
+        sum += select(light,vec4f(0.,0.,0.,light.w),exposure.clipped);
     }
     let index = id.y*cfg.size.x+id.x;
     if cfg.lens.w>0. { sum += output[index]*cfg.lens.w; }
