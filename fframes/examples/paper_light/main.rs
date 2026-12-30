@@ -5,6 +5,7 @@
 //! ```
 //!
 //! Use `3d` instead of `ray-query` and omit `--native-rays` to run on the CPU.
+//! Add `videotoolbox` on macOS for hardware H.264 encoding.
 
 mod scene;
 
@@ -13,7 +14,8 @@ use std::process::ExitCode;
 use fframes::cli::{self, clap};
 use fframes::three_d::*;
 use fframes::{
-    AudioMap, Duration, FFramesContext, Frame, RenderOptions, Svgr, Video, lazy_static, svgr, usvgr,
+    AudioMap, Duration, EncoderOptions, FFramesContext, Frame, RenderOptions, Svgr, Video,
+    YuvMatrix, lazy_static, svgr, usvgr,
 };
 
 #[derive(Debug, clap::Args)]
@@ -24,6 +26,10 @@ struct Options {
     /// Camera paths per pixel.
     #[arg(long, global = true, default_value_t = 16)]
     samples: u32,
+    /// Maximum simultaneous video frames. Each frame also uses CPU threads
+    /// for individual pixels, independent of this setting.
+    #[arg(long, global = true, default_value_t = 2, value_parser = clap::value_parser!(u16).range(1..))]
+    frame_jobs: u16,
     /// Apply the geometry-guided spatial filter before printing.
     #[arg(long, global = true)]
     denoise: bool,
@@ -112,5 +118,22 @@ fn main() -> ExitCode {
         native_rays: args.app.native_rays,
         denoise: args.app.denoise,
     };
-    cli::new(&video, RenderOptions::default()).args(args).run()
+    // A single 4K RGBA32F buffer is 127 MiB. Keep only a couple of frames
+    // in flight while denoising and encoding overlap the GPU work.
+    let backend = fframes::cpu::CpuRenderingBackend {
+        concurrency: usize::from(args.app.frame_jobs),
+        ..Default::default()
+    };
+    let options = RenderOptions {
+        video_encoder_options: EncoderOptions {
+            #[cfg(all(target_os = "macos", feature = "videotoolbox"))]
+            preferred_encoder: Some("h264_videotoolbox"),
+            bitrate: Some((8_000_000. * args.scale.unwrap_or(1.).clamp(0.5, 3.).powi(2)) as i64),
+            qmin: 2,
+            color_matrix: YuvMatrix::Bt709,
+            ..EncoderOptions::default()
+        },
+        ..RenderOptions::default()
+    };
+    cli::new(&video, options).backend(backend).args(args).run()
 }
