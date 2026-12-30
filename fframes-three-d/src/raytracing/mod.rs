@@ -1,11 +1,17 @@
 //! Ray queries against a posed scene. The acceleration structure uses the same
 //! visible, transformed, instanced, skinned and morphed triangles as the rasterizer.
 
+mod bsdf;
 mod bvh;
+mod cpu;
+mod sampling;
+mod tracer;
+
+pub use tracer::PathTracer;
 
 use glam::{Vec2, Vec3, Vec4};
 
-use crate::render::prepare::{self, World};
+use crate::render::prepare::{self, Lights, World};
 use crate::{Aabb, NodeId, Ray, Scene, Side};
 
 use bvh::Bvh;
@@ -48,6 +54,8 @@ pub struct RayHit {
 /// assert_eq!(posed.hit(ray).unwrap().node, id);
 /// ```
 pub struct RayScene<'s> {
+    scene: &'s Scene,
+    lights: Lights,
     world: World<'s>,
     bvh: Bvh,
 }
@@ -55,9 +63,14 @@ pub struct RayScene<'s> {
 impl<'s> RayScene<'s> {
     /// Prepares world-space triangles and their bounding volume hierarchy.
     pub fn new(scene: &'s Scene) -> Self {
-        let (world, _) = prepare::build_world(scene);
+        let (world, lights) = prepare::build_world(scene);
         let bvh = Bvh::build(&world);
-        Self { world, bvh }
+        Self {
+            scene,
+            lights,
+            world,
+            bvh,
+        }
     }
 
     /// Closest geometric hit in the inclusive interval of `ray`. Respects

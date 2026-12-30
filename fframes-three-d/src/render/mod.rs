@@ -7,7 +7,7 @@ mod post;
 pub(crate) mod prepare;
 mod raster;
 pub(crate) mod reflection;
-mod shade;
+pub(crate) mod shade;
 pub(crate) mod shadow;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -414,7 +414,7 @@ impl Renderer {
 }
 
 /// The moments of a shutter that is centered on the frame, in `-0.5..0.5`.
-fn shutter_offsets(samples: usize) -> impl Iterator<Item = f32> {
+pub(crate) fn shutter_offsets(samples: usize) -> impl Iterator<Item = f32> {
     let samples = samples.max(1);
     (0..samples).map(move |i| (i as f32 + 0.5) / samples as f32 - 0.5)
 }

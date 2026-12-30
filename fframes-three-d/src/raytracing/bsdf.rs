@@ -1,0 +1,219 @@
+//! Material evaluation in linear light. The path sampler draws one of three
+//! lobes and divides by that lobe's selection probability.
+
+use std::f32::consts::PI;
+
+use glam::{Vec2, Vec3, Vec4};
+
+use crate::render::shade;
+use crate::{RayHit, Texture};
+
+use super::RayScene;
+use super::sampling::{Sampler, basis};
+
+pub(super) struct Surface {
+    pub base: Vec3,
+    pub emission: Vec3,
+    pub opacity: f32,
+    pub occlusion: f32,
+    pub face: Vec3,
+    pub normal: Vec3,
+    pub view: Vec3,
+    metalness: f32,
+    roughness: f32,
+    coat: f32,
+    coat_roughness: f32,
+}
+
+/// The footprint of the ray cone projected onto the triangle. The long axis
+/// follows the viewing direction, projected onto the tangent plane.
+struct Footprint {
+    du: Vec3,
+    dv: Vec3,
+    dx: Vec2,
+    dy: Vec2,
+}
+
+impl RayScene<'_> {
+    fn footprint(&self, hit: &RayHit, view: Vec3, diameter: f32) -> Footprint {
+        let s = &self.world.streams;
+        let [a, b, c] = self.world.tris[hit.triangle as usize].v.map(|i| i as usize);
+        let (e1, e2) = (s.pos[b] - s.pos[a], s.pos[c] - s.pos[a]);
+        let (d1, d2) = (s.uv[b] - s.uv[a], s.uv[c] - s.uv[a]);
+        let (du, dv) = shade::uv_directions(e1, e2, d1, d2);
+        let n = hit.geometric_normal;
+        let cross = e1.cross(e2);
+        let scale = diameter / cross.length_squared().max(1e-30);
+        let a = e2.cross(cross) * scale;
+        let b = cross.cross(e1) * scale;
+        let project = |v: Vec3| d1 * a.dot(v) + d2 * b.dot(v);
+        let x = n.cross(view).try_normalize().unwrap_or_else(|| basis(n).0);
+        let y = n.cross(x) / n.dot(view).abs().max(0.01);
+        Footprint {
+            du,
+            dv,
+            dx: project(x),
+            dy: project(y),
+        }
+    }
+
+    pub(super) fn evaluate(&self, hit: &RayHit, view: Vec3, diameter: f32) -> Surface {
+        let tri = self.world.tris[hit.triangle as usize];
+        let draw = &self.world.draws[tri.draw as usize];
+        let m = draw.material;
+        let textured = draw.has_uv
+            && (m.map.is_some()
+                || m.emissive_map.is_some()
+                || m.metal_rough_map.is_some()
+                || m.normal_map.is_some()
+                || m.ao_map.is_some());
+        let fp = textured.then(|| self.footprint(hit, view, diameter));
+        let sample = |texture: Option<&Texture>| match (&fp, texture) {
+            (Some(fp), Some(map)) => map.sample_grad(hit.uv, fp.dx, fp.dy),
+            _ => Vec4::ONE,
+        };
+        let base = m.color.0.extend(m.opacity) * hit.color * sample(m.map.as_deref());
+        let mr = sample(m.metal_rough_map.as_deref());
+        let face = if hit.front_face {
+            hit.geometric_normal
+        } else {
+            -hit.geometric_normal
+        };
+        let mut normal = hit.normal;
+        if let (Some(fp), Some(map)) = (&fp, m.normal_map.as_deref()) {
+            normal = shade::bend(normal, fp.du, fp.dv, sample(Some(map)), m.normal_scale);
+        }
+        if normal.dot(face) < 0. {
+            normal = -normal;
+        }
+        if normal.dot(view) <= 0. {
+            normal = face;
+        }
+        Surface {
+            base: base.truncate(),
+            emission: m.emissive.0
+                * m.emissive_intensity
+                * sample(m.emissive_map.as_deref()).truncate(),
+            opacity: if m.is_blended() {
+                base.w.clamp(0., 1.)
+            } else {
+                1.
+            },
+            occlusion: sample(m.ao_map.as_deref()).x,
+            face,
+            normal,
+            view,
+            metalness: (m.metalness * mr.z).clamp(0., 1.),
+            roughness: (m.roughness * mr.y).clamp(0., 1.),
+            coat: m.clearcoat.clamp(0., 1.),
+            coat_roughness: m.clearcoat_roughness.clamp(0., 1.),
+        }
+    }
+}
+
+fn schlick(f0: Vec3, cosine: f32) -> Vec3 {
+    f0.lerp(Vec3::ONE, (1. - cosine.clamp(0., 1.)).powi(5))
+}
+
+fn lobe(nh: f32, nl: f32, nv: f32, roughness: f32) -> f32 {
+    let a = roughness.max(0.045).powi(2);
+    shade::ggx(nh, a) * shade::smith_visibility(nl, nv, a)
+}
+
+impl Surface {
+    pub fn diffuse(&self) -> Vec3 {
+        self.base * (1. - self.metalness)
+    }
+
+    fn fresnel(&self, cosine: f32) -> Vec3 {
+        schlick(Vec3::splat(0.04).lerp(self.base, self.metalness), cosine)
+    }
+
+    fn coat_fresnel(&self, cosine: f32) -> f32 {
+        self.coat * (0.04 + 0.96 * (1. - cosine.clamp(0., 1.)).powi(5))
+    }
+
+    /// Direct illumination, including the projected area of the surface.
+    pub fn direct(&self, light: Vec3) -> Vec3 {
+        let n = self.normal;
+        let nl = n.dot(light);
+        if nl <= 0. || self.face.dot(light) <= 0. {
+            return Vec3::ZERO;
+        }
+        let nv = n.dot(self.view).max(1e-5);
+        let h = (light + self.view).normalize_or(n);
+        let nh = n.dot(h).clamp(0., 1.);
+        let vh = self.view.dot(h);
+        let f = self.fresnel(vh);
+        let coat = self.coat_fresnel(vh);
+        let base = self.diffuse() * (Vec3::ONE - f) / PI + f * lobe(nh, nl, nv, self.roughness);
+        (base * (1. - coat) + Vec3::splat(coat * lobe(nh, nl, nv, self.coat_roughness))) * nl
+    }
+
+    /// Draws a direction and returns the corresponding radiance multiplier.
+    pub fn scatter(&self, rng: &mut Sampler) -> Option<(Vec3, Vec3)> {
+        let n = self.normal;
+        let v = self.view;
+        let nv = n.dot(v).max(1e-5);
+        let coat = self.coat_fresnel(nv);
+        let f = self.fresnel(nv);
+        let spec = f.max_element();
+        let diffuse = (self.diffuse() * (Vec3::ONE - f)).max_element();
+        let p = spec / (spec + diffuse).max(1e-6);
+        let selection = rng.next();
+        let disk = rng.disk();
+        let (x, y) = basis(n);
+        let is_coat = selection < coat;
+        let is_specular = selection < coat + (1. - coat) * p;
+        let (out, weight) = if is_coat || is_specular {
+            let roughness = if is_coat {
+                self.coat_roughness
+            } else {
+                self.roughness
+            };
+            let a = roughness * roughness;
+            let local = Vec3::new(v.dot(x), v.dot(y), nv);
+            let h = visible_normal(local, a, disk);
+            let half = x * h.x + y * h.y + n * h.z;
+            let out = (-v).reflect(half);
+            let nl = n.dot(out);
+            if nl <= 0. {
+                return None;
+            }
+            let vh = v.dot(half);
+            let fc = self.coat_fresnel(vh);
+            let scale = if is_coat {
+                Vec3::splat(fc / coat)
+            } else {
+                self.fresnel(vh) * ((1. - fc) / ((1. - coat) * p))
+            };
+            // Smith G2 / G1 after cancelling the visible normal density.
+            let g = |c: f32| (1. + a * a * (1. / (c * c) - 1.)).sqrt();
+            let gv = g(nv);
+            (out, scale * ((1. + gv) / (gv + g(nl))))
+        } else {
+            let z = (1. - disk.length_squared()).max(0.).sqrt();
+            let out = x * disk.x + y * disk.y + n * z;
+            let vh = v.dot((v + out).normalize_or(n));
+            let scale = (1. - self.coat_fresnel(vh)) / ((1. - coat) * (1. - p));
+            (out, self.diffuse() * (Vec3::ONE - self.fresnel(vh)) * scale)
+        };
+        (out.dot(self.face) > 0. && weight.is_finite()).then_some((out, weight))
+    }
+}
+
+/// GGX visible normal sampling in the stretched tangent frame (Heitz, 2018).
+fn visible_normal(v: Vec3, alpha: f32, disk: Vec2) -> Vec3 {
+    if alpha == 0. {
+        return Vec3::Z;
+    }
+    let stretch = Vec3::new(alpha, alpha, 1.);
+    let view = (v * stretch).normalize();
+    let t = Vec3::new(-view.y, view.x, 0.).normalize_or(Vec3::X);
+    let side = view.cross(t);
+    let blend = f32::midpoint(1., view.z);
+    let y = (1. - blend) * (1. - disk.x * disk.x).max(0.).sqrt() + blend * disk.y;
+    let z = (1. - disk.x * disk.x - y * y).max(0.).sqrt();
+    let h = t * disk.x + side * y + view * z;
+    (stretch * Vec3::new(h.x, h.y, h.z.max(0.))).normalize_or(Vec3::Z)
+}
