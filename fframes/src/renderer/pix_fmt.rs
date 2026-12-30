@@ -1,6 +1,103 @@
 #![allow(clippy::too_many_arguments)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+/// Undo premultiplication in place. Transparent and opaque pixels are unchanged.
+#[inline]
+pub(super) fn unpremultiply(rgba: &mut [u8]) {
+    // One 256-byte row per alpha. The entire table is 64 KiB and the common
+    // opaque case below does not touch it.
+    static STRAIGHT: [[u8; 256]; 256] = {
+        let mut rows = [[0; 256]; 256];
+        let mut a = 0;
+        while a < 256 {
+            let mut c = 0;
+            while c < 256 {
+                rows[a][c] = if a == 0 {
+                    c as u8
+                } else if c >= a {
+                    255
+                } else {
+                    ((c * 255 + a / 2) / a) as u8
+                };
+                c += 1;
+            }
+            a += 1;
+        }
+        rows
+    };
+
+    #[inline]
+    fn convert(pixels: &mut [[u8; 4]]) {
+        for p in pixels {
+            let row = &STRAIGHT[usize::from(p[3])];
+            for c in &mut p[..3] {
+                *c = row[usize::from(*c)];
+            }
+        }
+    }
+
+    // Keep the common opaque scan small. Translucent fills often repeat the
+    // same pixel over a span. Convert just once per run of four equal pixels.
+    #[inline(never)]
+    fn translucent(block: &mut [[u8; 4]; 32]) {
+        for run in block.as_chunks_mut::<4>().0 {
+            let first = u32::from_ne_bytes(run[0]);
+            let diff = run
+                .iter()
+                .fold(0, |bits, p| bits | (u32::from_ne_bytes(*p) ^ first));
+            if diff == 0 {
+                convert(&mut run[..1]);
+                let pixel = run[0];
+                run.fill(pixel);
+            } else {
+                convert(run);
+            }
+        }
+    }
+
+    // Only alpha 1..=254 needs conversion. After adding one, those are the
+    // values with at least one of bits 1..=7 set. Loading whole pixels and
+    // reducing a block lets the compiler test them with vector instructions.
+    let (blocks, tail) = rgba.as_chunks_mut::<4>().0.as_chunks_mut::<32>();
+    for block in blocks {
+        let alphas = block.iter().fold(0, |bits, p| {
+            bits | u32::from_le_bytes(*p).wrapping_add(1 << 24)
+        });
+        if alphas & 0xfe00_0000 != 0 {
+            translucent(block);
+        }
+    }
+    convert(tail);
+}
+
+#[test]
+fn unpremultiplication_matches_rounded_division() {
+    let mut pixels = Vec::new();
+    for a in 0..=255u8 {
+        for c in 0..=255u8 {
+            pixels.extend([c, 255 - c, c.rotate_left(4), a]);
+        }
+    }
+    pixels.extend([128, 4, 0, 128].repeat(41));
+    pixels.extend([32, 47, 1, 0]);
+    let mut expected = pixels.clone();
+    for p in expected.as_chunks_mut::<4>().0 {
+        if let Some(a) = std::num::NonZeroU32::new(u32::from(p[3])) {
+            for c in &mut p[..3] {
+                *c = ((u32::from(*c) * 255 + a.get() / 2) / a).min(255) as u8;
+            }
+        }
+    }
+    let copy = crate::RgbaFrame::from_premultiplied_rows(
+        (pixels.len() / 4) as u32,
+        1,
+        [pixels.as_slice()],
+    );
+    assert_eq!(copy.pixels, expected);
+    unpremultiply(&mut pixels);
+    assert_eq!(pixels, expected);
+}
+
 /// The matrix every RGB to `YCbCr` conversion of the encoder input uses, limited range
 /// either way. The encoder tags the stream with it, so players decode the colors that were
 /// rendered.

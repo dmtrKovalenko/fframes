@@ -30,15 +30,35 @@ impl std::fmt::Debug for RgbaFrame {
 impl RgbaFrame {
     /// Wraps premultiplied RGBA pixels (what tiny-skia and Skia produce).
     pub fn from_premultiplied(width: u32, height: u32, mut pixels: Vec<u8>) -> Self {
-        for px in pixels.as_chunks_mut::<4>().0 {
-            let a = px[3];
-            if a != 255 && a != 0 {
-                for c in &mut px[..3] {
-                    *c = ((u32::from(*c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8;
-                }
-            }
+        super::pix_fmt::unpremultiply(&mut pixels);
+        Self {
+            width,
+            height,
+            pixels,
         }
+    }
 
+    /// Copies premultiplied RGBA pixels from borrowed rows, for example
+    /// from a GPU mapping. Exclude row padding. Contiguous rows can be
+    /// passed together as one slice.
+    pub fn from_premultiplied_rows<'a>(
+        width: u32,
+        height: u32,
+        rows: impl IntoIterator<Item = &'a [u8]>,
+    ) -> Self {
+        let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+        for row in rows {
+            // Convert each block while it is still in the CPU cache.
+            let (blocks, tail) = row.as_chunks::<128>();
+            for block in blocks {
+                let start = pixels.len();
+                pixels.extend_from_slice(block);
+                super::pix_fmt::unpremultiply(&mut pixels[start..]);
+            }
+            let start = pixels.len();
+            pixels.extend_from_slice(tail);
+            super::pix_fmt::unpremultiply(&mut pixels[start..]);
+        }
         Self {
             width,
             height,

@@ -87,6 +87,13 @@ ranges like `<scene>@0..<scene>@1s`. Add `--json` to parse the output.
 - fframes links ffmpeg's libav libraries instead of piping frames to a separate process.
 - When SVG is not enough, SkSL or pasted Shadertoy GLSL runs as a layer of any frame.
 
+### Rendering with Skia
+
+GPU previews of transparent artwork convert premultiplied pixels to straight RGBA on an
+exact-size render target. Small or mostly empty thumbnails can use the CPU conversion
+to avoid an extra GPU pass. Opaque backgrounds skip the conversion. Metal previews
+on unified memory also support padded rows, including odd widths and portrait sizes.
+
 ## What your agent writes
 
 Every frame is an SVG tree returned by a Rust function, written with the `svgr!` macro. From

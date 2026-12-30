@@ -12,6 +12,18 @@ use skia_safe::{Surface, gpu::DirectContext, surfaces};
 
 use crate::{HardwareFrameTarget, SkiaFFramesRenderer};
 
+/// Command-line renders and worker threads may have no outer Objective-C
+/// autorelease pool. Drain temporary objects after each Skia submission;
+/// resources needed by the GPU and encoder have their own references.
+#[cfg(feature = "metal")]
+pub(crate) use metal_rs::objc::rc::autoreleasepool as with_autorelease_pool;
+
+#[cfg(not(feature = "metal"))]
+#[inline]
+pub(crate) fn with_autorelease_pool<T>(render: impl FnOnce() -> T) -> T {
+    render()
+}
+
 /// The lock of the GPU queue a context submits to, see [`SkiaContext::queue_lock`].
 pub type QueueLock = std::sync::Arc<std::sync::Mutex<()>>;
 
@@ -21,6 +33,58 @@ pub fn lock_queue(lock: Option<&QueueLock>) -> Option<std::sync::MutexGuard<'_, 
         lock.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     })
+}
+
+/// Completed RGBA or BGRA pixels borrowed from a GPU mapping.
+pub struct SurfacePixels<'a> {
+    /// Rows in display order, including any alignment padding.
+    pub bytes: &'a [u8],
+    /// Distance in bytes between the starts of successive rows.
+    pub row_bytes: usize,
+}
+
+impl<'a> SurfacePixels<'a> {
+    /// One contiguous slice for tightly packed pixels, otherwise one slice
+    /// per row. Padding must never appear in previews or encoder inputs.
+    pub(crate) fn chunks(
+        self,
+        width: u32,
+        height: u32,
+    ) -> FFramesRendererResult<impl ExactSizeIterator<Item = &'a [u8]>> {
+        let invalid = || FFramesRendererError::Skia("incomplete mapped surface".into());
+        let row = (width as usize).checked_mul(4).ok_or_else(invalid)?;
+        if row == 0 || height == 0 || self.row_bytes < row {
+            return Err(invalid());
+        }
+        let len = self
+            .row_bytes
+            .checked_mul(height as usize)
+            .ok_or_else(invalid)?;
+        let bytes = self.bytes.get(..len).ok_or_else(invalid)?;
+        let (stride, active) = if self.row_bytes == row {
+            (len, len)
+        } else {
+            (self.row_bytes, row)
+        };
+        Ok(bytes
+            .chunks_exact(stride)
+            .map(move |slice| &slice[..active]))
+    }
+}
+
+#[test]
+fn mapped_rows_exclude_padding_and_reject_incomplete_storage() {
+    let bytes = [1, 2, 3, 255, 99, 99, 99, 99, 7, 8, 9, 128, 99, 99, 99, 99];
+    let mapped = |row_bytes| SurfacePixels {
+        bytes: &bytes,
+        row_bytes,
+    };
+    let rows: Vec<_> = mapped(8).chunks(1, 2).unwrap().collect();
+    assert_eq!(rows, [&bytes[..4], &bytes[8..12]]);
+    assert_eq!(mapped(8).chunks(2, 2).unwrap().len(), 1);
+    for stride in [0, 3, 9, usize::MAX] {
+        assert!(mapped(stride).chunks(1, 2).is_err());
+    }
 }
 
 /// Reads the pixels of a GPU surface without keeping the queue of its context busy, see
@@ -36,7 +100,36 @@ pub trait SurfaceReader {
         gpu: &mut DirectContext,
         surface: &mut Surface,
         pixels: &mut [u8],
-    ) -> FFramesRendererResult<()>;
+    ) -> FFramesRendererResult<()> {
+        let (w, h) = (surface.width() as u32, surface.height() as u32);
+        if u64::from(w) * u64::from(h) > (pixels.len() / 4) as u64 {
+            return Err(FFramesRendererError::Skia(
+                "short surface readback buffer".into(),
+            ));
+        }
+        let mapped = self
+            .read_mapped(gpu, surface)?
+            .ok_or_else(|| FFramesRendererError::Skia("surface is not mapped".into()))?;
+        let mut remaining = pixels;
+        for chunk in mapped.chunks(w, h)? {
+            let (dst, tail) = remaining.split_at_mut(chunk.len());
+            dst.copy_from_slice(chunk);
+            remaining = tail;
+        }
+        Ok(())
+    }
+
+    /// Like [`Self::read`], returning completed pixels in mapped GPU
+    /// storage. The pixels may alias the surface, so borrow it and its
+    /// context for as long as the caller uses them. Readers without mapped
+    /// storage implement [`Self::read`].
+    fn read_mapped<'a>(
+        &'a mut self,
+        _gpu: &'a mut DirectContext,
+        _surface: &'a mut Surface,
+    ) -> FFramesRendererResult<Option<SurfacePixels<'a>>> {
+        Ok(None)
+    }
 }
 
 /// A GPU context of a backend with a surface to draw into.
@@ -56,6 +149,13 @@ pub struct SkiaContext {
 }
 
 pub trait SkiaBackend: Sync + Send {
+    /// Opts into creating preview and encoder surfaces on this Metal backend.
+    /// Their commands and completion markers must use the same queue.
+    #[cfg(feature = "metal")]
+    fn metal_backend(&self) -> Option<&metal::SkiaMetalCtx> {
+        None
+    }
+
     /// The [`fframes::SharedGpu::id`] of the device this backend's contexts draw on, when
     /// the backend shares it with wgpu: layers rendered on it are sampled in place.
     fn shared_gpu_id(&self) -> Option<u64> {

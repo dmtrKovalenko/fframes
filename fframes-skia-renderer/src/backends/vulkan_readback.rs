@@ -186,22 +186,61 @@ impl VulkanSurfaceReader {
             .as_ref()
             .expect("the staging buffer was just created"))
     }
+
+    fn record_copy(
+        &self,
+        image: vk::Image,
+        buffer: vk::Buffer,
+        width: u32,
+        height: u32,
+    ) -> Result<(), vk::Result> {
+        // Zero row length and image height select tightly packed rows.
+        let region = vk::BufferImageCopy::default()
+            .image_subresource(
+                vk::ImageSubresourceLayers::default()
+                    .aspect_mask(vk::ImageAspectFlags::COLOR)
+                    .layer_count(1),
+            )
+            .image_extent(vk::Extent3D {
+                width,
+                height,
+                depth: 1,
+            });
+        // SAFETY: Only this reader uses the commands and fence. It waits
+        // for completion before the following readback reuses either.
+        unsafe {
+            self.device.reset_fences(&[self.fence])?;
+            self.device
+                .reset_command_buffer(self.commands, vk::CommandBufferResetFlags::empty())?;
+            self.device.begin_command_buffer(
+                self.commands,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )?;
+            self.device.cmd_copy_image_to_buffer(
+                self.commands,
+                image,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                buffer,
+                &[region],
+            );
+            self.device.end_command_buffer(self.commands)
+        }
+    }
 }
 
 impl SurfaceReader for VulkanSurfaceReader {
-    fn read(
-        &mut self,
-        gpu: &mut DirectContext,
-        surface: &mut Surface,
-        pixels: &mut [u8],
-    ) -> FFramesRendererResult<()> {
+    fn read_mapped<'a>(
+        &'a mut self,
+        gpu: &'a mut DirectContext,
+        surface: &'a mut Surface,
+    ) -> FFramesRendererResult<Option<crate::SurfacePixels<'a>>> {
         let (width, height) = (surface.width() as u32, surface.height() as u32);
         let size = width as usize * height as usize * 4;
         if !matches!(
             surface.image_info().color_type(),
             ColorType::RGBA8888 | ColorType::BGRA8888
-        ) || pixels.len() < size
-        {
+        ) {
             return Err(FFramesRendererError::Skia(
                 "the surface reader copies four byte pixels into a buffer of their size".to_owned(),
             ));
@@ -226,44 +265,10 @@ impl SurfaceReader for VulkanSurfaceReader {
             )),
         );
 
+        self.record_copy(image, buffer, width, height)
+            .map_err(|err| vulkan_error("can not record the readback", err))?;
         unsafe {
             let device = &self.device;
-            let record = || -> Result<(), vk::Result> {
-                device.reset_fences(&[self.fence])?;
-                device.reset_command_buffer(self.commands, vk::CommandBufferResetFlags::empty())?;
-                device.begin_command_buffer(
-                    self.commands,
-                    &vk::CommandBufferBeginInfo::default()
-                        .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-                )?;
-                device.cmd_copy_image_to_buffer(
-                    self.commands,
-                    image,
-                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                    buffer,
-                    &[vk::BufferImageCopy {
-                        buffer_offset: 0,
-                        // rows without padding
-                        buffer_row_length: 0,
-                        buffer_image_height: 0,
-                        image_subresource: vk::ImageSubresourceLayers {
-                            aspect_mask: vk::ImageAspectFlags::COLOR,
-                            mip_level: 0,
-                            base_array_layer: 0,
-                            layer_count: 1,
-                        },
-                        image_offset: vk::Offset3D::default(),
-                        image_extent: vk::Extent3D {
-                            width,
-                            height,
-                            depth: 1,
-                        },
-                    }],
-                );
-                device.end_command_buffer(self.commands)
-            };
-            record().map_err(|err| vulkan_error("can not record the readback", err))?;
-
             // The queue runs what it is given in order: the draws, then the copy.
             let submitted = {
                 let _queue = lock_queue(Some(&self.queue_lock));
@@ -283,10 +288,13 @@ impl SurfaceReader for VulkanSurfaceReader {
             device
                 .wait_for_fences(&[self.fence], true, u64::MAX)
                 .map_err(|err| vulkan_error("waiting for the readback failed", err))?;
-            std::ptr::copy_nonoverlapping(mapped, pixels.as_mut_ptr(), size);
+            // The fence signalled and the memory is coherent. Only this
+            // reader writes to or unmaps the staging buffer.
+            Ok(Some(crate::SurfacePixels {
+                bytes: std::slice::from_raw_parts(mapped, size),
+                row_bytes: width as usize * 4,
+            }))
         }
-
-        Ok(())
     }
 }
 
