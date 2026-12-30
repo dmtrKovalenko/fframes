@@ -71,6 +71,7 @@ module AudioContext = {
   }
 
   @new external create: unit => t = "AudioContext"
+  @send external resume: t => Js.Promise.t<unit> = "resume"
   @get external getDestination: t => AudioNode.t = "destination"
   @get external getCurrentTime: t => float = "currentTime"
   @send external createGain: t => AudioNode.t = "createGain"

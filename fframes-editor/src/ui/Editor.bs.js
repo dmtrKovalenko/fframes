@@ -16,7 +16,12 @@ import * as Caml_option from "rescript/lib/es6/caml_option.js";
 import * as EditorContext from "../EditorContext.bs.js";
 import * as UseEditorLayout from "../hooks/useEditorLayout.bs.js";
 import HtmlReactParser from "html-react-parser";
+import * as ParameterControls from "./ParameterControls";
 import * as Icon from "@openai/apps-sdk-ui/components/Icon";
+
+function useParameterControls(prim0, prim1, prim2) {
+  return ParameterControls.useParameterControls(prim0, prim1, prim2);
+}
 
 function a(prim) {
   return {};
@@ -26,6 +31,8 @@ function Editor(Props) {
   var context = EditorContext.useEditorContext(undefined);
   var theme = Theme.useTheme(Belt_Option.getWithDefault(context.options.theme, "system"));
   var match = Curry._1(context.usePlayer, undefined);
+  var player = match[0];
+  var parameters = ParameterControls.useParameterControls(context.wasmController, context.updateVideo, player.playState === /* CantPlay */3);
   var match$1 = Hooks.useToggle(false);
   var isFullScreen = match$1[0];
   var layout = Hooks.useEditorLayout(isFullScreen);
@@ -116,7 +123,7 @@ function Editor(Props) {
                                                             "aria-label": "Media layout",
                                                             className: "flex shrink-0 gap-0.5 rounded-full bg-primary-soft-alpha p-0.5",
                                                             role: "radiogroup"
-                                                          }, viewOption(/* List */1, "List view", React.createElement(Icon.VideoList, {})), viewOption(/* Grid */0, "Grid view", React.createElement(Icon.VideoGrid, {})))), React.createElement("h2", {
+                                                          }, viewOption(/* List */1, "List view", React.createElement(Icon.VideoList, {})), viewOption(/* Grid */0, "Grid view", React.createElement(Icon.VideoGrid, {})))), parameters, React.createElement("h2", {
                                                         className: "px-4 pt-2 pb-2 text-xs font-medium text-secondary"
                                                       }, "Media"), React.createElement("div", {
                                                         className: "pb-4"
@@ -128,7 +135,7 @@ function Editor(Props) {
                                   className: "bg-black",
                                   id: "editor-preview",
                                   style: UseEditorLayout.sizeToStyle(layout.preview)
-                                }, HtmlReactParser(Utils.$$Option.unwrapOr(match[0].svg, ""), {
+                                }, HtmlReactParser(Utils.$$Option.unwrapOr(player.svg, ""), {
                                       htmlparser2: {
                                         xmlMode: true
                                       }
@@ -148,6 +155,7 @@ function Editor(Props) {
 var make = Editor;
 
 export {
+  useParameterControls ,
   a ,
   make ,
   

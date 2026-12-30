@@ -7,6 +7,7 @@ type editorContext = {
   wasmController: WasmController.t,
   videoMeta: WasmController.videoMeta,
   options: WasmController.options,
+  updateVideo: WasmController.videoMeta => unit,
   @uncurry
   usePlayer: unit => (Player.state, Player.action => unit),
 }
@@ -28,6 +29,12 @@ module MakeEditorContext = (Wasm: WasmController.WasmBridge) => {
 
   @react.component @genType
   let make = (~children) => {
+    let (videoMeta, setVideoMeta) = React.useState(_ => Wasm.videoMeta)
+    let updateVideo = meta => {
+      PlayerObserver.updateVideo(meta)
+      setVideoMeta(_ => meta)
+    }
+
     React.useLayoutEffect0(() => {
       Some(
         MediaLoader.MediaLoaderObserver.subscribe(state => {
@@ -50,7 +57,8 @@ module MakeEditorContext = (Wasm: WasmController.WasmBridge) => {
       {
         "value": Some({
           wasmController: Wasm.controller,
-          videoMeta: Wasm.videoMeta,
+          videoMeta: videoMeta,
+          updateVideo: updateVideo,
           usePlayer: usePlayer,
           options: Wasm.options,
         }),

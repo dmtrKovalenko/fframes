@@ -3,6 +3,7 @@
 import * as Curry from "rescript/lib/es6/curry.js";
 import * as Utils from "./Utils.bs.js";
 import * as Js__Int from "rescript-js/src/Js__Int.bs.js";
+import * as Caml_obj from "rescript/lib/es6/caml_obj.js";
 import * as Caml_int32 from "rescript/lib/es6/caml_int32.js";
 import * as Belt_Option from "rescript/lib/es6/belt_Option.js";
 import * as Dom_storage from "rescript/lib/es6/dom_storage.js";
@@ -116,8 +117,11 @@ function MakePlayer(Wasm) {
       });
   var get = include.get;
   var set = include.set;
+  var videoMeta = {
+    contents: Wasm.videoMeta
+  };
   var recordFrame = function (frame) {
-    var scenes = Wasm.videoMeta.scenesTimeline;
+    var scenes = videoMeta.contents.scenesTimeline;
     if (scenes == null) {
       return Dom_storage.setItem("fframe", frame.toString(), localStorage);
     }
@@ -143,7 +147,7 @@ function MakePlayer(Wasm) {
                     viewportOffset: state.viewportOffset
                   };
         case /* Play */1 :
-            if (state.frame <= 0 || state.frame >= Wasm.videoMeta.durationInFrames) {
+            if (state.frame <= 0 || state.frame >= videoMeta.contents.durationInFrames) {
               return {
                       frame: Utils.$$Option.unwrapOr(state.magnet, 0),
                       startPlayingFrame: state.startPlayingFrame,
@@ -269,7 +273,7 @@ function MakePlayer(Wasm) {
       }
     }
     var frame = action._0;
-    if (frame >= Wasm.videoMeta.durationInFrames || frame < 0) {
+    if (frame >= videoMeta.contents.durationInFrames || frame < 0) {
       var frame$1 = Utils.$$Option.unwrapOr(state.magnet, 0);
       var svg = Wasm.controller.render_frame(BigInt(frame$1));
       return {
@@ -301,7 +305,7 @@ function MakePlayer(Wasm) {
           };
   };
   var onFrame = function (dispatch, secondsFromStart) {
-    var nextFrame = Math.floor(secondsFromStart * Wasm.videoMeta.fps + Curry._1(get, undefined).startPlayingFrame);
+    var nextFrame = Math.floor(secondsFromStart * videoMeta.contents.fps + Curry._1(get, undefined).startPlayingFrame);
     if (nextFrame !== Curry._1(get, undefined).frame) {
       Curry._1(dispatch, {
             TAG: /* NewFrame */1,
@@ -315,7 +319,7 @@ function MakePlayer(Wasm) {
       Belt_Option.map(Curry._1(get, undefined).volume, AnimationRuntime.AudioRuntime.setVolume);
       AnimationRuntime.AudioRuntime.startAnimation((function (param) {
               return onFrame(dispatch, param);
-            }), currentFrame, Wasm.videoMeta);
+            }), currentFrame, videoMeta.contents);
       
     };
     if (typeof action === "number") {
@@ -332,9 +336,9 @@ function MakePlayer(Wasm) {
             return AnimationRuntime.AudioRuntime.stop(undefined);
         case /* SetMagnet */3 :
             if (Curry._1(get, undefined).magnet !== Curry._1(get, undefined).frame) {
-              return Dom_storage.setItem(Wasm.videoMeta.name + "_ffmagnet", Curry._1(get, undefined).frame.toString(), localStorage);
+              return Dom_storage.setItem(videoMeta.contents.name + "_ffmagnet", Curry._1(get, undefined).frame.toString(), localStorage);
             } else if (Curry._1(get, undefined).magnet === Curry._1(get, undefined).frame) {
-              return Dom_storage.removeItem(Wasm.videoMeta.name + "_ffmagnet", localStorage);
+              return Dom_storage.removeItem(videoMeta.contents.name + "_ffmagnet", localStorage);
             } else {
               return ;
             }
@@ -349,7 +353,7 @@ function MakePlayer(Wasm) {
             return recordFrame(newFrame);
         case /* NewFrame */1 :
             var newFrame$1 = action._0;
-            if (Caml_int32.mod_(newFrame$1, Wasm.videoMeta.fps) === 0) {
+            if (Caml_int32.mod_(newFrame$1, videoMeta.contents.fps) === 0) {
               return recordFrame(newFrame$1);
             } else {
               return ;
@@ -371,6 +375,43 @@ function MakePlayer(Wasm) {
     sideEffect(action, dispatch);
     return Curry._1(set, reducer(action));
   };
+  var updateVideo = function (meta) {
+    var player = Curry._1(get, undefined);
+    var previous = videoMeta.contents;
+    videoMeta.contents = meta;
+    var partial_arg = Math.max(0, meta.durationInFrames - 1 | 0);
+    var clamp = function (param) {
+      return Math.min(partial_arg, param);
+    };
+    var frame = Curry._1(clamp, player.frame);
+    var volume = meta.hasAudio ? Belt_Option.getWithDefault(player.volume, 60) : undefined;
+    var restart = player.playState === /* Playing */0 && (previous.fps !== meta.fps || previous.durationInFrames !== meta.durationInFrames || Caml_obj.caml_notequal(previous.audioMap, meta.audioMap));
+    if (restart) {
+      dispatch(/* Pause */2);
+    }
+    var init = Curry._1(get, undefined);
+    Curry._1(set, {
+          frame: frame,
+          startPlayingFrame: init.startPlayingFrame,
+          playState: init.playState,
+          fpsLimit: init.fpsLimit,
+          svg: init.svg,
+          volume: volume,
+          magnet: Belt_Option.map(player.magnet, clamp),
+          zoom: init.zoom,
+          viewportOffset: init.viewportOffset
+        });
+    if (player.playState !== /* CantPlay */3) {
+      dispatch({
+            TAG: /* NewFrame */1,
+            _0: frame
+          });
+    }
+    if (restart) {
+      return dispatch(/* Play */1);
+    }
+
+  };
   return {
           PlayerState: PlayerState,
           mutableState: include.mutableState,
@@ -380,11 +421,13 @@ function MakePlayer(Wasm) {
           nextId: include.nextId,
           subscribe: include.subscribe,
           useObservable: include.useObservable,
+          videoMeta: videoMeta,
           recordFrame: recordFrame,
           reducer: reducer,
           onFrame: onFrame,
           sideEffect: sideEffect,
-          dispatch: dispatch
+          dispatch: dispatch,
+          updateVideo: updateVideo
         };
 }
 

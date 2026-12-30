@@ -27,6 +27,16 @@ function MakeEditorContext(Wasm) {
   var PlayerObserver = Player.MakePlayer(Wasm);
   var EditorContext$MakeEditorContext = function (Props) {
     var children = Props.children;
+    var match = React.useState(function () {
+          return Wasm.videoMeta;
+        });
+    var setVideoMeta = match[1];
+    var updateVideo = function (meta) {
+      Curry._1(PlayerObserver.updateVideo, meta);
+      return Curry._1(setVideoMeta, (function (param) {
+                    return meta;
+                  }));
+    };
     React.useLayoutEffect((function () {
             return Curry._1(MediaLoader.MediaLoaderObserver.subscribe, (function (state) {
                           var player = Curry._1(PlayerObserver.get, undefined);
@@ -49,8 +59,9 @@ function MakeEditorContext(Wasm) {
     return React.createElement(providerElement, {
                 value: {
                   wasmController: Wasm.controller,
-                  videoMeta: Wasm.videoMeta,
+                  videoMeta: match[0],
                   options: Wasm.options,
+                  updateVideo: updateVideo,
                   usePlayer: usePlayer
                 },
                 children: children
@@ -71,6 +82,16 @@ function makeEditorContextComponent(wasmController, videoMeta, options) {
   var PlayerObserver = Player.MakePlayer(Wasm);
   var EditorContext$MakeEditorContext = function (Props) {
     var children = Props.children;
+    var match = React.useState(function () {
+          return videoMeta;
+        });
+    var setVideoMeta = match[1];
+    var updateVideo = function (meta) {
+      Curry._1(PlayerObserver.updateVideo, meta);
+      return Curry._1(setVideoMeta, (function (param) {
+                    return meta;
+                  }));
+    };
     React.useLayoutEffect((function () {
             return Curry._1(MediaLoader.MediaLoaderObserver.subscribe, (function (state) {
                           var player = Curry._1(PlayerObserver.get, undefined);
@@ -93,8 +114,9 @@ function makeEditorContextComponent(wasmController, videoMeta, options) {
     return React.createElement(providerElement, {
                 value: {
                   wasmController: wasmController,
-                  videoMeta: videoMeta,
+                  videoMeta: match[0],
                   options: options,
+                  updateVideo: updateVideo,
                   usePlayer: usePlayer
                 },
                 children: children

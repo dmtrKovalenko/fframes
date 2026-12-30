@@ -12,6 +12,19 @@ pub struct Svgr<'a> {
 }
 
 impl<'a> Svgr<'a> {
+    /// Insert user-provided text as literal SVG text, including `<` and `&`.
+    /// Use this inside a `<text>` or `<tspan>` element.
+    pub fn text(value: &'a str) -> Self {
+        #[cfg(all(feature = "compile-time-svgtree", not(target_arch = "wasm32")))]
+        return value.into();
+        #[cfg(any(not(feature = "compile-time-svgtree"), target_arch = "wasm32"))]
+        value
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .into()
+    }
+
     #[cfg(all(feature = "compile-time-svgtree", not(target_arch = "wasm32")))]
     pub fn into_svg_tree(
         self,

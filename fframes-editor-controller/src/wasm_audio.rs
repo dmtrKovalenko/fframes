@@ -1,7 +1,7 @@
 use fframes::error::FFramesError;
 use fframes::{
-    AudioTimelineFrames, Duration, ResolvedAudioMap, ResolvedRenderingTimeline,
-    ResolvedScenesTimeline, Scenes, ScenesWithAudio, StaticMediaProvider, TimeBase, Video,
+    AudioTimelineFrames, Duration, ResolvedRenderingTimeline, Scenes, ScenesWithAudio,
+    StaticMediaProvider, TimeBase, Video,
 };
 use futures::future::join_all;
 use std::collections::HashMap;
@@ -159,21 +159,13 @@ async fn resolve_used_media_durations<'a, 'media: 'a, TStaticMedia: StaticMediaP
     Ok(duration_map)
 }
 
-pub async fn prepare_video_with_audio<
-    'a,
-    TVideo: Video,
-    TStaticMedia: StaticMediaProvider<'static>,
->(
+pub async fn prepare_video_with_audio<TVideo: Video, TStaticMedia: StaticMediaProvider<'static>>(
     video: &TVideo,
     tb: &TimeBase,
     static_media: &'static TStaticMedia,
     scenes: &Scenes<'static>,
     resolve_video_duration: impl Fn(&str) -> Option<f32>,
-) -> (
-    usize,
-    Option<ResolvedScenesTimeline<'static>>,
-    Option<ResolvedAudioMap<AudioTimelineFrames>>,
-) {
+) -> fframes::error::Result<ResolvedRenderingTimeline<'static, AudioTimelineFrames>> {
     let video_duration = video.duration();
 
     let audio_map = video.audio();
@@ -186,8 +178,7 @@ pub async fn prepare_video_with_audio<
         static_media,
         resolve_video_duration,
     )
-    .await
-    .unwrap();
+    .await?;
 
     let resolve_audio_duration_in_frames = |val: &str| {
         audio_durations
@@ -196,18 +187,11 @@ pub async fn prepare_video_with_audio<
             .ok_or_else(|| FFramesError::CanNotProcessAudioDuration(val.to_string()))
     };
 
-    let ResolvedRenderingTimeline {
-        duration_in_frames: duration,
-        scenes,
-        audio_map,
-    } = fframes::resolve_timeline::<AudioTimelineFrames, _>(
+    fframes::resolve_timeline::<AudioTimelineFrames, _>(
         &video_duration,
         &scene_audios,
         tb,
         &audio_map,
         resolve_audio_duration_in_frames,
     )
-    .unwrap();
-
-    (duration, scenes, audio_map)
 }

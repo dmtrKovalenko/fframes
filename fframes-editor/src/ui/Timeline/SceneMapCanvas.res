@@ -7,6 +7,7 @@ module Canvas2d = Webapi.Canvas.Canvas2d
 module DocumentEvent = Dom.EventTarget.Impl(Dom.Window)
 
 let previewImageCache = ref(Belt.Map.String.empty)
+let cacheVersion = ref(0)
 let maxCacheSize = 500
 
 // Clean up cache when it gets too large
@@ -366,73 +367,40 @@ let renderMainScene = (ctx, size, editorContext: EditorContext.editorContext) =>
       // Check if we have this frame cached
       let cachedImage = previewImageCache.contents->Belt.Map.String.get(cacheKey)
 
+      let draw = image => {
+        let renderWidth = pixelsPerFrame > frameWidth ? pixelsPerFrame->Float.toInt : width + 1
+        renderFrameWithClipping(
+          ctx,
+          ~image,
+          ~previewX,
+          ~renderWidth,
+          ~frameNumber,
+          ~i,
+          ~videoEndX,
+          ~endX,
+          ~editorContext,
+        )
+      }
+
       switch cachedImage {
-      | Some(image) => {
-          // Use appropriate width based on zoom level to eliminate gaps
-          let baseRenderWidth = if pixelsPerFrame > frameWidth {
-            // At high zoom: stretch frame to fill timeline space
-            pixelsPerFrame->Float.toInt
-          } else {
-            // At normal zoom: add 1 pixel overlap to prevent gaps
-            width + 1
-          }
-
-          // Use full frame width but create clipping region that respects video end
-          let renderWidth = baseRenderWidth
-
-          // Use unified rendering function
-          renderFrameWithClipping(
-            ctx,
-            ~image,
-            ~previewX,
-            ~renderWidth,
-            ~frameNumber,
-            ~i,
-            ~videoEndX,
-            ~endX,
-            ~editorContext,
-          )
-        }
+      | Some(image) => draw(image)
       | None => {
-          // Generate new frame and cache it
           let svg =
             editorContext.wasmController->WasmController.render_preview_frame(
               frameNumber->Js.BigInt.fromInt,
             )
-
           let image = Image.make(~width, ~height=scene_height_size)
-
-          image->Image.setSrc(svg->Image.btoa |> Js.String.concat("data:image/svg+xml;base64,"))
+          let version = cacheVersion.contents
           image->Image.onLoad(() => {
-            // Cache the image for future use and cleanup if needed
-            previewImageCache := previewImageCache.contents->Belt.Map.String.set(cacheKey, image)
-            cleanupCache()
-
-            // Use appropriate width based on zoom level to eliminate gaps
-            let baseRenderWidth = if pixelsPerFrame > frameWidth {
-              // At high zoom: stretch frame to fill timeline space
-              pixelsPerFrame->Float.toInt
-            } else {
-              // At normal zoom: add 1 pixel overlap to prevent gaps
-              width + 1
+            if version === cacheVersion.contents {
+              previewImageCache := previewImageCache.contents->Belt.Map.String.set(cacheKey, image)
+              cleanupCache()
+              draw(image)
             }
-
-            // Use full frame width but create clipping region that respects video end
-            let renderWidth = baseRenderWidth
-
-            // Use unified rendering function
-            renderFrameWithClipping(
-              ctx,
-              ~image,
-              ~previewX,
-              ~renderWidth,
-              ~frameNumber,
-              ~i,
-              ~videoEndX,
-              ~endX,
-              ~editorContext,
-            )
           })
+          image->Image.setSrc(
+            "data:image/svg+xml;charset=utf-8," ++ Js.Global.encodeURIComponent(svg),
+          )
         }
       }
     }
@@ -664,6 +632,12 @@ let make = (~size: canvasSize) => {
   let (posterVersion, setPosterVersion) = React.useState(() => 0)
   useCanvasScale(canvasRef, size)
 
+  React.useEffect1(() => {
+    cacheVersion := cacheVersion.contents + 1
+    previewImageCache := Belt.Map.String.empty
+    None
+  }, [editorContext.videoMeta])
+
   // Listen for poster frame ready events to invalidate cached broken previews
   React.useEffect0(() => {
     let handlePosterReady = _ => {
@@ -684,7 +658,7 @@ let make = (~size: canvasSize) => {
   })
 
   // Separate effect for fast elements (time slots, scenes, audio)
-  React.useEffect3(() => {
+  React.useEffect4(() => {
     canvasRef.current
     ->Js.Nullable.toOption
     ->Belt.Option.map(element => {
@@ -704,9 +678,9 @@ let make = (~size: canvasSize) => {
     ->ignore
 
     None
-  }, (size, player.viewportOffset, theme))
+  }, (size, player.viewportOffset, theme, editorContext.videoMeta))
 
-  React.useEffect3(() => {
+  React.useEffect4(() => {
     canvasRef.current
     ->Js.Nullable.toOption
     ->Belt.Option.map(element => {
@@ -717,7 +691,7 @@ let make = (~size: canvasSize) => {
     ->ignore
 
     None
-  }, (size, throttledViewportOffset, posterVersion))
+  }, (size, throttledViewportOffset, posterVersion, editorContext.videoMeta))
 
   <canvas
     className="absolute inset-0"

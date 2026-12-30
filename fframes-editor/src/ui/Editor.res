@@ -1,5 +1,12 @@
 open Hooks
 
+@module("./ParameterControls")
+external useParameterControls: (
+  WasmController.t,
+  WasmController.videoMeta => unit,
+  bool,
+) => React.element = "useParameterControls"
+
 @genType
 let a = Js.Dict.empty
 
@@ -8,6 +15,11 @@ let make = () => {
   let context = EditorContext.useEditorContext()
   let theme = Theme.useTheme(context.options.theme->Belt.Option.getWithDefault(#system))
   let (player, _) = context.usePlayer()
+  let parameters = useParameterControls(
+    context.wasmController,
+    context.updateVideo,
+    player.playState === CantPlay,
+  )
   let (isFullScreen, fullScreenToggler) = Hooks.useToggle(false)
   let layout = useEditorLayout(~isFullScreen)
   let previewRef = React.useRef(Js.Nullable.null)
@@ -109,6 +121,7 @@ let make = () => {
                     {viewOption(MediaList.Grid, ~label="Grid view", ~icon=<Icons.GridViewIcon />)}
                   </div>
                 </header>
+                parameters
                 <h2 className="px-4 pt-2 pb-2 text-xs font-medium text-secondary">
                   {React.string("Media")}
                 </h2>

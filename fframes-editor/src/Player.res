@@ -145,8 +145,10 @@ module MakePlayer = (Wasm: WasmController.WasmBridge) => {
 
   include UseObservable.Pubsub(PlayerState)
 
+  let videoMeta = ref(Wasm.videoMeta)
+
   let recordFrame = frame => {
-    switch Wasm.videoMeta.scenesTimeline->Js.Nullable.toOption {
+    switch videoMeta.contents.scenesTimeline->Js.Nullable.toOption {
     | Some(scenes) => {
         let currentScene = scenes->Js.Array.findIndex(scene => scene.end > frame)
         Dom.Storage.localStorage |> Dom.Storage.setItem(scene_key, currentScene->Js.Int.toString)
@@ -158,7 +160,8 @@ module MakePlayer = (Wasm: WasmController.WasmBridge) => {
   let reducer = action => {
     let state = get()
     switch action {
-    | Seek(frame) | NewFrame(frame) if frame >= Wasm.videoMeta.durationInFrames || frame < 0 => {
+    | Seek(frame) | NewFrame(frame)
+      if frame >= videoMeta.contents.durationInFrames || frame < 0 => {
         let frame = state.magnet->Utils.Option.unwrapOr(0)
         let svg = Wasm.controller->WasmController.render_frame(frame->Js.BigInt.fromInt)
 
@@ -184,7 +187,7 @@ module MakePlayer = (Wasm: WasmController.WasmBridge) => {
         }
       }
     | AllowPlay => {...state, playState: WaitingForAction}
-    | Play if state.frame <= 0 || state.frame >= Wasm.videoMeta.durationInFrames => {
+    | Play if state.frame <= 0 || state.frame >= videoMeta.contents.durationInFrames => {
         ...state,
         frame: state.magnet->Utils.Option.unwrapOr(0),
         playState: Playing,
@@ -233,7 +236,7 @@ module MakePlayer = (Wasm: WasmController.WasmBridge) => {
 
   let onFrame = (dispatch, ~secondsFromStart) => {
     let nextFrame =
-      (secondsFromStart *. Wasm.videoMeta.fps->Float.fromInt +.
+      (secondsFromStart *. videoMeta.contents.fps->Float.fromInt +.
         get().startPlayingFrame->Float.fromInt)->Utils.Math.floor
 
     if nextFrame !== get().frame {
@@ -249,7 +252,7 @@ module MakePlayer = (Wasm: WasmController.WasmBridge) => {
       AnimationRuntime.AudioRuntime.startAnimation(
         ~onFrame=onFrame(dispatch),
         ~currentFrame,
-        ~videoMeta=Wasm.videoMeta,
+        ~videoMeta=videoMeta.contents,
       )
       ()
     }
@@ -261,7 +264,7 @@ module MakePlayer = (Wasm: WasmController.WasmBridge) => {
         startPlaying(newFrame)
         recordFrame(newFrame)
       }
-    | NewFrame(newFrame) if mod(newFrame, Wasm.videoMeta.fps) === 0 => recordFrame(newFrame)
+    | NewFrame(newFrame) if mod(newFrame, videoMeta.contents.fps) === 0 => recordFrame(newFrame)
     | Pause => AnimationRuntime.AudioRuntime.stop()
     | SetVolume(volume) => {
         AnimationRuntime.AudioRuntime.setVolume(volume)
@@ -269,11 +272,11 @@ module MakePlayer = (Wasm: WasmController.WasmBridge) => {
       }
     | SetMagnet if get().magnet !== Some(get().frame) =>
       Dom.Storage.localStorage |> Dom.Storage.setItem(
-        get_magnet_key(Wasm.videoMeta),
+        get_magnet_key(videoMeta.contents),
         get().frame->Js.Int.toString,
       )
     | SetMagnet if get().magnet === Some(get().frame) =>
-      Dom.Storage.localStorage |> Dom.Storage.removeItem(get_magnet_key(Wasm.videoMeta))
+      Dom.Storage.localStorage |> Dom.Storage.removeItem(get_magnet_key(videoMeta.contents))
     | SetZoom(zoom) =>
       Dom.Storage.localStorage |> Dom.Storage.setItem(zoom_key, zoom->Js.Float.toString)
     | BatchZoomUpdate(zoom, _) =>
@@ -285,5 +288,29 @@ module MakePlayer = (Wasm: WasmController.WasmBridge) => {
   let rec dispatch = action => {
     sideEffect(action, dispatch)
     reducer(action)->set
+  }
+
+  let updateVideo = (meta: WasmController.videoMeta) => {
+    let player = get()
+    let previous = videoMeta.contents
+    videoMeta := meta
+    let clamp = Utils.Math.minI(Utils.Math.maxI(0, meta.durationInFrames - 1))
+    let frame = clamp(player.frame)
+    let volume = meta.hasAudio ? Some(player.volume->Option.getWithDefault(60)) : None
+    let restart =
+      player.playState === Playing &&
+        (previous.fps !== meta.fps ||
+        previous.durationInFrames !== meta.durationInFrames ||
+        previous.audioMap != meta.audioMap)
+    if restart {
+      dispatch(Pause)
+    }
+    set({...get(), frame: frame, magnet: player.magnet->Option.map(clamp), volume: volume})
+    if player.playState !== CantPlay {
+      dispatch(NewFrame(frame))
+    }
+    if restart {
+      dispatch(Play)
+    }
   }
 }

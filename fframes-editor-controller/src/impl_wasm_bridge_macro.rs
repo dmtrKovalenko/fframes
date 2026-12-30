@@ -1,5 +1,35 @@
+/// Add `; params = VideoArgs, build = build_video` to expose a clap schema and
+/// live updates. The builder takes owned arguments and returns the video.
+/// Use `WasmBridge::from_params` to start with the same defaults as the CLI.
 #[macro_export]
 macro_rules! impl_wasm_bridge_for {
+    ($x:ty $(, $media:ty)?; params = $args:ty, build = $build:path $(,)?) => {
+        $crate::impl_wasm_bridge_for!($x $(, $media)?);
+
+        impl WasmBridge {
+            pub fn from_params($(media: &'static $media)?) -> Result<Self, JsValue> {
+                let args = $crate::fframes::params::from_json::<$args>("{}")
+                    .map_err(|e| JsValue::from_str(&e.to_string()))?;
+                Ok(Self::new($build(args) $(, media as &'static $media)?))
+            }
+        }
+
+        #[wasm_bindgen]
+        impl WasmBridge {
+            #[wasm_bindgen]
+            pub fn parameter_schema(&self) -> Result<String, JsValue> {
+                $crate::fframes::params::schema_json::<$args>()
+                    .map_err(|e| JsValue::from_str(&e.to_string()))
+            }
+
+            #[wasm_bindgen]
+            pub async fn update_params(&self, json: String) -> Result<VideoMetadata, JsValue> {
+                let args = $crate::fframes::params::from_json::<$args>(&json)
+                    .map_err(|e| JsValue::from_str(&e.to_string()))?;
+                self.update_video($build(args)).await
+            }
+        }
+    };
     ($x:ty) => {
         #[wasm_bindgen]
         pub struct WasmBridge(fframes_editor_controller::WasmEditor<$x, ()>);

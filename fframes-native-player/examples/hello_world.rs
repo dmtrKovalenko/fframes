@@ -4,10 +4,7 @@ use hello_world_example::{HelloWorldMedia, HelloWorldVideo};
 
 fn main() {
     let media = HelloWorldMedia::prepare().expect("static media");
-    let video = HelloWorldVideo {
-        media: &media,
-        slug: "Native player!",
-    };
+    let video = HelloWorldVideo::with_slug(&media, "Native player!");
 
     fframes_native_player::play(
         &video,
