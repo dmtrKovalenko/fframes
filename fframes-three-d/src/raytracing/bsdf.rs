@@ -130,9 +130,25 @@ impl RayScene<'_> {
             -hit.geometric_normal
         };
         let mut normal = hit.normal;
+        let mut variance = 0.;
         if let (Some(fp), Some(map)) = (&fp, m.normal_map.as_deref()) {
-            normal = shade::bend(normal, fp.du, fp.dv, sample(Some(map)), m.normal_scale);
+            let texel = sample(Some(map));
+            normal = shade::bend(normal, fp.du, fp.dv, texel, m.normal_scale);
+            // The average of unit normals shortens as their directions vary.
+            // Keep this lost variance in the GGX width. Ignore quantization
+            // of a single 8-bit normal and bound the filter at silhouettes.
+            let mean = texel.truncate() * 2. - 1.;
+            variance =
+                ((0.986 - mean.length_squared()) * 0.3 * m.normal_scale.powi(2)).clamp(0., 0.04);
         }
+        let filtered = |value: f32| {
+            let r = value.clamp(0., 1.);
+            if variance > 0. {
+                (r.powi(4) + variance).min(1.).sqrt().sqrt()
+            } else {
+                r
+            }
+        };
         if normal.dot(face) < 0. {
             normal = -normal;
         }
@@ -173,9 +189,9 @@ impl RayScene<'_> {
             view,
             eta: 0.,
             metalness,
-            roughness: (m.roughness * mr.y).clamp(0., 1.),
+            roughness: filtered(m.roughness * mr.y),
             coat: m.clearcoat.clamp(0., 1.),
-            coat_roughness: m.clearcoat_roughness.clamp(0., 1.),
+            coat_roughness: filtered(m.clearcoat_roughness),
         }
     }
 }
