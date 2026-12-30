@@ -109,7 +109,8 @@ pub(super) struct Material {
     glass: [f32; 4],
     front: [f32; 3],
     back_map: u32,
-    back: [f32; 4],
+    back: [f32; 3],
+    light_map: u32,
     through: [f32; 4],
 }
 
@@ -265,7 +266,11 @@ impl Atlas {
             ],
             front: front.to_array(),
             back_map: optics.map_or(NONE, |o| map(&o.back_map)),
-            back: back.extend(0.).to_array(),
+            back: back.to_array(),
+            light_map: optics
+                .and_then(|o| o.light_map.as_ref())
+                .filter(|_| draw.has_uv)
+                .map_or(NONE, |m| self.light_map(m)),
             through: through.extend(emitter_density).to_array(),
             factors: [
                 m.normal_scale,
@@ -286,6 +291,28 @@ impl Atlas {
                     .to_array()
             }),
         }
+    }
+
+    fn light_map(&mut self, map: &crate::LightMap) -> u32 {
+        let index = self.levels.len() as u32;
+        for level in map.levels.iter() {
+            self.levels.push(Level {
+                info: [
+                    self.words.len() as u32,
+                    level.width as u32,
+                    level.height as u32,
+                    map.levels.len() as u32,
+                ],
+                transform: [map.scale.x, map.scale.y, map.offset.x, map.offset.y],
+            });
+            self.words.extend(
+                level
+                    .data
+                    .iter()
+                    .flat_map(|c| c.truncate().to_array().map(f32::to_bits)),
+            );
+        }
+        index
     }
 
     fn panorama(&mut self, panorama: &crate::EnvironmentMap) -> u32 {

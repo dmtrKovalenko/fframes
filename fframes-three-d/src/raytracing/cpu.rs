@@ -108,7 +108,7 @@ impl RayScene<'_> {
         sun_radius: f32,
         can_bounce: bool,
     ) -> (Vec3, f32) {
-        let mut irradiance = self.lights.ambient;
+        let mut irradiance = self.lights.ambient + surface.irradiance;
         let mut back = self.lights.ambient;
         if let Some((sky, ground)) = self.lights.hemisphere {
             let t = surface.normal.y * 0.5 + 0.5;
