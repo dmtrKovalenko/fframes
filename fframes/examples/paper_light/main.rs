@@ -23,6 +23,9 @@ struct Options {
     /// Request native Metal or Vulkan ray queries. Requires the ray-query feature.
     #[arg(long, global = true)]
     native_rays: bool,
+    /// Trace on the CPU even when the wgpu feature is on.
+    #[arg(long, global = true, conflicts_with = "native_rays")]
+    cpu_rays: bool,
     /// Camera paths per pixel.
     #[arg(long, global = true, default_value_t = 16)]
     samples: u32,
@@ -40,6 +43,7 @@ struct PaperLight {
     film: Film,
     samples: u32,
     native_rays: bool,
+    cpu_rays: bool,
     denoise: bool,
 }
 
@@ -68,6 +72,8 @@ impl Video for PaperLight {
             .aperture(Aperture::polygon(9).vignetting(0.25));
         if self.native_rays {
             tracer = tracer.backend(TraceBackend::RayQuery);
+        } else if self.cpu_rays {
+            tracer = tracer.backend(TraceBackend::Cpu);
         }
         let mut light = tracer.render_prepared(&rays, &camera);
         if self.denoise {
@@ -116,6 +122,7 @@ fn main() -> ExitCode {
         },
         samples: args.app.samples,
         native_rays: args.app.native_rays,
+        cpu_rays: args.app.cpu_rays,
         denoise: args.app.denoise,
     };
     // A single 4K RGBA32F buffer is 127 MiB. Keep only a couple of frames
