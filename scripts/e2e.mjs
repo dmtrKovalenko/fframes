@@ -59,8 +59,8 @@ const allExamples = [
   { dir: "made-of-motion", pkg: "made-of-motion", bin: "made-of-motion", frames: "Portrait@50%,Orbit@50%,Fframes@50%", skia: true },
   { dir: "marketing", pkg: "marketing-example", bin: "marketing-example", frames: "3s,10s,18s" },
   { dir: "neon-triangle", pkg: "neon-triangle-example", bin: "neon_triangle_example_bin", frames: "2s,4s", skia: true },
-  // The path tracer: `cpu` traces on the CPU, `gpu` with the compute shader. Skia adds nothing.
-  { dir: "paper_light", example: true, frames: "0.5s,2s,4.5s", args: ["--denoise"], rays: { cpu: ["--cpu-rays"], gpu: [] } },
+  // The path tracer: `cpu` and `skia-cpu` trace on the CPU, `gpu` in compute shaders.
+  { dir: "paper-light", pkg: "paper-light", bin: "paper-light", frames: "0.5s,2s,4.5s", args: ["--denoise"] },
   { dir: "pixel-memory", pkg: "pixel-example", bin: "pixel_memory_example_bin", frames: "StartScene@1.2s,ParallaxGridPhotos[0]@7s,SinglePhotoFloat[0]@50%,SpiralHeapGallery@50%", args: ["--song", "revenge.mp3", "--seed", "48"] },
   { dir: "podcast", pkg: "podcast-example", bin: "podcast_example_bin", frames: "10s,40s" },
   // Painted koi and the two circular reveals, first into ink and then back into color.
@@ -88,15 +88,8 @@ const run = (command, args, cwd) =>
     .status === 0;
 
 // One build: each example on its own would compile FFmpeg for its own codecs.
-const packages = examples.flatMap(({ pkg }) => (pkg ? ["-p", pkg] : []));
-const build = ["build", "--release", ...packages];
-if (packages.length) build.push("--bins");
-// `paper_light` is an example of the fframes crate, not a package of its own.
-for (const { dir } of examples.filter(({ example }) => example)) {
-  build.push("-p", "fframes", "--example", dir);
-  build.push("--features", "fframes/cli,fframes/compile-time-svgtree");
-  build.push("--features", "fframes/3d,fframes/wgpu");
-}
+const packages = examples.flatMap(({ pkg }) => ["-p", pkg]);
+const build = ["build", "--release", "--bins", ...packages];
 if (spawnSync("cargo", build, { cwd: root, stdio: "inherit" }).status !== 0)
   process.exit(1);
 
@@ -106,17 +99,13 @@ rmSync(selectedExample ? join(out, selectedExample) : out, {
 });
 const failed = [];
 const created = [];
-for (const { dir, bin, frames, skia, example, rays, args = [] } of examples) {
+for (const { dir, bin, frames, skia, args = [] } of examples) {
   if (skia && renderer === "cpu") continue;
-  if (rays && !rays[renderer]) continue;
   const frameDir = join(out, dir);
-  const backend = rays ? rays[renderer] : ["--renderer", renderer];
-  const argv = [...args, ...backend, "--scale", "0.5"];
+  const argv = [...args, "--renderer", renderer, "--scale", "0.5"];
   argv.push("frame", frames, "-o", frameDir);
-  const binary = example
-    ? join(target, "release", "examples", dir + exe)
-    : join(target, "release", bin + exe);
-  if (!run(binary, argv, example ? root : join(root, "examples", dir))) {
+  const binary = join(target, "release", bin + exe);
+  if (!run(binary, argv, join(root, "examples", dir))) {
     failed.push(`${dir}: ${frames}`);
     continue;
   }

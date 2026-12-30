@@ -103,16 +103,13 @@ compositing premultiplied linear light.
 From the workspace root, render a still with a portable CPU configuration.
 
 ```sh
-cargo run --release -p fframes --example paper_light \
-  --features cli,compile-time-svgtree,3d -- \
-  --scale 0.5 --samples 16 --denoise frame 2s
+cargo run --release -p paper-light -- --renderer cpu --scale 0.5 --denoise frame 2s
 ```
 
 For the six-second 4K shot on a Mac with native ray queries and `VideoToolbox`, run
 
 ```sh
-cargo run --release -p fframes --example paper_light \
-  --features cli,compile-time-svgtree,ray-query,videotoolbox -- \
+cargo run --release -p paper-light --features ray-query,videotoolbox -- \
   --native-rays --samples 64 --scale 3 --denoise render -o paper.mp4
 ```
 

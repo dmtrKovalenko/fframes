@@ -1,31 +1,31 @@
 //! A moving paper boat under a procedural sky. Render a still from the workspace root.
 //!
 //! ```sh
-//! cargo run --release -p fframes --example paper_light --features cli,compile-time-svgtree,ray-query -- --native-rays frame 2s
+//! cargo run --release -p paper-light -- --denoise frame 2s
 //! ```
 //!
-//! Use `3d` instead of `ray-query` and omit `--native-rays` to run on the CPU.
-//! Add `videotoolbox` on macOS for hardware H.264 encoding.
+//! `--renderer cpu` traces on the CPU and `--renderer gpu` in compute shaders. Build with the
+//! `ray-query` feature and pass `--native-rays` for Metal or Vulkan ray queries. Add
+//! `videotoolbox` on macOS for hardware H.264 encoding.
 
 mod scene;
 
 use std::process::ExitCode;
+use std::sync::OnceLock;
 
 use fframes::cli::{self, clap};
 use fframes::three_d::*;
 use fframes::{
     AudioMap, Duration, EncoderOptions, FFramesContext, Frame, RenderOptions, Svgr, Video,
-    YuvMatrix, lazy_static, svgr, usvgr,
+    YuvMatrix, svgr,
 };
+use fframes_skia_renderer::cli::SkiaRenderers;
 
 #[derive(Debug, clap::Args)]
 struct Options {
     /// Request native Metal or Vulkan ray queries. Requires the ray-query feature.
     #[arg(long, global = true)]
     native_rays: bool,
-    /// Trace on the CPU even when the wgpu feature is on.
-    #[arg(long, global = true, conflicts_with = "native_rays")]
-    cpu_rays: bool,
     /// Camera paths per pixel.
     #[arg(long, global = true, default_value_t = 16)]
     samples: u32,
@@ -42,8 +42,8 @@ struct PaperLight {
     set: scene::Set,
     film: Film,
     samples: u32,
-    native_rays: bool,
-    cpu_rays: bool,
+    trace_backend: Option<TraceBackend>,
+    trace_error: OnceLock<TraceError>,
     denoise: bool,
 }
 
@@ -64,18 +64,24 @@ impl Video for PaperLight {
         let renderer = Renderer::new(size.width as u32, size.height as u32);
         let (scene, camera) = self.set.pose(frame.seconds());
         let rays = RayScene::new(&scene);
-        let mut tracer = renderer
+        let tracer = renderer
             .clone()
             .ray_traced()
             .samples(self.samples)
             .bounces(4)
             .aperture(Aperture::polygon(9).vignetting(0.25));
-        if self.native_rays {
-            tracer = tracer.backend(TraceBackend::RayQuery);
-        } else if self.cpu_rays {
-            tracer = tracer.backend(TraceBackend::Cpu);
-        }
-        let mut light = tracer.render_prepared(&rays, &camera);
+        // An explicit GPU run must fail if tracing falls back to the CPU.
+        let mut light = if let Some(backend) = self.trace_backend {
+            match tracer.backend(backend).try_render_prepared(&rays, &camera) {
+                Ok(frame) => frame,
+                Err(error) => {
+                    let _ = self.trace_error.set(error);
+                    return Svgr::empty();
+                }
+            }
+        } else {
+            tracer.render_prepared(&rays, &camera)
+        };
         if self.denoise {
             let guides = renderer
                 .guide_pass()
@@ -99,12 +105,17 @@ impl Video for PaperLight {
 
 fn main() -> ExitCode {
     let args = cli::parse::<Options>();
-    if args.app.native_rays {
-        let tracer = Renderer::new(1, 1)
-            .ray_traced()
-            .backend(TraceBackend::RayQuery);
+    // Cargo can unify wgpu features across examples. Keep both CPU runs on the CPU.
+    let trace_backend = match args.renderer {
+        _ if args.app.native_rays => Some(TraceBackend::RayQuery),
+        Some(cli::Renderer::Cpu | cli::Renderer::SkiaCpu) => Some(TraceBackend::Cpu),
+        Some(cli::Renderer::Gpu) => Some(TraceBackend::Compute),
+        None => None,
+    };
+    if let Some(backend @ (TraceBackend::RayQuery | TraceBackend::Compute)) = trace_backend {
+        let tracer = Renderer::new(1, 1).ray_traced().backend(backend);
         match tracer.device() {
-            Ok(device) => eprintln!("{} ray queries on {}", device.api, device.name),
+            Ok(device) => eprintln!("{} {backend:?} on {}", device.api, device.name),
             Err(error) => {
                 eprintln!("{error}");
                 return ExitCode::FAILURE;
@@ -121,8 +132,8 @@ fn main() -> ExitCode {
             ..Film::default()
         },
         samples: args.app.samples,
-        native_rays: args.app.native_rays,
-        cpu_rays: args.app.cpu_rays,
+        trace_backend,
+        trace_error: OnceLock::new(),
         denoise: args.app.denoise,
     };
     // A single 4K RGBA32F buffer is 127 MiB. Keep only a couple of frames
@@ -142,5 +153,14 @@ fn main() -> ExitCode {
         },
         ..RenderOptions::default()
     };
-    cli::new(&video, options).backend(backend).args(args).run()
+    let result = cli::new(&video, options)
+        .backend(backend)
+        .renderers(SkiaRenderers::default())
+        .args(args)
+        .run();
+    if let Some(error) = video.trace_error.get() {
+        eprintln!("{error}");
+        return ExitCode::FAILURE;
+    }
+    result
 }
