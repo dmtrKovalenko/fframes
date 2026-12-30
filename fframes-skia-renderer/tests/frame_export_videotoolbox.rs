@@ -12,7 +12,6 @@ use fframes_skia_renderer::{
 };
 
 const FPS: usize = 60;
-// Three 40-frame segments end at fractional seconds and expose truncated MP4 edit lists.
 const FRAMES: usize = 120;
 const SWITCH_AT: usize = FRAMES / 2;
 
@@ -101,6 +100,9 @@ fn videotoolbox_encoders_read_the_frames_skia_rendered() {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let output = dir.join("out.mp4");
+        // Keep the fractional-second segment boundaries test as well as the
+        // single-session default. An explicit segment length must win.
+        let segment_frames = (contexts == 3).then_some(40);
         let options = RenderOptions {
             logger: fframes::fframes_logger::FFramesLoggerVariant::Silent,
             tmp_files_directory: Some(&dir.join("chunks")),
@@ -108,6 +110,7 @@ fn videotoolbox_encoders_read_the_frames_skia_rendered() {
                 preferred_encoder: Some(encoder),
                 bitrate: Some(4_000_000),
                 codec_params: Some(&[("allow_sw", "0")]),
+                segment_frames,
                 color_matrix,
                 ..Default::default()
             },
@@ -153,6 +156,10 @@ fn videotoolbox_encoders_read_the_frames_skia_rendered() {
         fframes::render(&output, &TwoColors, backend, &options)
             .unwrap_or_else(|err| panic!("{encoder}: {err:?}"));
 
+        if mode == SkiaFrameExport::Auto {
+            let count = std::fs::read_dir(dir.join("chunks")).unwrap().count();
+            assert_eq!(count, if segment_frames.is_some() { 3 } else { 1 });
+        }
         let mut decoder = unsafe { FFmpegDecoder::new(&output, FPS, 1) }.unwrap();
         for frame in 0..FRAMES {
             let expected = if frame < SWITCH_AT {

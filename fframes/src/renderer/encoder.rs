@@ -167,8 +167,9 @@ pub struct EncoderOptions<'a> {
     /// @default 12
     pub gop_size: i32,
     /// The shortest part of the video encoded as a separate encoder run (see
-    /// [`EncoderOptions::min_segment_frames`]). `None` keeps parts at most a second long so
-    /// they encode in parallel.
+    /// [`EncoderOptions::min_segment_frames`]). With `None`, Skia can group multiple GOPs
+    /// for Metal to `VideoToolbox` exports without source videos to reduce session startup.
+    /// An explicit value overrides this optimization.
     ///
     /// Every part is a fresh encoder: rate control that spans frames, such as an x264
     /// bitrate cap (`maxrate` + `bufsize`), starts over in each one, so a cap holds only
@@ -213,11 +214,8 @@ pub struct EncoderOptions<'a> {
 }
 
 impl EncoderOptions<'_> {
-    /// Split video for concurrent rendering taking into account the GOP size
-    /// to make sure that individual chunks are never less than 2xGOP size.
-    /// The shortest part of a video the renderers encode separately. Every part starts
-    /// with a keyframe, so it is never shorter than a GOP or than a second of video,
-    /// whichever is smaller, unless [`EncoderOptions::segment_frames`] sets it.
+    /// Minimum frames per segment, defaulting to a GOP or a second, whichever
+    /// is shorter. Backends may group these units when `segment_frames` is unset.
     pub fn min_segment_frames(&self, fps: usize) -> usize {
         match self.segment_frames {
             Some(frames) => frames.max(1),
