@@ -7,10 +7,10 @@ use std::sync::Arc;
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 
-use crate::color::srgb_to_linear;
 use crate::render::prepare::{Draw, LightInfo, LightKind};
 use crate::{Background, Blending, Camera, Environment, Fog, Shading, Side, Texture};
 
+use super::atlas::{Source, Texels};
 use super::{PathTracer, RayScene};
 
 const NONE: u32 = u32::MAX;
@@ -171,20 +171,16 @@ pub(super) struct Level {
 /// share the texel range and get their own set of level descriptors.
 struct Atlas {
     levels: Vec<Level>,
-    words: Vec<u32>,
+    texels: Texels,
     chains: HashMap<usize, u32>,
     textures: HashMap<usize, u32>,
 }
 
 impl Atlas {
     fn new() -> Self {
-        // The shader decodes sRGB before filtering. The first 256 words are the LUT.
-        let words = (0..256)
-            .map(|i| srgb_to_linear(i as f32 / 255.).to_bits())
-            .collect();
         Self {
             levels: Vec::new(),
-            words,
+            texels: Texels::new(),
             chains: HashMap::new(),
             textures: HashMap::new(),
         }
@@ -200,7 +196,10 @@ impl Atlas {
         self.textures.insert(id, index);
         let key = Arc::as_ptr(t.shared_levels()) as usize;
         let previous = self.chains.get(&key);
-        let mut offset = previous.copied().unwrap_or(self.words.len() as u32);
+        let mut offset = previous.copied().unwrap_or(self.texels.len as u32);
+        if previous.is_none() {
+            self.texels.sources.push(Source::Rgba(t.clone()));
+        }
         let transform = [t.repeat.x, t.repeat.y, t.offset.x, t.offset.y];
         let count = t.levels().count() as u32;
         for (w, h, rgba) in t.levels() {
@@ -209,8 +208,7 @@ impl Atlas {
                 transform,
             });
             if previous.is_none() {
-                self.words
-                    .extend(rgba.iter().map(|c| u32::from_le_bytes(*c)));
+                self.texels.len += rgba.len();
             }
             offset += w * h;
         }
@@ -295,36 +293,32 @@ impl Atlas {
 
     fn light_map(&mut self, map: &crate::LightMap) -> u32 {
         let index = self.levels.len() as u32;
+        self.texels.sources.push(Source::Bake(map.clone()));
         for level in map.levels.iter() {
             self.levels.push(Level {
                 info: [
-                    self.words.len() as u32,
+                    self.texels.len as u32,
                     level.width as u32,
                     level.height as u32,
                     map.levels.len() as u32,
                 ],
                 transform: [map.scale.x, map.scale.y, map.offset.x, map.offset.y],
             });
-            self.words.extend(
-                level
-                    .data
-                    .iter()
-                    .flat_map(|c| c.truncate().to_array().map(f32::to_bits)),
-            );
+            self.texels.len += 3 * level.data.len();
         }
         index
     }
 
-    fn panorama(&mut self, panorama: &crate::EnvironmentMap) -> u32 {
+    fn panorama(&mut self, panorama: &Arc<crate::EnvironmentMap>) -> u32 {
         let index = self.levels.len() as u32;
+        self.texels.sources.push(Source::Sky(panorama.clone()));
         let count = panorama.levels().count() as u32;
         for (w, h, rgb) in panorama.levels() {
             self.levels.push(Level {
-                info: [self.words.len() as u32, w as u32, h as u32, count],
+                info: [self.texels.len as u32, w as u32, h as u32, count],
                 transform: [0.; 4],
             });
-            self.words
-                .extend(rgb.iter().flat_map(|c| c.to_array().map(f32::to_bits)));
+            self.texels.len += 3 * rgb.len();
         }
         index
     }
@@ -338,7 +332,7 @@ pub(super) struct Data {
     pub materials: Vec<Material>,
     pub lights: Vec<Light>,
     pub levels: Vec<Level>,
-    pub texels: Vec<u32>,
+    pub texels: Texels,
 }
 
 impl Data {
@@ -453,14 +447,15 @@ impl Data {
                 config.counts[3] = atlas.panorama(map);
             }
         }
-        // Store the distribution in the existing read-only data buffer.
-        // World vertex indices stay valid after either backend reorders triangles.
+        // The per-pose emitter distribution follows the level descriptors.
+        // Changing light geometry must not invalidate the image data.
         config.options[1] = scene.emitters.entries.len() as u32;
-        config.options[2] = atlas.words.len() as u32;
+        config.options[2] = atlas.levels.len() as u32;
         for (cdf, tri) in &scene.emitters.entries {
-            atlas.words.push(cdf.to_bits());
-            atlas.words.extend(tri.v);
-            atlas.words.push(tri.draw);
+            atlas.levels.push(Level {
+                info: [tri.v[0], tri.v[1], tri.v[2], tri.draw],
+                transform: [*cdf, 0., 0., 0.],
+            });
         }
         Self {
             config,
@@ -470,7 +465,7 @@ impl Data {
             materials,
             lights,
             levels: atlas.levels,
-            texels: atlas.words,
+            texels: atlas.texels,
         }
     }
 }

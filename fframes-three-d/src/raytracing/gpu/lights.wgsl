@@ -10,11 +10,10 @@ fn sample_emitter(rng: ptr<function,Rng>) -> vec4u {
     var high = cfg.options.y;
     while low<high {
         let mid = low+(high-low)/2u;
-        let cdf = bitcast<f32>(texels[cfg.options.z+mid*5u]);
+        let cdf = levels[cfg.options.z+mid].transform.x;
         if cdf<=value { low = mid+1u; } else { high = mid; }
     }
-    let i = cfg.options.z+min(low,cfg.options.y-1u)*5u;
-    return vec4u(texels[i+1u],texels[i+2u],texels[i+3u],texels[i+4u]);
+    return levels[cfg.options.z+min(low,cfg.options.y-1u)].info;
 }
 
 fn area_light(p: vec3f, s: Surface, receive: bool, rng: ptr<function,Rng>, can_bounce: bool) -> vec4f {
