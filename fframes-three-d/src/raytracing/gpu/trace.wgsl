@@ -12,7 +12,7 @@ fn attenuation(dist: f32, cutoff: f32, decay: f32) -> f32 {
 
 // RGB stores the light and W the visibility used by a shadow catcher.
 fn lighting(p: vec3f, s: Surface, receive: bool, rng: ptr<function,Rng>, can_bounce: bool) -> vec4f {
-    let ambient = cfg.ambient.rgb+mix(cfg.ground.rgb,cfg.sky.rgb,s.normal.y*0.5+0.5);
+    let ambient = s.irradiance+cfg.ambient.rgb+mix(cfg.ground.rgb,cfg.sky.rgb,s.normal.y*0.5+0.5);
     let back = cfg.ambient.rgb+mix(cfg.sky.rgb,cfg.ground.rgb,s.normal.y*0.5+0.5);
     var light = (diffuse(s)*ambient+transmitted(s,1.)*back)*(s.occlusion/PI);
     var visibility = 1.;

@@ -3,6 +3,7 @@ struct Surface {
     base: vec3f,
     through: vec3f,
     emission: vec3f,
+    irradiance: vec3f,
     opacity: f32,
     occlusion: f32,
     face: vec3f,
@@ -75,7 +76,8 @@ fn evaluate(hit: Hit, tri: vec4u, m: Material, view: vec3f, diameter: f32) -> Su
     }
     let extent = max(vmax(abs(a.pos_u.xyz)),max(vmax(abs(b.pos_u.xyz)),vmax(abs(c.pos_u.xyz))));
     let epsilon = 9.536743e-7*max(extent,0.1);
-    return Surface(base.rgb*pigment,through,m.emission.rgb*sample_map(m.maps.y,fp).rgb,opacity,
+    return Surface(base.rgb*pigment,through,m.emission.rgb*sample_map(m.maps.y,fp).rgb,
+                   irradiance_map(m.light_map,fp),opacity,
                    sample_map(m.state.w,fp).x,face,epsilon,normal,view,params.x,params.y,params.z,params.w,0.,
                    axis,sqrt(1.-0.9*m.factors.z),vec4f(m.sheen.rgb*(1.-params.x),m.sheen.w));
 }

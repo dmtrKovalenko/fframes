@@ -4,7 +4,7 @@
 
 mod film;
 mod linear;
-mod post;
+pub(crate) mod post;
 pub(crate) mod prepare;
 mod raster;
 pub(crate) mod reflection;
