@@ -399,7 +399,23 @@ cargo fframes new my-cpu-video --backend cpu --yes
 cd my-cpu-video && cargo run --release -- frame 1s
 ```
 
-### Rendering with Skia
+### Keeping 3D and SVG textures on the GPU
+
+Enable `["3d", "wgpu"]` on `fframes` and select the matching `fframes_skia_renderer` feature.
+
+| Backend | Renderer feature | Context |
+| --- | --- | --- |
+| Metal on macOS | `metal-wgpu` | `SkiaMetalCtx::new` |
+| Vulkan | `wgpu` | `SkiaVulkanCtx::new` |
+
+Skia and wgpu then share a device and queue. Skia can draw a 3D frame directly from its
+texture, and a 3D material can sample an SVG rendered by `ctx.render_svgr`. See
+[svg-in-3d](examples/svg-in-3d) for nested layers. A caller-supplied Metal queue or
+an unavailable shared device uses pixel readback.
+
+Exports and CLI frame previews select their backend's device on each worker.
+When using `Previewer` directly, pass `.with_svgr_rasterizer(backend.svgr_rasterizer())`
+so nested SVGs and 3D layers use the same device, even during concurrent renders.
 
 For 2D video, the ordinary `metal` feature already supports direct rendering into
 VideoToolbox frames. On supported Apple GPUs it also writes packed YUV planes into
