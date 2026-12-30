@@ -32,6 +32,22 @@
 //! from the focal length, sensor height, f-stop and focus distance. [`Camera::compose`]
 //! places a world point anywhere in the frame. [`Camera::rays`] reverses the projection.
 //!
+//! # Path tracing
+//!
+//! [`Renderer::ray_traced`] renders the same mesh scene with secondary rays for
+//! reflections, transmission, shadows and indirect light. It returns an image
+//! for the same SVG layer. See [`raytracing`] for backend selection, setup and
+//! a complete example of printing a linear frame.
+//!
+//! | Shot | API |
+//! | --- | --- |
+//! | Focus and lens shift | [`Lens`], [`Camera::compose`], [`Aperture`] |
+//! | Shutter timing and motion blur | [`Shutter`], [`PathTracer::render_exposure`] |
+//! | Paper, thin ink layers, glass and water | [`Optics`], [`SheetLayer`], [`Spectrum`] |
+//! | Surface relief | [`Texture::from_height`], [`Geometry::displacement_map`] |
+//! | Soft boxes and focused light | [`Node::rect_light`], [`CausticPass`] |
+//! | Reconstruction and grading | [`GuidePass`], [`Denoiser`], [`LinearFrame`], [`Film`] |
+//!
 //! # Example
 //!
 //! ```rust,ignore

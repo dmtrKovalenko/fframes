@@ -1,5 +1,4 @@
-//! Ray queries against a posed scene. The acceleration structure uses the same
-//! visible, transformed, instanced, skinned and morphed triangles as the rasterizer.
+#![doc = include_str!("README.md")]
 
 mod bsdf;
 mod bvh;
