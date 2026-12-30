@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -9,6 +10,7 @@ use super::frame_export::{EncoderInput, RgbaFrameConverter, VideoEncoderInfo, Vi
 use super::renderer_error::{RenderEncodingError, RenderEncodingResult};
 use super::scheduler::FrameClaim;
 use crate::RenderOptions;
+use crate::ffmpeg_sys_fframes::AVPixelFormat;
 
 struct Segment {
     encoder: Encoder,
@@ -22,6 +24,11 @@ struct Segment {
 }
 
 type SegmentSlot = Arc<Mutex<Option<Segment>>>;
+
+enum SegmentOutput {
+    Complete(PathBuf),
+    Incomplete { end: usize, packets: i64 },
+}
 
 /// Encodes the frames handed out by a [`super::FrameScheduler`] into one intermediate
 /// file per segment. Frames of a segment may arrive out of order from several threads;
@@ -37,7 +44,7 @@ pub struct SegmentWriter<'a, 'o, 'm> {
     logger: &'a Arc<dyn FFramesLogger>,
     input: EncoderInput,
     open: Mutex<HashMap<usize, SegmentSlot>>,
-    finished: Mutex<Vec<(usize, PathBuf)>>,
+    finished: Mutex<BTreeMap<usize, SegmentOutput>>,
 }
 
 impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
@@ -59,7 +66,7 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
             logger,
             input: EncoderInput::for_options(&render_options.video_encoder_options),
             open: Mutex::new(HashMap::new()),
-            finished: Mutex::new(Vec::new()),
+            finished: Mutex::default(),
         }
     }
 
@@ -182,22 +189,51 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
 
         if segment.end == Some(segment.next_frame) {
             let segment = guard.take().unwrap();
-            unsafe {
-                segment
-                    .encoder
-                    .flush_stream(&segment.encoder.video_stream)?;
-            }
+            let end = segment.next_frame;
+            let stream = &segment.encoder.video_stream;
+            // VideoToolbox can report success and return no packet for a frame.
+            // A segment only muxes video, so nb_frames counts the packets written
+            // after flushing the encoder. Read it before the encoder frees the stream.
+            let packets = unsafe {
+                segment.encoder.flush_stream(stream)?;
+                (*stream.st).nb_frames
+            };
             // dropping the encoder writes the trailer
             drop(segment);
 
             self.open.lock().unwrap().remove(&claim.segment);
-            self.finished
-                .lock()
-                .unwrap()
-                .push((claim.segment, self.segment_path(claim.segment)));
+            self.record_output(claim.segment..end, packets);
         }
 
         Ok(())
+    }
+
+    fn record_output(&self, frames: Range<usize>, packets: i64) {
+        let output = if self.input.pixel_format == AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX
+            && packets != frames.len() as i64
+        {
+            SegmentOutput::Incomplete {
+                end: frames.end,
+                packets,
+            }
+        } else {
+            SegmentOutput::Complete(self.segment_path(frames.start))
+        };
+        self.finished.lock().unwrap().insert(frames.start, output);
+    }
+
+    /// Once all workers have stopped, these segments can be rendered again.
+    /// Repeating the original claims replaces the entire segment and its status.
+    pub fn incomplete_segments(&self) -> Vec<Range<usize>> {
+        self.finished
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(&start, output)| match output {
+                SegmentOutput::Incomplete { end, .. } => Some(start..*end),
+                SegmentOutput::Complete(_) => None,
+            })
+            .collect()
     }
 
     fn encode(segment: &mut Segment, index: usize, frame: &VideoFrame) -> RenderEncodingResult<()> {
@@ -220,8 +256,61 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
             ));
         }
 
-        let mut finished = self.finished.into_inner().unwrap();
-        finished.sort_by_key(|(segment, _)| *segment);
-        Ok(finished.into_iter().map(|(_, path)| path).collect())
+        self.finished
+            .into_inner()
+            .unwrap()
+            .into_iter()
+            .map(|(start, output)| match output {
+                SegmentOutput::Complete(path) => Ok(path),
+                SegmentOutput::Incomplete { end, packets } => {
+                    Err(RenderEncodingError::CantEncodeFrame {
+                        error: format!(
+                            "VideoToolbox wrote {packets} packets for frames {start}..{end}"
+                        ),
+                        pts: Some(start as i64),
+                    })
+                }
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::FFramesLoggerVariant;
+    use crate::renderer::fframes_logger::make_logger;
+
+    #[test]
+    fn short_hardware_segments_must_be_replaced_before_joining() {
+        let options = RenderOptions::default();
+        let logger = make_logger(FFramesLoggerVariant::Silent);
+        let make_writer = || {
+            let mut writer = SegmentWriter::new(
+                Path::new("segments"),
+                "mp4",
+                (1920, 1080, 60),
+                &options,
+                &logger,
+            );
+            writer.input.pixel_format = AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX;
+            writer.record_output(48..72, 24);
+            writer.record_output(0..24, 24);
+            writer.record_output(24..48, 23);
+            writer
+        };
+        let writer = make_writer();
+        assert!(matches!(
+            writer.finish(),
+            Err(RenderEncodingError::CantEncodeFrame { pts: Some(24), .. })
+        ));
+
+        let writer = make_writer();
+        let retry = writer.incomplete_segments();
+        assert_eq!(retry.len(), 1);
+        assert_eq!(retry[0], 24..48);
+        writer.record_output(retry[0].clone(), 24);
+        let expected = [0, 24, 48].map(|start| writer.segment_path(start));
+        assert_eq!(writer.finish().unwrap(), expected);
     }
 }
