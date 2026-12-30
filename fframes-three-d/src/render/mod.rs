@@ -2,6 +2,7 @@
 //! (the CPU backend, the Skia backend, the wasm editor) and gives the same pixels on all
 //! of them.
 
+mod film;
 mod linear;
 mod post;
 pub(crate) mod prepare;
@@ -15,6 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use glam::{Vec2, Vec4};
 use rayon::prelude::*;
 
+pub use film::{Film, Halation, ToneCurve};
 pub use linear::LinearFrame;
 pub use post::{Bloom, ToneMapping};
 
