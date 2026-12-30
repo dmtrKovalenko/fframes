@@ -566,3 +566,53 @@ fn long_pass_keeps_its_sample_offset_across_submission_groups() {
         }
     }
 }
+
+#[test]
+fn a_new_pose_can_reuse_pixels_without_reusing_uv_or_light_state() {
+    use std::sync::Arc;
+
+    let paper = Texture::from_fn(19, 13, |u, v| Rgb::linear(u, 0.1, v));
+    let water = Texture::from_fn(19, 13, |u, v| Rgb::linear(0.05, u, v));
+    let camera = Camera::orthographic(2.).at(0., 0., 2.);
+    for backend in [
+        TraceBackend::Compute,
+        #[cfg(feature = "ray-query")]
+        TraceBackend::RayQuery,
+    ] {
+        let tracer = Renderer::new(29, 13)
+            .ray_traced()
+            .backend(backend)
+            .samples(3);
+        if !available(&tracer) {
+            continue;
+        }
+        let mut scene = Scene::new();
+        let card = scene.add(Node::mesh(
+            Geometry::plane(4., 2.),
+            Material::standard(Rgb::WHITE).map(paper.clone()),
+        ));
+        let lamp = scene.add(
+            Node::rect_light(1., 1., Rgb::WHITE, 12.)
+                .rotate_y(std::f32::consts::PI)
+                .at(0., 0., 2.5),
+        );
+        scene.add(
+            Node::rect_light(1., 1., 0x00a2_bef8, 18.)
+                .rotate_y(std::f32::consts::PI)
+                .at(2.25, 0.25, 2.8),
+        );
+        let first = scene.clone();
+        let prepared = RayScene::new(&first);
+        let before = tracer.try_render_prepared(&prepared, &camera).unwrap();
+        for (i, texture) in [&paper, &paper, &water, &paper].into_iter().enumerate() {
+            let t = i as f32;
+            scene[card].material_mut().unwrap().map =
+                Some(Arc::new(texture.clone().offset(0.25 * t, 0.)));
+            scene[lamp].scale.x = 0.5 + t;
+            compare(&tracer, &scene, &camera, 2e-5);
+        }
+        // Replacing the device cache must leave previously prepared poses intact.
+        let after = tracer.try_render_prepared(&prepared, &camera).unwrap();
+        assert_eq!(before.pixels(), after.pixels());
+    }
+}

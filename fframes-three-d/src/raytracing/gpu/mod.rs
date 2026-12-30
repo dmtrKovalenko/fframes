@@ -1,6 +1,7 @@
 //! Off-screen compute backend. A prepared scene owns immutable device buffers.
 //! One tile and one staging buffer are shared across all frames on this device.
 
+mod atlas;
 mod pack;
 mod query;
 
@@ -30,6 +31,7 @@ pub(super) struct Engine {
     output: wgpu::Buffer,
     staging: wgpu::Buffer,
     tile: Mutex<()>,
+    atlas: Mutex<Option<atlas::Cached>>,
 }
 
 pub(super) struct Uploaded {
@@ -150,6 +152,7 @@ impl Engine {
             output,
             staging,
             tile: Mutex::new(()),
+            atlas: Mutex::new(None),
         })
     }
 
@@ -206,7 +209,7 @@ impl Engine {
         let materials = self.storage("materials", &data.materials)?;
         let lights = self.storage("lights", &data.lights)?;
         let levels = self.storage("mip levels", &data.levels)?;
-        let texels = self.storage("texels", &data.texels)?;
+        let texels = data.texels.upload(self)?;
         let acceleration = if native {
             Some(query::build(&self.device, &self.queue, &data, &vertices)?)
         } else {
