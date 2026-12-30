@@ -1,0 +1,157 @@
+// Material evaluation and visible normal sampling mirror bsdf.rs.
+struct Surface {
+    base: vec3f,
+    emission: vec3f,
+    opacity: f32,
+    occlusion: f32,
+    face: vec3f,
+    normal: vec3f,
+    view: vec3f,
+    metalness: f32,
+    roughness: f32,
+    coat: f32,
+    coat_roughness: f32,
+}
+
+fn uv(v: Vertex) -> vec2f { return vec2f(v.pos_u.w, v.normal_v.w); }
+
+fn footprint(a: Vertex, b: Vertex, c: Vertex, w: vec3f, view: vec3f, n: vec3f, diameter: f32) -> Footprint {
+    let e1 = b.pos_u.xyz-a.pos_u.xyz;
+    let e2 = c.pos_u.xyz-a.pos_u.xyz;
+    let d1 = uv(b)-uv(a);
+    let d2 = uv(c)-uv(a);
+    let orient = sign(d1.x*d2.y-d1.y*d2.x);
+    let du = (e1*d2.y-e2*d1.y)*orient;
+    let dv = (e2*d1.x-e1*d2.x)*orient;
+    let cp = cross(e1,e2);
+    let scale = diameter/max(dot(cp,cp),1e-30);
+    let u = cross(e2,cp)*scale;
+    let v = cross(cp,e1)*scale;
+    let x = normalize_or(cross(n,view),tangent(n));
+    let y = cross(n,x)/max(abs(dot(n,view)),0.01);
+    return Footprint(uv(a)*w.x+uv(b)*w.y+uv(c)*w.z, d1*dot(u,x)+d2*dot(v,x),
+                     d1*dot(u,y)+d2*dot(v,y), du, dv);
+}
+
+fn evaluate(hit: Hit, tri: vec4u, m: Material, view: vec3f, diameter: f32) -> Surface {
+    let a = vertices[tri.x];
+    let b = vertices[tri.y];
+    let c = vertices[tri.z];
+    let w = hit.weights;
+    let geo = normalize_or(cross(b.pos_u.xyz-a.pos_u.xyz,c.pos_u.xyz-a.pos_u.xyz),view);
+    let face = select(-geo,geo,hit.front);
+    let fp = footprint(a,b,c,w,view,geo,diameter);
+    let tint = a.color*w.x+b.color*w.y+c.color*w.z;
+    let base = m.base*tint*sample_map(m.maps.x,fp);
+    let mr = sample_map(m.maps.z,fp);
+    var normal = normalize_or(a.normal_v.xyz*w.x+b.normal_v.xyz*w.y+c.normal_v.xyz*w.z,geo);
+    if (m.state.z & FLAT) != 0u { normal = geo; }
+    if m.maps.w != NONE {
+        let texel = sample_map(m.maps.w,fp).xyz * 2.-1.;
+        let t = normalize_or(fp.du-normal*dot(normal,fp.du),vec3f(0));
+        let side = normalize_or(fp.dv-normal*dot(normal,fp.dv),vec3f(0));
+        normal = normalize_or((t*texel.x-side*texel.y)*m.factors.x+normal*texel.z,normal);
+    }
+    if dot(normal,face)<0. { normal = -normal; }
+    if dot(normal,view)<=0. { normal = face; }
+    let opacity = select(1.,clamp(base.w,0.,1.), (m.state.z & BLEND)!=0u);
+    let params = clamp(m.surface*vec4f(mr.z,mr.y,1.,1.),vec4f(0),vec4f(1));
+    return Surface(base.rgb,m.emission.rgb*sample_map(m.maps.y,fp).rgb,opacity,
+                   sample_map(m.state.w,fp).x,face,normal,view,params.x,params.y,params.z,params.w);
+}
+
+fn diffuse(s: Surface) -> vec3f { return s.base*(1.-s.metalness); }
+
+fn schlick(cosine: f32) -> f32 {
+    let k = 1.-clamp(cosine,0.,1.);
+    return k*sq(sq(k));
+}
+
+fn fresnel(s: Surface, cosine: f32) -> vec3f {
+    return mix(mix(vec3f(0.04),s.base,s.metalness),vec3f(1),schlick(cosine));
+}
+
+fn coat_fresnel(s: Surface, cosine: f32) -> f32 {
+    return s.coat*(0.04+0.96*schlick(cosine));
+}
+
+fn lobe(nh: f32, nl: f32, nv: f32, roughness: f32) -> f32 {
+    let a2 = sq(sq(max(roughness,0.045)));
+    let distribution = a2/(PI*sq(nh*nh*(a2-1.)+1.));
+    let gv = nl*sqrt(nv*nv*(1.-a2)+a2);
+    let gl = nv*sqrt(nl*nl*(1.-a2)+a2);
+    return distribution * 0.5/max(gv+gl,1e-6);
+}
+
+fn direct(s: Surface, l: vec3f) -> vec3f {
+    let nl = dot(s.normal,l);
+    if nl <= 0. || dot(s.face,l) <= 0. { return vec3f(0); }
+    let nv = max(dot(s.normal,s.view),1e-5);
+    let h = normalize_or(l+s.view,s.normal);
+    let nh = clamp(dot(s.normal,h),0.,1.);
+    let vh = dot(s.view,h);
+    let f = fresnel(s,vh);
+    let coat = coat_fresnel(s,vh);
+    let base = diffuse(s)*(1.-f)/PI + f*lobe(nh,nl,nv,s.roughness);
+    return (base*(1.-coat)+coat*lobe(nh,nl,nv,s.coat_roughness))*nl;
+}
+
+fn visible_normal(v: vec3f, alpha: f32, point: vec2f) -> vec3f {
+    if alpha == 0. { return vec3f(0,0,1); }
+    let stretch = vec3f(alpha,alpha,1.);
+    let view = normalize(v*stretch);
+    let t = normalize_or(vec3f(-view.y,view.x,0.),vec3f(1,0,0));
+    let side = cross(view,t);
+    let blend = 0.5*(1.+view.z);
+    let y = mix(sqrt(max(1.-sq(point.x),0.)),point.y,blend);
+    let z = sqrt(max(1.-sq(point.x)-sq(y),0.));
+    let h = t*point.x + side*y + view*z;
+    return normalize_or(stretch*vec3f(h.xy,max(0.,h.z)),vec3f(0,0,1));
+}
+
+struct Scatter { dir: vec3f, weight: vec3f }
+
+fn scatter(s: Surface, rng: ptr<function,Rng>) -> Scatter {
+    let n = s.normal;
+    let v = s.view;
+    let nv = max(dot(n,v),1e-5);
+    let coat = coat_fresnel(s,nv);
+    let f = fresnel(s,nv);
+    let spec = vmax(f);
+    let p = spec/max(spec+vmax(diffuse(s)*(1.-f)),1e-6);
+    let selection = random(rng);
+    let point = disk(rng);
+    let x = tangent(n);
+    let y = cross(n,x);
+    let is_coat = selection<coat;
+    let is_specular = selection<coat+(1.-coat)*p;
+    var dir: vec3f;
+    var weight: vec3f;
+    if is_coat || is_specular {
+        let a = sq(select(s.roughness,s.coat_roughness,is_coat));
+        let local = vec3f(dot(v,x),dot(v,y),nv);
+        let h = visible_normal(local,a,point);
+        let half_vector = x*h.x+y*h.y+n*h.z;
+        dir = reflect(-v,half_vector);
+        let nl = dot(n,dir);
+        if nl <= 0. { return Scatter(); }
+        let vh = dot(v,half_vector);
+        let fc = coat_fresnel(s,vh);
+        if is_coat {
+            weight = vec3f(fc/coat);
+        } else {
+            weight = fresnel(s,vh)*((1.-fc)/((1.-coat)*p));
+        }
+        let gv = sqrt(1.+a*a*(1./(nv*nv)-1.));
+        let gl = sqrt(1.+a*a*(1./(nl*nl)-1.));
+        weight *= (1.+gv)/(gv+gl);
+    } else {
+        let z = sqrt(max(1.-dot(point,point),0.));
+        dir = x*point.x+y*point.y+n*z;
+        let vh = dot(v,normalize_or(v+dir,n));
+        let scale = (1.-coat_fresnel(s,vh))/((1.-coat)*(1.-p));
+        weight = diffuse(s)*(1.-fresnel(s,vh))*scale;
+    }
+    if dot(dir,s.face)<=0. { return Scatter(); }
+    return Scatter(dir,weight);
+}

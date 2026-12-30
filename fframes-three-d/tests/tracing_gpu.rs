@@ -1,0 +1,193 @@
+//! Compare strict GPU execution against the CPU. Skip an absent graphics API,
+//! but never mask validation errors or a fallback during the comparison.
+#![cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+
+use fframes_three_d::*;
+
+fn available(tracer: &PathTracer) -> bool {
+    match tracer.device() {
+        Ok(info) => {
+            eprintln!("{info:?}");
+            true
+        }
+        Err(TraceError::Unavailable(reason)) => {
+            eprintln!("device unavailable: {reason}");
+            false
+        }
+        Err(error) => panic!("{error}"),
+    }
+}
+
+fn compare(tracer: &PathTracer, scene: &Scene, camera: &Camera, tolerance: f32) {
+    let posed = RayScene::new(scene);
+    let cpu = tracer
+        .clone()
+        .backend(TraceBackend::Cpu)
+        .render_prepared(&posed, camera);
+    let frame = tracer.try_render_prepared(&posed, camera).unwrap();
+    assert_eq!((cpu.width(), cpu.height()), (frame.width(), frame.height()));
+    let mut sum = 0.;
+    let mut worst = 0_f32;
+    for (a, b) in cpu.pixels().iter().zip(frame.pixels()) {
+        let error = (*a - *b).abs();
+        assert!(error.is_finite(), "nonfinite pixel {a:?} / {b:?}");
+        worst = worst.max(error.max_element());
+        sum += error.element_sum();
+    }
+    let mean = sum / (cpu.pixels().len() as f32 * 4.);
+    eprintln!("mean absolute linear error {mean}, max {worst}");
+    assert!(mean <= tolerance);
+}
+
+#[test]
+fn compute_traces_curved_reflections() {
+    let tracer = Renderer::new(65, 39)
+        .ray_traced()
+        .samples(13)
+        .bounces(3)
+        .seed(117);
+    if !available(&tracer) {
+        return;
+    }
+    let mut scene = Scene::new()
+        .environment(Environment::studio())
+        .background(Background::Environment { blur: 0.2 });
+    scene.add(Node::mesh(
+        Geometry::sphere(0.6, 24, 16),
+        Material::metal(0x00bf_9045, 0.19),
+    ));
+    scene.add(
+        Node::mesh(
+            Geometry::plane(3., 1.),
+            Material::unlit(Rgb::linear(0.2, 1.5, 0.6)).double_sided(),
+        )
+        .at(0., 0., 3.),
+    );
+    scene.add(
+        Node::mesh(
+            Geometry::floor(8., 8.),
+            Material::standard(0x00bb_3737).clearcoat(0.8),
+        )
+        .at(0., -0.6, 0.),
+    );
+    scene.add(Node::light(Light::sun(Rgb::WHITE, 2., vec3(1., 3., 2.))));
+    let camera = Camera::perspective(43.)
+        .at(0., 0.4, 2.)
+        .focus(1.6, 28.)
+        .roll(0.1);
+    compare(&tracer, &scene, &camera, 0.0015);
+}
+
+#[test]
+fn textures_and_punctual_lights_match_the_cpu() {
+    use std::sync::Arc;
+
+    let tracer = Renderer::new(55, 37)
+        .ray_traced()
+        .samples(4)
+        .sample_offset(21);
+    if !available(&tracer) {
+        return;
+    }
+    let mut scene = Scene::new().fog(Fog::Exp2 {
+        color: Rgb::hex(0x0020_4837),
+        density: 0.16,
+    });
+    let mut color = Texture::from_fn(47, 33, |u, v| Rgb::linear(u, v, 0.2)).repeat(-4., 3.);
+    color.offset = vec2(-0.3, 0.9);
+    let emission = color.clone().repeat(1., 0.25);
+    let data = Arc::new(Texture::from_fn_data(19, 17, false, |u, v| {
+        [128, (96. + 64. * v) as u8, (180. * u + 73.) as u8, 255]
+    }));
+    let material = Material::standard(Rgb::WHITE)
+        .map(color)
+        .emissive(Rgb::WHITE, 0.2)
+        .emissive_map(emission)
+        .metalness(0.5)
+        .metal_rough_map(data.clone())
+        .ao_map(data.clone())
+        .normal_map(data)
+        .normal_scale(0.25);
+    scene.add(Node::mesh(Geometry::plane(4., 2.5), material).rotate_x(0.27));
+    scene.add(
+        Node::mesh(
+            Geometry::sphere(0.32, 22, 12),
+            Material::unlit(Rgb::WHITE).opacity(0.3),
+        )
+        .at(-0.4, 0., 0.5),
+    );
+    scene.add(
+        Node::mesh(Geometry::plane(0.3, 1.4), Material::glow(0x0077_531b, 1.2)).at(0., 0., 1.),
+    );
+    scene.add(
+        Node::light(Light::spot(0x00c3_7f51, 4., 0.68, 0.4).pointing(vec3(0., 0., -1.)))
+            .at(0., 0., 2.),
+    );
+    scene.add(Node::light(Light::point(0x006e_83fe, 3., 3.)).at(-1., 0.5, 1.));
+    scene.add(Node::light(Light::ambient(Rgb::WHITE, 0.5)));
+    let camera =
+        Camera::orthographic(2.3)
+            .at(0., 0., 3.)
+            .compose(Vec3::ZERO, vec2(0.3, 0.6), 55. / 37.);
+    compare(&tracer, &scene, &camera, 0.0005);
+}
+
+#[test]
+fn linear_panorama_and_parallel_camera_renders() {
+    let tracer = Renderer::new(71, 43).ray_traced().samples(3);
+    if !available(&tracer) {
+        return;
+    }
+    let map = EnvironmentMap::from_linear(
+        32,
+        16,
+        (0..512)
+            .map(|i| vec3((i % 32) as f32 * 0.1, (i / 32) as f32 * 0.2, 1.))
+            .collect(),
+    );
+    let scene = Scene::new()
+        .environment(Environment::map(map.into(), 1.6).rotated(-0.67))
+        .background(Background::Environment { blur: 0.26 });
+    let cameras = [
+        Camera::perspective(77.),
+        Camera::perspective(53.).at(2., 0., 0.),
+    ];
+    let posed = RayScene::new(&scene);
+    std::thread::scope(|scope| {
+        for camera in &cameras {
+            scope.spawn(|| {
+                let gpu = tracer.try_render_prepared(&posed, camera).unwrap();
+                let cpu = tracer
+                    .clone()
+                    .backend(TraceBackend::Cpu)
+                    .render_prepared(&posed, camera);
+                for (a, b) in gpu.pixels().iter().zip(cpu.pixels()) {
+                    assert!(a.abs_diff_eq(*b, 0.002), "{a:?} vs {b:?}");
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn a_partial_last_tile_has_the_correct_rows() {
+    let tracer = Renderer::new(1027, 517).ray_traced().samples(1);
+    if !available(&tracer) {
+        return;
+    }
+    let camera = Camera::orthographic(2.);
+    let mut scene = Scene::new();
+    scene.add(Node::mesh(
+        Geometry::plane(4.1, 2.1),
+        Material::unlit(Rgb::WHITE).map(Texture::from_fn(4, 256, |_, v| Rgb::linear(v, 0., 0.))),
+    ));
+    let frame = tracer
+        .try_render_prepared(&RayScene::new(&scene), &camera)
+        .unwrap();
+    let last = frame.pixels().last().unwrap();
+    assert!(frame.pixels()[0].x < 0.05 && last.x > 0.95 && last.w == 1.);
+    for (y, row) in frame.pixels().as_chunks::<1027>().0.iter().enumerate() {
+        let expected = 0.5 + (y as f32 / 517. - 0.5) * 2. / 2.1;
+        assert!((row[513].x - expected).abs() < 0.015, "row {y}");
+    }
+}
