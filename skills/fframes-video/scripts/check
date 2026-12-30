@@ -1,0 +1,13 @@
+#!/bin/sh
+# Keep each project's final binary separate, even with a shared Cargo build cache.
+set -eu
+(cd film && cargo build --quiet --release --locked --target-dir target --message-format short)
+./film/target/release/film strip -n "${1:-8}" --width "${2:-400}" -o proof.png
+for tool in magick convert; do
+    if command -v "$tool" >/dev/null; then
+        "$tool" proof.png -resize '1540x1100>' -quality 92 check.jpg
+        echo "Review check.jpg"
+        exit 0
+    fi
+done
+echo "Review proof.png"

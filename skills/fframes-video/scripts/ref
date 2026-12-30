@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""Print one heading from the installed references."""
+from pathlib import Path
+import re
+import sys
+
+root = Path(__file__).resolve().parent.parent / "references"
+topics = {path.stem: path for path in root.glob("*.md")}
+if len(sys.argv) == 1:
+    print("ref FILE [HEADING]\n", *sorted(topics))
+    sys.exit()
+if sys.argv[1] not in topics:
+    sys.exit("Unknown file. Run ref for a list.")
+
+text = topics[sys.argv[1]].read_text(encoding="utf-8")
+headings = list(re.finditer(r"^#{2,3} (.+)$", text, re.MULTILINE))
+query = " ".join(sys.argv[2:]).casefold()
+matches = [i for i, h in enumerate(headings) if h[1].casefold().startswith(query)]
+if not matches:
+    matches = [i for i, h in enumerate(headings) if query in h[1].casefold()]
+if query and len(matches) == 1:
+    i = matches[0]
+    end = headings[i + 1].start() if i + 1 < len(headings) else len(text)
+    print(text[headings[i].start():end].strip())
+else:
+    for i in matches or range(len(headings)):
+        print(headings[i][1])

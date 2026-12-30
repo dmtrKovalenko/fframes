@@ -1,8 +1,13 @@
-# Designing good-looking fframes videos
+# Designing an fframes video
 
-Generated videos usually go wrong the same ways: too much text, everything moving at once,
-linear motion, no hierarchy, cramped margins and random colors. A simple design without those
-problems already looks finished.
+Start with the brief. Preserve the visual language of an existing video or supplied
+reference. Use the suggestions below when the brief leaves a choice open. The same
+font sizes, colors, transitions and pacing will not suit every project.
+
+Choose one focal action for each beat. Decide how framing, light, typography and
+motion guide the eye toward it. For a quiet scene, a held pose can do more than a
+camera move. For a physical action, plan the anticipation, contact and follow-through.
+Anchor touching surfaces to the same point and plant feet while they bear weight.
 
 ## Matching an existing video
 
@@ -84,7 +89,7 @@ const SPRING_SOFT: Easing = Easing::Spring { mass: 1.0, stiffness: 150.0, dampin
 const SPRING_BOUNCY: Easing = Easing::Spring { mass: 1.0, stiffness: 220.0, damping: 12.0 }; // playful, use rarely
 ```
 
-Not set in stone rules, but a good start for a dynamic animation:
+For a dynamic entrance, try these starting values.
 - Enter with ease-out or a spring from a short distance (40-120 px) plus opacity 0 -> 1.
   Exit with ease-in, faster, to a shorter distance or just opacity.
 - Stagger related items by 60-120 ms (lists, words, letters by 20-40 ms).
@@ -161,7 +166,9 @@ later, the role 0.1 s after that, holds, then everything exits together in 0.25 
 
 ## Review checklist
 
-Run `strip` for every scene and `frame` for the key moments, then check:
+Inspect `strip` and key `frame` outputs against the brief. For local feedback,
+[open the native preview](full-guide.md#follow-live-preview-comments) and follow
+the user's comments. Use these checks where they fit the intended style.
 
 - [ ] Nothing important within the outer 8% (or the portrait UI areas).
 - [ ] Text fits its box and the canvas; no line longer than ~8 words; nothing below 28 px.

@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Create a headless CPU project without a native player.
+For local preview use cargo fframes new <name> --yes, optionally with --fframes-path.
+"""
+import argparse
+import array
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+SIZES = {
+    "landscape": (1920, 1080),
+    "portrait": (1080, 1920),
+    "square": (1080, 1080),
+    "uhd": (3840, 2160),
+}
+AUDIO = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac"}
+VIDEO = {".mp4", ".mov", ".mkv", ".m4v", ".webm"}
+
+
+def envelope(source, fps, seconds):
+    """Measure one RMS level per frame. Pad a short recording with silence."""
+    raw = subprocess.check_output([
+        "ffmpeg", "-v", "error", "-i", source, "-t", str(seconds), "-vn",
+        "-ac", "1", "-ar", str(fps * 800), "-f", "s16le", "-",
+    ])
+    samples = array.array("h", raw)
+    if sys.byteorder == "big":
+        samples.byteswap()
+    levels = [
+        math.sqrt(sum(v * v for v in samples[i:i + 800]) / 800)
+        for i in range(0, fps * seconds * 800, 800)
+    ]
+    scale = max(levels) or 1
+    levels = [v / scale for v in levels]
+    peaks = [
+        i for i, v in enumerate(levels)
+        if v > 0.19 and v == max(levels[max(0, i - 3):i + 4])
+    ]
+    print("Loud peaks (frames)", *peaks[:30])
+    if len(levels) <= 240:
+        print("RMS by frame (0–9)", "".join(str(round(v * 9)) for v in levels))
+    return "[" + ", ".join(f"{v:.5f}" for v in levels) + "]"
+
+
+def fit(source, width, height):
+    """Fit the video using its display aspect ratio, including non-square pixels."""
+    probe = subprocess.check_output([
+        "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+        "stream=width,height,sample_aspect_ratio", "-of", "json", source,
+    ])
+    streams = json.loads(probe)["streams"]
+    if not streams:
+        raise SystemExit("Input has no video stream")
+    stream = streams[0]
+    ratio = stream["width"] / stream["height"]
+    sar = stream.get("sample_aspect_ratio", "N/A")
+    if sar != "N/A":
+        num, den = map(int, sar.split(":"))
+        if num and den:
+            ratio *= num / den
+    w = round(min(width, height * ratio))
+    h = round(min(height, width / ratio))
+    x, y = (width - w) / 2, (height - h) / 2
+    print("Silent footage fitted at x, y, width, height", x, y, w, h)
+    return f"{x}, {y}, {w}, {h}"
+
+
+def configure(film, args):
+    width, height = SIZES[args.format]
+    sound = footage = "None"
+    levels = "[0.0; FRAMES]"
+    if args.input:
+        source = args.input.resolve(strict=True)
+        ext = source.suffix.lower()
+        if ext in AUDIO:
+            levels = envelope(source, args.fps, args.seconds)
+            shutil.copyfile(source, film / "media" / ("sound" + ext))
+            sound = f'Some("sound{ext}")'
+        elif ext in VIDEO:
+            bounds = fit(source, width, height)
+            (film / "assets").mkdir()
+            shutil.copyfile(source, film / "assets" / ("footage" + ext))
+            with (film / ".gitignore").open("a") as ignore:
+                ignore.write("\n!assets/*.mp4\n")
+            footage = f'Some(("footage{ext}", {bounds}))'
+        else:
+            raise SystemExit("Expected an audio or video file. See start --help.")
+    shutil.copytree(HERE / "starter", film / "src", dirs_exist_ok=True)
+    (film / "src/config.rs").write_text(f"""\
+pub const FPS: usize = {args.fps};
+pub const FRAMES: usize = {args.fps * args.seconds};
+pub const WIDTH: usize = {width};
+pub const HEIGHT: usize = {height};
+pub const SOUND: Option<&str> = {sound};
+pub const FOOTAGE: Option<(&str, f64, f64, usize, usize)> = {footage};
+pub static VOL: [f64; FRAMES] = {levels};
+""")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("fps", type=int, nargs="?", default=30)
+    parser.add_argument("seconds", type=int, nargs="?", default=4)
+    parser.add_argument("format", choices=SIZES, nargs="?", default="landscape")
+    parser.add_argument("input", type=Path, nargs="?", help="audio (%s) or silent footage (%s)"
+                        % (", ".join(sorted(AUDIO)), ", ".join(sorted(VIDEO))))
+    parser.add_argument("--fframes-path", type=Path, help="use this checkout for the CPU build")
+    parser.add_argument("--lockfile", type=Path, help="reuse a matching starter's Cargo.lock")
+    args = parser.parse_args()
+    if args.fps <= 0 or args.seconds <= 0:
+        parser.error("fps and seconds must be positive integers")
+    for path in ("film", "render.sh", "out.mp4", "proof.png", "check.jpg"):
+        if os.path.lexists(path):
+            parser.error(f"{path} already exists. Edit in place or use a new directory.")
+    # cargo-fframes registers workspace members automatically inside the engine repo.
+    root = Path.cwd()
+    if any(
+        (p / "Cargo.toml").is_file() and (p / "fframes/Cargo.toml").is_file()
+        for p in (root, *root.parents)
+    ):
+        parser.error("Run outside the fframes repository. Use --fframes-path for a checkout.")
+
+    command = [
+        "cargo", "fframes", "new", "film", "--template", "single-scene",
+        "--backend", "cpu", "--format", args.format, "--fps", str(args.fps), "--yes",
+    ]
+    if args.fframes_path:
+        command.extend(["--fframes-path", args.fframes_path.resolve(strict=True)])
+
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        film = Path(tmp) / "film"
+        subprocess.run(command, cwd=tmp, check=True, stdout=subprocess.DEVNULL)
+        configure(film, args)
+        if args.lockfile:
+            shutil.copyfile(args.lockfile, film / "Cargo.lock")
+        else:
+            subprocess.run(["cargo", "generate-lockfile", "--quiet"], cwd=film, check=True)
+        render = Path(tmp) / "render.sh"
+        shutil.copyfile(HERE / "render.sh", render)
+        render.chmod(0o755)
+        film.rename("film")
+        render.rename("render.sh")
+
+    print("""Replace film/src/scene.rs with fn art(ctx: &FFramesContext, i: usize, t: f64) -> Vec<Node> { ... }
+i = frame, t = progress [0,1), VOL[i] = audio level (f64). WIDTH, HEIGHT, FPS, FRAMES are usize.
+Root SVG provided. Node is an owned Svgr. Coordinates are f64 and colors are &str.
+rect(x,y,w,h,radius,color), dot(x,y,r,color), path(d,color), poly(&[(x,y),...],color),
+label(x,y,px,text,color) centered DM Sans 500. Use backdrop(ctx, || vec![...]) once for a
+fixed background, svgr!(<.../>) for custom SVG, rgba_layer(unique_key,w_usize,h_usize,&bytes,x,y)
+for pixels or soft_layer(unique_key,w,h,step,x,y,|px,py| [r,g,b,a]) for smooth ones (references/cpu.md).
+
+film/src/scene.rs   the only file most videos change
+film/src/config.rs  FPS, FRAMES, WIDTH, HEIGHT, SOUND, FOOTAGE, VOL (generated)
+film/src/kit.rs     the helpers above
+film/src/lib.rs     root SVG, audio track and footage
+film/src/main.rs    EncoderOptions
+film/media/         DM Sans and embedded audio
+render.sh           writes out.mp4 with the binary that scripts/check built
+Dependencies, release profile and Cargo.lock are set up.""")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, subprocess.CalledProcessError) as error:
+        sys.exit(str(error))
