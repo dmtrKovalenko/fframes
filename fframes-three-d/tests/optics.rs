@@ -31,8 +31,7 @@ fn solid_glass_loses_energy_at_both_boundaries_and_in_the_volume() {
     clone[id]
         .optics_mut()
         .unwrap()
-        .volume
-        .as_mut()
+        .volume_mut()
         .unwrap()
         .absorption = Vec3::ZERO;
     assert!(

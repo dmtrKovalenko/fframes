@@ -52,10 +52,8 @@ impl PathTracer {
     }
 }
 
-/// Move the ray to its outgoing side. Scale the offset with world position to
-/// keep it representable, including on a small mesh far from the world origin.
-fn secondary(position: Vec3, face: Vec3, direction: Vec3, distance: f32) -> Ray {
-    let epsilon = 8. * f32::EPSILON * position.abs().max_element().max(0.1);
+/// Move the ray to its outgoing side, `epsilon` ([`RayScene::epsilon`]) off the surface.
+fn secondary(position: Vec3, face: Vec3, epsilon: f32, direction: Vec3, distance: f32) -> Ray {
     Ray {
         origin: position + face * epsilon.copysign(face.dot(direction)),
         direction,
@@ -65,6 +63,17 @@ fn secondary(position: Vec3, face: Vec3, direction: Vec3, distance: f32) -> Ray 
 }
 
 impl RayScene<'_> {
+    /// Distance in meters that clears the rounding error of a position on this triangle.
+    /// The position interpolates the corners, so the error grows with their coordinates:
+    /// a hit near the origin on a wide floor needs the offset of the whole floor.
+    pub(super) fn epsilon(&self, triangle: u32) -> f32 {
+        let corners = self.world.tris[triangle as usize].v;
+        let extent = corners.iter().fold(0.1_f32, |extent, &i| {
+            extent.max(self.world.streams.pos[i as usize].abs().max_element())
+        });
+        8. * f32::EPSILON * extent
+    }
+
     fn background(&self, direction: Vec3) -> Vec4 {
         match self.scene.background {
             Background::Transparent => Vec4::ZERO,
@@ -77,20 +86,32 @@ impl RayScene<'_> {
 
     fn lighting(&self, hit: &RayHit, surface: &Surface, receive_shadow: bool) -> (Vec3, f32) {
         let mut irradiance = self.lights.ambient;
+        let mut back = self.lights.ambient;
         if let Some((sky, ground)) = self.lights.hemisphere {
-            irradiance += ground.lerp(sky, surface.normal.y * 0.5 + 0.5);
+            let t = surface.normal.y * 0.5 + 0.5;
+            irradiance += ground.lerp(sky, t);
+            back += sky.lerp(ground, t);
         }
-        let mut radiance = surface.diffuse() * irradiance * (surface.occlusion / PI);
+        let mut radiance = (surface.diffuse() * irradiance + surface.transmitted(1.) * back)
+            * (surface.occlusion / PI);
         let mut visibility = 1.;
         for light in &self.lights.direct {
             let (l, incident, distance) = light.sample(hit.position);
-            if surface.face.dot(l) <= 0. || incident.max_element() <= 0. {
+            if (surface.face.dot(l) <= 0. && surface.through == Vec3::ZERO)
+                || incident.max_element() <= 0.
+            {
                 continue;
             }
             let casts = !matches!(light.kind, LightKind::Directional { shadow: None, .. });
             let filter = if receive_shadow && casts {
-                self.transmittance(secondary(hit.position, surface.face, l, distance))
-                    .0
+                self.transmittance(secondary(
+                    hit.position,
+                    surface.face,
+                    surface.epsilon,
+                    l,
+                    distance,
+                ))
+                .0
             } else {
                 Vec3::ONE
             };
@@ -224,7 +245,13 @@ impl RayScene<'_> {
             env_intensity = m.env_intensity;
             last = 0.;
             cone.x = diameter;
-            ray = secondary(hit.position, surface.face, out, f32::INFINITY);
+            ray = secondary(
+                hit.position,
+                surface.face,
+                surface.epsilon,
+                out,
+                f32::INFINITY,
+            );
             depth += 1;
         }
         color

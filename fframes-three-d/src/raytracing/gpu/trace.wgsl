@@ -1,6 +1,6 @@
-fn secondary(p: vec3f, face: vec3f, dir: vec3f, distance: f32) -> Ray {
-    let epsilon = 9.536743e-7 * max(vmax(abs(p)),0.1);
-    return Ray(p+face*select(-epsilon,epsilon,dot(face,dir)>=0.), epsilon*0.25, dir, distance-epsilon);
+fn secondary(p: vec3f, s: Surface, dir: vec3f, distance: f32) -> Ray {
+    let offset = select(-s.epsilon,s.epsilon,dot(s.face,dir)>=0.);
+    return Ray(p+s.face*offset, s.epsilon*0.25, dir, distance-s.epsilon);
 }
 
 fn attenuation(dist: f32, cutoff: f32, decay: f32) -> f32 {
@@ -13,7 +13,8 @@ fn attenuation(dist: f32, cutoff: f32, decay: f32) -> f32 {
 // RGB stores the light and W the visibility used by a shadow catcher.
 fn lighting(p: vec3f, s: Surface, receive: bool) -> vec4f {
     let ambient = cfg.ambient.rgb+mix(cfg.ground.rgb,cfg.sky.rgb,s.normal.y*0.5+0.5);
-    var light = diffuse(s)*ambient*(s.occlusion/PI);
+    let back = cfg.ambient.rgb+mix(cfg.sky.rgb,cfg.ground.rgb,s.normal.y*0.5+0.5);
+    var light = (diffuse(s)*ambient+transmitted(s,1.)*back)*(s.occlusion/PI);
     var visibility = 1.;
     for (var i=0u; i<cfg.counts.y; i++) {
         let source = lights[i];
@@ -33,9 +34,9 @@ fn lighting(p: vec3f, s: Surface, receive: bool) -> vec4f {
             }
             casts = true;
         }
-        if dot(s.face,dir)<=0. || vmax(incident)<=0. { continue; }
+        if (dot(s.face,dir)<=0. && vmax(s.through)==0.) || vmax(incident)<=0. { continue; }
         if receive && casts {
-            let attenuation_rgb = transmittance(secondary(p,s.face,dir,distance));
+            let attenuation_rgb = transmittance(secondary(p,s,dir,distance));
             incident *= attenuation_rgb;
             visibility *= vmax(attenuation_rgb);
         }
@@ -75,8 +76,10 @@ fn radiance(primary: Ray, rng: ptr<function,Rng>) -> vec4f {
             }
             break;
         }
-        let p = ray.origin+ray.dir*hit.t;
         let tri = triangles[hit.triangle];
+        let p = hit.weights.x*vertices[tri.x].pos_u.xyz
+              + hit.weights.y*vertices[tri.y].pos_u.xyz
+              + hit.weights.z*vertices[tri.z].pos_u.xyz;
         let m = materials[tri.w];
         let diameter = cone.x+hit.t*cone.y;
         var s = evaluate(hit,tri,m,-ray.dir,diameter);
@@ -147,7 +150,7 @@ fn radiance(primary: Ray, rng: ptr<function,Rng>) -> vec4f {
         env_intensity = m.emission.w;
         last = 0.;
         cone.x = diameter;
-        ray = secondary(p,s.face,next.dir,FAR);
+        ray = secondary(p,s,next.dir,FAR);
         depth++;
     }
     return vec4f(clamp(color,vec3f(0.),vec3f(30000.)),coverage);

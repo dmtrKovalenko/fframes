@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use glam::Vec3;
 
-use crate::{Blending, Node, Ray, Rgb, Shading};
+use crate::{Blending, Node, Ray, Rgb, Shading, Sheet, Texture};
 
 use super::{Query, RayScene};
 
@@ -21,8 +21,23 @@ use super::{Query, RayScene};
 /// ```
 #[derive(Clone, Debug, Default)]
 pub struct Optics {
+    /// The path taken by light that crosses the surface.
+    pub transmission: Transmission,
+    /// Optional reverse print. Uses the mesh UVs in the same orientation as
+    /// the front. Shadows and transmitted light include both sides.
+    pub back_map: Option<Arc<Texture>>,
+}
+
+/// Geometric model for transmitted light.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Transmission {
+    /// Ordinary opaque material or alpha blending.
+    #[default]
+    Opaque,
     /// Closed dielectric volume. Use outward-facing, watertight triangles.
-    pub volume: Option<Dielectric>,
+    Glass(Dielectric),
+    /// Two sides of a single triangle, with diffuse transmission.
+    Sheet(Sheet),
 }
 
 /// A transparent medium. Distances are measured in world space after scaling.
@@ -41,18 +56,43 @@ impl Optics {
     /// the light on entry. Leave its opacity at one for a fully covered surface.
     pub fn glass(ior: f32) -> Self {
         Self {
-            volume: Some(Dielectric {
+            transmission: Transmission::Glass(Dielectric {
                 ior: ior.clamp(1., 4.),
                 absorption: Vec3::ZERO,
                 dispersion: 0.,
             }),
+            ..Self::default()
+        }
+    }
+
+    /// Diffuse transmission and a separate reflectance for either side of
+    /// a sheet. Pass a [`Sheet`] or compose [`crate::SheetLayer`]s first.
+    pub fn sheet(sheet: impl Into<Sheet>) -> Self {
+        Self {
+            transmission: Transmission::Sheet(sheet.into()),
+            ..Self::default()
+        }
+    }
+
+    /// Sets the base color texture seen on the back face. By default both
+    /// sides use the base material's map. The UVs follow the deformed mesh.
+    pub fn back_map(mut self, map: impl Into<Arc<Texture>>) -> Self {
+        self.back_map = Some(map.into());
+        self
+    }
+
+    /// A mutable dielectric, when the surface encloses a volume.
+    pub fn volume_mut(&mut self) -> Option<&mut Dielectric> {
+        match &mut self.transmission {
+            Transmission::Glass(volume) => Some(volume),
+            _ => None,
         }
     }
 
     /// Sets the linear fraction of light left after traveling `distance` meters
     /// in a glass volume. A nonpositive distance disables absorption.
     pub fn attenuation(mut self, color: impl Into<Rgb>, distance: f32) -> Self {
-        if let Some(volume) = &mut self.volume {
+        if let Some(volume) = self.volume_mut() {
             let color = color.into().0.clamp(Vec3::splat(1e-12), Vec3::ONE);
             volume.absorption = if distance > 0. {
                 -color.map(f32::ln) / distance
@@ -67,7 +107,7 @@ impl Optics {
     /// Three wavelength samples approximate dispersion. Prefer a multiple of
     /// three samples per pixel to balance the color channels.
     pub fn dispersion(mut self, difference: f32) -> Self {
-        if let Some(volume) = &mut self.volume {
+        if let Some(volume) = self.volume_mut() {
             volume.dispersion = difference.clamp(0., 1.);
         }
         self
@@ -80,7 +120,7 @@ impl Node {
     pub fn optics(mut self, optics: impl Into<Arc<Optics>>) -> Self {
         if let Some(mesh) = self.mesh_mut() {
             let optics = optics.into();
-            if optics.volume.is_some() {
+            if optics.transmission != Transmission::Opaque || optics.back_map.is_some() {
                 mesh.material.side = crate::Side::Double;
             }
             self.optics = Some(optics);
@@ -184,7 +224,10 @@ impl RayScene<'_> {
         if draw.material.shading != Shading::Standard {
             return None;
         }
-        self.scene[draw.node].optics.as_ref()?.volume
+        match self.scene[draw.node].optics.as_ref()?.transmission {
+            Transmission::Glass(volume) => Some(volume),
+            _ => None,
+        }
     }
 
     /// Light that reaches the end of a straight shadow ray. Includes material
@@ -207,7 +250,7 @@ impl RayScene<'_> {
                 let (filter, _) = media.segment(self, AIR, true, ray.max - last, 1);
                 return Rgb(weight * filter);
             };
-            let hit = self.surface(ray, intersection);
+            let hit = self.surface(intersection);
             let draw = self.world.tris[hit.triangle as usize].draw;
             let (filter, eta) = media.segment(self, draw, hit.front_face, hit.distance - last, 1);
             weight *= filter;
@@ -226,7 +269,7 @@ impl RayScene<'_> {
                 let tint = if hit.front_face { s.base } else { Vec3::ONE };
                 tint * (1. - reflection)
             } else {
-                Vec3::ZERO
+                s.transmitted(s.normal.dot(s.view))
             };
             weight *= Vec3::ONE.lerp(through, s.opacity);
             if weight.max_element() <= 0. {
