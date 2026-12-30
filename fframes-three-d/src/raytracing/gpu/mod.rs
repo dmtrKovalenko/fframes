@@ -56,15 +56,19 @@ pub(super) fn engine(backend: TraceBackend) -> Result<&'static Engine, TraceErro
 impl Engine {
     fn new(backend: TraceBackend) -> Result<Self, TraceError> {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.backends = wgpu::Backends::PRIMARY;
-        let instance = wgpu::Instance::new(descriptor);
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            force_fallback_adapter: false,
-            compatible_surface: None,
-            apply_limit_buckets: false,
-        }))
-        .map_err(|e| TraceError::Unavailable(e.to_string()))?;
+        let adapter = if backend == TraceBackend::RayQuery {
+            query::adapter(descriptor)?
+        } else {
+            descriptor.backends = wgpu::Backends::PRIMARY;
+            let instance = wgpu::Instance::new(descriptor);
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                force_fallback_adapter: false,
+                compatible_surface: None,
+                apply_limit_buckets: false,
+            }))
+            .map_err(|e| TraceError::Unavailable(e.to_string()))?
+        };
         let details = adapter.get_info();
         let info = TraceDevice {
             backend,
@@ -84,7 +88,7 @@ impl Engine {
             ..wgpu::DeviceDescriptor::default()
         };
         let (extension, intersection) = if backend == TraceBackend::RayQuery {
-            query::enable(&adapter, &mut desc)?;
+            query::enable(&adapter, &mut desc);
             ("enable wgpu_ray_query;\n", include_str!("query.wgsl"))
         } else {
             ("", include_str!("intersect.wgsl"))
