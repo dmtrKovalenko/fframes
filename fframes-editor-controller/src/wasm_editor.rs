@@ -253,7 +253,11 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
     }
 
     /// A rendering job and the live player can advance their mixers independently.
-    pub fn create_audio_mixer(&self) -> Result<wasm_audio::WebAudioMixer, JsValue> {
+    /// A preview can skip files that failed to load. A render must not.
+    pub fn create_audio_mixer(
+        &self,
+        skip_missing: bool,
+    ) -> Result<wasm_audio::WebAudioMixer, JsValue> {
         let ctx = Rc::clone(&self.video_ctx.borrow());
         let tb = ctx
             .time_base
@@ -268,6 +272,7 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
             map,
             tb.sample_rate,
             samples,
+            skip_missing,
         )
     }
 

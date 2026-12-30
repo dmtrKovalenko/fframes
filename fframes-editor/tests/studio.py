@@ -38,6 +38,9 @@ with sync_playwright() as playwright:
             createBufferSource() {
                 const node = super.createBufferSource();
                 const start = node.start.bind(node);
+                (this.nodes ??= new Set()).add(node);
+                const disconnect = node.disconnect.bind(node);
+                node.disconnect = () => {this.nodes.delete(node); disconnect()};
                 node.start = (when, offset, duration) => {
                     this.offset = offset;
                     start(when, offset, duration);
@@ -166,10 +169,29 @@ with sync_playwright() as playwright:
     assert message.startswith("The video panicked")
     page.evaluate("mix.player.update({gain: 0.5, title: 'Fixed'})")
     page.wait_for_function("mix.host.innerText.includes('Fixed') && mix.peak > 0.4")
+    page.evaluate("mix.player.update({title: 'Constant', gain: 0.4})")
+    page.evaluate("mix.player.setPlaybackRate(0.9)")
+    page.wait_for_function("mix.peak > 0.35 && mix.peak < 0.45")
+    assert page.evaluate("mix.loudest(2.5)") < 0.41, "Audio blocks overlap"
+    page.evaluate("clocks.at(-1).suspend()")
+    page.wait_for_function("clocks.at(-1).state === 'suspended'")
+    page.evaluate("mix.player.setVolume(100)")
+    page.wait_for_function("clocks.at(-1).state === 'running'")
+    size = page.get_by_role("spinbutton", name="size")
+    for keys, value in (("-0.5", -0.5), ("1e1", 10), ("700", 700)):
+        size.press("ControlOrMeta+a")
+        size.press("Backspace")
+        size.press_sequentially(keys)
+        assert page.evaluate("mix.player.getValues().size") == value
+    size.fill("")
+    size.blur()
+    assert page.evaluate("mix.player.getValues().size") == 500
+    assert size.input_value() == "500"
     page.evaluate("mix.player.pause()")
     page.wait_for_function("mix.peak === 0")
     page.wait_for_timeout(300)
     assert page.evaluate("mix.peak") == 0, "Paused audio kept playing"
+    assert page.evaluate("clocks.at(-1).nodes.size") == 0
     page.evaluate("mix.player.dispose(); mix.host.remove()")
     page.evaluate("testShaderHold()")
     page.evaluate("testCanvasText()")

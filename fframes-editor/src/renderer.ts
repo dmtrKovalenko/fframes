@@ -88,7 +88,7 @@ export interface WasmController {
     right?: Float32Array
   ): void;
   /** Allocate a fresh mixer for this bridge's current timeline. */
-  create_audio_mixer?(): AudioMixer;
+  create_audio_mixer?(skipMissing?: boolean): AudioMixer;
   add_image_source(
     name: string,
     url: string,

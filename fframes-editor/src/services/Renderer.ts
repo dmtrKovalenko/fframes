@@ -34,10 +34,9 @@ export function releaseBridge(free?: () => void) {
 // The trap itself only says "unreachable". The panic hook logs the real message.
 function panicError(error: unknown) {
   return error instanceof WebAssembly.RuntimeError
-    ? new Error(
-        "The video panicked with these values. See the browser console for details.",
-        { cause: error }
-      )
+    ? new Error("The video panicked. See the browser console for details.", {
+        cause: error,
+      })
     : error;
 }
 
@@ -217,12 +216,17 @@ export class BrowserRenderer<T extends object> implements VideoRenderer<T> {
     bridge = this.bridge
   ) {
     this.signal.throwIfAborted();
-    let source =
-      mode === "thumbnail"
-        ? bridge.render_preview_frame(BigInt(index))
-        : mode !== "render" && bridge.render_player_frame
-          ? bridge.render_player_frame(BigInt(index), mode === "playback")
-          : bridge.render_frame(BigInt(index));
+    let source: string;
+    try {
+      source =
+        mode === "thumbnail"
+          ? bridge.render_preview_frame(BigInt(index))
+          : mode !== "render" && bridge.render_player_frame
+            ? bridge.render_player_frame(BigInt(index), mode === "playback")
+            : bridge.render_frame(BigInt(index));
+    } catch (error) {
+      throw panicError(error);
+    }
     if (source.includes("fframes:asset-")) {
       const project = assets(this.bridge);
       source = source.replace(

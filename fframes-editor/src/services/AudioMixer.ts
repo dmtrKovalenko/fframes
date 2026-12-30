@@ -13,6 +13,11 @@ export function openMixer(meta: VideoMeta) {
   return sources.get(meta)?.create_audio_mixer?.();
 }
 
+/** The media panel reports files that failed to load. Play the others. */
+export function openPreviewMixer(meta: VideoMeta) {
+  return sources.get(meta)?.create_audio_mixer?.(true);
+}
+
 export const sampleRate = 48000;
 
 export function mixBlock(mixer: AudioMixer, start: number, length: number) {
@@ -47,8 +52,13 @@ export function playMix(
       node.disconnect();
       schedule();
     };
-    node.start(origin + start / sampleRate / rate);
+    const when = origin + start / sampleRate / rate;
     start += length;
+    // Mixing takes time. Skip what is already late instead of delaying the
+    // block into the next one, and cut the tail that resampling adds to it.
+    const late = Math.max(0, context.currentTime - when);
+    node.start(when, late * rate);
+    node.stop(Math.max(context.currentTime, when + length / sampleRate / rate));
   };
   const stop = () => {
     for (const node of pending) {

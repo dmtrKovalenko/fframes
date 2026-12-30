@@ -29,6 +29,7 @@ impl WebAudioMixer {
         map: &ResolvedAudioMap<AudioTimelineSamples>,
         rate: usize,
         samples: usize,
+        skip_missing: bool,
     ) -> Result<Self, JsValue> {
         let mixer = Mixer::new(media, |media| {
             AudioMixer::new(
@@ -40,7 +41,7 @@ impl WebAudioMixer {
                 fframes::AudioMixOptions::default(),
             )
         });
-        if let Some(file) = mixer.borrow_dependent().missing_files().first() {
+        if !skip_missing && let Some(file) = mixer.borrow_dependent().missing_files().first() {
             return Err(JsValue::from_str(&format!("Missing audio: {file}")));
         }
         Ok(Self(mixer))

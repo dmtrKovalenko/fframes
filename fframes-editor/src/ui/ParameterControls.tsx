@@ -18,6 +18,32 @@ interface FieldProps {
   change: (value?: ParameterValue) => void;
 }
 
+// Keep partial text such as "-" or "1e" while typing. Only a complete number
+// changes the parameter, and only leaving an empty field unsets it.
+function NumberField({ id, parameter, value, change }: FieldProps) {
+  const [draft, setDraft] = React.useState<string | null>(null);
+  return (
+    <input
+      id={id}
+      title={parameter.help}
+      type="number"
+      step={parameter.type === "integer" ? 1 : "any"}
+      value={draft ?? String(value ?? "")}
+      onChange={({ currentTarget: input }) => {
+        setDraft(input.value);
+        if (input.value !== "") change(input.valueAsNumber);
+      }}
+      onBlur={({ currentTarget: input }) => {
+        if (draft === "") {
+          if (input.validity.badInput) input.value = "";
+          else change(undefined);
+        }
+        setDraft(null);
+      }}
+    />
+  );
+}
+
 function ParameterField({ id, parameter, value, change }: FieldProps) {
   const text = String(value ?? "");
   const props = { id, title: parameter.help };
@@ -75,21 +101,7 @@ function ParameterField({ id, parameter, value, change }: FieldProps) {
         />
       );
     case "number":
-      return (
-        <input
-          {...props}
-          type="number"
-          step={parameter.type === "integer" ? 1 : "any"}
-          value={text}
-          onChange={event =>
-            change(
-              event.currentTarget.value === ""
-                ? undefined
-                : event.currentTarget.valueAsNumber
-            )
-          }
-        />
-      );
+      return <NumberField {...{ id, parameter, value, change }} />;
     case "text":
       return (
         <input

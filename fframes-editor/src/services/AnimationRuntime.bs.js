@@ -9,7 +9,7 @@ import * as Belt_MapString from "rescript/lib/es6/belt_MapString.js";
 import * as Caml_js_exceptions from "rescript/lib/es6/caml_js_exceptions.js";
 
 function openMixer(prim) {
-  return AudioMixer.openMixer(prim);
+  return AudioMixer.openPreviewMixer(prim);
 }
 
 function playMix(prim0, prim1, prim2, prim3, prim4, prim5) {
@@ -52,7 +52,7 @@ function Make(Wasm) {
       return Caml_option.some(match[1]);
     }
     releaseMixer(undefined);
-    var mixer = AudioMixer.openMixer(video);
+    var mixer = AudioMixer.openPreviewMixer(video);
     cached.contents = Belt_Option.map(mixer, (function (m) {
             return [
                     video,
@@ -61,12 +61,22 @@ function Make(Wasm) {
           }));
     return mixer;
   };
+  var unlock = function (ctx) {
+    if (ctx.state !== "running") {
+      ctx.resume().catch(function (error) {
+            console.warn("Cannot resume preview audio", error);
+
+          });
+      return ;
+    }
+
+  };
   var setVolume = function (value) {
     volume.contents = value / 100;
     return Belt_Option.forEach(output.contents, (function (param) {
                   var tmp = param[1].gain;
                   tmp.value = volume.contents;
-
+                  return unlock(param[0]);
                 }));
   };
   var stopAudio = function (param) {
@@ -201,11 +211,7 @@ function Make(Wasm) {
       if (ctx.state === "running") {
         return syncAudio(undefined);
       } else {
-        ctx.resume().catch(function (error) {
-              console.warn("Cannot resume preview audio", error);
-
-            });
-        return ;
+        return unlock(ctx);
       }
     }
     catch (raw_error){
@@ -224,6 +230,7 @@ function Make(Wasm) {
           cached: cached,
           releaseMixer: releaseMixer,
           mixerFor: mixerFor,
+          unlock: unlock,
           setVolume: setVolume,
           stopAudio: stopAudio,
           stop: stop,

@@ -503,6 +503,7 @@ window.testMix = async () => {
         params: [
           { name: "gain", control: "number", type: "number", default: 0.5 },
           { name: "title", control: "text", type: "string", default: "" },
+          { name: "size", control: "number", type: "number", default: 500 },
         ].map(p => ({ ...p, value: p.default, choices: [] })),
       }),
     prepare: async () => metadata(),
@@ -513,13 +514,19 @@ window.testMix = async () => {
     snapshot_params(json) {
       return { ...source, prepare: () => apply(json), free() {} };
     },
-    create_audio_mixer() {
+    create_audio_mixer(skipMissing) {
+      if (!skipMissing) throw Error("The preview must skip missing files");
       mixers++;
       const level = gain;
+      const constant = title === "Constant";
       return {
         mix(start, left, right) {
+          // Effects take time, so a block can be ready after it was due.
+          const ready = performance.now() + 15;
+          while (performance.now() < ready);
           for (let i = 0; i < left.length; i++)
-            left[i] = right[i] = level * Math.sin((start + i) / 20);
+            left[i] = right[i] =
+              level * (constant ? 1 : Math.sin((start + i) / 20));
         },
         free() {},
       };
@@ -532,6 +539,21 @@ window.testMix = async () => {
     player,
     get mixers() {
       return mixers;
+    },
+    // Overlapping blocks add up, also when resampled at another speed.
+    async loudest(seconds) {
+      const context = clocks.at(-1);
+      const recorder = context.createScriptProcessor(1024, 1, 1);
+      let max = 0;
+      recorder.onaudioprocess = event => {
+        max = Math.max(max, ...event.inputBuffer.getChannelData(0));
+      };
+      context.analyser.connect(recorder);
+      recorder.connect(context.destination);
+      await new Promise(resolve => setTimeout(resolve, seconds * 1000));
+      context.analyser.disconnect(recorder);
+      recorder.disconnect();
+      return max;
     },
     get peak() {
       const samples = new Float32Array(2048);
@@ -859,7 +881,7 @@ window.testParameters = async () => {
   const trap = await project
     .render({ title: "trap" }, config)
     .catch(error => error);
-  if (!(trap instanceof WebAssembly.RuntimeError))
+  if (!(trap.cause instanceof WebAssembly.RuntimeError))
     throw Error("Lost WASM frame error");
   const first = project.render(
     { ...project.defaults, frames: 6, color: "#0000ff" },

@@ -113,12 +113,14 @@ macro_rules! internal_impl_wasm_bridge {
                 self.0.add_audio_source(file, sample_rate, input, right);
             }
 
-            /// Allocate a mixer for a single playback or render session.
+            /// Allocate a mixer for a single playback or render session. Missing files
+            /// are an error unless skipped.
             #[wasm_bindgen]
             pub fn create_audio_mixer(
                 &self,
+                skip_missing: Option<bool>,
             ) -> Result<fframes_editor_controller::wasm_audio::WebAudioMixer, JsValue> {
-                self.0.create_audio_mixer()
+                self.0.create_audio_mixer(skip_missing.unwrap_or(false))
             }
 
             #[wasm_bindgen]

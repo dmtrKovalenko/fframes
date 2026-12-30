@@ -8,7 +8,7 @@ open Belt
 @get external audioState: AudioContext.t => string = "state"
 @set external onStateChange: (AudioContext.t, option<unit => unit>) => unit = "onstatechange"
 type mixer
-@module("./AudioMixer") external openMixer: WasmController.videoMeta => option<mixer> = "openMixer"
+@module("./AudioMixer") external openMixer: WasmController.videoMeta => option<mixer> = "openPreviewMixer"
 @send external free: mixer => unit = "free"
 // The returned function stops playback. Without the explicit uncurried arity ReScript
 // treats this call as partial and starts the audio only when asked to stop it.
@@ -47,9 +47,23 @@ module Make = (Wasm: WasmController.WasmBridge) => {
     }
   }
 
+  let unlock = ctx =>
+    if audioState(ctx) !== "running" {
+      ctx
+      ->resume
+      ->onFailure(error => {
+        Js.Console.warn2("Cannot resume preview audio", error)
+      })
+      ->ignore
+    }
+
   let setVolume = value => {
     volume := value->Float.fromInt /. 100.
-    output.contents->Option.forEach(((_, gain)) => gain["gain"]["value"] = volume.contents)
+    output.contents->Option.forEach(((ctx, gain)) => {
+      gain["gain"]["value"] = volume.contents
+      // The browser blocks sound started without a gesture. Unmuting is one.
+      unlock(ctx)
+    })
   }
 
   let stopAudio = () => {
@@ -171,12 +185,7 @@ module Make = (Wasm: WasmController.WasmBridge) => {
         if audioState(ctx) === "running" {
           syncAudio()
         } else {
-          ctx
-          ->resume
-          ->onFailure(error => {
-            Js.Console.warn2("Cannot resume preview audio", error)
-          })
-          ->ignore
+          unlock(ctx)
         }
       } catch {
       | error => Js.Console.warn2("Cannot start preview audio", error)
