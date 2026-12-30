@@ -546,3 +546,23 @@ fn filtered_hdr_irradiance_matches_the_cpu() {
         }
     }
 }
+
+#[test]
+fn long_pass_keeps_its_sample_offset_across_submission_groups() {
+    let mut scene = Scene::new();
+    scene.add(Node::mesh(
+        Geometry::plane(3., 3.),
+        Material::unlit(Rgb::WHITE),
+    ));
+    let camera = Camera::perspective(48.).at(0., 0., 2.);
+    for backend in [TraceBackend::Compute, TraceBackend::RayQuery] {
+        let tracer = Renderer::new(15, 9)
+            .ray_traced()
+            .backend(backend)
+            .sample_offset(313)
+            .samples(257);
+        if available(&tracer) {
+            compare(&tracer, &scene, &camera, 1e-6);
+        }
+    }
+}
