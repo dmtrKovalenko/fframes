@@ -95,6 +95,7 @@ impl Engine {
             include_str!("texture.wgsl"),
             include_str!("bsdf.wgsl"),
             include_str!("optics.wgsl"),
+            include_str!("lights.wgsl"),
             include_str!("trace.wgsl"),
         ]
         .concat();

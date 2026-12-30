@@ -145,7 +145,9 @@ fn transmitted(s: Surface, cosine: f32) -> vec3f {
     return s.through*sqrt(a*b);
 }
 
-fn direct(s: Surface, l: vec3f) -> vec3f {
+const SMOOTH = 0.045;
+
+fn direct(s: Surface, l: vec3f, area: bool) -> vec3f {
     let nl = dot(s.normal,l);
     if nl < 0. && dot(s.face,l)<0. {
         return transmitted(s,-nl)*(-nl/PI);
@@ -155,14 +157,15 @@ fn direct(s: Surface, l: vec3f) -> vec3f {
     let h = normalize_or(l+s.view,s.normal);
     let nh = clamp(dot(s.normal,h),0.,1.);
     let vh = dot(s.view,h);
-    let spec = specular(s,h,l,nh,nl,nv);
+    let spec = select(specular(s,h,l,nh,nl,nv),0.,area && s.roughness<SMOOTH);
     if s.eta>0. {
         return vec3f(interface_fresnel(s.eta,vh).x*spec*nl);
     }
     let f = fresnel(s,vh);
     let coat = coat_fresnel(s,vh);
     let base = diffuse(s)*(1.-f)/PI + f*spec + fibers(s,nh,nl,nv);
-    return (base*(1.-coat)+coat*lobe(nh,nl,nv,s.coat_roughness))*nl;
+    let top = select(coat*lobe(nh,nl,nv,s.coat_roughness),0.,area && s.coat_roughness<SMOOTH);
+    return (base*(1.-coat)+top)*nl;
 }
 
 fn visible_normal(v: vec3f, width: vec2f, point: vec2f) -> vec3f {
@@ -178,7 +181,38 @@ fn visible_normal(v: vec3f, width: vec2f, point: vec2f) -> vec3f {
     return normalize_or(stretch*vec3f(h.xy,max(0.,h.z)),vec3f(0,0,1));
 }
 
-struct Scatter { dir: vec3f, weight: vec3f }
+fn specular_chance(s: Surface, nv: f32) -> f32 {
+    let f = fresnel(s,nv);
+    let spec = vmax(f);
+    return spec/max(spec+vmax(diffuse(s)*(1.-f)+s.sheen.rgb),1e-6);
+}
+
+fn ggx_pdf(s: Surface, h: vec3f, nv: f32, width: vec2f) -> f32 {
+    let area = slope2(s,h,1./width)+sq(dot(s.normal,h));
+    let v = sqrt(slope2(s,s.view,width)+sq(nv));
+    return 0.5/(PI*width.x*width.y*sq(area)*(nv+v));
+}
+
+fn density(s: Surface, l: vec3f) -> f32 {
+    let nl = dot(s.normal,l);
+    let t = vmax(s.through);
+    let trans = select(0.,clamp(t,0.05,0.95),t>0.);
+    if nl<=0. { return trans*(-nl/PI); }
+    let nv = max(dot(s.normal,s.view),1e-5);
+    let h = normalize_or(s.view+l,s.normal);
+    var base = 0.;
+    if s.roughness>=SMOOTH { base = ggx_pdf(s,h,nv,widths(s,sq(s.roughness))); }
+    if s.eta>0. { return interface_fresnel(s.eta,dot(s.view,h)).x*base; }
+    let coat = coat_fresnel(s,nv);
+    let p = specular_chance(s,nv);
+    var pdf = (1.-coat)*((1.-p)*nl/PI+p*base);
+    if coat>0. && s.coat_roughness>=SMOOTH {
+        pdf += coat*ggx_pdf(s,h,nv,vec2f(sq(s.coat_roughness)));
+    }
+    return pdf*(1.-trans);
+}
+
+struct Scatter { dir: vec3f, weight: vec3f, specular_only: bool }
 
 fn scatter(s: Surface, rng: ptr<function,Rng>) -> Scatter {
     if s.eta>0. { return glass_scatter(s,rng); }
@@ -191,10 +225,10 @@ fn scatter(s: Surface, rng: ptr<function,Rng>) -> Scatter {
             let y = cross(s.normal,x);
             let dir = x*point.x+y*point.y-s.normal*cosine;
             if dot(dir,s.face)>=0. {return Scatter();}
-            return Scatter(dir,transmitted(s,cosine)/p);
+            return Scatter(dir,transmitted(s,cosine)/p,false);
         }
         let reflected = reflection(s,rng);
-        return Scatter(reflected.dir,reflected.weight/(1.-p));
+        return Scatter(reflected.dir,reflected.weight/(1.-p),reflected.specular_only);
     }
     return reflection(s,rng);
 }
@@ -204,9 +238,7 @@ fn reflection(s: Surface, rng: ptr<function,Rng>) -> Scatter {
     let v = s.view;
     let nv = max(dot(n,v),1e-5);
     let coat = coat_fresnel(s,nv);
-    let f = fresnel(s,nv);
-    let spec = vmax(f);
-    let p = spec/max(spec+vmax(diffuse(s)*(1.-f)+s.sheen.rgb),1e-6);
+    let p = specular_chance(s,nv);
     let selection = random(rng);
     let point = disk(rng);
     let x = s.axis;
@@ -241,5 +273,6 @@ fn reflection(s: Surface, rng: ptr<function,Rng>) -> Scatter {
         weight = (diffuse(s)*(1.-fresnel(s,vh))+fibers(s,dot(n,h),z,nv)*PI)*scale;
     }
     if dot(dir,s.face)<=0. { return Scatter(); }
-    return Scatter(dir,weight);
+    let specular_only = (is_coat || is_specular) && select(s.roughness,s.coat_roughness,is_coat)<SMOOTH;
+    return Scatter(dir,weight,specular_only);
 }

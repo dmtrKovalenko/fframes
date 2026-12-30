@@ -57,6 +57,7 @@ pub struct PathTracer {
     pub(super) bounces: u32,
     pub(super) seed: u32,
     pub(super) first: u32,
+    pub(super) sun_radius: f32,
 }
 
 impl Renderer {
@@ -74,6 +75,7 @@ impl Renderer {
             bounces: 4,
             seed: 0,
             first: 0,
+            sun_radius: 0.,
         }
     }
 }
@@ -116,6 +118,15 @@ impl PathTracer {
     /// At zero, the camera sees emission and explicit lights only.
     pub fn bounces(mut self, count: u32) -> Self {
         self.bounces = count.min(32);
+        self
+    }
+
+    /// Sets the angular radius in degrees of shadow-casting directional
+    /// lights. Zero keeps parallel rays. Use `0.266` for the sun as seen
+    /// from Earth or a larger value for broader penumbrae. The intensity
+    /// stays constant as the disk grows.
+    pub fn sun_radius(mut self, degrees: f32) -> Self {
+        self.sun_radius = degrees.clamp(0., 89.).to_radians().tan();
         self
     }
 

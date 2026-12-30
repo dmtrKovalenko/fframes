@@ -14,7 +14,7 @@ struct Config {
     size: vec4u,       // width, height, first tile row, rows
     samples: vec4u,    // first sample, count, bounces, seed
     counts: vec4u,     // hierarchy size, lights, studio boxes, panorama index
-    options: vec4u,    // colored shadows
+    options: vec4u,    // colored shadows, emitter count, table offset, sun radius bits
     origin: vec4f,     // position, orthographic
     forward: vec4f,    // direction, aperture radius
     right: vec4f,      // direction, focus distance
@@ -47,7 +47,7 @@ struct Material {
     front: vec3f,
     back_map: u32,
     back: vec4f,
-    through: vec4f,
+    through: vec4f, // transmission, emitter density per square meter
 }
 struct Light {
     color: vec4f,

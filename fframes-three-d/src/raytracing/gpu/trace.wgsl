@@ -11,7 +11,7 @@ fn attenuation(dist: f32, cutoff: f32, decay: f32) -> f32 {
 }
 
 // RGB stores the light and W the visibility used by a shadow catcher.
-fn lighting(p: vec3f, s: Surface, receive: bool) -> vec4f {
+fn lighting(p: vec3f, s: Surface, receive: bool, rng: ptr<function,Rng>, can_bounce: bool) -> vec4f {
     let ambient = cfg.ambient.rgb+mix(cfg.ground.rgb,cfg.sky.rgb,s.normal.y*0.5+0.5);
     let back = cfg.ambient.rgb+mix(cfg.sky.rgb,cfg.ground.rgb,s.normal.y*0.5+0.5);
     var light = (diffuse(s)*ambient+transmitted(s,1.)*back)*(s.occlusion/PI);
@@ -33,6 +33,10 @@ fn lighting(p: vec3f, s: Surface, receive: bool) -> vec4f {
                 incident *= t*t*(3.-2.*t);
             }
             casts = true;
+        } else if casts && cfg.options.w!=0u {
+            let x = tangent(dir);
+            let point = disk(rng)*bitcast<f32>(cfg.options.w);
+            dir = normalize(dir+x*point.x+cross(dir,x)*point.y);
         }
         if (dot(s.face,dir)<=0. && vmax(s.through)==0.) || vmax(incident)<=0. { continue; }
         if receive && casts {
@@ -40,7 +44,12 @@ fn lighting(p: vec3f, s: Surface, receive: bool) -> vec4f {
             incident *= attenuation_rgb;
             visibility *= vmax(attenuation_rgb);
         }
-        light += direct(s,dir)*incident;
+        light += direct(s,dir,false)*incident;
+    }
+    if cfg.options.y!=0u {
+        let area = area_light(p,s,receive,rng,can_bounce);
+        light += area.rgb;
+        visibility *= area.w;
     }
     return vec4f(light,visibility);
 }
@@ -59,6 +68,7 @@ fn radiance(primary: Ray, rng: ptr<function,Rng>) -> vec4f {
     var weight = vec3f(1);
     var coverage = 0.;
     var depth = 0u;
+    var scatter_pdf = 0.;
     var env_intensity = 1.;
     var media = vec4u(NONE);
     var dispersed = false;
@@ -87,6 +97,10 @@ fn radiance(primary: Ray, rng: ptr<function,Rng>) -> vec4f {
         last = hit.t;
         weight *= seg.rgb;
         s.eta = seg.w;
+        if m.through.w>0. && scatter_pdf>0. {
+            let cosine = max(abs(dot(s.face,ray.dir)),1e-6);
+            s.emission *= share(scatter_pdf,m.through.w*hit.t*hit.t/cosine);
+        }
         let additive = (m.state.z & ADD)!=0u;
         let receive = (m.state.z & RECEIVE)!=0u;
         var alpha = s.opacity;
@@ -97,7 +111,7 @@ fn radiance(primary: Ray, rng: ptr<function,Rng>) -> vec4f {
         } else if m.state.x == 2u {
             light = s.normal*0.5+0.5;
         } else if m.state.x == 3u {
-            alpha *= 1.-lighting(p,s,receive).w;
+            alpha *= 1.-lighting(p,s,receive,rng,false).w;
             light = vec3f(0);
         } else {
             if !additive && alpha<1. {
@@ -114,7 +128,7 @@ fn radiance(primary: Ray, rng: ptr<function,Rng>) -> vec4f {
                 dispersed = true;
             }
             bounce = !additive;
-            light = lighting(p,s,receive).rgb+s.emission;
+            light = lighting(p,s,receive,rng,bounce && depth<cfg.samples.z).rgb+s.emission;
         }
         var transmission = 1.;
         if (m.state.z & FOG)!=0u && cfg.fog.x!=0. {
@@ -135,6 +149,8 @@ fn radiance(primary: Ray, rng: ptr<function,Rng>) -> vec4f {
         }
         if depth==cfg.samples.z { break; }
         let next = scatter(s,rng);
+        scatter_pdf = 0.;
+        if !next.specular_only && cfg.options.y!=0u { scatter_pdf = density(s,next.dir); }
         if s.eta>0. && dot(next.dir,s.face)<0. {
             if hit.front && media.w!=NONE {break;}
             media = cross_boundary(media,tri.w,hit.front);
