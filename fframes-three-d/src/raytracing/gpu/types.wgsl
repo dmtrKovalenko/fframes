@@ -41,7 +41,8 @@ struct Material {
     surface: vec4f, // metalness, roughness, coat, coat roughness
     state: vec4u,   // shading, side, flags, occlusion map
     maps: vec4u,    // base, emission, metal-roughness, normal
-    factors: vec4f, // normal strength, dispersion
+    factors: vec4f, // normal strength, dispersion, anisotropy, angle
+    sheen: vec4f,   // fiber tint and roughness
     glass: vec4f,   // absorption per meter, index of refraction
     front: vec3f,
     back_map: u32,

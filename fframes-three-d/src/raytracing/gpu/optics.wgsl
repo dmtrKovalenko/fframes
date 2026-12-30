@@ -39,10 +39,10 @@ fn glass_scatter(s: Surface, rng: ptr<function,Rng>) -> Scatter {
     let n = s.normal;
     let v = s.view;
     let nv = max(dot(n,v),1e-5);
-    let x = tangent(n);
+    let x = s.axis;
     let y = cross(n,x);
-    let a = sq(s.roughness);
-    let h = visible_normal(vec3f(dot(v,x),dot(v,y),nv),a,disk(rng));
+    let width = widths(s,sq(s.roughness));
+    let h = visible_normal(vec3f(dot(v,x),dot(v,y),nv),width,disk(rng));
     let half_vector = x*h.x+y*h.y+n*h.z;
     let cosine = clamp(dot(v,half_vector),0.,1.);
     let boundary = interface_fresnel(s.eta,cosine);
@@ -56,10 +56,7 @@ fn glass_scatter(s: Surface, rng: ptr<function,Rng>) -> Scatter {
         scale = s.eta*s.eta;
     }
     if reflected!=(dot(dir,s.face)>0.) || reflected!=(dot(dir,n)>0.) {return Scatter();}
-    let nl = max(abs(dot(n,dir)),1e-5);
-    let gv = sqrt(1.+a*a*(1./(nv*nv)-1.));
-    let gl = sqrt(1.+a*a*(1./(nl*nl)-1.));
-    return Scatter(normalize_or(dir,-v),vec3f(scale*(1.+gv)/(gv+gl)));
+    return Scatter(normalize_or(dir,-v),vec3f(scale*masking_ratio(s,dir,width)));
 }
 
 // Straight shadow segments collect surface tint and Beer absorption.
