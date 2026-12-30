@@ -1,0 +1,233 @@
+//! Ray queries against a posed scene. The acceleration structure uses the same
+//! visible, transformed, instanced, skinned and morphed triangles as the rasterizer.
+
+mod bvh;
+
+use glam::{Vec2, Vec3, Vec4};
+
+use crate::render::prepare::{self, World};
+use crate::{Aabb, NodeId, Ray, Scene, Side};
+
+use bvh::Bvh;
+
+/// An intersection in world space. The node ID belongs to the source scene.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RayHit {
+    pub node: NodeId,
+    /// Index in the posed triangle stream, before spatial sorting. It is stable
+    /// across poses with the same visible meshes, instances and topology.
+    pub triangle: u32,
+    /// Distance along the ray in meters.
+    pub distance: f32,
+    pub position: Vec3,
+    /// Unit normal of the front side, given by the triangle winding.
+    pub geometric_normal: Vec3,
+    /// Interpolated front-side normal before applying a normal map.
+    pub normal: Vec3,
+    /// True when the ray approached the front side of the surface.
+    pub front_face: bool,
+    /// Weights of the three corners in winding order.
+    pub barycentric: Vec3,
+    /// Mesh texture coordinates before the texture's scale or offset.
+    pub uv: Vec2,
+    /// Linear vertex color including the instance tint.
+    pub color: Vec4,
+}
+
+/// A read-only snapshot of mesh geometry at one moment. Build once for a pose,
+/// then reuse it for all cameras, samples and threads. Particles have no mesh.
+///
+/// ```rust
+/// use fframes::three_d::*;
+///
+/// let mut scene = Scene::new();
+/// let id = scene.add(Node::mesh(Geometry::plane(1., 1.), Material::standard(0xeeeeee)));
+/// let rays = Camera::perspective(40.).at(0., 0., 2.).rays(16. / 9.);
+/// let ray = rays.ray(vec2(0.5, 0.5), Vec2::ZERO);
+/// let posed = RayScene::new(&scene);
+/// assert_eq!(posed.hit(ray).unwrap().node, id);
+/// ```
+pub struct RayScene<'s> {
+    world: World<'s>,
+    bvh: Bvh,
+}
+
+impl<'s> RayScene<'s> {
+    /// Prepares world-space triangles and their bounding volume hierarchy.
+    pub fn new(scene: &'s Scene) -> Self {
+        let (world, _) = prepare::build_world(scene);
+        let bvh = Bvh::build(&world);
+        Self { world, bvh }
+    }
+
+    /// Closest geometric hit in the inclusive interval of `ray`. Respects
+    /// material sides. Textures, opacity and shadow settings do not affect picking.
+    pub fn hit(&self, ray: Ray) -> Option<RayHit> {
+        let intersection = self.trace(ray, false)?;
+        Some(self.surface(ray, intersection))
+    }
+
+    /// Whether a shadow-casting mesh intersects the ray segment. This geometric
+    /// test treats even a transparent surface as a blocker.
+    pub fn occluded(&self, ray: Ray) -> bool {
+        self.trace(ray, true).is_some()
+    }
+
+    fn surface(&self, ray: Ray, hit: Intersection) -> RayHit {
+        let tri = self.world.tris[hit.triangle as usize];
+        let draw = &self.world.draws[tri.draw as usize];
+        let [a, b, c] = tri.v.map(|i| i as usize);
+        let s = &self.world.streams;
+        let geometric_normal = (s.pos[b] - s.pos[a])
+            .cross(s.pos[c] - s.pos[a])
+            .normalize_or_zero();
+        let Vec3 { x, y, z } = hit.weights;
+        let normal = if draw.material.flat_shading {
+            geometric_normal
+        } else {
+            (x * s.nrm[a] + y * s.nrm[b] + z * s.nrm[c]).normalize_or(geometric_normal)
+        };
+        RayHit {
+            node: draw.node,
+            triangle: hit.triangle,
+            distance: hit.distance,
+            position: ray.at(hit.distance),
+            geometric_normal,
+            normal,
+            front_face: hit.front_face,
+            barycentric: hit.weights,
+            uv: x * s.uv[a] + y * s.uv[b] + z * s.uv[c],
+            color: x * s.col[a] + y * s.col[b] + z * s.col[c],
+        }
+    }
+
+    fn trace(&self, mut ray: Ray, shadow: bool) -> Option<Intersection> {
+        if !(ray.origin.is_finite()
+            && ray.direction.is_finite()
+            && ray.direction != Vec3::ZERO
+            && ray.min.is_finite()
+            && ray.min >= 0.0
+            && ray.min <= ray.max)
+        {
+            return None;
+        }
+        let projection = Projection::new(ray.direction);
+        let inverse = ray.direction.recip();
+        let mut closest = None;
+        let mut index = 0;
+        while let Some(node) = self.bvh.nodes.get(index) {
+            let inside = intersects(ray, inverse, node.bounds);
+            if node.first == u32::MAX && !inside {
+                index = node.end as usize;
+                continue;
+            }
+            index += 1;
+            if !inside || node.first == u32::MAX {
+                continue;
+            }
+            for &triangle in &self.bvh.order[node.first as usize..node.end as usize] {
+                let tri = self.world.tris[triangle as usize];
+                let draw = &self.world.draws[tri.draw as usize];
+                if shadow && !draw.cast_shadow {
+                    continue;
+                }
+                let points = tri.v.map(|i| self.world.streams.pos[i as usize]);
+                if let Some(hit) = projection.intersect(ray, points, draw.material.side, triangle) {
+                    if shadow {
+                        return Some(hit);
+                    }
+                    ray.max = hit.distance;
+                    closest = Some(hit);
+                }
+            }
+        }
+        closest
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Intersection {
+    triangle: u32,
+    distance: f32,
+    weights: Vec3,
+    front_face: bool,
+}
+
+#[inline]
+fn intersects(ray: Ray, inverse: Vec3, bounds: Aabb) -> bool {
+    if inverse.is_finite() {
+        let a = (bounds.min - ray.origin) * inverse;
+        let b = (bounds.max - ray.origin) * inverse;
+        return a.min(b).max_element().max(ray.min) <= a.max(b).min_element().min(ray.max);
+    }
+    // A parallel ray can lie on the face of a box. Avoid 0 * infinity there.
+    let (mut near, mut far) = (ray.min, ray.max);
+    for axis in 0..3 {
+        if inverse[axis].is_finite() {
+            let a = (bounds.min[axis] - ray.origin[axis]) * inverse[axis];
+            let b = (bounds.max[axis] - ray.origin[axis]) * inverse[axis];
+            near = near.max(a.min(b));
+            far = far.min(a.max(b));
+        } else if ray.origin[axis] < bounds.min[axis] || ray.origin[axis] > bounds.max[axis] {
+            return false;
+        }
+    }
+    near <= far
+}
+
+/// Shear along the dominant ray axis. Adjacent faces use the same projected
+/// endpoints for a shared edge, including on thin sheets viewed at a low angle.
+struct Projection {
+    x: usize,
+    y: usize,
+    z: usize,
+    shear: Vec2,
+    scale: f32,
+}
+
+impl Projection {
+    fn new(direction: Vec3) -> Self {
+        let z = direction.abs().max_position();
+        let x = (z + 1) % 3;
+        let y = (z + 2) % 3;
+        let scale = direction[z].recip();
+        Self {
+            x,
+            y,
+            z,
+            shear: Vec2::new(direction[x], direction[y]) * scale,
+            scale,
+        }
+    }
+
+    #[inline]
+    fn intersect(
+        &self,
+        ray: Ray,
+        points: [Vec3; 3],
+        side: Side,
+        triangle: u32,
+    ) -> Option<Intersection> {
+        let p = points.map(|v| v - ray.origin);
+        let [a, b, c] = p.map(|v| Vec2::new(v[self.x], v[self.y]) - self.shear * v[self.z]);
+        let edges = Vec3::new(b.perp_dot(c), c.perp_dot(a), a.perp_dot(b));
+        if edges.min_element() < 0.0 && edges.max_element() > 0.0 {
+            return None;
+        }
+        let det = edges.element_sum();
+        let front_face = det * self.scale < 0.;
+        if det == 0. || (front_face && side == Side::Back) || (!front_face && side == Side::Front) {
+            return None;
+        }
+        let weights = edges / det;
+        let distance = weights.dot(Vec3::from_array(p.map(|v| v[self.z]))) * self.scale;
+        (distance.is_finite() && distance >= ray.min && distance <= ray.max).then_some(
+            Intersection {
+                triangle,
+                distance,
+                weights,
+                front_face,
+            },
+        )
+    }
+}

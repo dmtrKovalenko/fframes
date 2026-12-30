@@ -111,6 +111,7 @@ mod lens;
 mod light;
 mod material;
 pub mod math;
+pub mod raytracing;
 mod render;
 mod scene;
 mod texture;
@@ -127,6 +128,7 @@ pub use lens::{CameraRays, Lens, Ray};
 pub use light::{DirectionalLight, Light, PointLight, Shadow, SpotLight};
 pub use material::{Blending, Material, Shading, Side};
 pub use math::{Aabb, Mat3, Mat4, Quat, Vec2, Vec3, Vec4, deg, euler, euler_deg, vec2, vec3, vec4};
+pub use raytracing::{RayHit, RayScene};
 pub use render::{Bloom, LinearFrame, Pixels, Renderer, ToneMapping};
 pub use scene::{
     Background, Fog, Instances, Mesh, Node, NodeId, Object, Particle, Particles, Reflector, Scene,
