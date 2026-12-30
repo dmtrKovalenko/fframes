@@ -17,6 +17,9 @@ use pack::{Config, Data};
 
 const TILE_PIXELS: u32 = 512 * 1024;
 const PASS_SAMPLES: u32 = 8;
+// Retire a group of submissions while the next one is running. Otherwise
+// long exposures can retain thousands of command buffers and uniform uploads.
+const GROUP_SAMPLES: u32 = 8 * PASS_SAMPLES;
 
 pub(super) struct Engine {
     pub info: TraceDevice,
@@ -296,6 +299,7 @@ impl Engine {
         let _guard = self.tile.lock().unwrap_or_else(PoisonError::into_inner);
         let [first, count, ..] = config.pass;
         let mut completed = 0;
+        let mut previous = None;
         let bytes = size_of_val(tile) as u64;
         let submission = loop {
             let batch = (count - completed).min(PASS_SAMPLES);
@@ -318,7 +322,17 @@ impl Engine {
                 encoder.copy_buffer_to_buffer(&self.output, 0, &self.staging, 0, bytes);
                 break self.queue.submit([encoder.finish()]);
             }
-            self.queue.submit([encoder.finish()]);
+            let index = self.queue.submit([encoder.finish()]);
+            if completed.is_multiple_of(GROUP_SAMPLES)
+                && let Some(earlier) = previous.replace(index)
+            {
+                self.device
+                    .poll(wgpu::PollType::Wait {
+                        submission_index: Some(earlier),
+                        timeout: None,
+                    })
+                    .map_err(|_| TraceError::Readback)?;
+            }
         };
         read_buffer(&self.device, submission, &self.staging, |mapped| {
             let pixels: &[[f32; 4]] = bytemuck::cast_slice(&mapped[..bytes as usize]);
