@@ -4,9 +4,22 @@
 
 use fframes_three_d::*;
 
-fn available(tracer: &PathTracer) -> bool {
+fn gpu_backends() -> impl Iterator<Item = TraceBackend> {
+    [
+        TraceBackend::Compute,
+        #[cfg(feature = "ray-query")]
+        TraceBackend::RayQuery,
+    ]
+    .into_iter()
+}
+
+fn available(tracer: &PathTracer, backend: TraceBackend) -> bool {
     match tracer.device() {
         Ok(info) => {
+            assert_eq!(info.backend, backend);
+            if backend == TraceBackend::RayQuery {
+                assert!(matches!(info.api.as_str(), "Metal" | "Vulkan"), "{info:?}");
+            }
             eprintln!("{info:?}");
             true
         }
@@ -57,7 +70,7 @@ fn check_reflections(backend: TraceBackend) {
         .bounces(3)
         .seed(117)
         .backend(backend);
-    if !available(&tracer) {
+    if !available(&tracer, backend) {
         return;
     }
     let mut scene = Scene::new()
@@ -108,7 +121,7 @@ fn check_textures(backend: TraceBackend) {
         .samples(4)
         .sample_offset(21)
         .backend(backend);
-    if !available(&tracer) {
+    if !available(&tracer, backend) {
         return;
     }
     let mut scene = Scene::new().fog(Fog::Exp2 {
@@ -170,7 +183,7 @@ fn check_panorama(backend: TraceBackend) {
         .ray_traced()
         .samples(3)
         .backend(backend);
-    if !available(&tracer) {
+    if !available(&tracer, backend) {
         return;
     }
     let map = EnvironmentMap::from_linear(
@@ -207,7 +220,7 @@ fn check_panorama(backend: TraceBackend) {
 #[test]
 fn a_partial_last_tile_has_the_correct_rows() {
     let tracer = Renderer::new(1027, 517).ray_traced().samples(1);
-    if !available(&tracer) {
+    if !available(&tracer, TraceBackend::Compute) {
         return;
     }
     let camera = Camera::orthographic(2.);
@@ -234,9 +247,6 @@ fn backends_filter_candidates_and_share_a_pose() {
         .ray_traced()
         .samples(1)
         .bounces(0);
-    if !available(&tracer) {
-        return;
-    }
     let camera = Camera::orthographic(1.).at(0., 0., 2.).clip(0.5, 4.);
     let mut scene = Scene::new();
     let plane = Geometry::plane(3., 3.);
@@ -245,14 +255,9 @@ fn backends_filter_candidates_and_share_a_pose() {
     scene.add(Node::mesh(plane.clone(), Material::unlit(0).side(Side::Back)).at(0., 0., 1.));
     scene.add(Node::mesh(plane, Material::unlit(Rgb::WHITE)).scaled3(-1., 1., 1.));
     let posed = RayScene::new(&scene);
-    for backend in [
-        #[cfg(feature = "ray-query")]
-        TraceBackend::RayQuery,
-        TraceBackend::Compute,
-        TraceBackend::Cpu,
-    ] {
+    for backend in gpu_backends().chain([TraceBackend::Cpu]) {
         let pass = tracer.clone().backend(backend);
-        if !available(&pass) {
+        if !available(&pass, backend) {
             continue;
         }
         let image = pass.try_render_prepared(&posed, &camera).unwrap();
@@ -314,17 +319,13 @@ fn nested_glass_and_tinted_shadows_match_the_cpu() {
     );
     scene.add(Node::light(Light::sun(Rgb::WHITE, 1.3, vec3(1., 0., 2.))));
     let camera = Camera::perspective(40.).at(0., 0., 2.);
-    for backend in [
-        TraceBackend::Compute,
-        #[cfg(feature = "ray-query")]
-        TraceBackend::RayQuery,
-    ] {
+    for backend in gpu_backends() {
         let tracer = Renderer::new(37, 29)
             .ray_traced()
             .backend(backend)
             .samples(18)
             .bounces(6);
-        if available(&tracer) {
+        if available(&tracer, backend) {
             compare(&tracer, &scene, &camera, 0.003);
         }
     }
@@ -347,16 +348,12 @@ fn spectral_sheet_backlight_matches_the_cpu() {
         vec3(0.15, 0.05, -1.),
     )));
     scene.add(Node::mesh(Geometry::plane(3., 3.), Material::unlit(0x0090_5214)).at(0., 0., -1.));
-    for backend in [
-        TraceBackend::Compute,
-        #[cfg(feature = "ray-query")]
-        TraceBackend::RayQuery,
-    ] {
+    for backend in gpu_backends() {
         let tracer = Renderer::new(47, 25)
             .ray_traced()
             .backend(backend)
             .samples(12);
-        if available(&tracer) {
+        if available(&tracer, backend) {
             compare(
                 &tracer,
                 &scene,
@@ -398,17 +395,13 @@ fn tangent_highlights_and_fiber_sheen_match_the_cpu() {
     );
     scene.add(Node::light(Light::sun(Rgb::WHITE, 2., vec3(0.7, -0.1, 1.))));
     let camera = Camera::perspective(30.).at(0., 0., 2.5);
-    for backend in [
-        TraceBackend::Compute,
-        #[cfg(feature = "ray-query")]
-        TraceBackend::RayQuery,
-    ] {
+    for backend in gpu_backends() {
         let tracer = Renderer::new(39, 31)
             .ray_traced()
             .backend(backend)
             .samples(8)
             .bounces(2);
-        if available(&tracer) {
+        if available(&tracer, backend) {
             compare(&tracer, &scene, &camera, 0.0005);
         }
     }
@@ -442,18 +435,14 @@ fn posed_mesh_lights_and_soft_sun_match_the_cpu() {
     );
     scene.add(Node::light(Light::sun(Rgb::WHITE, 1., vec3(0.5, 0.3, 1.))));
     let camera = Camera::perspective(40.).at(0., 0., 2.4);
-    for backend in [
-        TraceBackend::Compute,
-        #[cfg(feature = "ray-query")]
-        TraceBackend::RayQuery,
-    ] {
+    for backend in gpu_backends() {
         let tracer = Renderer::new(47, 29)
             .ray_traced()
             .backend(backend)
             .samples(17)
             .sun_radius(4.)
             .bounces(3);
-        if available(&tracer) {
+        if available(&tracer, backend) {
             compare(&tracer, &scene, &camera, 0.0005);
         }
     }
@@ -466,17 +455,13 @@ fn shaped_pupil_and_clipped_corners_match_the_cpu() {
         Node::mesh(Geometry::sphere(0.3, 24, 16), Material::unlit(0x0000_67aa)).at(0.5, 0., 1.),
     );
     let camera = Camera::perspective(45.).at(0., 0., 2.).focus(2., 80.);
-    for backend in [
-        TraceBackend::Compute,
-        #[cfg(feature = "ray-query")]
-        TraceBackend::RayQuery,
-    ] {
+    for backend in gpu_backends() {
         let tracer = Renderer::new(43, 29)
             .ray_traced()
             .backend(backend)
             .samples(29)
             .aperture(Aperture::polygon(7).rotate(0.4).aspect(0.7).vignetting(0.8));
-        if available(&tracer) {
+        if available(&tracer, backend) {
             compare(&tracer, &scene, &camera, 0.0002);
         }
     }
@@ -501,17 +486,13 @@ fn filtered_hdr_irradiance_matches_the_cpu() {
             .rotate_y(0.42),
     );
     let camera = Camera::perspective(45.).at(0., 0., 2.5);
-    for backend in [
-        TraceBackend::Compute,
-        #[cfg(feature = "ray-query")]
-        TraceBackend::RayQuery,
-    ] {
+    for backend in gpu_backends() {
         let tracer = Renderer::new(43, 29)
             .ray_traced()
             .backend(backend)
             .samples(5)
             .bounces(0);
-        if available(&tracer) {
+        if available(&tracer, backend) {
             compare(&tracer, &scene, &camera, 0.0001);
         }
     }
@@ -525,13 +506,13 @@ fn long_pass_keeps_its_sample_offset_across_submission_groups() {
         Material::unlit(Rgb::WHITE),
     ));
     let camera = Camera::perspective(48.).at(0., 0., 2.);
-    for backend in [TraceBackend::Compute, TraceBackend::RayQuery] {
+    for backend in gpu_backends() {
         let tracer = Renderer::new(15, 9)
             .ray_traced()
             .backend(backend)
             .sample_offset(313)
             .samples(257);
-        if available(&tracer) {
+        if available(&tracer, backend) {
             compare(&tracer, &scene, &camera, 1e-6);
         }
     }
@@ -544,16 +525,12 @@ fn a_new_pose_can_reuse_pixels_without_reusing_uv_or_light_state() {
     let paper = Texture::from_fn(19, 13, |u, v| Rgb::linear(u, 0.1, v));
     let water = Texture::from_fn(19, 13, |u, v| Rgb::linear(0.05, u, v));
     let camera = Camera::orthographic(2.).at(0., 0., 2.);
-    for backend in [
-        TraceBackend::Compute,
-        #[cfg(feature = "ray-query")]
-        TraceBackend::RayQuery,
-    ] {
+    for backend in gpu_backends() {
         let tracer = Renderer::new(29, 13)
             .ray_traced()
             .backend(backend)
             .samples(3);
-        if !available(&tracer) {
+        if !available(&tracer, backend) {
             continue;
         }
         let mut scene = Scene::new();
