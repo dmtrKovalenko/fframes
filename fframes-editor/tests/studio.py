@@ -212,6 +212,7 @@ with sync_playwright() as playwright:
     assert [e.split(":")[0] for e in errors] == ["InvalidCharacterError"]
     errors.clear()
     page.evaluate("testCanvasText()")
+    print(page.evaluate("testCanvasFrames()"))
     page.evaluate("testDecoderCancel()")
     assert page.evaluate("testCancel()") == "AbortError"
     codec, audio, count, last = page.evaluate("testRender('webm')")
