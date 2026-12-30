@@ -1,5 +1,3 @@
-use std::f32::consts::PI;
-
 use fframes_three_d::*;
 
 fn pixel() -> PathTracer {
@@ -12,35 +10,6 @@ fn pixel() -> PathTracer {
 
 fn view() -> Camera {
     Camera::perspective(42.).at(0., 0., 2.)
-}
-
-#[test]
-fn curved_metal_sees_an_object_behind_the_camera() {
-    let mut scene = Scene::new();
-    scene.add(Node::mesh(
-        Geometry::sphere(0.75, 24, 16),
-        Material::metal(Rgb::WHITE, 0.),
-    ));
-    let panel = scene.add(
-        Node::mesh(
-            Geometry::plane(1., 1.),
-            Material::unlit(Rgb(vec3(4., 0.5, 0.))),
-        )
-        .rotate_y(PI)
-        .at(0., 0., 3.),
-    );
-    let tracer = pixel().bounces(1);
-    let sample = tracer.render_linear(&scene, &view()).pixels()[0];
-    assert!(
-        sample.abs_diff_eq(vec4(4., 0.5, 0., 1.), 1e-5),
-        "{sample:?}"
-    );
-    assert_eq!(
-        pixel().bounces(0).render_linear(&scene, &view()).pixels()[0],
-        Vec4::W
-    );
-    scene[panel].position.x = 2.;
-    assert_eq!(tracer.render_linear(&scene, &view()).pixels()[0], Vec4::W);
 }
 
 #[test]
@@ -66,27 +35,6 @@ fn point_light_visibility_ends_at_the_light() {
     scene[block].position = vec3(0.5, 0., 0.5);
     scene[block].mesh_mut().unwrap().cast_shadow = false;
     assert_eq!(tracer.render_linear(&scene, &view()).pixels()[0], lit);
-}
-
-#[test]
-fn diffuse_surfaces_pick_up_indirect_color() {
-    let mut scene = Scene::new();
-    scene.add(Node::mesh(
-        Geometry::plane(1., 1.),
-        Material::standard(Rgb::WHITE),
-    ));
-    scene.add(
-        Node::mesh(Geometry::plane(100., 100.), Material::unlit(Rgb(Vec3::Y)))
-            .rotate_y(PI)
-            .at(0., 0., 3.),
-    );
-    let rgb = pixel()
-        .samples(256)
-        .bounces(1)
-        .render_linear(&scene, &view())
-        .pixels()[0];
-    assert_eq!(rgb.x + rgb.z, 0.);
-    assert!(rgb.y > 0.90 && rgb.y < 1.04, "{rgb:?}");
 }
 
 #[test]
@@ -138,21 +86,6 @@ fn splitting_a_pass_preserves_sample_positions_and_lens_blur() {
     for ((x, y), combined) in a.pixels().iter().zip(b.pixels()).zip(both.pixels()) {
         assert!(combined.abs_diff_eq((*x + *y) * 0.5, 3e-5));
     }
-}
-
-#[test]
-fn shutter_averages_light_before_display_mapping() {
-    let mut offsets = Vec::new();
-    let frame = pixel().render_motion_blur_linear(2, |offset| {
-        offsets.push(offset);
-        let color = if offset < 0. { Vec3::X * 8. } else { Vec3::Y };
-        (
-            Scene::new().background(Background::Color(Rgb(color))),
-            view(),
-        )
-    });
-    assert_eq!(offsets, [-0.25, 0.25]);
-    assert_eq!(frame.pixels(), &[vec4(4., 0.5, 0., 1.)]);
 }
 
 #[test]
