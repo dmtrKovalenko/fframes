@@ -255,7 +255,13 @@ impl GuidePass {
         let mut mirror = None;
         if self.mirrors.contains(&hit.node) {
             let direction = ray.direction.reflect(normal);
-            let out = secondary(hit.position, hit.geometric_normal, direction, f32::INFINITY);
+            let out = secondary(
+                hit.position,
+                hit.geometric_normal,
+                scene.epsilon(hit.triangle),
+                direction,
+                f32::INFINITY,
+            );
             if let Some((second, n, c)) = scene.visible(out, diameter, distance) {
                 mirror = Some(hit);
                 hit = second;
