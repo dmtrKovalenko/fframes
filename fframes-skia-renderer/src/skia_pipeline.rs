@@ -61,10 +61,28 @@ impl SkiaPipelineConfig {
     }
 }
 
-/// Memory a software encoder holds per pixel of the video (x264 medium at 1080p: ~290 MB).
-const SOFTWARE_ENCODER_BYTES_PER_PIXEL: usize = 150;
 /// Memory budget for the software encoders running at once.
 const SOFTWARE_ENCODERS_MEMORY: usize = 8 << 30;
+
+/// x264 ultrafast has no rate-control lookahead. Budgeting for medium's
+/// buffered frames leaves cores idle at 4K. Only lower the estimate for
+/// known settings since custom codec options can turn buffering back on.
+fn software_encoder_bytes_per_pixel(name: &str, params: Option<&[(&str, &str)]>) -> usize {
+    // With no codec options fframes opens libx264 with the ultrafast preset.
+    let ultrafast = name == "libx264"
+        && params.is_none_or(|params| {
+            params.contains(&("preset", "ultrafast"))
+                && params.iter().all(|&(key, value)| {
+                    matches!(key, "crf" | "profile" | "tune")
+                        || (key, value) == ("preset", "ultrafast")
+                })
+        });
+    if ultrafast {
+        56 // ~443 MiB per 4K encoder, including headroom for queued frames
+    } else {
+        150 // x264 medium holds ~290 MiB at 1080p
+    }
+}
 
 pub(crate) struct Pipeline<'p, 'a, 'media, TVideo: Video + Sync + Send, TBackend: SkiaBackend> {
     pub(crate) ctx: &'a FFramesContext<'a, 'media>,
@@ -163,11 +181,14 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
         render_options,
         &logger,
     );
-    let (encoder_input, hardware_encoder) = writer
+    let (encoder_input, hardware_encoder, bytes_per_pixel) = writer
         .encoder_info()
         .and_then(|encoder| {
-            crate::frame_export::negotiate(skia, frame_export, &encoder)
-                .map(|input| (input, encoder.is_hardware()))
+            crate::frame_export::negotiate(skia, frame_export, &encoder).map(|input| {
+                let bytes =
+                    software_encoder_bytes_per_pixel(encoder.name(), encoder.options.codec_params);
+                (input, encoder.is_hardware(), bytes)
+            })
         })
         .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
 
@@ -176,15 +197,17 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
     // software encoder runs each segment on one thread and uses almost all the CPU of a
     // render, so we start more segments than threads: while some encoders wait for a frame,
     // the rest keep the cores busy. With 1.5x the threads, the 1080p60 x264 fframes-intro
-    // renders twice as fast as with half. Each encoder buffers its lookahead frames, so
-    // `SOFTWARE_ENCODERS_MEMORY` caps the count (4K stays at half of the threads).
+    // renders twice as fast as with half. Account for buffered frames before
+    // increasing the count above half of the threads.
     let generators = (workers / 2).max(1);
     let generators = if hardware_encoder {
         generators
     } else {
-        let frame_bytes = ctx.current_video_size.width
-            * ctx.current_video_size.height
-            * SOFTWARE_ENCODER_BYTES_PER_PIXEL;
+        let frame_bytes = ctx
+            .current_video_size
+            .width
+            .saturating_mul(ctx.current_video_size.height)
+            .saturating_mul(bytes_per_pixel);
         (workers + workers / 2)
             .min(SOFTWARE_ENCODERS_MEMORY / frame_bytes.max(1))
             .max(generators)
@@ -544,4 +567,34 @@ fn encode_frames(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::software_encoder_bytes_per_pixel;
+
+    #[test]
+    fn only_known_ultrafast_settings_get_a_smaller_memory_estimate() {
+        let preset = ("preset", "ultrafast");
+        assert_eq!(software_encoder_bytes_per_pixel("libx264", None), 56);
+        assert_eq!(
+            software_encoder_bytes_per_pixel("libx264", Some(&[preset, ("crf", "18")])),
+            56
+        );
+        assert_eq!(
+            software_encoder_bytes_per_pixel("libx265", Some(&[preset])),
+            150
+        );
+        for params in [
+            &[][..],
+            &[("crf", "18")],
+            &[preset, ("preset", "medium")],
+            &[preset, ("x264-params", "rc-lookahead=60")],
+        ] {
+            assert_eq!(
+                software_encoder_bytes_per_pixel("libx264", Some(params)),
+                150
+            );
+        }
+    }
 }

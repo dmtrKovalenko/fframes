@@ -128,23 +128,49 @@ fn align(frame: usize, step: usize) -> usize {
 #[doc(hidden)]
 pub struct FrameScheduler {
     slots: Vec<Mutex<Slot>>,
+    workers: usize,
     segments: Segments,
 }
 
 impl FrameScheduler {
     pub fn new(total_frames: usize, workers: usize, min_segment_frames: usize) -> Self {
+        Self::with_max_runs(total_frames, workers, min_segment_frames, workers)
+    }
+
+    /// Lets several workers generate frames from the same run of segments.
+    /// Useful when the encoder can handle fewer simultaneous streams than the
+    /// CPU can generate. The segment boundaries are unchanged.
+    pub fn with_max_runs(
+        total_frames: usize,
+        workers: usize,
+        min_segment_frames: usize,
+        max_runs: usize,
+    ) -> Self {
         let segments = Segments::new(total_frames, min_segment_frames.max(1));
         let workers = workers.max(1);
+        let slots = workers.min(max_runs.max(1));
         // workers without an initial run of segments only help the others
-        let runs = workers.min(segments.count);
+        let runs = slots.min(segments.count);
 
-        let slots = (0..workers)
+        // A tail shorter than the minimum is merged into the last segment.
+        // Move one segment from the last run to the nearest shorter run.
+        // Changing earlier starting points can concentrate expensive
+        // scenes on fewer encoder workers.
+        let long_tail = total_frames - segments.start(segments.count - 1) > segments.length;
+        let even = |worker: usize| worker * segments.count / runs;
+        let mut first_shift = runs;
+        if long_tail {
+            let shortest = segments.count / runs;
+            while first_shift > 0 && even(first_shift) - even(first_shift - 1) > shortest {
+                first_shift -= 1;
+            }
+        }
+        let boundary =
+            |worker: usize| even(worker) + usize::from((first_shift..runs).contains(&worker));
+        let slots = (0..slots)
             .map(|worker| {
                 let (first, last) = if worker < runs {
-                    (
-                        segments.count * worker / runs,
-                        segments.count * (worker + 1) / runs,
-                    )
+                    (boundary(worker), boundary(worker + 1))
                 } else {
                     (segments.count, segments.count)
                 };
@@ -155,15 +181,28 @@ impl FrameScheduler {
             })
             .collect();
 
-        Self { slots, segments }
+        Self {
+            slots,
+            workers,
+            segments,
+        }
     }
 
     pub fn workers(&self) -> usize {
-        self.slots.len()
+        self.workers
     }
 
     /// The next frame `worker` should render, `None` once every frame was handed out.
     pub fn claim(&self, worker: usize) -> Option<FrameClaim> {
+        if self.slots.len() < self.workers {
+            // Run splits would open more encoder sessions. Help another run
+            // frame by frame after the preferred one ends.
+            let (earlier, later) = self.slots.split_at(worker % self.slots.len());
+            return later
+                .iter()
+                .chain(earlier)
+                .find_map(|slot| slot.lock().unwrap().claim(&self.segments));
+        }
         if let Some(claim) = self.slots[worker].lock().unwrap().claim(&self.segments) {
             return Some(claim);
         }
@@ -230,6 +269,75 @@ mod tests {
         assert!(frames.iter().all(|claim| claim.segment == 0));
         assert!(frames[2].last_in_segment);
         assert_eq!(tiny.claim(0), None);
+    }
+
+    #[test]
+    fn shared_runs_preserve_every_claim_under_concurrent_load() {
+        let sequential = FrameScheduler::new(2401, 1, 24);
+        let expected: Vec<_> = std::iter::from_fn(|| sequential.claim(0)).collect();
+        let scheduler = FrameScheduler::with_max_runs(expected.len(), 9, 24, 3);
+        let mut actual = vec![scheduler.claim(0).unwrap(), scheduler.claim(3).unwrap()];
+        assert_eq!(actual[1].frame, actual[0].frame + 1);
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..scheduler.workers())
+                .map(|worker| {
+                    let scheduler = &scheduler;
+                    scope.spawn(move || {
+                        std::iter::from_fn(|| scheduler.claim(worker)).collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            for thread in threads {
+                actual.extend(thread.join().unwrap());
+            }
+        });
+        actual.sort_unstable_by_key(|claim| claim.frame);
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn the_run_with_a_long_last_segment_does_not_get_an_extra_segment() {
+        // Nine 24-frame segments and one 44-frame segment across nine runs.
+        // Starting the 44-frame segment on its own caps each run at 48 frames.
+        for workers in [9, 18] {
+            let scheduler = FrameScheduler::with_max_runs(260, workers, 24, 9);
+            let lengths: Vec<_> = scheduler
+                .slots
+                .iter()
+                .map(|slot| slot.lock().unwrap().remaining())
+                .collect();
+            assert_eq!(lengths, [24, 24, 24, 24, 24, 24, 24, 48, 44]);
+            assert_eq!(scheduler.claim(8).unwrap().segment, 216);
+        }
+    }
+
+    #[test]
+    fn balancing_an_extended_segment_changes_only_trailing_runs() {
+        for count in 2..MAX_SEGMENTS {
+            for runs in 1..=count {
+                let scheduler = FrameScheduler::new(count * 24 + 11, runs, 24);
+                let mut end = 0;
+                let mut shifted = false;
+                for (worker, slot) in scheduler.slots.iter().enumerate() {
+                    let slot = slot.lock().unwrap();
+                    assert_eq!(slot.next, end);
+                    let original = worker * count / runs * 24;
+                    if !shifted && slot.next != original {
+                        shifted = true;
+                        let previous = (worker - 1) * count / runs;
+                        assert_eq!(original / 24 - previous, count / runs);
+                    }
+                    assert_eq!(slot.next, original + usize::from(shifted) * 24);
+                    if worker + 1 == runs {
+                        assert_eq!(slot.remaining(), count / runs * 24 + 11);
+                    } else {
+                        assert!(slot.remaining() <= count.div_ceil(runs) * 24);
+                    }
+                    end = slot.end;
+                }
+                assert_eq!(end, count * 24 + 11);
+            }
+        }
     }
 
     #[test]
