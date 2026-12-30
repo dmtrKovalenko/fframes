@@ -45,12 +45,12 @@ fn area_light(p: vec3f, s: Surface, receive: bool, rng: ptr<function,Rng>, can_b
     }
     var visible = vec3f(1);
     if receive {
-        var shadow = secondary(p,s.face,dir,distance);
+        var shadow = secondary(p,s,dir,distance);
         shadow.t_max -= (4.*shadow.t_min+1e-6*distance)/cosine;
         visible = transmittance(shadow);
     }
     let pdf = m.through.w*distance*distance/cosine;
-    var mis = 1.;
-    if can_bounce { mis = share(pdf,density(s,dir)); }
-    return vec4f(response*radiance*visible*(mis/pdf),vmax(visible));
+    var balance = 1.;
+    if can_bounce { balance = share(pdf,density(s,dir)); }
+    return vec4f(response*radiance*visible*(balance/pdf),vmax(visible));
 }
