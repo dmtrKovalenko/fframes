@@ -327,6 +327,7 @@ impl RayScene<'_> {
             ray = secondary(
                 hit.position,
                 hit.geometric_normal,
+                self.epsilon(hit.triangle),
                 direction.normalize_or_zero(),
                 f32::INFINITY,
             );

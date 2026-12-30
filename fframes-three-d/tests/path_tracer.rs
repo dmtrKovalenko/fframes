@@ -154,3 +154,34 @@ fn shutter_averages_light_before_display_mapping() {
     assert_eq!(offsets, [-0.25, 0.25]);
     assert_eq!(frame.pixels(), &[vec4(4., 0.5, 0., 1.)]);
 }
+
+#[test]
+fn a_wide_floor_does_not_shadow_itself() {
+    // The rounding error of a hit depends on the triangle, not on the hit alone.
+    for size in [2., 100., 1000.] {
+        let mut scene = Scene::new();
+        let floor = scene.add(
+            Node::mesh(
+                Geometry::floor(size, size),
+                Material::standard(Rgb::WHITE).double_sided(),
+            )
+            .rotate_y(0.3)
+            .rotate_x(0.05),
+        );
+        scene.add(Node::light(Light::sun(Rgb::WHITE, 3., vec3(0.4, 2., 0.7))));
+        let camera = Camera::perspective(40.)
+            .at(0.3, 0.3, 0.3)
+            .look_at(vec3(0.1, 0., 0.));
+        let tracer = Renderer::new(96, 96)
+            .cpu()
+            .antialias(false)
+            .ray_traced()
+            .samples(1)
+            .bounces(0);
+        let shadowed = tracer.render_linear(&scene, &camera);
+        scene[floor].mesh_mut().unwrap().cast_shadow = false;
+        let lit = tracer.render_linear(&scene, &camera);
+        assert!(lit.pixels().iter().any(|p| p.x > 0.1));
+        assert_eq!(shadowed.pixels(), lit.pixels(), "floor of {size} m");
+    }
+}
