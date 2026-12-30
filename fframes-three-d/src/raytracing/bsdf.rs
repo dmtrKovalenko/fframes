@@ -19,6 +19,8 @@ pub(super) struct Surface {
     pub opacity: f32,
     pub occlusion: f32,
     pub face: Vec3,
+    /// Offset of secondary rays, see [`RayScene::epsilon`].
+    pub epsilon: f32,
     pub normal: Vec3,
     pub view: Vec3,
     /// Current index divided by the index on the opposite side, zero for opaque surfaces.
@@ -119,6 +121,7 @@ impl RayScene<'_> {
             normal = face;
         }
         Surface {
+            epsilon: self.epsilon(hit.triangle),
             base: base.truncate() * pigment,
             through,
             emission: m.emissive.0

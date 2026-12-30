@@ -372,3 +372,33 @@ fn spectral_sheet_backlight_matches_the_cpu() {
         }
     }
 }
+
+#[test]
+fn a_wide_floor_does_not_shadow_itself_on_the_gpu() {
+    let mut scene = Scene::new();
+    let floor = Material::standard(Rgb::WHITE).double_sided();
+    scene.add(
+        Node::mesh(Geometry::floor(1000., 1000.), floor)
+            .rotate_y(0.3)
+            .rotate_x(0.05),
+    );
+    scene.add(Node::light(Light::sun(Rgb::WHITE, 3., vec3(0.4, 2., 0.7))));
+    let camera = Camera::perspective(40.)
+        .at(0.3, 0.3, 0.3)
+        .look_at(vec3(0.1, 0., 0.));
+    for backend in [
+        TraceBackend::Compute,
+        #[cfg(feature = "ray-query")]
+        TraceBackend::RayQuery,
+    ] {
+        let tracer = Renderer::new(96, 96)
+            .antialias(false)
+            .ray_traced()
+            .backend(backend)
+            .samples(1)
+            .bounces(0);
+        if available(&tracer) {
+            compare(&tracer, &scene, &camera, 0.0002);
+        }
+    }
+}

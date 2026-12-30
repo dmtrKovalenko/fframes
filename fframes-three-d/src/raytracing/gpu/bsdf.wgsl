@@ -6,6 +6,7 @@ struct Surface {
     opacity: f32,
     occlusion: f32,
     face: vec3f,
+    epsilon: f32, // offset of secondary rays, see cpu.rs
     normal: vec3f,
     view: vec3f,
     metalness: f32,
@@ -64,8 +65,10 @@ fn evaluate(hit: Hit, tri: vec4u, m: Material, view: vec3f, diameter: f32) -> Su
     let pigment = select(m.back.rgb,m.front,hit.front);
     let inks = sqrt(max(front.rgb*back.rgb,vec3f(0)));
     let through = m.through.rgb*(m.base.rgb*tint.rgb)*inks*(1.-params.x);
+    let extent = max(vmax(abs(a.pos_u.xyz)),max(vmax(abs(b.pos_u.xyz)),vmax(abs(c.pos_u.xyz))));
+    let epsilon = 9.536743e-7*max(extent,0.1);
     return Surface(base.rgb*pigment,through,m.emission.rgb*sample_map(m.maps.y,fp).rgb,opacity,
-                   sample_map(m.state.w,fp).x,face,normal,view,params.x,params.y,params.z,params.w,0.);
+                   sample_map(m.state.w,fp).x,face,epsilon,normal,view,params.x,params.y,params.z,params.w,0.);
 }
 
 fn diffuse(s: Surface) -> vec3f {
