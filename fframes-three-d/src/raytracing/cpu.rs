@@ -62,7 +62,13 @@ impl PathTracer {
 }
 
 /// Move the ray to its outgoing side, `epsilon` ([`RayScene::epsilon`]) off the surface.
-fn secondary(position: Vec3, face: Vec3, epsilon: f32, direction: Vec3, distance: f32) -> Ray {
+pub(super) fn secondary(
+    position: Vec3,
+    face: Vec3,
+    epsilon: f32,
+    direction: Vec3,
+    distance: f32,
+) -> Ray {
     Ray {
         origin: position + face * epsilon.copysign(face.dot(direction)),
         direction,

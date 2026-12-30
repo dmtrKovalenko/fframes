@@ -1,0 +1,415 @@
+//! Per-pixel geometry for reconstruction, depth compositing and motion.
+//! A guide records the center ray. No color samples or history are retained.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use glam::{Vec2, Vec3};
+use rayon::prelude::*;
+
+use crate::render::prepare::WorldTri;
+use crate::{Blending, Camera, CameraRays, NodeId, Object, Ray, RayHit, Renderer, Rgb, Scene};
+
+use super::cpu::secondary;
+use super::{Intersection, RayScene};
+
+const NONE: u32 = u32::MAX;
+
+/// The visible subject at a pixel, optionally seen in a reflector. Colors
+/// and normals are compact guides for filtering. Use [`RayScene::hit`] for
+/// full-precision attributes.
+#[derive(Clone, Copy, Debug)]
+pub struct SurfaceGuide {
+    /// Axial depth in meters, including the virtual distance behind a mirror.
+    /// Zero denotes the background.
+    pub depth: f32,
+    node: u32,
+    mirror: u32,
+    normal: u32,
+    base: [u8; 3],
+}
+
+impl SurfaceGuide {
+    const EMPTY: Self = Self {
+        depth: 0.,
+        node: NONE,
+        mirror: NONE,
+        normal: 0,
+        base: [0; 3],
+    };
+
+    /// Node of the subject, or `None` for the background.
+    pub fn node(self) -> Option<NodeId> {
+        (self.node != NONE).then_some(NodeId(self.node))
+    }
+
+    /// Reflecting mesh, if this sample followed a reflection.
+    pub fn reflector(self) -> Option<NodeId> {
+        (self.mirror != NONE).then_some(NodeId(self.mirror))
+    }
+
+    /// World-space shading normal facing the incident ray, or zero on a miss.
+    pub fn normal(self) -> Vec3 {
+        if self.node == NONE {
+            return Vec3::ZERO;
+        }
+        let channel = |shift: u32| ((self.normal >> shift) & 1023) as f32 * (2. / 1023.) - 1.;
+        Vec3::new(channel(0), channel(10), channel(20)).normalize_or_zero()
+    }
+
+    /// Linear base reflectance, rounded through 8-bit sRGB.
+    pub fn albedo(self) -> Rgb {
+        Rgb::srgb8(self.base[0], self.base[1], self.base[2])
+    }
+
+    pub(super) fn same_subject(self, other: Self) -> bool {
+        self.node == other.node && self.mirror == other.mirror
+    }
+}
+
+/// A backward motion vector for a surface visible in both frames.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Motion {
+    /// Add this offset in pixels to the current pixel center to sample the
+    /// previous frame. Positive X is right and positive Y is down.
+    pub offset: Vec2,
+    /// Expected axial depth at the previous position, in meters.
+    pub depth: f32,
+}
+
+/// A row-major frame of geometry guides, independent of the source scene.
+#[derive(Clone, Debug)]
+pub struct GuideFrame {
+    width: u32,
+    height: u32,
+    surfaces: Vec<SurfaceGuide>,
+    motion: Vec<Motion>,
+    focus: f32,
+    blur: f32,
+}
+
+impl GuideFrame {
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// One guide per pixel, starting at the top left.
+    pub fn surfaces(&self) -> &[SurfaceGuide] {
+        &self.surfaces
+    }
+
+    /// A vector is available only if the previous view saw the same subject
+    /// at its projected position. Occlusions and topology changes return `None`.
+    pub fn motion(&self, x: u32, y: u32) -> Option<Motion> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let m = *self
+            .motion
+            .get(y as usize * self.width as usize + x as usize)?;
+        (m.depth > 0.).then_some(m)
+    }
+
+    /// Signed circle of confusion in pixels. Negative is in front of focus.
+    /// The background is at infinity.
+    pub fn defocus(&self, surface: SurfaceGuide) -> f32 {
+        if surface.depth > 0. {
+            self.blur * (1. - self.focus / surface.depth)
+        } else {
+            self.blur
+        }
+    }
+}
+
+/// Captures one unjittered center ray per pixel using the CPU hierarchy.
+/// Optional motion needs the previous pose and view explicitly, so different
+/// video frames can render independently.
+///
+/// ```rust
+/// use fframes::three_d::*;
+///
+/// let mut scene = Scene::new();
+/// let floor = scene.add(Node::mesh(Geometry::floor(4.,4.), Material::metal(Rgb::WHITE,0.)));
+/// let camera = Camera::perspective(30.).at(0.,1.,2.);
+/// let posed = RayScene::new(&scene);
+/// let pass = Renderer::new(640,360).guide_pass().reflect(floor);
+/// let guides = pass.capture(&posed, &camera, None);
+/// ```
+#[derive(Clone, Debug)]
+pub struct GuidePass {
+    width: u32,
+    height: u32,
+    mirrors: Vec<NodeId>,
+}
+
+impl Renderer {
+    /// A geometry pass at this renderer's resolution.
+    pub fn guide_pass(&self) -> GuidePass {
+        GuidePass {
+            width: self.width.max(1),
+            height: self.height.max(1),
+            mirrors: Vec::new(),
+        }
+    }
+}
+
+impl GuidePass {
+    /// Follow one specular reflection at this mesh. A flat mirror gives
+    /// exact virtual positions. For a curved surface the previous tangent
+    /// plane supplies an estimate, checked against actual visibility.
+    pub fn reflect(mut self, node: NodeId) -> Self {
+        self.mirrors.push(node);
+        self
+    }
+
+    /// Captures geometry and, when `previous` is supplied, backward motion.
+    /// Both poses should be clones of the same scene with stable node IDs,
+    /// vertex order and instance order. Pass `None` across a cut.
+    pub fn capture(
+        &self,
+        scene: &RayScene<'_>,
+        camera: &Camera,
+        previous: Option<(&RayScene<'_>, &Camera)>,
+    ) -> GuideFrame {
+        let size = Vec2::new(self.width as f32, self.height as f32);
+        let rays = camera.rays(size.x / size.y);
+        let count = self.width as usize * self.height as usize;
+        let mut surfaces = vec![SurfaceGuide::EMPTY; count];
+        let mut motion = Vec::new();
+        let center = |i: usize| {
+            Vec2::new(
+                (i % self.width as usize) as f32 + 0.5,
+                (i / self.width as usize) as f32 + 0.5,
+            )
+        };
+        let capture =
+            |pixel: Vec2| self.observe(scene, rays.ray(pixel / size, Vec2::ZERO), &rays, size);
+        if let Some((old, view)) = previous {
+            let links = Links::new(scene, old);
+            let past = view.rays(size.x / size.y);
+            motion.resize(count, Motion::default());
+            surfaces
+                .par_iter_mut()
+                .zip(motion.par_iter_mut())
+                .enumerate()
+                .for_each(|(i, (guide, m))| {
+                    let pixel = center(i);
+                    if let Some(observation) = capture(pixel) {
+                        *guide = observation.guide;
+                        if let Some(projected) =
+                            self.reproject(&observation, &links, old, &past, size)
+                        {
+                            *m = Motion {
+                                offset: projected.truncate() - pixel,
+                                depth: projected.z,
+                            };
+                        }
+                    }
+                });
+        } else {
+            surfaces.par_iter_mut().enumerate().for_each(|(i, guide)| {
+                if let Some(observation) = capture(center(i)) {
+                    *guide = observation.guide;
+                }
+            });
+        }
+        let (focus, blur) = camera
+            .focus
+            .filter(|_| !rays.ortho && rays.radius > 0.)
+            .map_or((0., 0.), |f| (f.distance, f.blur * size.y / 1080.));
+        GuideFrame {
+            width: self.width,
+            height: self.height,
+            surfaces,
+            motion,
+            focus,
+            blur,
+        }
+    }
+
+    fn observe(
+        &self,
+        scene: &RayScene<'_>,
+        ray: Ray,
+        rays: &CameraRays,
+        size: Vec2,
+    ) -> Option<Observation> {
+        let pitch = 2. * rays.half_size.y / size.y;
+        let diameter = |t| if rays.ortho { pitch } else { t * pitch };
+        let (mut hit, mut normal, mut color) = scene.visible(ray, diameter, 0.)?;
+        let mut distance = hit.distance;
+        let mut mirror = None;
+        if self.mirrors.contains(&hit.node) {
+            let direction = ray.direction.reflect(normal);
+            let out = secondary(
+                hit.position,
+                hit.geometric_normal,
+                scene.epsilon(hit.triangle),
+                direction,
+                f32::INFINITY,
+            );
+            if let Some((second, n, c)) = scene.visible(out, diameter, distance) {
+                mirror = Some(hit);
+                hit = second;
+                normal = n;
+                color = c;
+                distance += hit.distance;
+            }
+        }
+        let [x, y, z] = normal
+            .to_array()
+            .map(|n| ((n * 0.5 + 0.5).clamp(0., 1.) * 1023.).round() as u32);
+        let guide = SurfaceGuide {
+            node: hit.node.0,
+            mirror: mirror.map_or(NONE, |h| h.node.0),
+            depth: distance * ray.direction.dot(rays.forward),
+            normal: x | (y << 10) | (z << 20),
+            base: color.to_srgb8(),
+        };
+        Some(Observation { guide, hit, mirror })
+    }
+
+    fn reproject(
+        &self,
+        obs: &Observation,
+        links: &Links<'_>,
+        old: &RayScene<'_>,
+        past: &CameraRays,
+        size: Vec2,
+    ) -> Option<Vec3> {
+        let target = links.map(&obs.hit, old)?.position;
+        let mut virtual_point = target;
+        if let Some(mirror) = &obs.mirror {
+            let surface = links.map(mirror, old)?;
+            let view = if past.ortho {
+                -past.forward
+            } else {
+                (past.origin - surface.position).normalize_or_zero()
+            };
+            let n = old.evaluate(&surface, view, 0.).normal;
+            virtual_point -= 2. * n * (target - surface.position).dot(n);
+        }
+        let relative = virtual_point - past.origin;
+        let depth = relative.dot(past.forward);
+        if depth <= 0. {
+            return None;
+        }
+        let scale = if past.ortho { 1. } else { depth };
+        let plane =
+            Vec2::new(relative.dot(past.right), relative.dot(past.up)) / (scale * past.half_size);
+        let uv = (plane + past.shift) * Vec2::new(0.5, -0.5) + Vec2::splat(0.5);
+        if !uv.is_finite() || uv.min_element() < 0. || uv.max_element() >= 1. {
+            return None;
+        }
+        let check = self.observe(old, past.ray(uv, Vec2::ZERO), past, size)?;
+        let footprint = 2. * past.half_size.y * scale / size.y;
+        let threshold = (footprint * 0.5).max(depth * 1e-5);
+        if !obs.guide.same_subject(check.guide)
+            || check.hit.position.distance_squared(target) > threshold * threshold
+        {
+            return None;
+        }
+        Some((uv * size).extend(depth))
+    }
+}
+
+struct Observation {
+    guide: SurfaceGuide,
+    hit: RayHit,
+    mirror: Option<RayHit>,
+}
+
+impl RayScene<'_> {
+    fn visible(
+        &self,
+        mut ray: Ray,
+        diameter: impl Fn(f32) -> f32,
+        start: f32,
+    ) -> Option<(RayHit, Vec3, Rgb)> {
+        let mut remaining = 1.;
+        for _ in 0..24 {
+            let hit = self.hit(ray)?;
+            let m = self.world.draws[self.world.tris[hit.triangle as usize].draw as usize].material;
+            if m.blending != Blending::Additive {
+                let surface = self.evaluate(&hit, -ray.direction, diameter(start + hit.distance));
+                remaining *= 1. - surface.opacity;
+                if remaining <= 0.5 {
+                    return Some((hit, surface.normal, Rgb(surface.base)));
+                }
+            }
+            ray.min = hit.distance.next_up();
+        }
+        None
+    }
+}
+
+// Match draws by node ID instead of absolute triangle index. A different
+// visible subtree earlier in the scene must not shift every later surface.
+struct Links<'a> {
+    pairs: Vec<Option<(u32, u32)>>,
+    current: &'a [WorldTri],
+}
+
+impl<'a> Links<'a> {
+    fn new(current: &'a RayScene<'_>, previous: &RayScene<'_>) -> Self {
+        let spans = |scene: &RayScene<'_>| {
+            let mut ranges = vec![0..0; scene.scene.nodes().count()];
+            for (index, tri) in scene.world.tris.iter().enumerate() {
+                let node = scene.world.draws[tri.draw as usize].node;
+                let range: &mut Range<u32> = &mut ranges[node.index()];
+                if range.start == range.end {
+                    range.start = index as u32;
+                }
+                range.end = index as u32 + 1;
+            }
+            ranges
+        };
+        let here = spans(current);
+        let there = spans(previous);
+        let mut pairs = vec![None; here.len()];
+        for (node, (a, b)) in here.into_iter().zip(there).enumerate() {
+            if a.is_empty() || a.len() != b.len() {
+                continue;
+            }
+            let id = NodeId(node as u32);
+            if same_topology(current.scene, previous.scene, id) {
+                pairs[node] = Some((a.start, b.start));
+            }
+        }
+        Self {
+            pairs,
+            current: &current.world.tris,
+        }
+    }
+
+    fn map(&self, hit: &RayHit, scene: &RayScene<'_>) -> Option<RayHit> {
+        let (here, there) = self.pairs[hit.node.index()]?;
+        let triangle = there + (hit.triangle - here);
+        // prepare::push_mesh swaps the last two indices for a negative
+        // determinant. Match that change independently for each instance.
+        let a = self.current[hit.triangle as usize].v;
+        let b = scene.world.tris[triangle as usize].v;
+        let mut weights = hit.barycentric;
+        if (a[1] < a[2]) != (b[1] < b[2]) {
+            std::mem::swap(&mut weights.y, &mut weights.z);
+        }
+        Some(scene.surface(Intersection {
+            triangle,
+            distance: 0.,
+            weights,
+            front_face: hit.front_face,
+        }))
+    }
+}
+
+fn same_topology(a: &Scene, b: &Scene, node: NodeId) -> bool {
+    let (Object::Mesh(x), Object::Mesh(y)) = (&a[node].object, &b[node].object) else {
+        return false;
+    };
+    Arc::ptr_eq(&x.geometry, &y.geometry)
+        || (x.geometry.positions.len() == y.geometry.positions.len()
+            && x.geometry.indices == y.geometry.indices)
+}

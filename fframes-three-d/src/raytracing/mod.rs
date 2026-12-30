@@ -7,6 +7,7 @@ mod cpu;
 mod error;
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 mod gpu;
+mod guides;
 mod lights;
 mod optics;
 mod sampling;
@@ -14,6 +15,7 @@ mod sheet;
 mod tracer;
 
 pub use error::TraceError;
+pub use guides::{GuideFrame, GuidePass, Motion, SurfaceGuide};
 pub use optics::{Dielectric, Optics, Transmission};
 pub use sheet::{Sheet, SheetLayer, Spectrum};
 pub use tracer::{PathTracer, TraceBackend, TraceDevice};
