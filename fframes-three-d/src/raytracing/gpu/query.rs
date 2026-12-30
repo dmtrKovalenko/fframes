@@ -7,23 +7,37 @@ use crate::TraceError;
 
 use super::pack::{Data, Vertex};
 
-pub(super) fn enable(
-    adapter: &wgpu::Adapter,
-    desc: &mut wgpu::DeviceDescriptor<'_>,
-) -> Result<(), TraceError> {
+/// A high-performance adapter can be incapable of inline queries. In
+/// particular, a system with DX12 can expose the same card through Vulkan.
+pub(super) fn adapter(
+    mut descriptor: wgpu::InstanceDescriptor,
+) -> Result<wgpu::Adapter, TraceError> {
     if !cfg!(feature = "ray-query") {
         return Err(TraceError::Unavailable(
             "enable the ray-query Cargo feature".into(),
         ));
     }
-    if !adapter
-        .features()
-        .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
-    {
-        return Err(TraceError::Unavailable(
-            "the adapter has no inline ray queries".into(),
-        ));
-    }
+    let backends = wgpu::Backends::METAL | wgpu::Backends::VULKAN;
+    descriptor.backends = backends;
+    let instance = wgpu::Instance::new(descriptor);
+    pollster::block_on(instance.enumerate_adapters(backends))
+        .into_iter()
+        .filter(|a| {
+            a.features()
+                .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+        })
+        .min_by_key(|a| match a.get_info().device_type {
+            wgpu::DeviceType::DiscreteGpu => 0,
+            wgpu::DeviceType::IntegratedGpu => 1,
+            wgpu::DeviceType::VirtualGpu | wgpu::DeviceType::Other => 2,
+            wgpu::DeviceType::Cpu => 3,
+        })
+        .ok_or_else(|| {
+            TraceError::Unavailable("no Metal or Vulkan adapter supports inline ray queries".into())
+        })
+}
+
+pub(super) fn enable(adapter: &wgpu::Adapter, desc: &mut wgpu::DeviceDescriptor<'_>) {
     let limits = adapter.limits();
     desc.required_features = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
     desc.required_limits.max_blas_primitive_count = limits.max_blas_primitive_count;
@@ -36,7 +50,6 @@ pub(super) fn enable(
     // The shader is fixed and the device is private. We only enable ray queries,
     // use validated builds, and retain the top-level structure with the scene.
     desc.experimental_features = unsafe { wgpu::ExperimentalFeatures::enabled() };
-    Ok(())
 }
 
 pub(super) fn build(
