@@ -3,8 +3,8 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use glam::{IVec2, IVec3, Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 
-use crate::Rgb;
 use crate::math::Aabb;
+use crate::{Rgb, Texture};
 
 /// Joint indices and weights of the skinned vertices, one entry per vertex. See
 /// [`Geometry::skin`].
@@ -220,6 +220,76 @@ impl Geometry {
             *n = n.normalize_or(Vec3::Y);
         }
         self.normals = normals;
+    }
+
+    /// Moves each vertex using its rest position, normal and UV. Rebuilds
+    /// the smooth normals and bounds without changing vertex order, indices
+    /// or UVs. Split vertices along sharp folds before deforming.
+    ///
+    /// ```rust
+    /// use fframes::three_d::*;
+    ///
+    /// let sheet = Geometry::floor_segments(1., 1., 64, 64);
+    /// let bend = sheet.deform(|p, _, _| vec3(p.x, 0.3*p.x*p.x, p.z));
+    /// ```
+    pub fn deform(mut self, mut position: impl FnMut(Vec3, Vec3, Vec2) -> Vec3) -> Self {
+        if self.normals.len() != self.positions.len() {
+            self.compute_vertex_normals();
+        }
+        for (i, point) in self.positions.iter_mut().enumerate() {
+            let uv = self.uvs.get(i).copied().unwrap_or(Vec2::ZERO);
+            *point = position(*point, self.normals[i], uv);
+        }
+        self.compute_vertex_normals();
+        self.update_bounds();
+        self
+    }
+
+    /// Displaces vertices along their normals by `red * scale + bias` meters.
+    /// Use a linear height texture. Displacement affects silhouettes, shadow
+    /// rays and reflection. Subdivide the mesh first for finer relief.
+    pub fn displacement_map(self, map: &Texture, scale: f32, bias: f32) -> Self {
+        self.deform(|p, n, uv| p + n * (map.sample(uv).x * scale + bias))
+    }
+
+    /// A regular grid in the unit square, like three.js `ParametricGeometry`.
+    /// The front faces in the direction of the U derivative crossed with the V
+    /// derivative. UVs and triangle order are stable as the function animates.
+    pub fn parametric(columns: u32, rows: u32, mut position: impl FnMut(f32, f32) -> Vec3) -> Self {
+        let (cols, rows) = (columns.max(1), rows.max(1));
+        let mut b = Builder::default();
+        for j in 0..=rows {
+            for i in 0..=cols {
+                let (u, v) = (i as f32 / cols as f32, j as f32 / rows as f32);
+                b.vertex(position(u, v), Vec3::ZERO, Vec2::new(u, v));
+            }
+        }
+        b.grid(0, cols + 1, rows + 1);
+        b.normals.clear();
+        b.build()
+    }
+
+    /// A height field with the same orientation and UV convention as
+    /// [`Geometry::floor`]. The callback takes world X and Z in meters
+    /// before the node transform and returns height in meters.
+    ///
+    /// ```rust
+    /// use fframes::three_d::*;
+    ///
+    /// let surface = Geometry::height_field(2., 2., 128, 128, |x,z| {
+    ///     let r = x.hypot(z);
+    ///     0.005 * (r*60.).cos() * (-3.*r).exp()
+    /// });
+    /// ```
+    pub fn height_field(
+        width: f32,
+        depth: f32,
+        columns: u32,
+        rows: u32,
+        mut height: impl FnMut(f32, f32) -> f32,
+    ) -> Self {
+        Self::floor_segments(width, depth, columns, rows)
+            .deform(|p, _, _| Vec3::new(p.x, height(p.x, p.z), p.z))
     }
 
     /// A box, like three.js `BoxGeometry(width, height, depth)`.
