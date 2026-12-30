@@ -28,6 +28,10 @@
 //!
 //! Units are meters and radians. Colors as hex numbers or `&str` are sRGB.
 //!
+//! For a physical camera, [`Lens::camera`] sets the field of view and depth of field
+//! from the focal length, sensor height, f-stop and focus distance. [`Camera::compose`]
+//! places a world point anywhere in the frame. [`Camera::rays`] reverses the projection.
+//!
 //! # Example
 //!
 //! ```rust,ignore
@@ -103,6 +107,7 @@ mod geometry;
 mod gltf;
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 mod gpu;
+mod lens;
 mod light;
 mod material;
 pub mod math;
@@ -118,6 +123,7 @@ pub use geometry::{
     Geometry, Glyph, GlyphShapes, MorphTarget, Shape, SkinWeights, StlError, TextError,
 };
 pub use gltf::{Model, ModelError, ModelInstance};
+pub use lens::{CameraRays, Lens, Ray};
 pub use light::{DirectionalLight, Light, PointLight, Shadow, SpotLight};
 pub use material::{Blending, Material, Shading, Side};
 pub use math::{Aabb, Mat3, Mat4, Quat, Vec2, Vec3, Vec4, deg, euler, euler_deg, vec2, vec3, vec4};
