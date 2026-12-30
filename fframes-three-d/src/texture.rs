@@ -1,6 +1,6 @@
 use std::sync::{Arc, OnceLock};
 
-use glam::{Vec2, Vec4};
+use glam::{Vec2, Vec3, Vec4};
 
 use crate::Rgb;
 use crate::color::{linear_to_srgb, srgb_to_linear};
@@ -185,6 +185,95 @@ impl Texture {
         )
     }
 
+    /// Makes an OpenGL tangent-space normal map from a periodic height field.
+    /// `tile_size` gives the width and height of one repeat in meters. The
+    /// function returns height in meters at each texel center. Differences use
+    /// the original floats before encoding, so fine surface detail survives.
+    /// A nonpositive extent flattens the slope along that axis.
+    ///
+    /// ```rust
+    /// use fframes::three_d::*;
+    ///
+    /// use std::f32::consts::TAU;
+    /// let grain = Texture::from_height(512, 256, vec2(0.04, 0.02), |u, v| {
+    ///     8e-6 * (TAU * (32. * v + 0.2 * (TAU * u).sin())).sin()
+    /// });
+    /// let stock = Material::standard(0xe6dec9).normal_map(grain);
+    /// ```
+    pub fn from_height(
+        width: u32,
+        height: u32,
+        tile_size: Vec2,
+        height_m: impl Fn(f32, f32) -> f32,
+    ) -> Self {
+        let (width, height) = (width.max(1), height.max(1));
+        let mut samples = Vec::with_capacity(width as usize * height as usize);
+        for y in 0..height {
+            for x in 0..width {
+                samples.push(height_m(
+                    (x as f32 + 0.5) / width as f32,
+                    (y as f32 + 0.5) / height as f32,
+                ));
+            }
+        }
+        Self::height_normals(width, height, tile_size, &samples)
+    }
+
+    /// Converts a height texture to a normal map. Linear red values from zero
+    /// to one span `relief` meters. The result keeps the same UV transform.
+    /// Use [`Self::decode_linear`] for a source image that stores height data.
+    pub fn to_normal_map(&self, tile_size: Vec2, relief: f32) -> Self {
+        let base = &self.cpu_levels()[0];
+        let samples: Vec<_> = base
+            .data
+            .iter()
+            .map(|p| {
+                let red = f32::from(p[0]) / 255.;
+                let height = if self.srgb { srgb_to_linear(red) } else { red };
+                height * relief
+            })
+            .collect();
+        let mut result = Self::height_normals(base.width, base.height, tile_size, &samples);
+        result.repeat = self.repeat;
+        result.offset = self.offset;
+        result
+    }
+
+    fn height_normals(width: u32, height: u32, tile_size: Vec2, samples: &[f32]) -> Self {
+        let (w, h) = (width as usize, height as usize);
+        let mut data = Vec::with_capacity(samples.len());
+        let scale = |size: f32, count: u32| {
+            if size > 0. {
+                0.5 * count as f32 / size
+            } else {
+                0.
+            }
+        };
+        let (sx, sy) = (scale(tile_size.x, width), scale(tile_size.y, height));
+        for y in 0..h {
+            let up = (y + h - 1) % h * w;
+            let down = (y + 1) % h * w;
+            for x in 0..w {
+                let left = samples[y * w + (x + w - 1) % w];
+                let right = samples[y * w + (x + 1) % w];
+                let dx = (right - left) * sx;
+                let dy = (samples[down + x] - samples[up + x]) * sy;
+                // The green channel points up in the image, toward decreasing V.
+                let n = Vec3::new(-dx, dy, 1.).normalize_or(Vec3::Z);
+                let [r, g, b] = n.to_array().map(|c| ((0.5 * c + 0.5) * 255.).round() as u8);
+                data.push([r, g, b, 255]);
+            }
+        }
+        Self::from_level(
+            Level {
+                width,
+                height,
+                data,
+            },
+            false,
+        )
+    }
+
     fn from_level(level: Level, srgb: bool) -> Self {
         Self::with_levels(Levels::cpu(mip_chain(level, srgb)), srgb)
     }
@@ -233,6 +322,12 @@ impl Texture {
         self
     }
 
+    /// Translates the texture after applying its UV repeat.
+    pub fn offset(mut self, u: f32, v: f32) -> Self {
+        self.offset = Vec2::new(u, v);
+        self
+    }
+
     /// Bilinear sample of the full-size image. Returns linear RGBA with straight alpha.
     pub fn sample(&self, uv: Vec2) -> Vec4 {
         self.sample_lod(uv, 0.0)
@@ -240,7 +335,7 @@ impl Texture {
 
     /// Trilinear sample at a mipmap level. Level 0 is the full size, each next level has
     /// half the size. Returns linear RGBA with straight alpha.
-    pub(crate) fn sample_lod(&self, uv: Vec2, lod: f32) -> Vec4 {
+    pub fn sample_lod(&self, uv: Vec2, lod: f32) -> Vec4 {
         let uv = uv * self.repeat + self.offset;
         let levels = self.cpu_levels();
         let max = (levels.len() - 1) as f32;
@@ -262,7 +357,7 @@ impl Texture {
     /// UV changes to the next pixel right and down, measured before `repeat`. Up to 8
     /// trilinear samples along the long axis of the pixel footprint, at the mipmap level of
     /// its short axis, so that a surface seen at a low angle stays as sharp as on the GPU.
-    pub(crate) fn sample_grad(&self, uv: Vec2, dx: Vec2, dy: Vec2) -> Vec4 {
+    pub fn sample_grad(&self, uv: Vec2, dx: Vec2, dy: Vec2) -> Vec4 {
         const MAX_ANISOTROPY: f32 = 8.0;
         let texels = Vec2::new(self.width as f32, self.height as f32) * self.repeat;
         let (x, y) = ((dx * texels).length(), (dy * texels).length());

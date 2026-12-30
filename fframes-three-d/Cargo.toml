@@ -13,7 +13,10 @@ doctest = false
 [features]
 # Renders on the GPU with wgpu (Vulkan, Metal or DX12), see `Renderer::gpu`. Off by default.
 # The `3d` and `wgpu` features of fframes turn it on.
-gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck", "fframes-media/wgpu"]
+gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck", "dep:half", "fframes-media/wgpu"]
+
+# Opt in to wgpu's experimental acceleration structures. Only used by TraceBackend::RayQuery.
+ray-query = ["gpu"]
 
 [dependencies]
 # Not fframes: fframes re-exports this crate as `fframes::three_d` (feature `3d`).
@@ -33,6 +36,7 @@ lru = "0.18.5"
 # The `gpu` feature only.
 wgpu = { version = "30", optional = true, default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan", "metal", "dx12"] }
 pollster = { version = "1", optional = true }
+half = { version = "2", optional = true, default-features = false }
 bytemuck = { version = "1", features = ["derive"], optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

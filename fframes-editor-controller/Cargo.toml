@@ -19,7 +19,6 @@ js-sys = "0.3.77"
 futures = "0.3.31"
 serde-wasm-bindgen = "0.6.5"
 fframes = { workspace = true }
-getrandom = { version = "0.2.15", features = ["js"] }
 
 [features]
 # Optional SVG word-caption renderer; subtitle parsing is always available.
