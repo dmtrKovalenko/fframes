@@ -82,7 +82,7 @@ fn transmittance(input_ray: Ray) -> vec3f {
         ray.t_min = next_distance(hit.t);
         if (m.state.z & ADD)!=0u || m.state.x==3u {continue;}
         let s = evaluate(hit,tri,m,-ray.dir,0.);
-        var through = vec3f(0);
+        var through = transmitted(s,dot(s.normal,s.view));
         if seg.w>0. {
             let reflection = interface_fresnel(seg.w,dot(s.normal,s.view)).x;
             if hit.front && stack.w!=NONE {return vec3f(0);}

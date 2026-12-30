@@ -1,10 +1,12 @@
 // Material evaluation and visible normal sampling mirror bsdf.rs.
 struct Surface {
     base: vec3f,
+    through: vec3f,
     emission: vec3f,
     opacity: f32,
     occlusion: f32,
     face: vec3f,
+    epsilon: f32, // offset of secondary rays, see cpu.rs
     normal: vec3f,
     view: vec3f,
     metalness: f32,
@@ -43,7 +45,10 @@ fn evaluate(hit: Hit, tri: vec4u, m: Material, view: vec3f, diameter: f32) -> Su
     let face = select(-geo,geo,hit.front);
     let fp = footprint(a,b,c,w,view,geo,diameter);
     let tint = a.color*w.x+b.color*w.y+c.color*w.z;
-    let base = m.base*tint*sample_map(m.maps.x,fp);
+    let front = sample_map(m.maps.x,fp);
+    var back = front;
+    if m.back_map!=NONE {back = sample_map(m.back_map,fp);}
+    let base = m.base*tint*select(back,front,hit.front);
     let mr = sample_map(m.maps.z,fp);
     var normal = normalize_or(a.normal_v.xyz*w.x+b.normal_v.xyz*w.y+c.normal_v.xyz*w.z,geo);
     if (m.state.z & FLAT) != 0u { normal = geo; }
@@ -57,8 +62,13 @@ fn evaluate(hit: Hit, tri: vec4u, m: Material, view: vec3f, diameter: f32) -> Su
     if dot(normal,view)<=0. { normal = face; }
     let opacity = select(1.,clamp(base.w,0.,1.), (m.state.z & BLEND)!=0u);
     let params = clamp(m.surface*vec4f(mr.z,mr.y,1.,1.),vec4f(0),vec4f(1));
-    return Surface(base.rgb,m.emission.rgb*sample_map(m.maps.y,fp).rgb,opacity,
-                   sample_map(m.state.w,fp).x,face,normal,view,params.x,params.y,params.z,params.w,0.);
+    let pigment = select(m.back.rgb,m.front,hit.front);
+    let inks = sqrt(max(front.rgb*back.rgb,vec3f(0)));
+    let through = m.through.rgb*(m.base.rgb*tint.rgb)*inks*(1.-params.x);
+    let extent = max(vmax(abs(a.pos_u.xyz)),max(vmax(abs(b.pos_u.xyz)),vmax(abs(c.pos_u.xyz))));
+    let epsilon = 9.536743e-7*max(extent,0.1);
+    return Surface(base.rgb*pigment,through,m.emission.rgb*sample_map(m.maps.y,fp).rgb,opacity,
+                   sample_map(m.state.w,fp).x,face,epsilon,normal,view,params.x,params.y,params.z,params.w,0.);
 }
 
 fn diffuse(s: Surface) -> vec3f {
@@ -86,8 +96,17 @@ fn lobe(nh: f32, nl: f32, nv: f32, roughness: f32) -> f32 {
     return distribution * 0.5/max(gv+gl,1e-6);
 }
 
+fn transmitted(s: Surface, cosine: f32) -> vec3f {
+    let a = 0.96*(1.-schlick(cosine));
+    let b = 0.96*(1.-schlick(dot(s.normal,s.view)));
+    return s.through*sqrt(a*b);
+}
+
 fn direct(s: Surface, l: vec3f) -> vec3f {
     let nl = dot(s.normal,l);
+    if nl < 0. && dot(s.face,l)<0. {
+        return transmitted(s,-nl)*(-nl/PI);
+    }
     if nl <= 0. || dot(s.face,l) <= 0. { return vec3f(0); }
     let nv = max(dot(s.normal,s.view),1e-5);
     let h = normalize_or(l+s.view,s.normal);
@@ -119,6 +138,24 @@ struct Scatter { dir: vec3f, weight: vec3f }
 
 fn scatter(s: Surface, rng: ptr<function,Rng>) -> Scatter {
     if s.eta>0. { return glass_scatter(s,rng); }
+    if vmax(s.through)>0. {
+        let p = clamp(vmax(s.through),0.05,0.95);
+        if random(rng)<p {
+            let point = disk(rng);
+            let cosine = sqrt(max(0.,1.-dot(point,point)));
+            let x = tangent(s.normal);
+            let y = cross(s.normal,x);
+            let dir = x*point.x+y*point.y-s.normal*cosine;
+            if dot(dir,s.face)>=0. {return Scatter();}
+            return Scatter(dir,transmitted(s,cosine)/p);
+        }
+        let reflected = reflection(s,rng);
+        return Scatter(reflected.dir,reflected.weight/(1.-p));
+    }
+    return reflection(s,rng);
+}
+
+fn reflection(s: Surface, rng: ptr<function,Rng>) -> Scatter {
     let n = s.normal;
     let v = s.view;
     let nv = max(dot(n,v),1e-5);

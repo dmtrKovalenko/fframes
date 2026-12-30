@@ -43,6 +43,10 @@ struct Material {
     maps: vec4u,    // base, emission, metal-roughness, normal
     factors: vec4f, // normal strength, dispersion
     glass: vec4f,   // absorption per meter, index of refraction
+    front: vec3f,
+    back_map: u32,
+    back: vec4f,
+    through: vec4f,
 }
 struct Light {
     color: vec4f,

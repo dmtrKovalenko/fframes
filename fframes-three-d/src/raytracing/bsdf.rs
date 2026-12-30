@@ -14,10 +14,13 @@ use super::sampling::{Sampler, basis};
 
 pub(super) struct Surface {
     pub base: Vec3,
+    pub through: Vec3,
     pub emission: Vec3,
     pub opacity: f32,
     pub occlusion: f32,
     pub face: Vec3,
+    /// Offset of secondary rays, see [`RayScene::epsilon`].
+    pub epsilon: f32,
     pub normal: Vec3,
     pub view: Vec3,
     /// Current index divided by the index on the opposite side, zero for opaque surfaces.
@@ -64,19 +67,44 @@ impl RayScene<'_> {
         let tri = self.world.tris[hit.triangle as usize];
         let draw = &self.world.draws[tri.draw as usize];
         let m = draw.material;
+        let optics = self.scene[draw.node].optics.as_deref();
+        let reverse = optics.and_then(|o| o.back_map.as_deref());
         let textured = draw.has_uv
             && (m.map.is_some()
                 || m.emissive_map.is_some()
                 || m.metal_rough_map.is_some()
                 || m.normal_map.is_some()
-                || m.ao_map.is_some());
+                || m.ao_map.is_some()
+                || reverse.is_some());
         let fp = textured.then(|| self.footprint(hit, view, diameter));
         let sample = |texture: Option<&Texture>| match (&fp, texture) {
             (Some(fp), Some(map)) => map.sample_grad(hit.uv, fp.dx, fp.dy),
             _ => Vec4::ONE,
         };
-        let base = m.color.0.extend(m.opacity) * hit.color * sample(m.map.as_deref());
+        let front = sample(m.map.as_deref());
+        let back = reverse.map_or(front, |map| sample(Some(map)));
+        let tint = m.color.0.extend(m.opacity) * hit.color;
+        let base = tint * if hit.front_face { front } else { back };
         let mr = sample(m.metal_rough_map.as_deref());
+        let metalness = (m.metalness * mr.z).clamp(0., 1.);
+        let (pigment, through) =
+            if let Some(crate::Transmission::Sheet(sheet)) = optics.map(|o| o.transmission) {
+                let face = if hit.front_face {
+                    sheet.front
+                } else {
+                    sheet.back
+                };
+                // Average optical density, so either direction sees the same filter.
+                let inks = (front.truncate() * back.truncate())
+                    .max(Vec3::ZERO)
+                    .map(f32::sqrt);
+                (
+                    face.0,
+                    sheet.through.0 * tint.truncate() * inks * (1. - metalness),
+                )
+            } else {
+                (Vec3::ONE, Vec3::ZERO)
+            };
         let face = if hit.front_face {
             hit.geometric_normal
         } else {
@@ -93,7 +121,9 @@ impl RayScene<'_> {
             normal = face;
         }
         Surface {
-            base: base.truncate(),
+            epsilon: self.epsilon(hit.triangle),
+            base: base.truncate() * pigment,
+            through,
             emission: m.emissive.0
                 * m.emissive_intensity
                 * sample(m.emissive_map.as_deref()).truncate(),
@@ -107,7 +137,7 @@ impl RayScene<'_> {
             normal,
             view,
             eta: 0.,
-            metalness: (m.metalness * mr.z).clamp(0., 1.),
+            metalness,
             roughness: (m.roughness * mr.y).clamp(0., 1.),
             coat: m.clearcoat.clamp(0., 1.),
             coat_roughness: m.clearcoat_roughness.clamp(0., 1.),
@@ -140,10 +170,19 @@ impl Surface {
         self.coat * (0.04 + 0.96 * (1. - cosine.clamp(0., 1.)).powi(5))
     }
 
+    /// A symmetric Fresnel loss at the two faces of a thin sheet.
+    pub fn transmitted(&self, cosine: f32) -> Vec3 {
+        let loss = |c: f32| 0.96 * (1. - (1. - c.clamp(0., 1.)).powi(5));
+        self.through * (loss(cosine) * loss(self.normal.dot(self.view))).sqrt()
+    }
+
     /// Direct illumination, including the projected area of the surface.
     pub fn direct(&self, light: Vec3) -> Vec3 {
         let n = self.normal;
         let nl = n.dot(light);
+        if nl < 0. && self.face.dot(light) < 0. {
+            return self.transmitted(-nl) * (-nl / PI);
+        }
         if nl <= 0. || self.face.dot(light) <= 0. {
             return Vec3::ZERO;
         }
@@ -195,6 +234,23 @@ impl Surface {
         if self.eta > 0. {
             return self.glass(rng);
         }
+        if self.through.max_element() > 0. {
+            let p = self.through.max_element().clamp(0.05, 0.95);
+            if rng.next() < p {
+                let sample = rng.disk();
+                let cosine = (1. - sample.length_squared()).max(0.).sqrt();
+                let (x, y) = basis(self.normal);
+                let out = x * sample.x + y * sample.y - self.normal * cosine;
+                return (out.dot(self.face) < 0.).then_some((out, self.transmitted(cosine) / p));
+            }
+            return self
+                .reflection(rng)
+                .map(|(out, weight)| (out, weight / (1. - p)));
+        }
+        self.reflection(rng)
+    }
+
+    fn reflection(&self, rng: &mut Sampler) -> Option<(Vec3, Vec3)> {
         let n = self.normal;
         let v = self.view;
         let nv = n.dot(v).max(1e-5);
