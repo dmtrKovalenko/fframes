@@ -7,6 +7,7 @@ mod cpu;
 mod error;
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 mod gpu;
+mod lights;
 mod optics;
 mod sampling;
 mod sheet;
@@ -66,6 +67,7 @@ pub struct RayHit {
 pub struct RayScene<'s> {
     scene: &'s Scene,
     lights: Lights,
+    emitters: lights::Emitters,
     filtered_shadows: bool,
     world: World<'s>,
     bvh: OnceLock<Bvh>,
@@ -87,6 +89,7 @@ impl<'s> RayScene<'s> {
                     || scene[d.node].optics.is_some())
         });
         Self {
+            emitters: lights::Emitters::new(&world),
             filtered_shadows,
             scene,
             lights,

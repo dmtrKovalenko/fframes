@@ -46,6 +46,7 @@ impl Config {
         let h = tracer.renderer.height.max(1);
         let rays = camera.rays(w as f32 / h as f32);
         self.size = [w, h, 0, 0];
+        self.options[3] = tracer.sun_radius.to_bits();
         self.pass = [tracer.first, tracer.samples, tracer.bounces, tracer.seed];
         self.origin = rays.origin.extend(f32::from(rays.ortho)).to_array();
         self.forward = rays.forward.extend(rays.radius).to_array();
@@ -215,6 +216,7 @@ impl Atlas {
         draw: &Draw<'_>,
         optics: Option<&crate::Optics>,
         volume: Option<crate::Dielectric>,
+        emitter_density: f32,
     ) -> Material {
         let m = draw.material;
         let (front, back, through) = match optics.map(|o| o.transmission) {
@@ -256,7 +258,7 @@ impl Atlas {
             front: front.to_array(),
             back_map: optics.map_or(NONE, |o| map(&o.back_map)),
             back: back.extend(0.).to_array(),
-            through: through.extend(0.).to_array(),
+            through: through.extend(emitter_density).to_array(),
             factors: [
                 m.normal_scale,
                 volume.map_or(0., |v| v.dispersion),
@@ -363,6 +365,7 @@ impl Data {
                     d,
                     scene.scene[d.node].optics.as_deref(),
                     scene.volume(i as u32),
+                    scene.emitters.density[i],
                 )
             })
             .collect();
@@ -414,6 +417,15 @@ impl Data {
                 config.environment = rotation(*angle, *intensity);
                 config.counts[3] = atlas.panorama(map);
             }
+        }
+        // Store the distribution in the existing read-only data buffer.
+        // World vertex indices stay valid after either backend reorders triangles.
+        config.options[1] = scene.emitters.entries.len() as u32;
+        config.options[2] = atlas.words.len() as u32;
+        for (cdf, tri) in &scene.emitters.entries {
+            atlas.words.push(cdf.to_bits());
+            atlas.words.extend(tri.v);
+            atlas.words.push(tri.draw);
         }
         Self {
             config,

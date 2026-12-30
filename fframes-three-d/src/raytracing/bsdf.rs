@@ -12,6 +12,16 @@ use super::RayScene;
 use super::optics::fresnel;
 use super::sampling::{Sampler, basis};
 
+/// Lobes below this width are sampled exclusively by scattering. Connecting a
+/// random point on the light to a near-perfect mirror would miss the highlight.
+const SMOOTH: f32 = 0.045;
+
+pub(super) struct Scatter {
+    pub out: Vec3,
+    pub weight: Vec3,
+    pub specular_only: bool,
+}
+
 pub(super) struct Surface {
     pub base: Vec3,
     pub through: Vec3,
@@ -238,7 +248,7 @@ impl Surface {
     }
 
     /// Direct illumination, including the projected area of the surface.
-    pub fn direct(&self, light: Vec3) -> Vec3 {
+    pub fn direct(&self, light: Vec3, area: bool) -> Vec3 {
         let n = self.normal;
         let nl = n.dot(light);
         if nl < 0. && self.face.dot(light) < 0. {
@@ -251,19 +261,75 @@ impl Surface {
         let h = (light + self.view).normalize_or(n);
         let nh = n.dot(h).clamp(0., 1.);
         let vh = self.view.dot(h);
-        let specular = self.specular(h, light, nh, nl, nv);
+        let specular = if area && self.roughness < SMOOTH {
+            0.
+        } else {
+            self.specular(h, light, nh, nl, nv)
+        };
         if self.eta > 0. {
             return Vec3::splat(fresnel(self.eta, vh).0 * specular * nl);
         }
         let f = self.fresnel(vh);
         let coat = self.coat_fresnel(vh);
         let base = self.diffuse() * (Vec3::ONE - f) / PI + f * specular + self.fibers(nh, nl, nv);
-        (base * (1. - coat) + Vec3::splat(coat * lobe(nh, nl, nv, self.coat_roughness))) * nl
+        let top = if area && self.coat_roughness < SMOOTH {
+            0.
+        } else {
+            coat * lobe(nh, nl, nv, self.coat_roughness)
+        };
+        (base * (1. - coat) + Vec3::splat(top)) * nl
+    }
+
+    fn specular_chance(&self, nv: f32) -> f32 {
+        let f = self.fresnel(nv);
+        let spec = f.max_element();
+        let diffuse = (self.diffuse() * (Vec3::ONE - f) + self.sheen).max_element();
+        spec / (spec + diffuse).max(1e-6)
+    }
+
+    /// Solid-angle density of the continuous scattering lobes for the power
+    /// heuristic. The Jacobian of reflection cancels the view/half cosine.
+    pub fn density(&self, light: Vec3) -> f32 {
+        let nl = self.normal.dot(light);
+        let transmission = if self.through.max_element() > 0. {
+            self.through.max_element().clamp(0.05, 0.95)
+        } else {
+            0.
+        };
+        if nl <= 0. {
+            return transmission * (-nl / PI);
+        }
+        let nv = self.normal.dot(self.view).max(1e-5);
+        let h = (self.view + light).normalize_or(self.normal);
+        let nh = self.normal.dot(h);
+        let ggx = |roughness: f32, widths: Vec2| {
+            if roughness < SMOOTH {
+                return 0.;
+            }
+            let area = self.slope(h, widths.recip()).length_squared() + nh * nh;
+            let v = (self.slope(self.view, widths).length_squared() + nv * nv).sqrt();
+            0.5 / (PI * widths.x * widths.y * area * area * (nv + v))
+        };
+        let base = ggx(self.roughness, self.widths(self.roughness.powi(2)));
+        if self.eta > 0. {
+            return fresnel(self.eta, self.view.dot(h)).0 * base;
+        }
+        let coat = self.coat_fresnel(nv);
+        let p = self.specular_chance(nv);
+        let mut pdf = (1. - coat) * ((1. - p) * nl / PI + p * base);
+        if coat > 0. {
+            pdf += coat
+                * ggx(
+                    self.coat_roughness,
+                    Vec2::splat(self.coat_roughness.powi(2)),
+                );
+        }
+        pdf * (1. - transmission)
     }
 
     /// A rough dielectric samples a visible microfacet, then chooses specular
     /// reflection or Snell refraction by the unpolarized Fresnel probability.
-    fn glass(&self, rng: &mut Sampler) -> Option<(Vec3, Vec3)> {
+    fn glass(&self, rng: &mut Sampler) -> Option<Scatter> {
         let n = self.normal;
         let v = self.view;
         let nv = n.dot(v).max(1e-5);
@@ -286,11 +352,15 @@ impl Surface {
             return None;
         }
         let weight = scale * self.masking_ratio(out, widths);
-        Some((out.normalize_or(-v), Vec3::splat(weight)))
+        Some(Scatter {
+            out: out.normalize_or(-v),
+            weight: Vec3::splat(weight),
+            specular_only: !reflect || self.roughness < SMOOTH,
+        })
     }
 
     /// Draws a direction and returns the corresponding radiance multiplier.
-    pub fn scatter(&self, rng: &mut Sampler) -> Option<(Vec3, Vec3)> {
+    pub fn scatter(&self, rng: &mut Sampler) -> Option<Scatter> {
         if self.eta > 0. {
             return self.glass(rng);
         }
@@ -301,30 +371,31 @@ impl Surface {
                 let cosine = (1. - sample.length_squared()).max(0.).sqrt();
                 let (x, y) = basis(self.normal);
                 let out = x * sample.x + y * sample.y - self.normal * cosine;
-                return (out.dot(self.face) < 0.).then_some((out, self.transmitted(cosine) / p));
+                return (out.dot(self.face) < 0.).then_some(Scatter {
+                    out,
+                    weight: self.transmitted(cosine) / p,
+                    specular_only: false,
+                });
             }
-            return self
-                .reflection(rng)
-                .map(|(out, weight)| (out, weight / (1. - p)));
+            let mut sample = self.reflection(rng)?;
+            sample.weight /= 1. - p;
+            return Some(sample);
         }
         self.reflection(rng)
     }
 
-    fn reflection(&self, rng: &mut Sampler) -> Option<(Vec3, Vec3)> {
+    fn reflection(&self, rng: &mut Sampler) -> Option<Scatter> {
         let n = self.normal;
         let v = self.view;
         let nv = n.dot(v).max(1e-5);
         let coat = self.coat_fresnel(nv);
-        let f = self.fresnel(nv);
-        let spec = f.max_element();
-        let diffuse = (self.diffuse() * (Vec3::ONE - f) + self.sheen).max_element();
-        let p = spec / (spec + diffuse).max(1e-6);
+        let p = self.specular_chance(nv);
         let selection = rng.next();
         let disk = rng.disk();
         let (x, y) = (self.tangent, n.cross(self.tangent));
         let is_coat = selection < coat;
         let is_specular = selection < coat + (1. - coat) * p;
-        let (out, weight) = if is_coat || is_specular {
+        let (out, weight, specular_only) = if is_coat || is_specular {
             let roughness = if is_coat {
                 self.coat_roughness
             } else {
@@ -351,7 +422,11 @@ impl Surface {
             } else {
                 self.fresnel(vh) * ((1. - fc) / ((1. - coat) * p))
             };
-            (out, scale * self.masking_ratio(out, widths))
+            (
+                out,
+                scale * self.masking_ratio(out, widths),
+                roughness < SMOOTH,
+            )
         } else {
             let z = (1. - disk.length_squared()).max(0.).sqrt();
             let out = x * disk.x + y * disk.y + n * z;
@@ -362,9 +437,14 @@ impl Surface {
             (
                 out,
                 (self.diffuse() * (Vec3::ONE - self.fresnel(vh)) + fiber * PI) * scale,
+                false,
             )
         };
-        (out.dot(self.face) > 0. && weight.is_finite()).then_some((out, weight))
+        (out.dot(self.face) > 0. && weight.is_finite()).then_some(Scatter {
+            out,
+            weight,
+            specular_only,
+        })
     }
 }
 

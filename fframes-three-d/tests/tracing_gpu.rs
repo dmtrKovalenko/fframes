@@ -443,3 +443,48 @@ fn tangent_highlights_and_fiber_sheen_match_the_cpu() {
         }
     }
 }
+
+#[test]
+fn posed_mesh_lights_and_soft_sun_match_the_cpu() {
+    let mut scene = Scene::new();
+    scene.add(
+        Node::mesh(Geometry::plane(3., 2.), Material::standard(Rgb::WHITE))
+            .optics(Optics::default().anisotropy(0.4, 0.6)),
+    );
+    scene.add(
+        Node::mesh(
+            Geometry::sphere(0.24, 20, 14),
+            Material::metal(Rgb::WHITE, 0.25),
+        )
+        .at(-0.6, 0.2, 0.4),
+    );
+    let id = scene.add(
+        Node::rect_light(1.1, 0.6, 0x00ff_9f74, 9.)
+            .at(0., 1., 1.)
+            .rotate_y(std::f32::consts::PI),
+    );
+    scene[id].material_mut().unwrap().emissive_map =
+        Some(Texture::from_fn(8, 8, |u, v| Rgb::linear(u, v, 1.)).into());
+    scene.add(
+        Node::rect_light(0.5, 1.2, 0x00b5_cbff, 6.)
+            .at(-1.3, 0., 1.2)
+            .rotate_y(2.5),
+    );
+    scene.add(Node::light(Light::sun(Rgb::WHITE, 1., vec3(0.5, 0.3, 1.))));
+    let camera = Camera::perspective(40.).at(0., 0., 2.4);
+    for backend in [
+        TraceBackend::Compute,
+        #[cfg(feature = "ray-query")]
+        TraceBackend::RayQuery,
+    ] {
+        let tracer = Renderer::new(47, 29)
+            .ray_traced()
+            .backend(backend)
+            .samples(17)
+            .sun_radius(4.)
+            .bounces(3);
+        if available(&tracer) {
+            compare(&tracer, &scene, &camera, 0.0005);
+        }
+    }
+}
