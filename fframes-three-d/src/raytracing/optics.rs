@@ -26,6 +26,14 @@ pub struct Optics {
     /// Optional reverse print. Uses the mesh UVs in the same orientation as
     /// the front. Shadows and transmitted light include both sides.
     pub back_map: Option<Arc<Texture>>,
+    /// Strength of the brushed highlight from zero (isotropic) to one.
+    pub anisotropy: f32,
+    /// Direction of the wide axis of the highlight in radians from mesh +U.
+    pub rotation: f32,
+    /// Tint and strength of the grazing fiber reflection. Black disables it.
+    pub sheen: Rgb,
+    /// Roughness of the fiber reflection.
+    pub sheen_roughness: f32,
 }
 
 /// Geometric model for transmitted light.
@@ -78,6 +86,22 @@ impl Optics {
     /// sides use the base material's map. The UVs follow the deformed mesh.
     pub fn back_map(mut self, map: impl Into<Arc<Texture>>) -> Self {
         self.back_map = Some(map.into());
+        self
+    }
+
+    /// Stretches the GGX highlight in the tangent plane, as on brushed metal.
+    /// The axis follows the UVs when a mesh bends. Angle is in radians.
+    pub fn anisotropy(mut self, strength: f32, angle: f32) -> Self {
+        self.anisotropy = strength.clamp(0., 1.);
+        self.rotation = angle;
+        self
+    }
+
+    /// Adds a grazing fiber lobe to a nonmetallic surface. Use a dim tint
+    /// for paper or a stronger color for textiles.
+    pub fn sheen(mut self, color: impl Into<Rgb>, roughness: f32) -> Self {
+        self.sheen = Rgb(color.into().0.clamp(Vec3::ZERO, Vec3::ONE));
+        self.sheen_roughness = roughness.clamp(0.07, 1.);
         self
     }
 

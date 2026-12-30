@@ -14,6 +14,9 @@ struct Surface {
     coat: f32,
     coat_roughness: f32,
     eta: f32,
+    axis: vec3f,
+    aspect: f32,
+    sheen: vec4f,
 }
 
 fn uv(v: Vertex) -> vec2f { return vec2f(v.pos_u.w, v.normal_v.w); }
@@ -65,10 +68,16 @@ fn evaluate(hit: Hit, tri: vec4u, m: Material, view: vec3f, diameter: f32) -> Su
     let pigment = select(m.back.rgb,m.front,hit.front);
     let inks = sqrt(max(front.rgb*back.rgb,vec3f(0)));
     let through = m.through.rgb*(m.base.rgb*tint.rgb)*inks*(1.-params.x);
+    var axis = tangent(normal);
+    if m.factors.z>0. {
+        let t = normalize_or(fp.du-normal*dot(normal,fp.du),axis);
+        axis = t*cos(m.factors.w)+cross(normal,t)*sin(m.factors.w);
+    }
     let extent = max(vmax(abs(a.pos_u.xyz)),max(vmax(abs(b.pos_u.xyz)),vmax(abs(c.pos_u.xyz))));
     let epsilon = 9.536743e-7*max(extent,0.1);
     return Surface(base.rgb*pigment,through,m.emission.rgb*sample_map(m.maps.y,fp).rgb,opacity,
-                   sample_map(m.state.w,fp).x,face,epsilon,normal,view,params.x,params.y,params.z,params.w,0.);
+                   sample_map(m.state.w,fp).x,face,epsilon,normal,view,params.x,params.y,params.z,params.w,0.,
+                   axis,sqrt(1.-0.9*m.factors.z),vec4f(m.sheen.rgb*(1.-params.x),m.sheen.w));
 }
 
 fn diffuse(s: Surface) -> vec3f {
@@ -96,6 +105,40 @@ fn lobe(nh: f32, nl: f32, nv: f32, roughness: f32) -> f32 {
     return distribution * 0.5/max(gv+gl,1e-6);
 }
 
+fn widths(s: Surface, alpha: f32) -> vec2f {
+    return vec2f(alpha/s.aspect,alpha*s.aspect);
+}
+
+fn slope2(s: Surface, dir: vec3f, width: vec2f) -> f32 {
+    let uv = vec2f(dot(s.axis,dir),dot(cross(s.normal,s.axis),dir))*width;
+    return dot(uv,uv);
+}
+
+fn masking_ratio(s: Surface, l: vec3f, width: vec2f) -> f32 {
+    let nv = max(abs(dot(s.normal,s.view)),1e-5);
+    let nl = max(abs(dot(s.normal,l)),1e-5);
+    let gv = sqrt(1.+slope2(s,s.view,width)/sq(nv));
+    let gl = sqrt(1.+slope2(s,l,width)/sq(nl));
+    return (1.+gv)/(gv+gl);
+}
+
+fn specular(s: Surface, h: vec3f, l: vec3f, nh: f32, nl: f32, nv: f32) -> f32 {
+    if s.aspect==1. { return lobe(nh,nl,nv,s.roughness); }
+    let width = widths(s,sq(max(s.roughness,0.045)));
+    let v = sqrt(slope2(s,s.view,width)+sq(nv));
+    let u = sqrt(slope2(s,l,width)+sq(nl));
+    let area = slope2(s,h,1./width)+sq(nh);
+    let d = 1./(PI*width.x*width.y*sq(area));
+    return d*0.5/max(nl*v+nv*u,1e-6);
+}
+
+fn fibers(s: Surface, nh: f32, nl: f32, nv: f32) -> vec3f {
+    if all(s.sheen.rgb==vec3f(0)) { return vec3f(0); }
+    let inverse = 1./sq(s.sheen.w);
+    let d = (2.+inverse)*pow(max(1.-nh*nh,0.),0.5*inverse)/(2.*PI);
+    return s.sheen.rgb*(d/max(4.*(nl+nv-nl*nv),1e-5));
+}
+
 fn transmitted(s: Surface, cosine: f32) -> vec3f {
     let a = 0.96*(1.-schlick(cosine));
     let b = 0.96*(1.-schlick(dot(s.normal,s.view)));
@@ -112,18 +155,19 @@ fn direct(s: Surface, l: vec3f) -> vec3f {
     let h = normalize_or(l+s.view,s.normal);
     let nh = clamp(dot(s.normal,h),0.,1.);
     let vh = dot(s.view,h);
+    let spec = specular(s,h,l,nh,nl,nv);
     if s.eta>0. {
-        return vec3f(interface_fresnel(s.eta,vh).x*lobe(nh,nl,nv,s.roughness)*nl);
+        return vec3f(interface_fresnel(s.eta,vh).x*spec*nl);
     }
     let f = fresnel(s,vh);
     let coat = coat_fresnel(s,vh);
-    let base = diffuse(s)*(1.-f)/PI + f*lobe(nh,nl,nv,s.roughness);
+    let base = diffuse(s)*(1.-f)/PI + f*spec + fibers(s,nh,nl,nv);
     return (base*(1.-coat)+coat*lobe(nh,nl,nv,s.coat_roughness))*nl;
 }
 
-fn visible_normal(v: vec3f, alpha: f32, point: vec2f) -> vec3f {
-    if alpha == 0. { return vec3f(0,0,1); }
-    let stretch = vec3f(alpha,alpha,1.);
+fn visible_normal(v: vec3f, width: vec2f, point: vec2f) -> vec3f {
+    if all(width == vec2f(0)) { return vec3f(0,0,1); }
+    let stretch = vec3f(width,1.);
     let view = normalize(v*stretch);
     let t = normalize_or(vec3f(-view.y,view.x,0.),vec3f(1,0,0));
     let side = cross(view,t);
@@ -162,10 +206,10 @@ fn reflection(s: Surface, rng: ptr<function,Rng>) -> Scatter {
     let coat = coat_fresnel(s,nv);
     let f = fresnel(s,nv);
     let spec = vmax(f);
-    let p = spec/max(spec+vmax(diffuse(s)*(1.-f)),1e-6);
+    let p = spec/max(spec+vmax(diffuse(s)*(1.-f)+s.sheen.rgb),1e-6);
     let selection = random(rng);
     let point = disk(rng);
-    let x = tangent(n);
+    let x = s.axis;
     let y = cross(n,x);
     let is_coat = selection<coat;
     let is_specular = selection<coat+(1.-coat)*p;
@@ -174,7 +218,8 @@ fn reflection(s: Surface, rng: ptr<function,Rng>) -> Scatter {
     if is_coat || is_specular {
         let a = sq(select(s.roughness,s.coat_roughness,is_coat));
         let local = vec3f(dot(v,x),dot(v,y),nv);
-        let h = visible_normal(local,a,point);
+        let width = select(widths(s,a),vec2f(a),is_coat);
+        let h = visible_normal(local,width,point);
         let half_vector = x*h.x+y*h.y+n*h.z;
         dir = reflect(-v,half_vector);
         let nl = dot(n,dir);
@@ -186,15 +231,14 @@ fn reflection(s: Surface, rng: ptr<function,Rng>) -> Scatter {
         } else {
             weight = fresnel(s,vh)*((1.-fc)/((1.-coat)*p));
         }
-        let gv = sqrt(1.+a*a*(1./(nv*nv)-1.));
-        let gl = sqrt(1.+a*a*(1./(nl*nl)-1.));
-        weight *= (1.+gv)/(gv+gl);
+        weight *= masking_ratio(s,dir,width);
     } else {
         let z = sqrt(max(1.-dot(point,point),0.));
         dir = x*point.x+y*point.y+n*z;
-        let vh = dot(v,normalize_or(v+dir,n));
+        let h = normalize_or(v+dir,n);
+        let vh = dot(v,h);
         let scale = (1.-coat_fresnel(s,vh))/((1.-coat)*(1.-p));
-        weight = diffuse(s)*(1.-fresnel(s,vh))*scale;
+        weight = (diffuse(s)*(1.-fresnel(s,vh))+fibers(s,dot(n,h),z,nv)*PI)*scale;
     }
     if dot(dir,s.face)<=0. { return Scatter(); }
     return Scatter(dir,weight);

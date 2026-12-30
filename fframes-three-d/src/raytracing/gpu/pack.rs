@@ -96,6 +96,7 @@ pub(super) struct Material {
     state: [u32; 4],
     maps: [u32; 4],
     factors: [f32; 4],
+    sheen: [f32; 4],
     glass: [f32; 4],
     front: [f32; 3],
     back_map: u32,
@@ -256,7 +257,18 @@ impl Atlas {
             back_map: optics.map_or(NONE, |o| map(&o.back_map)),
             back: back.extend(0.).to_array(),
             through: through.extend(0.).to_array(),
-            factors: [m.normal_scale, volume.map_or(0., |v| v.dispersion), 0., 0.],
+            factors: [
+                m.normal_scale,
+                volume.map_or(0., |v| v.dispersion),
+                optics.map_or(0., |o| o.anisotropy.clamp(0., 1.)),
+                optics.map_or(0., |o| o.rotation),
+            ],
+            sheen: optics.map_or([0., 0., 0., 1.], |o| {
+                o.sheen
+                    .0
+                    .extend(o.sheen_roughness.clamp(0.07, 1.))
+                    .to_array()
+            }),
             glass: volume.map_or([0.; 4], |v| {
                 v.absorption
                     .max(Vec3::ZERO)
