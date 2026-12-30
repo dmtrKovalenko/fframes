@@ -26,6 +26,8 @@ pub struct Optics {
     /// Optional reverse print. Uses the mesh UVs in the same orientation as
     /// the front. Shadows and transmitted light include both sides.
     pub back_map: Option<Arc<Texture>>,
+    /// Extra diffuse irradiance in the mesh UVs, such as a caustic bake.
+    pub light_map: Option<crate::LightMap>,
     /// Strength of the brushed highlight from zero (isotropic) to one.
     pub anisotropy: f32,
     /// Direction of the wide axis of the highlight in radians from mesh +U.

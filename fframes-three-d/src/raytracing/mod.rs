@@ -3,6 +3,7 @@
 
 mod bsdf;
 mod bvh;
+mod caustics;
 mod cpu;
 mod denoise;
 mod error;
@@ -15,6 +16,7 @@ mod sampling;
 mod sheet;
 mod tracer;
 
+pub use caustics::{CausticPass, LightMap};
 pub use denoise::Denoiser;
 pub use error::TraceError;
 pub use guides::{GuideFrame, GuidePass, Motion, SurfaceGuide};

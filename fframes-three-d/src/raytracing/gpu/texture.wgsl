@@ -57,6 +57,28 @@ fn sample_map(index: u32, fp: Footprint) -> vec4f {
     return color/count;
 }
 
+fn light_texel(index: u32, coord: vec2f) -> vec3f {
+    // The panorama sampler wraps in U. Clamp light maps to their texel centers.
+    let edge = 0.5/vec2f(levels[index].info.yz);
+    return bilinear(index,clamp(coord,edge,1.-edge),true).rgb;
+}
+
+fn irradiance_map(index: u32, fp: Footprint) -> vec3f {
+    if index==NONE { return vec3f(0); }
+    let layer = levels[index];
+    let extent = vec2f(layer.info.yz)*layer.transform.xy;
+    let du = fp.dx*extent;
+    let dv = fp.dy*extent;
+    let area = max(dot(du,du),dot(dv,dv));
+    let last = layer.info.w-1u;
+    let lod = min(0.5*log2(max(1.,area)),f32(last));
+    let coord = fp.uv*layer.transform.xy+layer.transform.zw;
+    let i = u32(lod);
+    let a = light_texel(index+i,coord);
+    if i==last || fract(lod)<0.001 { return a; }
+    return mix(a,light_texel(index+i+1u,coord),fract(lod));
+}
+
 fn environment(direction: vec3f, roughness: f32) -> vec3f {
     let env = cfg.environment;
     if env.z == 0. { return vec3f(0); }

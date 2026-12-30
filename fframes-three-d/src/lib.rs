@@ -131,8 +131,9 @@ pub use light::{DirectionalLight, Light, PointLight, Shadow, SpotLight};
 pub use material::{Blending, Material, Shading, Side};
 pub use math::{Aabb, Mat3, Mat4, Quat, Vec2, Vec3, Vec4, deg, euler, euler_deg, vec2, vec3, vec4};
 pub use raytracing::{
-    Denoiser, Dielectric, GuideFrame, GuidePass, Motion, Optics, PathTracer, RayHit, RayScene,
-    Sheet, SheetLayer, Spectrum, SurfaceGuide, TraceBackend, TraceDevice, TraceError, Transmission,
+    CausticPass, Denoiser, Dielectric, GuideFrame, GuidePass, LightMap, Motion, Optics, PathTracer,
+    RayHit, RayScene, Sheet, SheetLayer, Spectrum, SurfaceGuide, TraceBackend, TraceDevice,
+    TraceError, Transmission,
 };
 pub use render::{Bloom, Film, Halation, LinearFrame, Pixels, Renderer, ToneCurve, ToneMapping};
 pub use scene::{

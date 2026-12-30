@@ -26,6 +26,7 @@ pub(super) struct Surface {
     pub base: Vec3,
     pub through: Vec3,
     pub emission: Vec3,
+    pub irradiance: Vec3,
     pub opacity: f32,
     pub occlusion: f32,
     pub face: Vec3,
@@ -81,6 +82,7 @@ impl RayScene<'_> {
         let m = draw.material;
         let optics = self.scene[draw.node].optics.as_deref();
         let reverse = optics.and_then(|o| o.back_map.as_deref());
+        let light_map = optics.and_then(|o| o.light_map.as_ref());
         let strength = optics.map_or(0., |o| o.anisotropy.clamp(0., 1.));
         let textured = draw.has_uv
             && (m.map.is_some()
@@ -89,6 +91,7 @@ impl RayScene<'_> {
                 || m.normal_map.is_some()
                 || m.ao_map.is_some()
                 || reverse.is_some()
+                || light_map.is_some()
                 || strength > 0.);
         let fp = textured.then(|| self.footprint(hit, view, diameter));
         let sample = |texture: Option<&Texture>| match (&fp, texture) {
@@ -144,6 +147,10 @@ impl RayScene<'_> {
         }
         Surface {
             tangent,
+            irradiance: fp
+                .as_ref()
+                .zip(light_map)
+                .map_or(Vec3::ZERO, |(f, m)| m.filtered(hit.uv, f.dx, f.dy)),
             aspect: (1. - 0.9 * strength).sqrt(),
             sheen: optics.map_or(Vec3::ZERO, |o| o.sheen.0) * (1. - metalness),
             sheen_roughness: optics.map_or(1., |o| o.sheen_roughness.clamp(0.07, 1.)),

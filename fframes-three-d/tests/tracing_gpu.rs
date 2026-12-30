@@ -481,3 +481,38 @@ fn shaped_pupil_and_clipped_corners_match_the_cpu() {
         }
     }
 }
+
+#[test]
+fn filtered_hdr_irradiance_matches_the_cpu() {
+    let data = (0..96 * 64)
+        .map(|i| {
+            vec3(
+                (i % 96) as f32 / 8.,
+                (i / 96) as f32 / 20.,
+                if i % 2 == 0 { 3. } else { 0. },
+            )
+        })
+        .collect();
+    let map = LightMap::from_linear(96, 64, data).unwrap();
+    let mut scene = Scene::new();
+    scene.add(
+        Node::mesh(Geometry::plane(2., 2.), Material::standard(0x00fc_8866))
+            .optics(Optics::default().light_map(map))
+            .rotate_y(0.42),
+    );
+    let camera = Camera::perspective(45.).at(0., 0., 2.5);
+    for backend in [
+        TraceBackend::Compute,
+        #[cfg(feature = "ray-query")]
+        TraceBackend::RayQuery,
+    ] {
+        let tracer = Renderer::new(43, 29)
+            .ray_traced()
+            .backend(backend)
+            .samples(5)
+            .bounces(0);
+        if available(&tracer) {
+            compare(&tracer, &scene, &camera, 0.0001);
+        }
+    }
+}

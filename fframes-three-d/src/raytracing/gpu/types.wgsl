@@ -47,7 +47,8 @@ struct Material {
     glass: vec4f,   // absorption per meter, index of refraction
     front: vec3f,
     back_map: u32,
-    back: vec4f,
+    back: vec3f,
+    light_map: u32,
     through: vec4f, // transmission, emitter density per square meter
 }
 struct Light {
