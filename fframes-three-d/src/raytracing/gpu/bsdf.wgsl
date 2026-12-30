@@ -6,6 +6,7 @@ struct Surface {
     opacity: f32,
     occlusion: f32,
     face: vec3f,
+    epsilon: f32, // offset of secondary rays, see cpu.rs
     normal: vec3f,
     view: vec3f,
     metalness: f32,
@@ -72,8 +73,10 @@ fn evaluate(hit: Hit, tri: vec4u, m: Material, view: vec3f, diameter: f32) -> Su
         let t = normalize_or(fp.du-normal*dot(normal,fp.du),axis);
         axis = t*cos(m.factors.w)+cross(normal,t)*sin(m.factors.w);
     }
+    let extent = max(vmax(abs(a.pos_u.xyz)),max(vmax(abs(b.pos_u.xyz)),vmax(abs(c.pos_u.xyz))));
+    let epsilon = 9.536743e-7*max(extent,0.1);
     return Surface(base.rgb*pigment,through,m.emission.rgb*sample_map(m.maps.y,fp).rgb,opacity,
-                   sample_map(m.state.w,fp).x,face,normal,view,params.x,params.y,params.z,params.w,0.,
+                   sample_map(m.state.w,fp).x,face,epsilon,normal,view,params.x,params.y,params.z,params.w,0.,
                    axis,sqrt(1.-0.9*m.factors.z),vec4f(m.sheen.rgb*(1.-params.x),m.sheen.w));
 }
 
