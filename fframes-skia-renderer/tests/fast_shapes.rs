@@ -61,8 +61,10 @@ fn differing_pixels(body: &str) -> usize {
     let paths = render(&tree(&svg, false));
     let shapes = render(&tree(&svg, true));
     paths
-        .chunks_exact(4)
-        .zip(shapes.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(shapes.as_chunks::<4>().0)
         .filter(|(a, b)| a.iter().zip(b.iter()).any(|(a, b)| a.abs_diff(*b) > 96))
         .count()
 }
@@ -80,6 +82,62 @@ fn only_round_shapes_become_fast_shapes() {
 
     assert_eq!(count_fast_shapes(tree(&svg, false).root()), 0);
     assert_eq!(count_fast_shapes(tree(&svg, true).root()), 3);
+}
+
+/// Starting at the opposite corner forces the generic path. Its outline,
+/// winding, and paint coordinates are otherwise identical.
+fn compare_rectangles(backend: &impl fframes_skia_renderer::SkiaBackend) {
+    use fframes::FrameRenderer;
+    let mut renderer = fframes_skia_renderer::SkiaFrameRenderer::new(backend);
+    for transform in ["", "rotate(16 100 100)", "translate(200) scale(-1 1)"] {
+        for paint in [
+            "fill='teal' fill-opacity='.6'",
+            "fill='url(#gradient)' clip-path='url(#clip)'",
+            "fill='none' stroke='red' stroke-width='4' stroke-linejoin='round'",
+        ] {
+            let mut draw = |element: &str| {
+                let svg = svg(&format!(
+                    "<defs>
+                      <linearGradient id='gradient'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></linearGradient>
+                      <clipPath id='clip'><circle cx='95' cy='85' r='50'/></clipPath>
+                    </defs>
+                    <g transform='{transform}' opacity='.7'><{element} {paint}/></g>"
+                ));
+                renderer
+                    .render_tree(
+                        &tree(&svg, true),
+                        fframes::Color::WHITE,
+                        SIZE as u32,
+                        SIZE as u32,
+                    )
+                    .unwrap()
+                    .pixels
+            };
+            let rect = draw("rect x='30.5' y='50.5' width='124' height='80'");
+            let path = draw("path d='M154.5 130.5 h-124 v-80 h124 Z'");
+            assert!(rect == path, "{transform} {paint}");
+        }
+    }
+}
+
+#[test]
+fn plain_rectangles_match_their_outlines() {
+    compare_rectangles(&fframes_skia_renderer::SkiaCpuCtx::new(
+        SIZE as usize,
+        SIZE as usize,
+    ));
+    #[cfg(feature = "metal")]
+    if let Ok(backend) =
+        fframes_skia_renderer::metal::SkiaMetalCtx::new(SIZE as usize, SIZE as usize)
+    {
+        compare_rectangles(&backend);
+    }
+    #[cfg(feature = "vulkan")]
+    if let Ok(backend) =
+        fframes_skia_renderer::vulkan::SkiaVulkanCtx::new(SIZE as usize, SIZE as usize)
+    {
+        compare_rectangles(&backend);
+    }
 }
 
 #[test]

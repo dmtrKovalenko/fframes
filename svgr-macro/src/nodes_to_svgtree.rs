@@ -691,8 +691,12 @@ fn assign_static_hashes(nodes: &mut [MaybeParsedValue<MaybeNodeData>]) {
     }
 }
 
-/// Either inline nodes as values or if we have subtrees create `into_flattened` expression unwrapping trees.
+/// Inline literal children and splice dynamic subtrees in document order.
 fn tokenize_nodes(nodes: &[MaybeParsedValue<MaybeNodeData>]) -> TokenStream {
+    // A lone expression already owns the entire child vector.
+    if let [MaybeParsedValue::Expression(expr)] = nodes {
+        return expr.clone();
+    }
     if nodes
         .iter()
         .all(|c| matches!(c, MaybeParsedValue::Value(_)))
@@ -706,7 +710,9 @@ fn tokenize_nodes(nodes: &[MaybeParsedValue<MaybeNodeData>]) -> TokenStream {
             match node {
                 MaybeParsedValue::Value(value) => last_inlined_tree.0.push(value),
                 MaybeParsedValue::Expression(expr) => {
-                    subtrees.push(last_inlined_tree.to_token_stream());
+                    if !last_inlined_tree.0.is_empty() {
+                        subtrees.push(last_inlined_tree.to_token_stream());
+                    }
                     subtrees.push(expr.clone());
 
                     last_inlined_tree = TokenizeableVec(vec![]);
@@ -719,8 +725,7 @@ fn tokenize_nodes(nodes: &[MaybeParsedValue<MaybeNodeData>]) -> TokenStream {
         }
 
         quote! {
-            vec![#(#subtrees),*]
-                .into_iter()
+            ::core::iter::IntoIterator::into_iter([#(#subtrees),*])
                 .flatten()
                 .collect::<Vec<Option<NestedNodeData>>>()
         }
