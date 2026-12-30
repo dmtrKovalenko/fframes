@@ -91,6 +91,20 @@ In this 37-second GPU-rendered 3D short, a robot spells fframes, drops a letter 
   <img alt="Watch arm" src="_previews/arm.jpg" width="640" />
 </a>
 
+### [paper-light](paper-light)
+
+A folded paper boat moves on water. Geometry, texture, lighting and the sky are built in Rust.
+Render a still with the CPU path tracer from the workspace root.
+
+```sh
+cargo run --release -p paper-light -- --renderer cpu --scale 0.5 --denoise frame 2s
+```
+
+`--renderer gpu` traces in compute shaders. For native Metal or Vulkan ray queries, add
+`--features ray-query` and pass `--native-rays` after `--`. On macOS, add `videotoolbox` for
+hardware H.264 output. Replace `--scale 0.5` with `--scale 3` and `frame 2s` with
+`render -o paper.mp4` for the six-second 4K clip. See the [path tracing guide](../fframes-three-d/src/raytracing/README.md).
+
 ### [svg-in-3d](svg-in-3d)
 
 A rotating 3D monitor displays an SVG interface with a 3D cube and an SVG logo. All four layers stay on the GPU.

@@ -62,6 +62,8 @@ rand = "0.9.1"
 criterion = "0.5"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+# usvgr uses ahash in standalone WebAssembly builds too.
+getrandom = { version = "0.2.15", features = ["js"] }
 wasm-bindgen = "0.2.100"
 # The capture of converter warnings for `diagnostics`. Native targets use `fframes::log`.
 log = "0.4"
@@ -84,6 +86,8 @@ lottie = ["dep:velato", "dep:kurbo", "dep:peniko", "dep:serde_json", "fframes-me
 # `fframes::wgpu_layer`: textures rendered with wgpu on the GPU of the rendering backend go
 # into frames without leaving the GPU. With `3d`, the 3D renders with wgpu.
 wgpu = ["fframes-media/wgpu", "fframes_three_d?/gpu"]
+# Native Metal and Vulkan acceleration structures for the optional 3D path tracer.
+ray-query = ["3d", "wgpu", "fframes_three_d/ray-query"]
 # `fframes::log` (the log of fframes and of libav) goes to the `tracing` crate, not to `log`.
 # With a subscriber fframes prints nothing: the subscriber gets the events.
 tracing = ["fframes-media/tracing"]
