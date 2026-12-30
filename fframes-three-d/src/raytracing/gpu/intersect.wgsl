@@ -1,6 +1,15 @@
+@group(0) @binding(3) var<storage, read> nodes: array<Node>;
+
 // Traverse the same stackless hierarchy as the CPU. Shear triangle vertices
 // into the ray's coordinate frame before evaluating their shared edge functions.
-fn edge(a: vec2f, b: vec2f) -> f32 { return a.x*b.y - a.y*b.x; }
+fn edge(a: vec2f, b: vec2f) -> f32 {
+    // A fused multiply-add can round the two orientations of a shared edge
+    // to the same sign. Make both zero within the product rounding error.
+    let x = a.x*b.y;
+    let y = a.y*b.x;
+    let difference = x-y;
+    return select(difference, 0., abs(difference) <= 1.1920929e-7 * (abs(x)+abs(y)));
+}
 
 fn intersect(ray: Ray, shadow: bool) -> Hit {
     var hit = Hit(NONE, ray.t_max, vec3f(0), false);

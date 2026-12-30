@@ -41,11 +41,22 @@ fn compare(tracer: &PathTracer, scene: &Scene, camera: &Camera, tolerance: f32) 
 
 #[test]
 fn compute_traces_curved_reflections() {
+    check_reflections(TraceBackend::Compute);
+}
+
+#[cfg(feature = "ray-query")]
+#[test]
+fn native_traces_curved_reflections() {
+    check_reflections(TraceBackend::RayQuery);
+}
+
+fn check_reflections(backend: TraceBackend) {
     let tracer = Renderer::new(65, 39)
         .ray_traced()
         .samples(13)
         .bounces(3)
-        .seed(117);
+        .seed(117)
+        .backend(backend);
     if !available(&tracer) {
         return;
     }
@@ -80,12 +91,23 @@ fn compute_traces_curved_reflections() {
 
 #[test]
 fn textures_and_punctual_lights_match_the_cpu() {
+    check_textures(TraceBackend::Compute);
+}
+
+#[cfg(feature = "ray-query")]
+#[test]
+fn native_textures_and_lights_match_the_cpu() {
+    check_textures(TraceBackend::RayQuery);
+}
+
+fn check_textures(backend: TraceBackend) {
     use std::sync::Arc;
 
     let tracer = Renderer::new(55, 37)
         .ray_traced()
         .samples(4)
-        .sample_offset(21);
+        .sample_offset(21)
+        .backend(backend);
     if !available(&tracer) {
         return;
     }
@@ -134,7 +156,20 @@ fn textures_and_punctual_lights_match_the_cpu() {
 
 #[test]
 fn linear_panorama_and_parallel_camera_renders() {
-    let tracer = Renderer::new(71, 43).ray_traced().samples(3);
+    check_panorama(TraceBackend::Compute);
+}
+
+#[cfg(feature = "ray-query")]
+#[test]
+fn native_empty_world_and_parallel_cameras() {
+    check_panorama(TraceBackend::RayQuery);
+}
+
+fn check_panorama(backend: TraceBackend) {
+    let tracer = Renderer::new(71, 43)
+        .ray_traced()
+        .samples(3)
+        .backend(backend);
     if !available(&tracer) {
         return;
     }
@@ -190,4 +225,59 @@ fn a_partial_last_tile_has_the_correct_rows() {
         let expected = 0.5 + (y as f32 / 517. - 0.5) * 2. / 2.1;
         assert!((row[513].x - expected).abs() < 0.015, "row {y}");
     }
+}
+
+#[test]
+fn backends_filter_candidates_and_share_a_pose() {
+    let tracer = Renderer::new(9, 7)
+        .antialias(false)
+        .ray_traced()
+        .samples(1)
+        .bounces(0);
+    if !available(&tracer) {
+        return;
+    }
+    let camera = Camera::orthographic(1.).at(0., 0., 2.).clip(0.5, 4.);
+    let mut scene = Scene::new();
+    let plane = Geometry::plane(3., 3.);
+    // A clipped face and a culled face must not hide the mirrored plane.
+    scene.add(Node::mesh(plane.clone(), Material::unlit(0)).at(0., 0., 1.8));
+    scene.add(Node::mesh(plane.clone(), Material::unlit(0).side(Side::Back)).at(0., 0., 1.));
+    scene.add(Node::mesh(plane, Material::unlit(Rgb::WHITE)).scaled3(-1., 1., 1.));
+    let posed = RayScene::new(&scene);
+    for backend in [
+        #[cfg(feature = "ray-query")]
+        TraceBackend::RayQuery,
+        TraceBackend::Compute,
+        TraceBackend::Cpu,
+    ] {
+        let pass = tracer.clone().backend(backend);
+        if !available(&pass) {
+            continue;
+        }
+        let image = pass.try_render_prepared(&posed, &camera).unwrap();
+        for (i, pixel) in image.pixels().iter().enumerate() {
+            assert!(
+                pixel.abs_diff_eq(Vec4::ONE, 1e-5),
+                "{backend:?} pixel {i} was {pixel:?}"
+            );
+        }
+    }
+}
+
+#[cfg(not(feature = "ray-query"))]
+#[test]
+fn native_queries_require_explicit_opt_in() {
+    let tracer = Renderer::new(1, 1)
+        .ray_traced()
+        .backend(TraceBackend::RayQuery);
+    assert!(matches!(tracer.device(), Err(TraceError::Unavailable(_))));
+    let scene = Scene::new().background(Background::Color(Rgb::WHITE));
+    let camera = Camera::default();
+    let posed = RayScene::new(&scene);
+    assert!(tracer.try_render_prepared(&posed, &camera).is_err());
+    assert_eq!(
+        tracer.render_prepared(&posed, &camera).pixels(),
+        &[Vec4::ONE]
+    );
 }
