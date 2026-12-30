@@ -1404,6 +1404,7 @@ dependencies = [
  "fframes-media",
  "glam",
  "gltf",
+ "half",
  "image",
  "lru",
  "png 0.17.16",
