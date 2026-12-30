@@ -4,10 +4,14 @@
 mod bsdf;
 mod bvh;
 mod cpu;
+mod error;
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+mod gpu;
 mod sampling;
 mod tracer;
 
-pub use tracer::PathTracer;
+pub use error::TraceError;
+pub use tracer::{PathTracer, TraceBackend, TraceDevice};
 
 use glam::{Vec2, Vec3, Vec4};
 
@@ -58,6 +62,8 @@ pub struct RayScene<'s> {
     lights: Lights,
     world: World<'s>,
     bvh: Bvh,
+    #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+    compute: std::sync::OnceLock<Result<gpu::Uploaded, TraceError>>,
 }
 
 impl<'s> RayScene<'s> {
@@ -70,6 +76,8 @@ impl<'s> RayScene<'s> {
             lights,
             world,
             bvh,
+            #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+            compute: std::sync::OnceLock::new(),
         }
     }
 

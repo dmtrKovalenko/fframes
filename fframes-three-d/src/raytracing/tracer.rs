@@ -3,7 +3,28 @@ use rayon::prelude::*;
 use crate::render::shutter_offsets;
 use crate::{Camera, LinearFrame, Pixels, Renderer, Scene};
 
-use super::RayScene;
+use super::{RayScene, TraceError};
+
+/// The intersection engine. Both use the same scene and sample indexing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TraceBackend {
+    /// Portable CPU path tracing, also available in the WebAssembly editor.
+    Cpu,
+    /// A compute shader that traverses the triangle hierarchy on the device.
+    Compute,
+}
+
+/// The device selected for a strict render, including software Vulkan adapters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TraceDevice {
+    pub backend: TraceBackend,
+    /// Graphics API, or `"CPU"` for the CPU renderer.
+    pub api: String,
+    /// Adapter name, as reported by the driver.
+    pub name: String,
+    /// True for CPU execution, including a software graphics driver.
+    pub software: bool,
+}
 
 /// Offline renderer for reflections, indirect light and physically sampled focus.
 ///
@@ -27,6 +48,7 @@ use super::RayScene;
 #[derive(Clone, Debug, PartialEq)]
 pub struct PathTracer {
     pub(super) renderer: Renderer,
+    pub(super) backend: TraceBackend,
     pub(super) samples: u32,
     pub(super) bounces: u32,
     pub(super) seed: u32,
@@ -38,6 +60,11 @@ impl Renderer {
     /// eight samples per pixel and up to four bounces.
     pub fn ray_traced(self) -> PathTracer {
         PathTracer {
+            backend: if self.gpu {
+                TraceBackend::Compute
+            } else {
+                TraceBackend::Cpu
+            },
             renderer: self,
             samples: 8,
             bounces: 4,
@@ -48,6 +75,33 @@ impl Renderer {
 }
 
 impl PathTracer {
+    /// Selects an engine explicitly. The default follows [`Renderer::gpu`]
+    /// and [`Renderer::cpu`]. The ordinary render calls fall back to the CPU
+    /// when a device is unavailable. Use [`Self::try_render_prepared`] for
+    /// a strict render that reports failures.
+    pub fn backend(mut self, backend: TraceBackend) -> Self {
+        self.backend = backend;
+        self
+    }
+
+    /// Resolves the selected device. Does not substitute a different backend.
+    pub fn device(&self) -> Result<TraceDevice, TraceError> {
+        if self.backend == TraceBackend::Cpu {
+            return Ok(TraceDevice {
+                backend: self.backend,
+                api: "CPU".into(),
+                name: "CPU".into(),
+                software: true,
+            });
+        }
+        #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+        return Ok(super::gpu::engine()?.info.clone());
+        #[cfg(not(all(feature = "gpu", not(target_arch = "wasm32"))))]
+        Err(TraceError::Unavailable(
+            "compile for a native target with the gpu feature".into(),
+        ))
+    }
+
     /// Camera samples per pixel and per shutter moment. Zero selects one.
     pub fn samples(mut self, count: u32) -> Self {
         self.samples = count.max(1);
@@ -91,7 +145,26 @@ impl PathTracer {
 
     /// Reuses the same hierarchy for multiple cameras or progressive passes.
     pub fn render_prepared(&self, posed: &RayScene<'_>, camera: &Camera) -> LinearFrame {
-        self.render_cpu(posed, camera)
+        self.try_render_prepared(posed, camera)
+            .unwrap_or_else(|_| self.render_cpu(posed, camera))
+    }
+
+    /// As [`Self::render_prepared`], but returns an error on a missing device,
+    /// a scene that exceeds the device limits or a readback failure.
+    pub fn try_render_prepared(
+        &self,
+        posed: &RayScene<'_>,
+        camera: &Camera,
+    ) -> Result<LinearFrame, TraceError> {
+        if self.backend == TraceBackend::Cpu {
+            return Ok(self.render_cpu(posed, camera));
+        }
+        #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+        return super::gpu::engine()?.render(self, posed, camera);
+        #[cfg(not(all(feature = "gpu", not(target_arch = "wasm32"))))]
+        Err(TraceError::Unavailable(
+            "compile for a native target with the gpu feature".into(),
+        ))
     }
 
     /// Samples motion and focus together. The closure gets a centered offset
