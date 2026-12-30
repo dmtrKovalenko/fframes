@@ -66,6 +66,8 @@ rand = "0.9.1"
 criterion = "0.5"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+# usvgr uses ahash in standalone WebAssembly builds too.
+getrandom = { version = "0.2.15", features = ["js"] }
 wasm-bindgen = "0.2.100"
 # The capture of converter warnings for `diagnostics`. Native targets use `fframes::log`.
 log = "0.4"
