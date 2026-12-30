@@ -130,6 +130,13 @@ pub trait FontSource<'a>: Sync + Send + std::fmt::Debug {
         None
     }
 
+    /// Only shared by snapshots with identical media and fonts.
+    #[cfg(all(target_arch = "wasm32", feature = "cpu_renderer"))]
+    #[doc(hidden)]
+    fn editor_svg_cache(&self) -> Option<&crate::EditorSvgCache> {
+        None
+    }
+
     fn add_font(&mut self, filename: String, font_data: Arc<dyn AsRef<[u8]> + Sync + Send>);
 
     fn resolve_font(

@@ -1,7 +1,7 @@
 import * as React from "react";
 import { assets } from "../../services/FrameRenderer";
 import { useStudio } from "../../Studio";
-import type { TimelineRange } from "../../renderer";
+import type { AudioRange, TimelineRange } from "../../renderer";
 import { useSize } from "../useSize";
 import { Filmstrip } from "./Filmstrip";
 import { clamp, ruler, visibleScenes } from "./time";
@@ -37,7 +37,7 @@ function Waveform({
   vertical,
   start,
   span,
-}: Axis & { clip: TimelineRange }) {
+}: Axis & { clip: AudioRange }) {
   const { controller, video } = useStudio();
   const [ref, { width, height }] = useSize<HTMLCanvasElement>();
   React.useEffect(() => {
@@ -50,11 +50,13 @@ function Waveform({
     canvas.height = Math.round(height * devicePixelRatio);
     const length = vertical ? canvas.height : canvas.width;
     const size = vertical ? canvas.width : canvas.height;
+    const samplesPerFrame = ((clip.rate ?? 1) * buffer.sampleRate) / video.fps;
     const offset =
-      (Math.max(0, start - clip.start) * buffer.sampleRate) / video.fps;
+      (clip.offset ?? 0) * buffer.sampleRate +
+      Math.max(0, start - clip.start) * samplesPerFrame;
     const visible =
       Math.min(start + span, clip.end) - Math.max(start, clip.start);
-    const stride = (visible * buffer.sampleRate) / video.fps / length;
+    const stride = (visible * samplesPerFrame) / length;
     const channels = Array.from({ length: buffer.numberOfChannels }, (_, i) =>
       buffer.getChannelData(i)
     );
@@ -81,7 +83,7 @@ function Waveform({
 export const Tracks = React.memo(function Tracks(
   props: Axis & {
     length: number;
-    lanes: TimelineRange[][];
+    lanes: AudioRange[][];
     active: number;
     seek: (index: number) => void;
   }

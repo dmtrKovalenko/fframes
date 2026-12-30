@@ -12,7 +12,7 @@
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.1",
     "rsw-node": "^0.1.2",
-    "typescript": "^4.3.2",
+    "typescript": "4.9.5",
     "vite": "^5.4.2",
     "vite-plugin-rsw": "^1.6.3",
     "wasm-pack": "^0.12.1"

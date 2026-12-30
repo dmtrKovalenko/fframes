@@ -66,33 +66,30 @@ function MakePlayer(Wasm) {
   var beforeMute = {
     contents: level > 0 ? level : 60
   };
-  var initialVolume = Wasm.options.muted ? 0 : level;
   var clamp = function (param) {
     return clampFrame(Wasm.videoMeta, param);
   };
   var savedMagnet = Belt_Option.map(readNumber$1(pinKey), clamp);
   var initialFrame = savedMagnet !== undefined ? savedMagnet : Belt_Option.getWithDefault(Belt_Option.map(readNumber$1(frameKey), clamp), 0);
-  var volume = Wasm.videoMeta.hasAudio ? initialVolume : undefined;
   var initial_videoMeta = Wasm.videoMeta;
   var initial_looping = Wasm.options.loop;
   var initial_playbackRate = Wasm.options.playbackRate;
   var initial_svg = Curry._2(render, initialFrame, false);
+  var initial_volume = Wasm.options.muted ? 0 : level;
   var initial = {
     videoMeta: initial_videoMeta,
     frame: initialFrame,
-    startPlayingFrame: initialFrame,
     playState: /* Paused */1,
     looping: initial_looping,
     playbackRate: initial_playbackRate,
     svg: initial_svg,
-    volume: volume,
+    volume: initial_volume,
     magnet: savedMagnet
   };
   var PlayerState = {
     clamp: clamp,
     savedMagnet: savedMagnet,
     initialFrame: initialFrame,
-    volume: volume,
     initial: initial
   };
   var include = UseObservable.Pubsub({
@@ -103,8 +100,7 @@ function MakePlayer(Wasm) {
   var recordFrame = function (frame) {
     return remember$1(frameKey, frame);
   };
-  var reducer = function (action) {
-    var state = Curry._1(get, undefined);
+  var reducer = function (state, action) {
     var playing = state.playState === /* Playing */0;
     if (typeof action === "number") {
       switch (action) {
@@ -112,7 +108,6 @@ function MakePlayer(Wasm) {
             return {
                     videoMeta: state.videoMeta,
                     frame: state.frame,
-                    startPlayingFrame: state.frame,
                     playState: /* Playing */0,
                     looping: state.looping,
                     playbackRate: state.playbackRate,
@@ -121,24 +116,32 @@ function MakePlayer(Wasm) {
                     magnet: state.magnet
                   };
         case /* Pause */1 :
-            var svg = playing ? Curry._2(render, state.frame, false) : state.svg;
             return {
                     videoMeta: state.videoMeta,
                     frame: state.frame,
-                    startPlayingFrame: state.startPlayingFrame,
                     playState: /* Paused */1,
                     looping: state.looping,
                     playbackRate: state.playbackRate,
-                    svg: svg,
+                    svg: Curry._2(render, state.frame, false),
                     volume: state.volume,
                     magnet: state.magnet
                   };
-        case /* SetMagnet */2 :
+        case /* PauseOnError */2 :
+            return {
+                    videoMeta: state.videoMeta,
+                    frame: state.frame,
+                    playState: /* Paused */1,
+                    looping: state.looping,
+                    playbackRate: state.playbackRate,
+                    svg: state.svg,
+                    volume: state.volume,
+                    magnet: state.magnet
+                  };
+        case /* SetMagnet */3 :
             if (state.magnet === state.frame) {
               return {
                       videoMeta: state.videoMeta,
                       frame: state.frame,
-                      startPlayingFrame: state.startPlayingFrame,
                       playState: state.playState,
                       looping: state.looping,
                       playbackRate: state.playbackRate,
@@ -150,7 +153,6 @@ function MakePlayer(Wasm) {
               return {
                       videoMeta: state.videoMeta,
                       frame: state.frame,
-                      startPlayingFrame: state.startPlayingFrame,
                       playState: state.playState,
                       looping: state.looping,
                       playbackRate: state.playbackRate,
@@ -165,10 +167,12 @@ function MakePlayer(Wasm) {
       switch (action.TAG | 0) {
         case /* Seek */0 :
             var frame = action._0;
+            if (playing) {
+              Curry._2(Wasm.notify, "seek", frame);
+            }
             return {
                     videoMeta: state.videoMeta,
                     frame: frame,
-                    startPlayingFrame: frame,
                     playState: state.playState,
                     looping: state.looping,
                     playbackRate: state.playbackRate,
@@ -181,7 +185,6 @@ function MakePlayer(Wasm) {
             return {
                     videoMeta: state.videoMeta,
                     frame: frame$1,
-                    startPlayingFrame: state.startPlayingFrame,
                     playState: state.playState,
                     looping: state.looping,
                     playbackRate: state.playbackRate,
@@ -190,44 +193,20 @@ function MakePlayer(Wasm) {
                     magnet: state.magnet
                   };
         case /* Refresh */2 :
-            var meta = action._0;
-            if (meta === state.videoMeta) {
-              return {
-                      videoMeta: state.videoMeta,
-                      frame: state.frame,
-                      startPlayingFrame: state.startPlayingFrame,
-                      playState: state.playState,
-                      looping: state.looping,
-                      playbackRate: state.playbackRate,
-                      svg: Curry._2(render, state.frame, playing),
-                      volume: state.volume,
-                      magnet: state.magnet
-                    };
-            }
-            var frame$2 = clampFrame(meta, state.frame);
-            var match = meta.hasAudio;
-            var match$1 = state.volume;
-            var volume = match ? (
-                match$1 !== undefined ? match$1 : initialVolume
-              ) : undefined;
             return {
-                    videoMeta: meta,
-                    frame: frame$2,
-                    startPlayingFrame: frame$2,
+                    videoMeta: state.videoMeta,
+                    frame: state.frame,
                     playState: state.playState,
                     looping: state.looping,
                     playbackRate: state.playbackRate,
-                    svg: Curry._2(render, frame$2, playing),
-                    volume: volume,
-                    magnet: Belt_Option.map(state.magnet, (function (param) {
-                            return clampFrame(meta, param);
-                          }))
+                    svg: Curry._2(render, state.frame, playing),
+                    volume: state.volume,
+                    magnet: state.magnet
                   };
         case /* SetLoop */3 :
             return {
                     videoMeta: state.videoMeta,
                     frame: state.frame,
-                    startPlayingFrame: state.startPlayingFrame,
                     playState: state.playState,
                     looping: action._0,
                     playbackRate: state.playbackRate,
@@ -239,7 +218,6 @@ function MakePlayer(Wasm) {
             return {
                     videoMeta: state.videoMeta,
                     frame: state.frame,
-                    startPlayingFrame: state.frame,
                     playState: state.playState,
                     looping: state.looping,
                     playbackRate: action._0,
@@ -248,23 +226,20 @@ function MakePlayer(Wasm) {
                     magnet: state.magnet
                   };
         case /* SetMuted */5 :
-            var volume$1 = action._0 ? 0 : beforeMute.contents;
             return {
                     videoMeta: state.videoMeta,
                     frame: state.frame,
-                    startPlayingFrame: state.startPlayingFrame,
                     playState: state.playState,
                     looping: state.looping,
                     playbackRate: state.playbackRate,
                     svg: state.svg,
-                    volume: volume$1,
+                    volume: action._0 ? 0 : beforeMute.contents,
                     magnet: state.magnet
                   };
         case /* SetVolume */6 :
             return {
                     videoMeta: state.videoMeta,
                     frame: state.frame,
-                    startPlayingFrame: state.startPlayingFrame,
                     playState: state.playState,
                     looping: state.looping,
                     playbackRate: state.playbackRate,
@@ -276,10 +251,10 @@ function MakePlayer(Wasm) {
       }
     }
   };
-  var onFrame = function (dispatch, secondsFromStart) {
+  var onFrame = function (dispatch, startFrame, secondsFromStart) {
     var meta = Curry._1(get, undefined).videoMeta;
     var lastFrame = meta.durationInFrames - 1 | 0;
-    var nextFrame = Math.floor(secondsFromStart * meta.fps + Curry._1(get, undefined).startPlayingFrame);
+    var nextFrame = Math.floor(secondsFromStart * meta.fps + startFrame);
     if (nextFrame > lastFrame) {
       if (Curry._1(get, undefined).looping) {
         var pinned = Belt_Option.getWithDefault(Curry._1(get, undefined).magnet, 0);
@@ -290,13 +265,14 @@ function MakePlayer(Wasm) {
               _0: start + Caml_int32.mod_(nextFrame - start | 0, length) | 0
             });
       } else {
+        var session = AudioRuntime.generation.contents;
         if (Curry._1(get, undefined).frame !== lastFrame) {
           Curry._1(dispatch, {
                 TAG: /* NewFrame */1,
                 _0: lastFrame
               });
         }
-        if (Curry._1(get, undefined).playState === /* Playing */0) {
+        if (session === AudioRuntime.generation.contents && Curry._1(get, undefined).playState === /* Playing */0) {
           Curry._1(dispatch, /* Pause */1);
           Curry._2(Wasm.notify, "ended", lastFrame);
         }
@@ -311,9 +287,9 @@ function MakePlayer(Wasm) {
     return Curry._1(get, undefined).playState === /* Playing */0;
   };
   var startPlaying = function (dispatch, frame) {
-    Belt_Option.forEach(Curry._1(get, undefined).volume, AudioRuntime.setVolume);
+    Curry._1(AudioRuntime.setVolume, Curry._1(get, undefined).volume);
     return Curry._4(AudioRuntime.startAnimation, (function (param) {
-                  return onFrame(dispatch, param);
+                  return onFrame(dispatch, frame, param);
                 }), frame, Curry._1(get, undefined).videoMeta, Curry._1(get, undefined).playbackRate);
   };
   var dispatch = function (_action) {
@@ -344,26 +320,22 @@ function MakePlayer(Wasm) {
               exit = 1;
               break;
           case /* Pause */1 :
-              if (state.playState === /* Paused */1) {
-                return ;
-              }
-              exit = 1;
-              break;
-          default:
-            exit = 1;
-        }
-      } else {
-        switch (action.TAG | 0) {
-          case /* SetMuted */5 :
-          case /* SetVolume */6 :
+          case /* PauseOnError */2 :
               exit$1 = 2;
               break;
           default:
             exit = 1;
         }
+      } else if (action.TAG === /* SetRate */4) {
+        if (action._0 === state.playbackRate) {
+          return ;
+        }
+        exit = 1;
+      } else {
+        exit = 1;
       }
       if (exit$1 === 2) {
-        if (state.volume === undefined) {
+        if (state.playState === /* Paused */1) {
           return ;
         }
         exit = 1;
@@ -390,39 +362,70 @@ function MakePlayer(Wasm) {
               action$1 = action;
           }
         }
-        try {
-          var next = reducer(action$1);
-          Curry._1(set, next);
-          if (next.videoMeta !== state.videoMeta) {
-            Curry._1(AudioRuntime.stop, undefined);
-            Curry._1(AudioRuntime.releaseMixer, undefined);
+        var current;
+        if (typeof action$1 === "number" || action$1.TAG !== /* Refresh */2) {
+          current = state;
+        } else {
+          var meta = action$1._0;
+          if (meta !== state.videoMeta) {
+            var frame = state.magnet;
+            current = {
+              videoMeta: meta,
+              frame: clampFrame(meta, state.frame),
+              playState: state.playState,
+              looping: state.looping,
+              playbackRate: state.playbackRate,
+              svg: state.svg,
+              volume: state.volume,
+              magnet: frame !== undefined ? clampFrame(meta, frame) : undefined
+            };
+          } else {
+            current = state;
           }
+        }
+        try {
+          if (action$1 === /* Pause */1 || action$1 === /* PauseOnError */2) {
+            Curry._1(AudioRuntime.stop, undefined);
+          }
+          var changed = current.videoMeta !== state.videoMeta;
+          if (changed) {
+            Curry._1(AudioRuntime.resetMixer, undefined);
+          }
+          var next = reducer(current, action$1);
+          Curry._1(set, next);
           var restart;
           if (typeof action$1 === "number") {
-            restart = action$1 === /* Play */0 ? true : next.videoMeta !== state.videoMeta;
+            restart = action$1 === /* Play */0 ? true : false;
           } else {
             switch (action$1.TAG | 0) {
+              case /* Refresh */2 :
+                  restart = next.frame !== state.frame || next.videoMeta.fps !== state.videoMeta.fps;
+                  break;
               case /* Seek */0 :
+              case /* SetRate */4 :
                   restart = true;
                   break;
-              case /* SetRate */4 :
-                  restart = next.playbackRate !== state.playbackRate;
-                  break;
               default:
-                restart = next.videoMeta !== state.videoMeta;
+                restart = false;
             }
           }
-          if (next.playState === /* Playing */0 && restart) {
-            startPlaying(dispatch, next.frame);
+          if (next.playState === /* Playing */0) {
+            if (restart) {
+              startPlaying(dispatch, next.frame);
+            } else if (changed) {
+              Curry._1(AudioRuntime.setVolume, next.volume);
+              Curry._1(AudioRuntime.refreshAudio, next.videoMeta);
+            }
+
           }
           var exit$2 = 0;
           if (typeof action$1 === "number") {
             switch (action$1) {
               case /* Pause */1 :
-                  Curry._1(AudioRuntime.stop, undefined);
+              case /* PauseOnError */2 :
                   remember$1(frameKey, next.frame);
                   break;
-              case /* SetMagnet */2 :
+              case /* SetMagnet */3 :
                   remember$1(pinKey, next.magnet);
                   break;
               default:
@@ -434,9 +437,9 @@ function MakePlayer(Wasm) {
                   remember$1(frameKey, next.frame);
                   break;
               case /* NewFrame */1 :
-                  var frame = action$1._0;
-                  if (Caml_int32.mod_(frame, next.videoMeta.fps) === 0) {
-                    remember$1(frameKey, frame);
+                  var frame$1 = action$1._0;
+                  if (Caml_int32.mod_(frame$1, next.videoMeta.fps) === 0) {
+                    remember$1(frameKey, frame$1);
                   }
                   break;
               case /* SetMuted */5 :
@@ -448,13 +451,11 @@ function MakePlayer(Wasm) {
             }
           }
           if (exit$2 === 2) {
-            Belt_Option.forEach(next.volume, (function (volume) {
-                    if (volume > 0) {
-                      beforeMute.contents = volume;
-                    }
-                    Curry._1(AudioRuntime.setVolume, volume);
-                    return remember$1("ffvolume", volume);
-                  }));
+            if (next.volume > 0) {
+              beforeMute.contents = next.volume;
+            }
+            Curry._1(AudioRuntime.setVolume, next.volume);
+            remember$1("ffvolume", next.volume);
           }
           if (state.frame !== next.frame) {
             Curry._2(Wasm.notify, "frame", next.frame);
@@ -470,18 +471,20 @@ function MakePlayer(Wasm) {
           if (error.RE_EXN_ID === Js_exn.$$Error) {
             Curry._1(AudioRuntime.stop, undefined);
             Curry._1(set, {
-                  videoMeta: state.videoMeta,
-                  frame: state.frame,
-                  startPlayingFrame: state.startPlayingFrame,
+                  videoMeta: current.videoMeta,
+                  frame: current.frame,
                   playState: /* Paused */1,
-                  looping: state.looping,
-                  playbackRate: state.playbackRate,
-                  svg: state.svg,
-                  volume: state.volume,
-                  magnet: state.magnet
+                  looping: current.looping,
+                  playbackRate: current.playbackRate,
+                  svg: current.svg,
+                  volume: current.volume,
+                  magnet: current.magnet
                 });
+            if (state.frame !== current.frame) {
+              Curry._2(Wasm.notify, "frame", current.frame);
+            }
             if (state.playState === /* Playing */0) {
-              Curry._2(Wasm.notify, "pause", state.frame);
+              Curry._2(Wasm.notify, "pause", current.frame);
             }
             return Curry._1(Wasm.onError, error._1);
           }
@@ -501,7 +504,6 @@ function MakePlayer(Wasm) {
           render: render,
           level: level,
           beforeMute: beforeMute,
-          initialVolume: initialVolume,
           PlayerState: PlayerState,
           mutableState: include.mutableState,
           listeners: include.listeners,

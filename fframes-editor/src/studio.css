@@ -415,6 +415,9 @@
   display: block;
   pointer-events: none;
 }
+:where(.ff-preview [data-ff-font]) {
+  font-family: var(--ff-family);
+}
 .ff-flash {
   display: grid;
   place-items: center;

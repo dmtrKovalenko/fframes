@@ -1,4 +1,4 @@
-import type { TimelineRange, VideoMeta } from "../../renderer";
+import type { AudioRange, VideoMeta } from "../../renderer";
 
 // Preserve the complete timeline in metadata. Only a choice of scenes needs a lane.
 export function visibleScenes(video: VideoMeta) {
@@ -18,8 +18,8 @@ export function clamp(value: number, min: number, max: number) {
 }
 
 // As in the native player, overlap creates a new lane. Adjacent clips share one.
-export function packAudio(clips: TimelineRange[]) {
-  const lanes: TimelineRange[][] = [];
+export function packAudio(clips: AudioRange[]) {
+  const lanes: AudioRange[][] = [];
   for (const clip of [...clips].sort((a, b) => a.start - b.start)) {
     if (clip.end <= clip.start) continue;
     const lane = lanes.find(items => items[items.length - 1].end <= clip.start);

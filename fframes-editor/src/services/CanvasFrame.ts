@@ -1,19 +1,27 @@
 import type { FontInfo } from "../renderer";
 
-export type Fonts = ReadonlyMap<string, { info: FontInfo }>;
+export type Fonts = ReadonlyMap<string, { info: FontInfo; face: FontFace }>;
 
 // Canvas has no font-synthesis property and fakes bold when a family has no
 // heavy face. Ask for the face that the player and the native renderer use.
-function fontWeight(value: string, family: string, fonts?: Fonts) {
+function resolveFont(value: string, family: string, fonts: Fonts) {
   const weight =
     value === "bold" ? 700 : value === "normal" ? 400 : Number(value);
-  const faces = Array.from(fonts?.values() ?? [], font => font.info).filter(
-    info => info.name.toLowerCase() === family.toLowerCase()
+  const faces = Array.from(fonts.values()).filter(
+    ({ info }) => info.name.toLowerCase() === family.toLowerCase()
   );
-  const upright = faces.filter(info => info.style.toLowerCase() === "normal");
-  if (!faces.length) return weight;
+  if (!faces.length) return { weight, family };
+  const upright = faces.filter(
+    ({ info }) => info.style.toLowerCase() === "normal"
+  );
   const usable = upright.length ? upright : faces;
-  return Math.min(weight, Math.max(...usable.map(info => info.weight)));
+  return {
+    weight: Math.min(
+      weight,
+      Math.max(...usable.map(({ info }) => info.weight))
+    ),
+    family: usable[0].face.family,
+  };
 }
 
 const common = ["id", "transform", "opacity", "clip-path"];
@@ -90,7 +98,7 @@ export class CanvasPainter {
 
   constructor(
     private readonly frames: ReadonlyMap<string, HTMLCanvasElement>,
-    private readonly fonts?: Fonts
+    private readonly fonts: Fonts
   ) {}
 
   /** Whether paint() can draw the element. Nothing is drawn. */
@@ -127,7 +135,7 @@ export class CanvasPainter {
     return false;
   }
 
-  private supported(element: Element) {
+  supported(element: Element) {
     const allowed = attributes.get(element.localName);
     if (!allowed) return this.fail(element);
     const other = element.getAttributeNames().find(name => !allowed.has(name));
@@ -185,14 +193,15 @@ export class CanvasPainter {
       canvas.height = height;
       layer = this.layers[this.depth] = canvas.getContext("2d")!;
     }
-    layer.setTransform(1, 0, 0, 1, 0, 0);
     layer.clearRect(0, 0, width, height);
-    layer.setTransform(ctx.getTransform());
+    layer.save();
     this.depth++;
     try {
+      layer.setTransform(ctx.getTransform());
       if (!draw(layer)) return false;
     } finally {
       this.depth--;
+      layer.restore();
     }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(layer.canvas, 0, 0);
@@ -207,19 +216,18 @@ export class CanvasPainter {
     if (
       !clip ||
       clip.localName !== "clipPath" ||
+      // SVG unions the children. A compound canvas path can cancel overlaps.
+      clip.childElementCount !== 1 ||
       clip.getAttributeNames().some(name => name !== "id")
     )
       return false;
-    const path = new Path2D();
-    for (const shape of Array.from(clip.children)) {
-      const own = geometry[shape.localName];
-      const allowed = ["id", "fill", ...(own ?? [])];
-      if (!own || shape.getAttributeNames().some(n => !allowed.includes(n)))
-        return false;
-      const outline = this.outline(shape);
-      if (!outline) return false;
-      path.addPath(outline);
-    }
+    const shape = clip.firstElementChild!;
+    const own = geometry[shape.localName];
+    if (!Array.isArray(own)) return false;
+    const allowed = ["id", "fill", ...own];
+    if (shape.getAttributeNames().some(n => !allowed.includes(n))) return false;
+    const path = this.outline(shape);
+    if (!path) return false;
     ctx.clip(path);
     return true;
   }
@@ -344,7 +352,8 @@ export class CanvasPainter {
     if (!/^(normal|bold|[1-9]\d{0,2}|1000)$/.test(weight))
       return this.fail(element, "font-weight");
     const align = element.getAttribute("text-anchor");
-    ctx.font = `${fontWeight(weight, family, this.fonts)} ${size}px ${JSON.stringify(family)}`;
+    const font = resolveFont(weight, family, this.fonts);
+    ctx.font = `${font.weight} ${size}px ${JSON.stringify(font.family)}`;
     // Other modes draw heavier glyphs than SVG text. Missing in older TypeScript DOM types.
     Object.assign(ctx, { textRendering: "geometricPrecision" });
     ctx.textAlign =

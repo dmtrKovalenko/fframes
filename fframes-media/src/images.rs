@@ -52,6 +52,9 @@ pub struct ImageData<'a> {
     /// base64, blob, url, etc
     #[cfg(target_arch = "wasm32")]
     web_source_data: OwnedSharedString,
+    /// Encoded file bytes for a browser blob URL. Shared by render snapshots.
+    #[cfg(target_arch = "wasm32")]
+    pub web_bytes: Option<Arc<[u8]>>,
     #[cfg(target_arch = "wasm32")]
     _marker: std::marker::PhantomData<&'a ()>,
 
@@ -168,7 +171,8 @@ impl ImageData<'_> {
             filename,
             metadata,
             web_url: file_url,
-            web_source_data: data.clone(),
+            web_source_data: data,
+            web_bytes: None,
             #[cfg(feature = "exif")]
             exif_data: Arc::new(std::sync::OnceLock::new()),
             _marker: std::marker::PhantomData,
@@ -186,6 +190,9 @@ impl ImageData<'_> {
 
     #[cfg(target_arch = "wasm32")]
     pub fn get_container_bytes(&self) -> crate::Result<Cow<'_, [u8]>> {
+        if let Some(bytes) = &self.web_bytes {
+            return Ok(Cow::Borrowed(bytes));
+        }
         web_image_bytes(self.web_source_data.as_str())
     }
 

@@ -91,8 +91,8 @@ let make = (
     <div className="ff-actions">
       <PlaybackFps frame=player.frame playing fps />
       tools
-      {switch player.volume {
-      | Some(volume) =>
+      {if player.videoMeta.hasAudio {
+        let volume = player.volume
         <div className="ff-volume">
           <IconButton
             label={volume === 0 ? "Unmute" : "Mute"} onClick={() => dispatch(SetMuted(volume > 0))}>
@@ -110,7 +110,8 @@ let make = (
             />
           </div>
         </div>
-      | None => React.null
+      } else {
+        React.null
       }}
       {fullscreen
         ? React.null

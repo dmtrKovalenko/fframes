@@ -154,10 +154,10 @@ export function StudioView(props: Props) {
   }, [flash]);
 
   function isFullscreen() {
-    const scope = root.current?.getRootNode();
+    const scope = studio.mount.getRootNode();
     return (
       (scope instanceof ShadowRoot ? scope : document).fullscreenElement ===
-      root.current
+      studio.mount
     );
   }
   function toggleFullscreen() {
@@ -165,8 +165,8 @@ export function StudioView(props: Props) {
       void document.exitFullscreen();
     } else if (fullscreen) {
       setFullscreen(false);
-    } else if (document.fullscreenEnabled && root.current?.requestFullscreen) {
-      void root.current.requestFullscreen().catch(() => setFullscreen(true));
+    } else if (document.fullscreenEnabled && studio.mount.requestFullscreen) {
+      void studio.mount.requestFullscreen().catch(() => setFullscreen(true));
     } else {
       setFullscreen(true);
     }

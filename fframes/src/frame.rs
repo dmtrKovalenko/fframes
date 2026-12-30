@@ -511,7 +511,7 @@ impl Frame {
     /// a part of a file, use [`Clip`](crate::Clip).
     ///
     /// Returns `None` if the file is not found, `seconds` is after its last frame, or the
-    /// frame fails to decode. The editor decodes on the grid of the video's fps and shows
+    /// frame fails to decode. The editor samples the source at the requested time and shows
     /// `editor_fallback_image` until the frame is decoded.
     pub fn video_frame_at<'f>(
         &self,

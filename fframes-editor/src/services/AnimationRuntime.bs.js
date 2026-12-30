@@ -16,6 +16,10 @@ function playMix(prim0, prim1, prim2, prim3, prim4, prim5) {
   return AudioMixer.playMix(prim0, prim1, prim2, prim3, prim4, prim5);
 }
 
+function playClip(prim0, prim1, prim2, prim3, prim4, prim5, prim6, prim7) {
+  return AudioMixer.playClip(prim0, prim1, prim2, prim3, prim4, prim5, prim6, prim7);
+}
+
 function Make(Wasm) {
   var rafId = {
     contents: undefined
@@ -37,6 +41,14 @@ function Make(Wasm) {
   };
   var cached = {
     contents: undefined
+  };
+  var scheduleAudio = {
+    contents: undefined
+  };
+  var refreshAudio = function (meta) {
+    return Belt_Option.forEach(scheduleAudio.contents, (function (schedule) {
+                  return Curry._1(schedule, meta);
+                }));
   };
   var releaseMixer = function (param) {
     Belt_Option.forEach(cached.contents, (function (param) {
@@ -92,6 +104,17 @@ function Make(Wasm) {
     sources.contents = [];
 
   };
+  var detachAudio = function (param) {
+    Belt_Option.forEach(output.contents, (function (param) {
+            param[0].onstatechange = undefined;
+
+          }));
+    return stopAudio(undefined);
+  };
+  var resetMixer = function (param) {
+    detachAudio(undefined);
+    return releaseMixer(undefined);
+  };
   var stop = function (param) {
     generation.contents = generation.contents + 1 | 0;
     Belt_Option.forEach(rafId.contents, (function (prim) {
@@ -99,11 +122,8 @@ function Make(Wasm) {
 
           }));
     rafId.contents = undefined;
-    Belt_Option.forEach(output.contents, (function (param) {
-            param[0].onstatechange = undefined;
-
-          }));
-    return stopAudio(undefined);
+    scheduleAudio.contents = undefined;
+    return detachAudio(undefined);
   };
   var dispose = function (param) {
     stop(undefined);
@@ -135,36 +155,30 @@ function Make(Wasm) {
   };
   var scheduleLegacy = function (ctx, gain, video, position, rate) {
     var time = ctx.currentTime;
+    var endTime = video.durationInFrames / video.fps;
     sources.contents = Belt_Array.keepMap(Belt_Option.getWithDefault(Caml_option.nullable_to_opt(video.audioMap), []), (function (track) {
-            var start = track.start / video.fps;
-            var from = Math.max(position, start);
-            var duration = track.end / video.fps - from;
             var match = Belt_MapString.get(Wasm.media, track.name);
-            if (match === undefined) {
-              return ;
+            if (match !== undefined && match.TAG === /* Audio */5) {
+              return playClip(track, match._0.audioData, gain, video.fps, position, endTime, rate, time);
             }
-            if (match.TAG !== /* Audio */5) {
-              return ;
-            }
-            var info = match._0;
-            if (!(duration > 0 && from - start < info.duration)) {
-              return ;
-            }
-            var source = ctx.createBufferSource();
-            source.playbackRate.value = rate;
-            source.buffer = info.audioData;
-            source.connect(gain);
-            source.start(time + (from - position) / rate, from - start, duration);
-            return Caml_option.some(source);
+
           }));
 
   };
   var startAnimation = function (onFrame, currentFrame, videoMeta, rate) {
     stop(undefined);
     var session = generation.contents;
-    var start = performance.now();
+    var start = {
+      contents: undefined
+    };
     var elapsed = function (param) {
-      return (performance.now() - start) / 1000 * rate;
+      var origin = start.contents;
+      if (origin !== undefined) {
+        return (performance.now() - origin) / 1000 * rate;
+      } else {
+        start.contents = performance.now();
+        return 0;
+      }
     };
     var tick = function (_timestamp) {
       if (session !== generation.contents) {
@@ -182,43 +196,56 @@ function Make(Wasm) {
       }
 
     };
-    rafId.contents = Caml_option.some(requestAnimationFrame(tick));
-    if (!videoMeta.hasAudio) {
-      return ;
-    }
-    try {
-      var match = audioOutput(undefined);
-      var gain = match[1];
-      var ctx = match[0];
-      var syncAudio = function (param) {
-        if (session !== generation.contents) {
-          return ;
-        }
-        stopAudio(undefined);
-        if (ctx.state !== "running") {
-          return ;
-        }
-        var mixer = mixerFor(videoMeta);
-        var position = currentFrame / videoMeta.fps + elapsed(undefined);
-        if (mixer !== undefined) {
-          stopMix.contents = playMix(Caml_option.valFromOption(mixer), ctx, gain, videoMeta, position, rate);
-          return ;
-        } else {
-          return scheduleLegacy(ctx, gain, videoMeta, position, rate);
-        }
-      };
-      ctx.onstatechange = syncAudio;
-      if (ctx.state === "running") {
-        return syncAudio(undefined);
-      } else {
-        return unlock(ctx);
+    var schedule = function (videoMeta) {
+      if (!videoMeta.hasAudio) {
+        return ;
       }
+      try {
+        var match = audioOutput(undefined);
+        var gain = match[1];
+        var ctx = match[0];
+        var mixer = mixerFor(videoMeta);
+        var running = {
+          contents: false
+        };
+        var syncAudio = function (param) {
+          var active = ctx.state === "running";
+          if (!(session === generation.contents && active !== running.contents)) {
+            return ;
+          }
+          running.contents = active;
+          stopAudio(undefined);
+          if (!active) {
+            return ;
+          }
+          var position = currentFrame / videoMeta.fps + elapsed(undefined);
+          if (mixer !== undefined) {
+            stopMix.contents = playMix(Caml_option.valFromOption(mixer), ctx, gain, videoMeta, position, rate);
+            return ;
+          } else {
+            return scheduleLegacy(ctx, gain, videoMeta, position, rate);
+          }
+        };
+        ctx.onstatechange = syncAudio;
+        if (ctx.state === "running") {
+          return syncAudio(undefined);
+        } else {
+          return unlock(ctx);
+        }
+      }
+      catch (raw_error){
+        var error = Caml_js_exceptions.internalToOCamlException(raw_error);
+        console.warn("Cannot start preview audio", error);
+        return ;
+      }
+    };
+    scheduleAudio.contents = schedule;
+    schedule(videoMeta);
+    if (Belt_Option.isNone(start.contents)) {
+      start.contents = performance.now();
     }
-    catch (raw_error){
-      var error = Caml_js_exceptions.internalToOCamlException(raw_error);
-      console.warn("Cannot start preview audio", error);
-      return ;
-    }
+    rafId.contents = Caml_option.some(requestAnimationFrame(tick));
+
   };
   return {
           rafId: rafId,
@@ -228,11 +255,15 @@ function Make(Wasm) {
           volume: volume,
           generation: generation,
           cached: cached,
+          scheduleAudio: scheduleAudio,
+          refreshAudio: refreshAudio,
           releaseMixer: releaseMixer,
           mixerFor: mixerFor,
           unlock: unlock,
           setVolume: setVolume,
           stopAudio: stopAudio,
+          detachAudio: detachAudio,
+          resetMixer: resetMixer,
           stop: stop,
           dispose: dispose,
           audioOutput: audioOutput,
@@ -244,6 +275,7 @@ function Make(Wasm) {
 export {
   openMixer ,
   playMix ,
+  playClip ,
   Make ,
 
 }

@@ -31,7 +31,7 @@ function bridge() {
       if (name === "invalid.json") throw new Error("invalid cue timing");
       if (name === "transcript.json") return 0;
     },
-    add_lottie_source: () => 3.5,
+    add_lottie_source: name => (name === "broken.json" ? undefined : 3.5),
     prepare: () => ({ width: 640, height: 360, fps: 30, durationInFrames: 30 }),
   };
 }
@@ -69,6 +69,7 @@ test("failed assets leave preview usable and block incomplete renders", async t 
       "./font.ttf": "/missing",
       "./captions.json": "/unavailable",
       "./invalid.json": "/invalid",
+      "./broken.json": "/broken",
       "./good.vtt": "/good",
     },
   });
@@ -81,6 +82,7 @@ test("failed assets leave preview usable and block incomplete renders", async t 
     ["font.ttf", /HTTP 404/],
     ["captions.json", /HTTP 503/],
     ["invalid.json", /invalid cue timing/],
+    ["broken.json", /Lottie/],
   ]) {
     const asset = media.get(file);
     assert.equal(asset.tag, "Error");
@@ -89,7 +91,7 @@ test("failed assets leave preview usable and block incomplete renders", async t 
   assert.deepEqual(media.get("good.vtt"), { tag: "Subtitles", value: 2 });
   await assert.rejects(
     renderer.render({}),
-    /HTTP (404|503)|invalid cue timing/
+    /HTTP (404|503)|invalid cue timing|Lottie/
   );
   renderer.dispose();
   const retry = createRenderer(controller, {
@@ -127,4 +129,66 @@ test("caption documents, including empty tracks, stay distinct from Lottie", asy
     value: 0,
   });
   assert.deepEqual(media.get("intro.json"), { tag: "Lottie", value: 3.5 });
+});
+
+test("slow shader frames advance and a seek discards only pending draws", t => {
+  const { shaders } = assets(bridge());
+  const loads = new Map();
+  globalThis.Image = class extends EventTarget {
+    complete = false;
+    naturalWidth = 1;
+    set src(url) {
+      loads.set(Number(url), () => {
+        this.complete = true;
+        this.dispatchEvent(new Event("load"));
+      });
+    }
+  };
+  t.after(() => {
+    shaders.dispose();
+    delete globalThis.Image;
+  });
+  shaders.create = () => ({
+    draw: ({ frame }) => ({ toDataURL: () => String(frame) }),
+    dispose() {},
+  });
+  const size = { baseVal: { value: 8 } };
+  const image = {
+    href: {},
+    width: size,
+    height: size,
+    hasAttribute: () => true,
+    remove() {},
+  };
+  const root = { querySelectorAll: () => [image] };
+  function show(frame, inputs = [frame]) {
+    image.href.baseVal = "fframes:shader-0";
+    const draw = {
+      shader: "test",
+      frame,
+      uniforms: inputs.map((input, i) => ["channel" + i, String(input)]),
+    };
+    shaders.capture(root, { take_shader_draws: () => [draw] });
+    shaders.preview(root, true, () => {});
+    return image.href.baseVal;
+  }
+  // All these inputs have left the shared image cache before decoding.
+  for (let i = 0; i < 160; i++) show(i);
+  loads.get(1)();
+  assert.equal(show(160), "1");
+  loads.get(51)();
+  loads.get(31)();
+  assert.equal(show(161), "51");
+  shaders.seek();
+  loads.get(102)();
+  assert.equal(show(500), "51");
+  loads.get(500)();
+  assert.equal(show(501), "500");
+  // A stalled input shared by newer draws must not hide a complete pair.
+  show(502, [600, 601]);
+  show(503, [600, 602]);
+  show(504, [601, 602]);
+  loads.get(600)();
+  loads.get(601)();
+  assert.equal(show(505), "502");
 });

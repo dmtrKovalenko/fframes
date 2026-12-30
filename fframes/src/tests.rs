@@ -115,6 +115,52 @@ fn test_audio_map_resolve() {
 }
 
 #[test]
+fn timeline_reads_each_stream_duration_from_the_same_file() {
+    use crate::media::{GeneralVideoFileMetadata, PreloadedAudioData, VideoMedia};
+    use crate::{AudioData, Duration, DynamicMediaProvider, Scenes, ScenesWithAudio, TimeBase};
+
+    let file = "clip.mp4";
+    let media = DynamicMediaProvider::default()
+        .with_audio(
+            file,
+            AudioData::Preloaded(PreloadedAudioData {
+                samples: vec![0.; 800].into(),
+                sample_rate: 100,
+                right: None,
+            }),
+        )
+        .with_video(
+            file,
+            VideoMedia {
+                path: file.into(),
+                metadata: Some(GeneralVideoFileMetadata {
+                    width: 16,
+                    height: 16,
+                    fps: 30.,
+                    duration: 10.,
+                }),
+            },
+        );
+    let timeline = crate::resolve_media_timeline::<AudioTimelineSamples>(
+        &(Duration::FromVideo(file) + Duration::FromAudio(file)),
+        &ScenesWithAudio::new(&Scenes::empty()),
+        &TimeBase {
+            fps: 30,
+            sample_rate: 100,
+        },
+        &AudioMap::from([(file, AudioTimestamp::Second(0.)..AudioTimestamp::Eof)]),
+        Some(&media),
+        |_| panic!("both streams are present"),
+    )
+    .unwrap();
+    assert_eq!(timeline.duration_in_frames, 18 * 30);
+    assert_eq!(
+        timeline.audio_map.unwrap().tracks()[0].range.end,
+        AudioTimelineSamples(800)
+    );
+}
+
+#[test]
 fn audio_map_collects_the_files_its_timestamps_measure() {
     use AudioTimestamp::{DurationOfAudio, Eof, Second};
 
@@ -186,7 +232,7 @@ mod embedded_audio_channels {
 /// (`time_base::seconds_to_frames`), so the same seconds are the same frames in each.
 #[test]
 fn seconds_are_the_same_frames_everywhere() {
-    let no_media = |_: &str| -> crate::error::Result<f64> { Ok(0.) };
+    let no_media = |_, _: &str| -> crate::error::Result<f64> { Ok(0.) };
     let frames = |seconds: f32, fps: usize| {
         crate::Duration::Seconds(seconds)
             .to_frames_async(fps, &AudioMap::none(), &no_media)

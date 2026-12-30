@@ -27,7 +27,7 @@ const mp4 = await renderer.render({ slug: "Ada!" });
 const webm = await renderer.render({ square: "#03b5b0" }, { format: "webm" });
 ```
 
-Each call returns a `Blob`. A renderer loads media once and snapshots the inputs for each job. Editing the player or starting another render leaves running jobs unchanged. Call `renderer.dispose()` when you finish with the project.
+Each call returns a `Blob`. A renderer loads media once and snapshots the inputs for each job. Editing the player or starting another render leaves running jobs unchanged. Use `await renderer.dispose()` when you finish with the project.
 
 ### Load the Rust implementation on demand
 
@@ -51,24 +51,28 @@ async function renderGreeting(slug: string) {
   try {
     return await renderer.render({ slug });
   } finally {
-    renderer.dispose();
+    await renderer.dispose();
   }
 }
 ```
 
-`loadRenderer` initializes the module, creates a bridge and waits for media and metadata. It owns the bridge, including cleanup on a failed load. To supply a bridge you already initialized, call `createRenderer(bridge, options)`, await `renderer.ready` for the timeline, and call `bridge.free()` after disposing the renderer.
+`loadRenderer` initializes the module, owns its bridge and waits for media registration. Parameterized projects resolve the timeline with each job's data, so you can register just the uploaded file and call `renderer.render({ file: "upload.mp4" })` even when the default file is absent. Await `player.ready` for the timeline with `initialValues`. Reading `renderer.ready` before mounting requests the default timeline.
+
+To supply a bridge you already initialized, call `createRenderer(bridge, options)`. Before calling `bridge.free()`, use `await renderer.dispose()` to let any pending WASM update finish.
 
 ### Define the inputs in Rust
 
 Enable `params` on `fframes` and `fframes-editor-controller`. Derive `clap::Args` on a [struct with defaults](../examples/hello-world/src/hello_world.rs). Pass `params = HelloWorldArgs, build = build_video` to `impl_wasm_bridge_for!`, create the bridge with `WasmBridge::from_params(&MEDIA)` and rebuild it.
 
-[TypeScript keys](../examples/hello-world/editor/renderer.ts) match long CLI names without `--`. Pass strings, finite numbers and booleans. Omitted fields use Rust defaults. The SDK serializes each edit or render in memory and Rust validates it through `fframes::params::from_json`. Read `renderer.defaults` and `renderer.parameters` for initial values, choices and slider bounds.
+[TypeScript keys](../examples/hello-world/editor/renderer.ts) match long CLI names without `--`. Pass strings, finite numbers and booleans. Use decimal strings for integers outside JavaScript's safe range. The SDK sends overrides to Rust in memory. Rust validates each edit or render and resolves omitted fields, including conditional defaults. Read `renderer.defaults` and `renderer.parameters` for initial values, choices and slider bounds.
 
 ## Add a player
 
 Install `react@19` and `react-dom@19`. Call `renderEditor(renderer)` for a form generated from the schema, or supply your own controls. The default player fills `#root`. To embed several players, give each its own container with a defined height and its own renderer. You can reuse the same imported WASM module.
 
 Clearing a text field sends an empty string. Use the field's **Unset** action to omit an optional input without changing other fields. In custom controls, call `update({ greeting: undefined })` to restore the Rust default.
+
+If an optional numeric parameter needs a unit such as `2s`, import `fframes::params::ArgExt` and use `#[arg(long, value_parser = seconds, text())]`. The editor sends the text to the parser and frame hooks receive the parsed number.
 
 ```tsx
 import { renderEditor, type ControlsProps } from "@fframes/editor";
@@ -105,10 +109,12 @@ const edited = await player.render();
 - To preselect a preset, pass its `values` object as `initialValues`. Choosing a preset replaces prior edits. `update(patch)` merges fields and `reset()` restores the initial values. Invalid edits keep the last valid preview and block rendering.
 - Use `play()`, `pause()` and `seek(frame)` after `ready`. Frames start at zero. Press `E` or `⌘B` to toggle the project panel and `?` for shortcuts. Zoom the timeline from the playback toolbar, which also shows measured and target FPS.
 - Pass `onFrame`, `onPlay`, `onPause` and `onEnded` to sync your own transport. Use `onRenderProgress` for progress from 0 to 1. A failed frame pauses playback and calls `onError`. Correct the input and call `play()` to resume.
+- `seek(frame)` moves the playhead immediately. While `player.buffering` is true, the preview is waiting for a video frame or shader image and may show the previous one. After a paused seek, wait for it to clear and for the browser to paint. Check `onError` for decode failures. Render jobs always wait for the exact frame.
 - Set `volume` (0 to 100), `muted`, `loop` and `playbackRate` at mount or call `setVolume`, `setMuted`, `setLoop` and `setPlaybackRate` during playback. These affect only the preview.
-- `player.getValues()` returns a copy. `player.render(options?)` and `player.renderTo(stream, options?)` use the current values. See [player types](src/Studio.tsx) for all options.
+- `player.getValues()` returns a copy of the current draft, including resolved defaults. Rust edits may coalesce during validation. Persist the accepted overrides from `onChange` and pass them back as `initialValues` so omitted fields keep following Rust's conditional defaults. Rejected edits stay in the panel for correction. A parser that accepts `"2s"` and produces `2` keeps `"2s"` for replay and supplies `2` to frame hooks after validation.
+- `player.render(options?)` and `player.renderTo(stream, options?)` capture the current inputs immediately. See [player types](src/Studio.tsx) for all options.
 
-Call `player.dispose()` to unmount the UI and cancel its jobs. A renderer passed to `renderEditor` can keep rendering independently. Dispose it when the project closes. If you pass a bridge directly to `renderEditor`, the player disposes its renderer and you still own the bridge.
+Call `player.dispose()` to unmount the UI and cancel its jobs immediately. A renderer passed to `renderEditor` can keep rendering independently. Dispose it when the project closes. If you passed a bridge directly to `renderEditor`, use `await player.dispose()` before freeing that bridge.
 
 To isolate CSS and SVG IDs from your page, mount inside a shadow root. Load the stylesheet in that root too. This example uses Vite's inline CSS import.
 
@@ -124,7 +130,7 @@ const player = renderEditor(renderer, { container, loop: false });
 
 ## Rendering options
 
-[RenderOptions](src/renderer.ts) apply to the player and standalone renderer. Mediabunny uses WebCodecs to encode MP4 with H.264 and AAC or WebM with VP9 and Opus. The browser must support the required encoders. The default Canvas path falls back to browser SVG decoding for complex frames. Set `renderer: "svg"` to force SVG.
+[RenderOptions](src/renderer.ts) apply to the player and standalone renderer. Mediabunny uses WebCodecs to encode MP4 with H.264 and AAC or WebM with VP9 and Opus. The browser must support the required encoders. Use WebM to preserve a transparent or translucent background. MP4 composites it over black. The default Canvas path falls back to browser SVG decoding for complex frames. Set `renderer: "svg"` to force SVG.
 
 Rebuilt bridges use the Rust audio mixer for playback and render, including per-track effects and the limiter. Each job has its own 48 kHz stereo mix, independent of preview volume. Older bridges use the Web Audio fallback.
 
@@ -155,7 +161,7 @@ async function renderClip(file: File) {
     try {
       return await video.render({});
     } finally {
-      video.dispose();
+      await video.dispose();
     }
   } finally {
     URL.revokeObjectURL(url);
@@ -181,10 +187,10 @@ const video = await loadRenderer<{ title: string; speed: number; tint: string }>
   { shaders: skiaShaders(kit) }
 );
 const mp4 = await video.render({ tint: "#007fff", speed: 1.5 });
-video.dispose();
+await video.dispose();
 ```
 
-Rust provides SkSL, frame timing and uniforms. The adapter compiles each shader once per project, sets `iResolution`, `iTime`, `iTimeDelta` and `iFrame`, then draws the result into its SVG image layer. Bind image or video inputs with `ShaderUniforms::image`. Automatic `uBackdrop` sampling is native-only. An absent backend or a compilation failure reports an error.
+Rust provides SkSL, frame timing and uniforms. The adapter sets `iResolution`, `iTime`, `iTimeDelta` and `iFrame`, then draws each shader into its SVG image layer. Bind image or video inputs with `ShaderUniforms::image`. Unbound image inputs are transparent. Automatic `uBackdrop` sampling is native-only. An absent backend or a compilation failure reports an error.
 
 The [Arm](../examples/arm) and [SVG in 3D](../examples/svg-in-3d) projects use the Rust software rasterizer in the browser. Playback and thumbnails reduce 3D detail. Pause for a sharper still. Encoded frames use the requested resolution and full shutter sampling. Complex 3D scenes can play below the project frame rate.
 

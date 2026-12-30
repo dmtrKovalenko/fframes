@@ -66,14 +66,17 @@ export const Filmstrip = React.memo(function Filmstrip({
         const ratio = Math.max(cw / tile.width, ch / tile.height);
         const sw = cw / ratio;
         const sh = ch / ratio;
+        const x = vertical ? 0 : from;
+        const y = vertical ? from : 0;
+        ctx.clearRect(x, y, cw, ch);
         ctx.drawImage(
           tile,
           (tile.width - sw) / 2,
           (tile.height - sh) / 2,
           sw,
           sh,
-          vertical ? 0 : from,
-          vertical ? from : 0,
+          x,
+          y,
           cw,
           ch
         );

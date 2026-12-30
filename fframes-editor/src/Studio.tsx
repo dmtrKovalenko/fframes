@@ -2,6 +2,7 @@ import * as React from "react";
 import type {
   RenderOptions,
   MediaOptions,
+  ParameterOverrides,
   RendererOptions,
   VideoMeta,
   VideoParameter,
@@ -35,16 +36,19 @@ export interface Playback extends PlaybackControls {
   readonly playing: boolean;
 }
 
-export interface EditorHandle<T extends object> extends PlaybackControls {
+export interface EditorHandle<T extends object, Patch = Partial<T>>
+  extends PlaybackControls {
   /** Resolves when the first frame is mounted and playback commands are available. */
   readonly ready: Promise<VideoMeta>;
-  /** Detach this player and cancel its jobs. An explicitly supplied renderer remains usable. */
-  dispose: () => void;
+  /** Whether the current frame awaits a video frame or shader image. Excludes prefetch. */
+  readonly buffering: boolean;
+  /** Detach immediately. Await before freeing a directly supplied bridge. A supplied renderer stays usable. */
+  dispose: () => Promise<void>;
   /** Shallow-merge a typed patch. Redraw the current frame and refresh thumbnails. */
-  update: (patch: Partial<T>) => void;
+  update: (patch: Patch) => void;
   /** Restore the values supplied at mount. */
   reset: () => void;
-  /** Copy the current values for persistence or a later renderer.render call. */
+  /** Copy the current draft, including unvalidated edits and original parser inputs. */
   getValues: () => T;
   /** Render a snapshot of the current player values, independent of playback position. */
   render: (options?: RenderOptions) => Promise<Blob>;
@@ -56,9 +60,9 @@ export interface EditorHandle<T extends object> extends PlaybackControls {
 }
 
 /** Props supplied to a custom React component in the left panel. */
-export interface ControlsProps<T extends object>
+export interface ControlsProps<T extends object, Patch = Partial<T>>
   extends Playback,
-    Pick<EditorHandle<T>, "update" | "reset" | "render" | "renderTo"> {
+    Pick<EditorHandle<T, Patch>, "update" | "reset" | "render" | "renderTo"> {
   /** Current player values. Apply changes through update. */
   readonly values: Readonly<T>;
   /** The Rust parameter schema. Use it to read labels, slider bounds and choices. */
@@ -107,7 +111,7 @@ export interface PlayerOptions<T extends object> {
   onPause?: () => void;
   /** Fired after the last frame when looping is disabled. */
   onEnded?: () => void;
-  /** A copy of the current draft after an edit, preset selection or reset. */
+  /** The latest accepted inputs for persistence. Rejected drafts never fire this callback. */
   onChange?: (values: T) => void;
   /** Loading, parameter, preview or render error. Expected cancellations are excluded. */
   onError?: (error: Error) => void;
@@ -124,12 +128,16 @@ export interface PlayerOptions<T extends object> {
 /** A player with Rust defaults accepts just the fields that should change. */
 export type ParameterizedPlayerOptions<T extends object> = Omit<
   PlayerOptions<T>,
-  "initialValues" | "presets"
+  "initialValues" | "presets" | "Controls" | "onChange"
 > & {
   /** Overrides applied to the Rust defaults on mount and reset. */
-  initialValues?: Partial<T>;
+  initialValues?: ParameterOverrides<T>;
   /** Each preset starts from the Rust defaults, independent of previous edits. */
-  presets?: readonly Preset<Partial<T>>[];
+  presets?: readonly Preset<ParameterOverrides<T>>[];
+  /** Only accepted overrides. Omitted fields keep following conditional defaults on reload. */
+  onChange?: (overrides: ParameterOverrides<T>) => void;
+  /** Custom controls can reset individual fields to their Rust defaults with undefined. */
+  Controls?: React.ComponentType<ControlsProps<T, ParameterOverrides<T>>>;
 };
 
 /** Combined settings for the convenience form renderEditor(bridge, options). */
@@ -149,6 +157,7 @@ export type EditorOptions = MediaOptions &
   };
 
 interface Studio {
+  mount: HTMLElement;
   embedded: boolean;
   title: string;
   logo: PlayerOptions<object>["logo"];
@@ -159,6 +168,7 @@ interface Studio {
   selectPreset: (index: number) => void;
   reset: () => void;
   refresh: React.MutableRefObject<(() => void) | null>;
+  pauseOnError: React.MutableRefObject<(() => void) | null>;
   refreshPanel: React.MutableRefObject<(() => void) | null>;
   refreshFilmstrip: React.MutableRefObject<(() => void) | null>;
   playback: React.MutableRefObject<Playback | null>;
@@ -188,12 +198,17 @@ export function useStudio() {
   return studio;
 }
 
-export function useRefresh(refresh: (video: VideoMeta) => void) {
+export function useRefresh(
+  refresh: (video: VideoMeta) => void,
+  pauseOnError: () => void
+) {
   const studio = useStudio();
   React.useLayoutEffect(() => {
     studio.refresh.current = () => refresh(studio.video);
+    studio.pauseOnError.current = pauseOnError;
     return () => {
       studio.refresh.current = null;
+      studio.pauseOnError.current = null;
     };
-  }, [studio, refresh]);
+  }, [studio, refresh, pauseOnError]);
 }

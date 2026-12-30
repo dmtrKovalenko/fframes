@@ -34,11 +34,12 @@ window.checkUniforms = () => {
   const ctx = canvas.getContext("2d");
   const draw = {
     shader: `uniform int iFrame; uniform int index; uniform float3 iResolution;
-      uniform float iTime; uniform float iTimeDelta; uniform shader photo;
+      uniform float iTime; uniform float iTimeDelta;
+      uniform/* child inputs */shader photo, overlay;
       half4 main(float2 p) {
         if (iFrame != 7 || index != 3 || iTime != 2.0 || iTimeDelta != 0.5 ||
             iResolution.x != 64.0 || iResolution.y != 32.0) return half4(1, 0, 0, 1);
-        return photo.eval(p);
+        return mix(photo.eval(p), half4(1, 0, 0, 1), overlay.eval(p).a);
       }`,
     uniforms: [
       ["index", 3],

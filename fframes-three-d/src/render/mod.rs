@@ -409,6 +409,7 @@ impl Renderer {
 
 /// The moments of a shutter that is centered on the frame, in `-0.5..0.5`.
 fn shutter_offsets(samples: usize) -> impl Iterator<Item = f32> {
+    let samples = samples.max(1);
     // Use the middle of the exposure during playback. A paused or encoded
     // frame still samples the whole shutter.
     #[cfg(target_arch = "wasm32")]
@@ -417,7 +418,6 @@ fn shutter_offsets(samples: usize) -> impl Iterator<Item = f32> {
     } else {
         samples
     };
-    let samples = samples.max(1);
     (0..samples).map(move |i| (i as f32 + 0.5) / samples as f32 - 0.5)
 }
 

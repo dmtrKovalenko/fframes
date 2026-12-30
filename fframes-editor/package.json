@@ -32,7 +32,7 @@
     "test:projects": "python3 tests/projects.py",
     "rescript:build": "rescript build -with-deps",
     "rescript:clean": "rescript clean -with-deps",
-    "test:types": "tsc --noEmit --strict --target esnext --moduleResolution nodenext --module nodenext --types react tests/renderer.types.ts"
+    "test:types": "tsc --noEmit --strict --exactOptionalPropertyTypes --target esnext --moduleResolution nodenext --module nodenext --types react tests/renderer.types.ts"
   },
   "dependencies": {
     "html-react-parser": "^5.2.2",
@@ -53,6 +53,7 @@
     "esbuild": "^0.25.1",
     "gentype": "^4.3.0",
     "minimp3-wasm": "^0.1.0",
+    "postcss": "^8.5.3",
     "react": "^19.x",
     "react-dom": "^19.x",
     "rescript": "*",

@@ -7,6 +7,14 @@ export interface TimelineRange {
   readonly end: number;
 }
 
+/** Start and end can be fractional frames. Older bridges use zero offset and normal speed. */
+export interface AudioRange extends TimelineRange {
+  /** Seconds skipped in the source before the clip starts. */
+  readonly offset?: number;
+  /** Source seconds played per second of timeline. */
+  readonly rate?: number;
+}
+
 /** The complete project timeline, including scenes hidden in the player. */
 export interface VideoMeta {
   /** Rust video type name. */
@@ -24,7 +32,7 @@ export interface VideoMeta {
   readonly durationInFrames: number;
   readonly hasAudio: boolean;
   /** Audio source filenames and their intervals on the video timeline. */
-  readonly audioMap: TimelineRange[] | null | undefined;
+  readonly audioMap: AudioRange[] | null | undefined;
   /** Changes with any setting of the audio mix, including levels and effects. */
   readonly audioKey?: string | undefined;
   /** Scene names and their intervals, which can overlap. */
@@ -53,6 +61,10 @@ export interface WasmController {
   prepare(fps?: number): Promise<VideoMeta>;
   /** Return the full-resolution SVG markup for a frame. */
   render_frame(frame: bigint): string;
+  /** Resolved parameter values as JSON, including conditional defaults, when available. */
+  parameter_values?(): string | undefined;
+  /** Original text for numeric controls with custom parsers, as a JSON object. */
+  parameter_text?(): string | undefined;
   /** Draw a preview. A moving preview can use cheaper 3D sampling than a paused frame. */
   render_player_frame?(frame: bigint, playing?: boolean): string;
   /** Return an SVG for a filmstrip sample at this frame. */
@@ -89,19 +101,23 @@ export interface WasmController {
   ): void;
   /** Allocate a fresh mixer for this bridge's current timeline. */
   create_audio_mixer?(skipMissing?: boolean): AudioMixer;
+  /** Supply a data URL or the original file bytes for synchronous Rust image reads. */
   add_image_source(
     name: string,
     url: string,
     width: number,
     height: number,
-    dataUrl?: string
+    dataUrl?: string,
+    bytes?: Uint8Array
   ): void;
+  /** Register a movie with its source clock, when known, for frame-accurate loops. */
   add_video_source_placeholder(
     name: string,
     path: string,
     width: number,
     height: number,
-    durationSeconds: number
+    durationSeconds: number,
+    ticksPerSecond?: number
   ): void;
   /** Register VTT or explicitly named caption JSON and return its cue count. */
   add_subtitles_source(name: string, content: string): number;
@@ -113,6 +129,11 @@ export interface WasmController {
 /** Scalar inputs accepted by the Rust Parameters API. Omit optional fields without a value. */
 export type ParameterValue = string | number | boolean;
 export type ParameterValues = Record<string, ParameterValue>;
+
+/** Omit a parameter or pass undefined to use its Rust default. */
+export type ParameterOverrides<T extends object> = {
+  [K in keyof T]?: T[K] | undefined;
+};
 
 /** Description of one Rust argument, using its CLI name (for example, "square-size"). */
 export interface VideoParameter {
@@ -139,7 +160,7 @@ export interface ParameterizedController extends WasmController {
   /** JSON with the same params array as the CLI's --params --json. */
   parameter_schema(): string;
   /** Validate and replace the live video, returning its updated timeline. */
-  update_params(json: string): Promise<VideoMeta>;
+  update_params(json: string, fps?: number): Promise<VideoMeta>;
   /** Allocate an independent video sharing the project's loaded media. */
   snapshot_params(json: string): WasmController & { free(): void };
 }
@@ -154,7 +175,7 @@ export interface VideoModule<C extends WasmController = WasmController> {
 
 /** Encoding options for a single call to render or renderTo, with or without a player. */
 export interface RenderOptions {
-  /** Container and codecs. MP4 uses H.264/AAC (default), WebM uses VP9/Opus. */
+  /** MP4 uses H.264/AAC (default). WebM uses VP9/Opus and preserves transparency. */
   format?: "mp4" | "webm";
   /** Force browser SVG rasterization instead of the automatic Canvas fast path. */
   renderer?: "auto" | "svg";
@@ -190,7 +211,7 @@ export interface MediaOptions {
   dynamicMediaFolder?: Readonly<Record<string, string>>;
   /** Skip matching paths before loading dynamic media. */
   ignoreMediaRegex?: RegExp;
-  /** Inline dynamic images up to this size in bytes. Defaults to 512 KiB. */
+  /** Inline thumbnail images up to this size in bytes. Larger images use blob URLs and binary data. Defaults to 512 KiB. */
   dynamicImageSizeLimitBytes?: number;
   /** Override the project's frames per second for both preview and rendering. */
   lockFps?: number;
@@ -233,7 +254,8 @@ export interface RendererOptions<T extends object> extends MediaOptions {
 export interface VideoRenderer<T extends object> {
   /** Rust controls in declaration order. Empty for bridges without parameters. */
   readonly parameters: readonly VideoParameter[];
-  /** Resolves after loading media and reading the project timeline. Render calls wait automatically. */
+  /** Last accepted live timeline. Reading this before mounting a player requests the defaults.
+   * Use player.ready for initialValues. Independent render jobs resolve their own data. */
   readonly ready: Promise<VideoMeta>;
   /** Encode a complete MP4 (default) or WebM in memory. Pass structured-cloneable data. */
   readonly render: (data: T, options?: RenderOptions) => Promise<Blob>;
@@ -243,8 +265,8 @@ export interface VideoRenderer<T extends object> {
     stream: WritableStream<VideoWrite>,
     options?: RenderOptions
   ) => Promise<void>;
-  /** Cancel jobs, detach the player and release media. Only loadRenderer owns its bridge. */
-  readonly dispose: () => void;
+  /** Cancel jobs and detach the player immediately. Await before freeing a caller-owned bridge. */
+  readonly dispose: () => Promise<void>;
 }
 
 /**
@@ -252,7 +274,7 @@ export interface VideoRenderer<T extends object> {
  * from their declared defaults and validates the result for each job.
  */
 export interface ParameterizedRenderer<T extends object>
-  extends VideoRenderer<Partial<T>> {
+  extends VideoRenderer<ParameterOverrides<T>> {
   /** Frozen initial values from Rust, omitting unset optional parameters. */
   readonly defaults: Readonly<T>;
 }
@@ -264,7 +286,7 @@ export interface ParameterizedRenderer<T extends object>
  * @example
  * const renderer = createRenderer<HelloWorldData>(bridge);
  * const mp4 = await renderer.render({ slug: "Ada!" });
- * renderer.dispose();
+ * await renderer.dispose();
  */
 export function createRenderer<T extends object = ParameterValues>(
   bridge: ParameterizedController,
@@ -272,7 +294,7 @@ export function createRenderer<T extends object = ParameterValues>(
 ): ParameterizedRenderer<T>;
 /**
  * Prepare a reusable browser renderer. No React, stylesheet or mount point is required.
- * Use one renderer per bridge and call dispose before freeing the bridge.
+ * Use one renderer per bridge and await dispose() before freeing the bridge.
  *
  * @example
  * const renderer = createRenderer<{ title: string }>(bridge, {
@@ -282,7 +304,7 @@ export function createRenderer<T extends object = ParameterValues>(
  *   },
  * });
  * const mp4 = await renderer.render({ title: "Hello" });
- * renderer.dispose();
+ * await renderer.dispose();
  */
 export function createRenderer<T extends object = Record<string, never>>(
   bridge: WasmController,
@@ -319,7 +341,7 @@ function start(module: VideoModule) {
  * try {
  *   const mp4 = await video.render({ slug: "Ada!" });
  * } finally {
- *   video.dispose();
+ *   await video.dispose();
  * }
  */
 export function loadRenderer<T extends object = ParameterValues>(
@@ -342,10 +364,10 @@ export async function loadRenderer<T extends object>(
     await start(project);
     bridge = project.create_wasm_bridge();
     renderer = new BrowserRenderer(bridge, options, bridge.free.bind(bridge));
-    await renderer.ready;
+    await renderer.loaded;
     return renderer;
   } catch (error) {
-    if (renderer) renderer.dispose();
+    if (renderer) await renderer.dispose();
     else if (bridge) releaseBridge(bridge.free.bind(bridge));
     throw typeof error === "string" ? new Error(error) : error;
   }

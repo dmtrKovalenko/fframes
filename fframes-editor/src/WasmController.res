@@ -2,8 +2,8 @@
 // the WASM bridge, frame transforms, source decoders and render jobs.
 type namedRange = {
   name: string,
-  start: int,
-  end: int,
+  start: float,
+  end: float,
 }
 
 @genType

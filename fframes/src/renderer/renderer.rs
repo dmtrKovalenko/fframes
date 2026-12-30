@@ -6,7 +6,7 @@ use crate::Scenes;
 use crate::Video;
 use crate::VideoDecodersWorker;
 use crate::VideoSize;
-use crate::{AudioData, FFramesContext, ScenesWithAudio, TimeBase};
+use crate::{FFramesContext, ScenesWithAudio, TimeBase};
 use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
@@ -181,37 +181,16 @@ impl<'a, 'media: 'a> FFramesRendererRuntime<'a> {
         audio: &crate::AudioMap<'_>,
         media: Option<&'media dyn MediaProvider<'media>>,
     ) -> FFramesRendererResult<ResolvedRenderingTimeline<'a, AudioTimelineSamples>> {
-        Ok(crate::resolve_timeline(
+        Ok(crate::resolve_media_timeline(
             &video.duration(),
             scenes,
             &time_base,
             audio,
-            |name| {
-                let media = media.ok_or_else(|| {
-                    crate::error::FFramesError::RequiredAudioNotFound(name.to_owned())
-                })?;
-
-                // A video file's own duration wins over its (possibly shorter
-                // or missing) audio track.
-                let video_duration = media
-                    .resolve_video(name)
-                    .and_then(|video| video.metadata)
-                    .map(|metadata| f64::from(metadata.duration));
-
-                video_duration
-                    .or_else(|| {
-                        media
-                            .resolve_audio(name)
-                            .and_then(|main_audio| match main_audio {
-                                AudioData::Preloaded(data) => {
-                                    Some(data.samples.len() as f64 / f64::from(data.sample_rate))
-                                }
-                                AudioData::Lazy => None,
-                            })
-                    })
-                    .ok_or_else(|| {
-                        crate::error::FFramesError::CanNotProcessAudioDuration(name.to_owned())
-                    })
+            media,
+            |file| {
+                Err(crate::error::FFramesError::CanNotProcessAudioDuration(
+                    file.to_owned(),
+                ))
             },
         )?)
     }

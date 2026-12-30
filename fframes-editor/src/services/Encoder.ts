@@ -22,7 +22,7 @@ import {
   createRasterizer,
   type FrameSource,
 } from "./FrameRenderer";
-import { mixBlock, openMixer, sampleRate } from "./AudioMixer";
+import { mixBlock, openMixer, playClip, sampleRate } from "./AudioMixer";
 
 export type JobOptions = RenderOptions & {
   signal: AbortSignal;
@@ -40,17 +40,8 @@ async function mixLegacy(meta: VideoMeta, project: Assets, frame: number) {
   );
   const ctx = new OfflineAudioContext(2, samples, rate);
   for (const track of meta.audioMap ?? []) {
-    const at = track.start / meta.fps;
-    const from = Math.max(start, at);
-    const until = Math.min(end, track.end / meta.fps);
-    if (until <= from) continue;
     const buffer = project.audio.get(track.name);
-    if (!buffer) throw new Error("Missing audio: " + track.name);
-    if (from - at >= buffer.duration) continue;
-    const source = ctx.createBufferSource();
-    source.buffer = buffer;
-    source.connect(ctx.destination);
-    source.start(from - start, from - at, until - from);
+    playClip(track, buffer, ctx.destination, meta.fps, start, end, 1, 0);
   }
   return ctx.startRendering();
 }
@@ -141,10 +132,15 @@ async function encodeInto(
   }
   signal.throwIfAborted();
   const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d", { alpha: !mp4 });
+  if (!ctx) throw new Error("Canvas unavailable");
+  // VP9 stores alpha in a second stream. Let the browser parse the CSS
+  // background once and skip that encoder for opaque projects.
+  ctx.fillStyle = meta.backgroundColor ?? "black";
+  ctx.fillRect(0, 0, 1, 1);
+  const transparent = !mp4 && ctx.getImageData(0, 0, 1, 1).data[3] < 255;
   canvas.width = width;
   canvas.height = height;
-  const ctx = canvas.getContext("2d", { alpha: false });
-  if (!ctx) throw new Error("Canvas unavailable");
   const output = new Output({
     target,
     format: mp4 ? new Mp4OutputFormat() : new WebMOutputFormat(),
@@ -152,6 +148,7 @@ async function encodeInto(
   const video = new CanvasSource(canvas, {
     codec,
     ...encoding,
+    alpha: transparent ? "keep" : "discard",
     keyFrameInterval: options.keyFrameInterval,
   });
   output.addVideoTrack(video, { frameRate: fps });
@@ -167,8 +164,9 @@ async function encodeInto(
     render,
     options.renderer
   );
-  const mixer = openMixer(meta);
+  let mixer: ReturnType<typeof openMixer>;
   try {
+    mixer = openMixer(meta);
     await output.start();
     for (let i = 0; i < durationInFrames; i++) {
       signal.throwIfAborted();
@@ -193,6 +191,9 @@ async function encodeInto(
     await output.finalize();
     signal.throwIfAborted();
   } catch (error) {
+    // A destination can be waiting for its abort signal in write(). Wake it
+    // before Mediabunny waits for outstanding writes during cancellation.
+    if (target instanceof StreamTarget) options.abort(error);
     if (output.state !== "finalized") await output.cancel().catch(() => {});
     signal.throwIfAborted();
     throw error;

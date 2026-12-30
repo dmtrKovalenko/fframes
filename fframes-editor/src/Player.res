@@ -7,12 +7,11 @@ type playState = Playing | Paused
 type state = {
   videoMeta: WasmController.videoMeta,
   frame: int,
-  startPlayingFrame: int,
   playState: playState,
   looping: bool,
   playbackRate: float,
   svg: string,
-  volume: option<int>,
+  volume: int,
   magnet: option<int>,
 }
 
@@ -23,6 +22,7 @@ type action =
   | Refresh(WasmController.videoMeta)
   | Play
   | Pause
+  | PauseOnError
   | SetLoop(bool)
   | SetRate(float)
   | SetMuted(bool)
@@ -72,7 +72,6 @@ module MakePlayer = (Wasm: WasmController.WasmBridge) => {
   | None => readNumber(volume_key)->Option.getWithDefault(60)->validateVolume
   }
   let beforeMute = ref(level > 0 ? level : 60)
-  let initialVolume = Wasm.options.muted ? 0 : level
 
   module PlayerState = {
     type t = state
@@ -86,20 +85,13 @@ module MakePlayer = (Wasm: WasmController.WasmBridge) => {
     | None => readNumber(frameKey)->Option.map(clamp)->Option.getWithDefault(0)
     }
 
-    let volume = if Wasm.videoMeta.hasAudio {
-      Some(initialVolume)
-    } else {
-      None
-    }
-
     let initial = {
       videoMeta: Wasm.videoMeta,
       frame: initialFrame,
-      startPlayingFrame: initialFrame,
       playState: Paused,
       looping: Wasm.options.loop,
       playbackRate: Wasm.options.playbackRate,
-      volume: volume,
+      volume: Wasm.options.muted ? 0 : level,
       svg: render(initialFrame, false),
       magnet: savedMagnet,
     }
@@ -109,47 +101,24 @@ module MakePlayer = (Wasm: WasmController.WasmBridge) => {
 
   let recordFrame = frame => remember(frameKey, Some(frame))
 
-  let reducer = action => {
-    let state = get()
+  let reducer = (state, action) => {
     let playing = state.playState === Playing
     switch action {
-    | Seek(frame) => {...state, frame: frame, svg: render(frame, playing), startPlayingFrame: frame}
+    | Seek(frame) => {
+        if playing {
+          Wasm.notify("seek", frame)
+        }
+        {...state, frame, svg: render(frame, playing)}
+      }
     | NewFrame(frame) => {...state, frame: frame, svg: render(frame, playing)}
-    | Refresh(meta) if meta === state.videoMeta => {...state, svg: render(state.frame, playing)}
-    | Refresh(meta) =>
-      let frame = clampFrame(meta, state.frame)
-      let volume = switch (meta.hasAudio, state.volume) {
-      | (false, _) => None
-      | (true, None) => Some(initialVolume)
-      | (true, level) => level
-      }
-      {
-        ...state,
-        videoMeta: meta,
-        frame: frame,
-        startPlayingFrame: frame,
-        svg: render(frame, playing),
-        volume: volume,
-        magnet: state.magnet->Option.map(clampFrame(meta)),
-      }
-    | Play => {...state, playState: Playing, startPlayingFrame: state.frame}
-    | Pause =>
-      let svg = if playing {
-        render(state.frame, false)
-      } else {
-        state.svg
-      }
-      {...state, playState: Paused, svg: svg}
+    | Refresh(_) => {...state, svg: render(state.frame, playing)}
+    | Play => {...state, playState: Playing}
+    | Pause => {...state, playState: Paused, svg: render(state.frame, false)}
+    | PauseOnError => {...state, playState: Paused}
     | SetLoop(looping) => {...state, looping: looping}
-    | SetRate(playbackRate) => {
-        ...state,
-        playbackRate: playbackRate,
-        startPlayingFrame: state.frame,
-      }
-    | SetMuted(muted) =>
-      let volume = muted ? 0 : beforeMute.contents
-      {...state, volume: Some(volume)}
-    | SetVolume(volume) => {...state, volume: Some(validateVolume(volume))}
+    | SetRate(playbackRate) => {...state, playbackRate}
+    | SetMuted(muted) => {...state, volume: muted ? 0 : beforeMute.contents}
+    | SetVolume(volume) => {...state, volume: validateVolume(volume)}
     | SetMagnet if state.magnet === Some(state.frame) => {
         ...state,
         magnet: None,
@@ -161,11 +130,11 @@ module MakePlayer = (Wasm: WasmController.WasmBridge) => {
     }
   }
 
-  let onFrame = (dispatch, ~secondsFromStart) => {
+  let onFrame = (dispatch, startFrame, ~secondsFromStart) => {
     let meta = get().videoMeta
     let lastFrame = meta.durationInFrames - 1
     let nextFrame =
-      (secondsFromStart *. meta.fps->Float.fromInt +. get().startPlayingFrame->Float.fromInt)
+      (secondsFromStart *. meta.fps->Float.fromInt +. startFrame->Float.fromInt)
         ->Utils.Math.floor
 
     if nextFrame > lastFrame {
@@ -175,10 +144,12 @@ module MakePlayer = (Wasm: WasmController.WasmBridge) => {
         let length = meta.durationInFrames - start
         dispatch(Seek(start + mod(nextFrame - start, length)))
       } else {
+        // onFrame can seek or start another session before dispatch returns.
+        let session = AudioRuntime.generation.contents
         if get().frame !== lastFrame {
           dispatch(NewFrame(lastFrame))
         }
-        if get().playState === Playing {
+        if session === AudioRuntime.generation.contents && get().playState === Playing {
           dispatch(Pause)
           Wasm.notify("ended", lastFrame)
         }
@@ -190,9 +161,9 @@ module MakePlayer = (Wasm: WasmController.WasmBridge) => {
   }
 
   let startPlaying = (dispatch, frame) => {
-    get().volume->Option.forEach(AudioRuntime.setVolume)
+    AudioRuntime.setVolume(get().volume)
     AudioRuntime.startAnimation(
-      ~onFrame=onFrame(dispatch),
+      ~onFrame=onFrame(dispatch, frame),
       ~currentFrame=frame,
       ~videoMeta=get().videoMeta,
       ~rate=get().playbackRate,
@@ -204,8 +175,8 @@ module MakePlayer = (Wasm: WasmController.WasmBridge) => {
     let lastFrame = state.videoMeta.durationInFrames - 1
     switch action {
     | Play if state.playState === Playing => ()
-    | Pause if state.playState === Paused => ()
-    | SetVolume(_) | SetMuted(_) if state.volume === None => ()
+    | (Pause | PauseOnError) if state.playState === Paused => ()
+    | SetRate(rate) if rate === state.playbackRate => ()
     | Play if state.frame === lastFrame && lastFrame > 0 =>
       let start = state.magnet->Option.getWithDefault(0)
       dispatch(Seek(start === lastFrame ? 0 : start))
@@ -218,35 +189,52 @@ module MakePlayer = (Wasm: WasmController.WasmBridge) => {
       | NewFrame(frame) => NewFrame(clampFrame(state.videoMeta, frame))
       | _ => action
       }
+      // Rust has already accepted the new timeline, even if drawing it fails.
+      let current = switch action {
+      | Refresh(meta) if meta !== state.videoMeta => {
+          ...state,
+          videoMeta: meta,
+          frame: clampFrame(meta, state.frame),
+          magnet: switch state.magnet {
+          | Some(frame) => Some(clampFrame(meta, frame))
+          | None => None
+          },
+        }
+      | _ => state
+      }
       try {
-        let next = reducer(action)
-        set(next)
-        if next.videoMeta !== state.videoMeta {
+        // A full-quality still can take longer than the queued audio blocks.
+        if action === Pause || action === PauseOnError {
           AudioRuntime.stop()
-          AudioRuntime.releaseMixer()
         }
+        let changed = current.videoMeta !== state.videoMeta
+        if changed {
+          AudioRuntime.resetMixer()
+        }
+        let next = reducer(current, action)
+        set(next)
         let restart = switch action {
-        | Play | Seek(_) => true
-        | SetRate(_) => next.playbackRate !== state.playbackRate
-        | _ => next.videoMeta !== state.videoMeta
+        | Play | Seek(_) | SetRate(_) => true
+        | Refresh(_) => next.frame !== state.frame || next.videoMeta.fps !== state.videoMeta.fps
+        | _ => false
         }
-        if next.playState === Playing && restart {
-          startPlaying(dispatch, next.frame)
+        if next.playState === Playing {
+          if restart {
+            startPlaying(dispatch, next.frame)
+          } else if changed {
+            AudioRuntime.setVolume(next.volume)
+            AudioRuntime.refreshAudio(next.videoMeta)
+          }
         }
         switch action {
-        | Pause =>
-          AudioRuntime.stop()
-          recordFrame(next.frame)
-        | Seek(_) => recordFrame(next.frame)
+        | Pause | PauseOnError | Seek(_) => recordFrame(next.frame)
         | NewFrame(frame) if mod(frame, next.videoMeta.fps) === 0 => recordFrame(frame)
         | SetVolume(_) | SetMuted(_) =>
-          next.volume->Option.forEach(volume => {
-            if volume > 0 {
-              beforeMute := volume
-            }
-            AudioRuntime.setVolume(volume)
-            remember(volume_key, Some(volume))
-          })
+          if next.volume > 0 {
+            beforeMute := next.volume
+          }
+          AudioRuntime.setVolume(next.volume)
+          remember(volume_key, Some(next.volume))
         | SetMagnet => remember(pinKey, next.magnet)
         | _ => ()
         }
@@ -260,9 +248,12 @@ module MakePlayer = (Wasm: WasmController.WasmBridge) => {
       | Js_exn.Error(error) =>
         // Keep the last good picture. A normal Pause would draw the failing frame again.
         AudioRuntime.stop()
-        set({...state, playState: Paused})
+        set({...current, playState: Paused})
+        if state.frame !== current.frame {
+          Wasm.notify("frame", current.frame)
+        }
         if state.playState === Playing {
-          Wasm.notify("pause", state.frame)
+          Wasm.notify("pause", current.frame)
         }
         Wasm.onError(error)
       }

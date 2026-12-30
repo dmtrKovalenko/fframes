@@ -3,6 +3,26 @@ use crate::{AudioData, FontSource, Frame, MediaProvider, ResolvedScenesTimeline,
 use fframes_media::VideoMedia;
 use std::sync::atomic::AtomicBool;
 
+/// A small cache of nested SVGs, scoped to the editor's registered fonts and images.
+#[cfg(all(target_arch = "wasm32", feature = "cpu_renderer"))]
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct EditorSvgCache {
+    frames: parking_lot::Mutex<lru::LruCache<(u32, u32, String), ImageData<'static>>>,
+    images: parking_lot::Mutex<lru::LruCache<String, std::sync::Arc<usvgr::PreloadedImageData>>>,
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "cpu_renderer"))]
+impl Default for EditorSvgCache {
+    fn default() -> Self {
+        let capacity = std::num::NonZeroUsize::new(8).unwrap();
+        Self {
+            frames: parking_lot::Mutex::new(lru::LruCache::new(capacity)),
+            images: parking_lot::Mutex::new(lru::LruCache::new(capacity)),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum FFramesMode {
     Editor,
@@ -176,15 +196,23 @@ impl<'a, 'media: 'a> FFramesContext<'a, 'media> {
             let divisor = (crate::media::WEB_IMAGE_DIVISOR.get() / 2).max(1);
             let width = width.div_ceil(divisor);
             let height = height.div_ceil(divisor);
+            // WASM has the serialized SVG rather than a static subtree hash.
+            // Skip large inline images and never hold a lock while drawing.
+            let key = (width, height, svgr.value);
+            let cache = self.font_source.and_then(FontSource::editor_svg_cache);
+            let frames = cache.filter(|_| key.2.len() <= 128 * 1024);
+            if let Some(image) = frames.and_then(|cache| cache.frames.lock().get(&key).cloned()) {
+                return Some(image);
+            }
             let empty = usvgr::fontdb::Database::new();
             let fonts = self
                 .font_source
                 .and_then(FontSource::font_db)
                 .unwrap_or(&empty);
-            let xml = usvgr::roxmltree::Document::parse(&svgr.value)
+            let xml = usvgr::roxmltree::Document::parse(&key.2)
                 .inspect_err(|e| crate::log::warn!("render_svgr cannot read the tree: {e}"))
                 .ok()?;
-            let images = self.nested_images(&xml);
+            let images = self.nested_images(&xml, cache);
             let options = usvgr::Options {
                 image_data: Some(&images),
                 ..Default::default()
@@ -206,11 +234,13 @@ impl<'a, 'media: 'a> FFramesContext<'a, 'media> {
                 &svgr::PixmapPool::new(),
                 &context,
             );
-            Some(ImageData::from_web_png(
-                &pixels.encode_png().ok()?,
-                width,
-                height,
-            ))
+            let image = ImageData::from_web_png(&pixels.encode_png().ok()?, width, height);
+            if let Some(cache) = frames
+                && image.web_url.len() <= 1024 * 1024
+            {
+                cache.frames.lock().put(key, image.clone());
+            }
+            Some(image)
         }
         #[cfg(all(target_arch = "wasm32", not(feature = "cpu_renderer")))]
         {
@@ -224,7 +254,9 @@ impl<'a, 'media: 'a> FFramesContext<'a, 'media> {
     fn nested_images(
         &self,
         xml: &usvgr::roxmltree::Document<'_>,
+        cache: Option<&EditorSvgCache>,
     ) -> std::collections::HashMap<String, std::sync::Arc<usvgr::PreloadedImageData>> {
+        const MAX_BYTES: usize = 32 * 1024 * 1024;
         let mut images = std::collections::HashMap::new();
         let mut media = None;
         for node in xml.descendants().filter(|node| node.has_tag_name("image")) {
@@ -235,6 +267,11 @@ impl<'a, 'media: 'a> FFramesContext<'a, 'media> {
                 continue;
             };
             if images.contains_key(href) {
+                continue;
+            }
+            // The SVG can change every frame while its photographs stay the same.
+            if let Some(image) = cache.and_then(|c| c.images.lock().get(href).cloned()) {
+                images.insert(href.to_owned(), image);
                 continue;
             }
             let bytes = if href.starts_with("data:") || href.starts_with("fframes:asset-") {
@@ -253,13 +290,27 @@ impl<'a, 'media: 'a> FFramesContext<'a, 'media> {
                 continue;
             };
             let rgba = image.into_rgba8();
-            let data = usvgr::PreloadedImageData::new(
-                format!("nested-{}", images.len()),
+            let data = std::sync::Arc::new(usvgr::PreloadedImageData::new(
+                href.to_owned(),
                 rgba.width(),
                 rgba.height(),
                 &rgba,
-            );
-            images.insert(href.to_owned(), std::sync::Arc::new(data));
+            ));
+            if let Some(cache) = cache
+                && data.data.len() + href.len() * 2 <= MAX_BYTES
+            {
+                let mut decoded = cache.images.lock();
+                decoded.put(href.to_owned(), std::sync::Arc::clone(&data));
+                while decoded
+                    .iter()
+                    .map(|(key, img)| img.data.len() + key.len() * 2)
+                    .sum::<usize>()
+                    > MAX_BYTES
+                {
+                    decoded.pop_lru();
+                }
+            }
+            images.insert(href.to_owned(), data);
         }
         images
     }

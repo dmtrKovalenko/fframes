@@ -11,12 +11,11 @@ export type playState = "Playing" | "Paused";
 export type state = {
   readonly videoMeta: WasmController_videoMeta;
   readonly frame: number; 
-  readonly startPlayingFrame: number; 
   readonly playState: playState; 
   readonly looping: boolean;
   readonly playbackRate: number;
   readonly svg: string;
-  readonly volume?: number; 
+  readonly volume: number;
   readonly magnet?: number
 };
 
@@ -24,6 +23,7 @@ export type state = {
 export type action = 
     "Play"
   | "Pause"
+  | "PauseOnError"
   | "SetMagnet"
   | { tag: "Seek"; value: number }
   | { tag: "NewFrame"; value: number }

@@ -46,7 +46,39 @@ function Dock(Props) {
   var interval = context.options.rewindStepInSeconds;
   var seconds = String(interval);
   var pin = player.magnet === player.frame;
-  var volume = player.volume;
+  var tmp;
+  if (player.videoMeta.hasAudio) {
+    var volume = player.volume;
+    tmp = React.createElement("div", {
+          className: "ff-volume"
+        }, React.createElement(IconButton.make, {
+              label: volume === 0 ? "Unmute" : "Mute",
+              onClick: (function (param) {
+                  return Curry._1(dispatch, {
+                              TAG: /* SetMuted */5,
+                              _0: volume > 0
+                            });
+                }),
+              children: volume === 0 ? React.createElement(Icon.SoundOffSpeaker, {}) : React.createElement(Icon.SoundOnReadOutLoudSpeaker, {})
+            }), React.createElement("div", {
+              className: "ff-level"
+            }, React.createElement(Slider.make, {
+                  onValueChange: (function (value) {
+                      return Curry._1(dispatch, {
+                                  TAG: /* SetVolume */6,
+                                  _0: value
+                                });
+                    }),
+                  disabled: false,
+                  value: volume,
+                  min: 0,
+                  max: 100,
+                  step: 1,
+                  label: "Volume"
+                })));
+  } else {
+    tmp = null;
+  }
   return React.createElement("div", {
               "aria-label": "Playback controls",
               className: "ff-transport",
@@ -67,7 +99,7 @@ function Dock(Props) {
                             }, " / " + String(durationInFrames - 1 | 0))), React.createElement(IconButton.make, {
                           label: pin ? "Unpin frame" : "Pin frame",
                           onClick: (function (param) {
-                              return Curry._1(dispatch, /* SetMagnet */2);
+                              return Curry._1(dispatch, /* SetMagnet */3);
                             }),
                           children: React.createElement(Icon.Pin, {}),
                           shortcut: "M",
@@ -105,33 +137,7 @@ function Dock(Props) {
                       frame: player.frame,
                       playing: playing,
                       fps: fps
-                    }), tools, volume !== undefined ? React.createElement("div", {
-                        className: "ff-volume"
-                      }, React.createElement(IconButton.make, {
-                            label: volume === 0 ? "Unmute" : "Mute",
-                            onClick: (function (param) {
-                                return Curry._1(dispatch, {
-                                            TAG: /* SetMuted */5,
-                                            _0: volume > 0
-                                          });
-                              }),
-                            children: volume === 0 ? React.createElement(Icon.SoundOffSpeaker, {}) : React.createElement(Icon.SoundOnReadOutLoudSpeaker, {})
-                          }), React.createElement("div", {
-                            className: "ff-level"
-                          }, React.createElement(Slider.make, {
-                                onValueChange: (function (value) {
-                                    return Curry._1(dispatch, {
-                                                TAG: /* SetVolume */6,
-                                                _0: value
-                                              });
-                                  }),
-                                disabled: false,
-                                value: volume,
-                                min: 0,
-                                max: 100,
-                                step: 1,
-                                label: "Volume"
-                              }))) : null, fullscreen ? null : React.createElement(IconButton.make, {
+                    }), tools, tmp, fullscreen ? null : React.createElement(IconButton.make, {
                         label: "Edit",
                         onClick: toggleProject,
                         children: React.createElement(Icon.Sidebar, {}),

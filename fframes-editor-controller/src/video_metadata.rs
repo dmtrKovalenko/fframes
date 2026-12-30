@@ -21,7 +21,25 @@ export interface TimelineRange {
     readonly start: number;
     readonly end: number;
 }
+
+/** The sample boundaries can fall between frames. */
+export interface AudioRange extends TimelineRange {
+    /** Source seconds skipped before the clip starts. */
+    readonly offset: number;
+    /** Source seconds played per second of timeline. */
+    readonly rate: number;
+}
 "#;
+
+#[derive(fframes::serde::Serialize)]
+#[serde(crate = "fframes::serde")]
+struct AudioRange {
+    name: String,
+    start: f64,
+    end: f64,
+    offset: f32,
+    rate: f32,
+}
 
 #[wasm_bindgen]
 pub struct VideoMetadata {
@@ -34,7 +52,7 @@ pub struct VideoMetadata {
     pub original_fps: Option<f64>,
     name: &'static str,
     background_color: fframes::Color,
-    audio_map: Option<Vec<NamedRange>>,
+    audio_map: Option<Vec<AudioRange>>,
     audio_key: Option<String>,
     scenes: Option<Vec<NamedRange>>,
 }
@@ -57,10 +75,14 @@ impl VideoMetadata {
             audio_map: audio_map.map(|map| {
                 map.tracks()
                     .iter()
-                    .map(|track| NamedRange {
+                    .map(|track| AudioRange {
                         name: track.file.clone(),
-                        start: tb.seconds_to_frames(track.range.start.to_seconds(&tb)),
-                        end: tb.seconds_to_frames(track.range.end.to_seconds(&tb)),
+                        start: track.range.start.as_usize() as f64 * tb.fps as f64
+                            / tb.sample_rate as f64,
+                        end: track.range.end.as_usize() as f64 * tb.fps as f64
+                            / tb.sample_rate as f64,
+                        offset: track.mix.offset,
+                        rate: track.mix.rate,
                     })
                     .collect()
             }),
@@ -90,7 +112,7 @@ impl VideoMetadata {
     }
 
     /// Audio filenames and their resolved intervals on the video timeline.
-    #[wasm_bindgen(getter, js_name = audioMap, unchecked_return_type = "TimelineRange[] | undefined")]
+    #[wasm_bindgen(getter, js_name = audioMap, unchecked_return_type = "AudioRange[] | undefined")]
     pub fn audio_map(&self) -> JsValue {
         serde_wasm_bindgen::to_value(&self.audio_map).unwrap()
     }

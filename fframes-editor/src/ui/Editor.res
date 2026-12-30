@@ -1,4 +1,4 @@
-@module("../Studio") external useRefresh: (WasmController.videoMeta => unit) => unit = "useRefresh"
+@module("../Studio") external useRefresh: (WasmController.videoMeta => unit, unit => unit) => unit = "useRefresh"
 
 module StudioView = {
   @module("./StudioView") @react.component
@@ -28,12 +28,11 @@ let make = () => {
   let theme = Theme.useTheme(context.options.theme->Belt.Option.getWithDefault(#system))
   let (player, dispatch) = context.usePlayer()
   let seek = React.useCallback1(frame => dispatch(Seek(frame)), [dispatch])
-  // Parse once per frame. The view re-renders for other reasons too.
-  let picture = React.useMemo1(
-    () => player.svg->VDom.parseReactElement({htmlparser2: {xmlMode: true}}),
-    [player.svg],
+  let picture = VDom.usePicture(player.svg)
+  useRefresh(
+    Hooks.useEvent(meta => dispatch(Refresh(meta))),
+    Hooks.useEvent(() => dispatch(PauseOnError)),
   )
-  useRefresh(Hooks.useEvent(meta => dispatch(Refresh(meta))))
 
   <Tooltip.Provider>
     <StudioView
@@ -49,7 +48,7 @@ let make = () => {
       setPlaybackRate={value => dispatch(SetRate(value))}
       pin={() => dispatch(SetMagnet)}
       magnet=?{player.magnet}
-      volume=?{player.volume}
+      volume=?{player.videoMeta.hasAudio ? Some(player.volume) : None}
       setVolume={value => dispatch(SetVolume(value))}
       media={<MediaList media=context.media />}>
       {picture}

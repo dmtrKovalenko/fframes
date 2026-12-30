@@ -75,7 +75,14 @@ with sync_playwright() as playwright:
             path=root.parent / "examples/hello-world/media/DMSans-Medium.ttf"
         ),
     )
-    page.route("http://localhost/pending.png", lambda route: None)
+    page.route(
+        "http://localhost/other.ttf",
+        lambda route: route.fulfill(
+            path=root.parent / "examples/hello-world/media/JetBrainsMono-Regular.ttf"
+        ),
+    )
+    pending_images = []
+    page.route("http://localhost/pending.png", lambda route: pending_images.append(route))
     page.goto("http://localhost/")
     heading = page.get_by_role("heading", name="Host")
     host_font = heading.evaluate("node => getComputedStyle(node).fontSize")
@@ -87,8 +94,10 @@ with sync_playwright() as playwright:
     assert heading.is_visible()
     page.add_script_tag(content=bundle.decode())
     page.evaluate("testReady")
+    # A multiline transform still gets the project's fallback viewBox.
+    assert page.locator("#editor-preview svg").get_attribute("viewBox") == "0 0 640 360"
     page.wait_for_function(
-        "async () => await pixelAtSource(200, 0) >= 0 && await pixelAtSource(280, 0) > 220"
+        "async () => !editor.buffering && await pixelAtSource(200, 0) >= 0 && await pixelAtSource(280, 0) > 220"
     )
     # The playhead is still on the black frame. Later thumbnails must show green.
     page.wait_for_function("""() => {
@@ -138,6 +147,12 @@ with sync_playwright() as playwright:
     page.locator(".ff-hover").wait_for()
     page.mouse.wheel(120, 0)
     page.locator(".ff-hover").wait_for(state="detached")
+    page.keyboard.press("=")
+    page.keyboard.press("t")
+    page.locator(".ff-timeline").wait_for(state="detached")
+    page.keyboard.press("t")
+    page.locator(".ff-playhead").wait_for()
+    page.keyboard.press("-")
     page.keyboard.press("-")
     page.evaluate("testPlayers()")
     host_css = page.add_style_tag(content="svg { max-width: 20px }")
@@ -145,6 +160,11 @@ with sync_playwright() as playwright:
         "other.shadow.querySelector('.ff-preview svg').getBoundingClientRect().width > 100"
     )
     host_css.evaluate("node => node.remove()")
+    page.locator("main .ff-transport [aria-label=Play]").hover()
+    page.wait_for_function("""() => {
+        const tip = other.shadow.querySelector('.ff-mount .ff-tooltip')?.getBoundingClientRect();
+        return tip && tip.top >= 0 && tip.bottom <= innerHeight;
+    }""")
     page.evaluate("other.shadow.querySelector('.ff-studio').focus()")
     page.keyboard.press("Space")
     page.wait_for_function("other.events.includes('Broken frame')")
@@ -195,6 +215,11 @@ with sync_playwright() as playwright:
         size.press_sequentially(keys)
         assert page.evaluate("mix.player.getValues().size") == value
     size.fill("")
+    page.evaluate("mix.player.update({size: 800})")
+    size.blur()
+    assert size.input_value() == "800"
+    assert page.evaluate("mix.player.getValues().size") == 800
+    size.fill("")
     size.blur()
     assert page.evaluate("mix.player.getValues().size") == 500
     assert size.input_value() == "500"
@@ -203,13 +228,26 @@ with sync_playwright() as playwright:
     page.wait_for_timeout(300)
     assert page.evaluate("mix.peak") == 0, "Paused audio kept playing"
     assert page.evaluate("clocks.at(-1).nodes.size") == 0
+    page.evaluate("mix.player.setVolume(37); mix.player.setMuted(true)")
+    page.evaluate("mix.player.update({title: 'Silent'})")
+    page.wait_for_function("!mix.host.querySelector('.ff-volume')")
+    page.evaluate("mix.player.update({title: 'Audible'})")
+    page.wait_for_function("mix.host.querySelector('[aria-label=Unmute]')")
+    page.evaluate("mix.player.setMuted(false)")
+    page.wait_for_function("mix.host.querySelector('.ff-volume [role=slider]').ariaValueNow === '37'")
     page.evaluate("mix.player.dispose(); mix.host.remove()")
     page.evaluate("testShaderHold()")
+    assert pending_images
+    for route in pending_images:
+        route.fulfill(content_type="image/svg+xml", body='<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>')
+    page.wait_for_function("shader.layer() && !shader.player.buffering")
+    page.evaluate("shader.player.dispose(); shader.host.remove()")
     page.evaluate("testParallelLoad()")
+    page.evaluate("testPlaybackEdits()")
     page.evaluate("testFontFamily()")
     page.evaluate("testBrokenMarkup()")
     # React logs the error it hands to the player.
-    assert [e.split(":")[0] for e in errors] == ["InvalidCharacterError"]
+    assert [e.split(":")[0] for e in errors] == ["InvalidCharacterError"], errors
     errors.clear()
     page.evaluate("testCanvasText()")
     print(page.evaluate("testCanvasFrames()"))
@@ -257,6 +295,12 @@ with sync_playwright() as playwright:
         const film = document.querySelector(".ff-film");
         return film.getContext("2d").getImageData(2,10,1,1).data[0] > 220;
     }""")
+    page.evaluate("embedded.update({blank: true})")
+    page.wait_for_function("""() => {
+        const film = document.querySelector(".ff-film");
+        return film.getContext("2d").getImageData(2,10,1,1).data[3] === 0;
+    }""")
+    page.evaluate("embedded.reset()")
     assert page.locator(".ff-studio").get_attribute("data-theme") == "dark"
     assert page.locator("html").get_attribute("data-theme") == "light"
     page.get_by_role("button", name="Play", exact=True).click()
@@ -266,6 +310,7 @@ with sync_playwright() as playwright:
     page.get_by_role("button", name="Pause", exact=True).click()
     assert page.evaluate("testStream(true)") == "aborted"
     assert page.evaluate("testStream('pending')") == "aborted"
+    assert page.evaluate("testStream('frame')") == "failed"
     assert page.evaluate("testStream('failure')") == "failed"
     assert page.evaluate("testStream(false)") == 30
     page.evaluate("embedded.dispose()")
@@ -275,10 +320,26 @@ with sync_playwright() as playwright:
     page.evaluate("testParameters()")
     align = page.get_by_role("combobox", name="align")
     assert align.input_value() == "RIGHT"
+    page.get_by_role("textbox", name="id", exact=True).fill("9007199254740992")
+    page.wait_for_function("savedInputs.id === '9007199254740992'")
+    page.evaluate("() => { parameterPlayer.update({title: 'Fast'}); parameterPlayer.update({frames: 0}) }")
+    page.get_by_role("alert").filter(has_text="Invalid frame count").wait_for()
+    draft = page.evaluate("parameterPlayer.getValues()")
+    assert draft["color"] == "#0000ff" and draft["frames"] == 0, draft
+    assert "align" not in draft and align.input_value() == ""
+    page.evaluate("parameterPlayer.update({frames: -1})")
+    assert page.evaluate("!('align' in parameterPlayer.getValues())")
+    assert page.evaluate("!('color' in savedInputs)")
+    page.evaluate("parameterPlayer.update({color: '#ff0000', frames: 12})")
+    page.wait_for_function("document.querySelector('#editor-preview rect').getAttribute('fill') === '#ff0000'")
+    assert align.input_value() == ""
     align.select_option("left")
     assert page.evaluate("parameterPlayer.getValues().align") == "left"
+    align.select_option("")
+    page.wait_for_function("!('align' in parameterPlayer.getValues()) && !('align' in savedInputs)")
     page.get_by_role("slider", name="frames").fill("5")
     page.wait_for_function("document.querySelector('.ff-scrub').ariaValueNow === '4'")
+    page.wait_for_function("savedInputs.title === 'Clamped'")
     assert page.locator(".ff-scenes").count() == 0
     assert page.locator(".ff-counter").inner_text().strip().endswith("/ 4")
     text = page.get_by_role("textbox", name="title")
@@ -302,8 +363,10 @@ with sync_playwright() as playwright:
         page.get_by_role("button", name="Unset " + name).click()
         del values[name]
         assert page.evaluate("parameterPlayer.getValues()") == values
-    page.evaluate("parameterPlayer.update({frames: 0})")
+    page.wait_for_function("savedInputs.title === 'New title' && !('size' in savedInputs) && !('greeting' in savedInputs)")
+    page.evaluate("() => { parameterPlayer.update({frames: 4}); parameterPlayer.update({frames: 0}) }")
     page.get_by_role("alert").filter(has_text="Invalid frame count").wait_for()
+    assert page.evaluate("savedInputs.frames") == 4
     assert page.locator("#editor-preview text").text_content() == "New title"
     reset = page.get_by_role("button", name="Reset changes")
     assert reset.locator("svg").is_visible()

@@ -1,11 +1,18 @@
-import type { AudioMixer, VideoMeta, WasmController } from "../renderer";
+import type {
+  AudioMixer,
+  AudioRange,
+  VideoMeta,
+  WasmController,
+} from "../renderer";
 
 // Metadata for a render can belong to a parameter snapshot instead of the
 // live player. Keep the WASM resource out of the serializable timeline.
 const sources = new WeakMap<VideoMeta, WasmController>();
 
 export function registerMixer(meta: VideoMeta, bridge: WasmController) {
-  if (meta.hasAudio && bridge.create_audio_mixer) sources.set(meta, bridge);
+  // A missing duration dependency can leave an empty timeline. Rust still
+  // needs to validate the mix before an export can commit a silent file.
+  if (meta.audioMap && bridge.create_audio_mixer) sources.set(meta, bridge);
   return meta;
 }
 
@@ -19,6 +26,34 @@ export function openPreviewMixer(meta: VideoMeta) {
 }
 
 export const sampleRate = 48000;
+
+/** Schedule the same slice of a legacy track for live and offline Web Audio. */
+export function playClip(
+  track: AudioRange,
+  buffer: AudioBuffer | undefined,
+  output: AudioNode,
+  fps: number,
+  position: number,
+  end: number,
+  rate: number,
+  now: number
+) {
+  const start = track.start / fps;
+  const from = Math.max(position, start);
+  const until = Math.min(end, track.end / fps);
+  if (until <= from) return;
+  if (!buffer) throw new Error("Missing audio: " + track.name);
+  const speed = track.rate ?? 1;
+  const offset = (track.offset ?? 0) + (from - start) * speed;
+  if (offset >= buffer.duration) return;
+  const source = output.context.createBufferSource();
+  source.buffer = buffer;
+  source.playbackRate.value = rate * speed;
+  source.connect(output);
+  source.start(now + (from - position) / rate, offset);
+  source.stop(now + (until - position) / rate);
+  return source;
+}
 
 export function mixBlock(mixer: AudioMixer, start: number, length: number) {
   const buffer = new AudioBuffer({ length, sampleRate, numberOfChannels: 2 });

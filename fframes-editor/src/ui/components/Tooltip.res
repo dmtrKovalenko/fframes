@@ -1,3 +1,5 @@
+@module("../../Studio") external useStudio: unit => {"mount": Dom.element} = "useStudio"
+
 module RadixTooltip = {
   module Provider = {
     @react.component @module("@radix-ui/react-tooltip")
@@ -18,11 +20,6 @@ module RadixTooltip = {
     ) => React.element = "Trigger"
   }
 
-  module Portal = {
-    @react.component @module("@radix-ui/react-tooltip")
-    external make: (~children: React.element, ~className: string=?) => React.element = "Portal"
-  }
-
   module Content = {
     @react.component @module("@radix-ui/react-tooltip")
     external make: (
@@ -30,6 +27,11 @@ module RadixTooltip = {
       ~className: string=?,
       ~sideOffset: int=?,
     ) => React.element = "Content"
+  }
+
+  module Portal = {
+    @react.component @module("@radix-ui/react-tooltip")
+    external make: (~children: React.element, ~container: Dom.element) => React.element = "Portal"
   }
 }
 
@@ -43,9 +45,10 @@ module Provider = {
 // Compact system tooltip: inverted surface, body-small text and an optional keyboard shortcut
 @react.component
 let make = (~children: React.element, ~content, ~shortcut: option<string>=?, ~asChild=true) => {
+  let studio = useStudio()
   <RadixTooltip.Root>
     <RadixTooltip.Trigger asChild> {children} </RadixTooltip.Trigger>
-    <RadixTooltip.Portal>
+    <RadixTooltip.Portal container={studio["mount"]}>
       <RadixTooltip.Content
         sideOffset={8}
         className="ff-tooltip z-50 flex max-w-[300px] select-none items-center gap-2 rounded-md bg-gray-700 px-2 py-0.5 text-sm text-gray-0 shadow-md animate-tooltip-in">

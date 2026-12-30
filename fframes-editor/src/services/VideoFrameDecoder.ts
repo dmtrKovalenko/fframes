@@ -7,6 +7,11 @@ import {
   type WrappedCanvas,
 } from "mediabunny";
 
+export interface PreviewFrame {
+  timestamp: number;
+  url: string;
+}
+
 /** Use the same retry and cancellation policy for probing and decoding. */
 export function videoInput(url: string, signal: AbortSignal) {
   const source = new UrlSource(url, {
@@ -27,42 +32,41 @@ export function videoInput(url: string, signal: AbortSignal) {
   return new Input({ source, formats: ALL_FORMATS });
 }
 
-// One forward cursor per simultaneous clip. The two canvases belong to the
-// current frame and the next one, even when another clip reads the same file.
+// Each simultaneous placement owns its cursor and one reusable canvas.
 class ClipCursor {
   private readonly sink: CanvasSink;
   private sequence?: ReturnType<CanvasSink["canvases"]>;
   private current?: WrappedCanvas;
-  private next?: WrappedCanvas;
   private position = 0;
+  private disposed = false;
 
   constructor(track: InputVideoTrack) {
-    this.sink = new CanvasSink(track, { alpha: true, poolSize: 2 });
+    this.sink = new CanvasSink(track, { alpha: true, poolSize: 1 });
   }
 
   async read(time: number) {
     if (!this.sequence || time < this.position || time - this.position > 1) {
       await this.sequence?.return();
+      if (this.disposed) return;
       this.sequence = this.sink.canvases(time);
-      this.current = this.next = undefined;
+      this.current = undefined;
     }
     this.position = time;
+    // Match FFmpegDecoder::decode_up_to_pts. Advance to the first timestamp
+    // at or after the target, keeping the last frame through its duration.
     while (!this.current || this.current.timestamp < time) {
-      if (!this.next) {
-        const result = await this.sequence.next();
-        if (result.done) break;
-        this.next = result.value;
-      }
-      if (this.current && this.next.timestamp > time) break;
-      this.current = this.next;
-      this.next = undefined;
+      const result = await this.sequence.next();
+      if (this.disposed) return;
+      if (result.done) break;
+      this.current = result.value;
     }
-    return (this.current?.canvas as HTMLCanvasElement | undefined) ?? null;
+    return this.current;
   }
 
   dispose() {
+    this.disposed = true;
     void this.sequence?.return().catch(() => {});
-    this.sequence = this.current = this.next = undefined;
+    this.sequence = this.current = undefined;
   }
 }
 
@@ -76,14 +80,19 @@ export class VideoFrameDecoder {
 
   async initialize(videoUrl: string, signal: AbortSignal) {
     if (typeof VideoDecoder === "undefined")
-      throw new Error("WebCodecs is not available in this browser");
+      throw new DOMException(
+        "WebCodecs is not available in this browser",
+        "NotSupportedError"
+      );
     try {
       this.input = videoInput(videoUrl, signal);
       const track = await this.input.getPrimaryVideoTrack();
-      if (!track) throw new Error("No video track found");
+      if (!track)
+        throw new DOMException("No video track found", "NotSupportedError");
       if (!(await track.canDecode()))
-        throw new Error(
-          `Codec not supported by this browser (${(await track.getInternalCodecId()) || (await track.getCodec()) || "unknown"})`
+        throw new DOMException(
+          `Codec not supported by this browser (${(await track.getInternalCodecId()) || (await track.getCodec()) || "unknown"})`,
+          "NotSupportedError"
         );
       this.ticks = await track.getTimeResolution();
       this.first = await track.getFirstTimestamp();
@@ -96,30 +105,61 @@ export class VideoFrameDecoder {
     }
   }
 
-  /** Read a clip serially. The canvas stays valid until its next read. */
-  async decodeToCanvas(pts: number, fps: number, slot: number) {
+  /** Cache and decode the same source tick, even for a rounded seek. */
+  frameKey(pts: number, fps: number) {
+    if (!this.ticks) return Math.round(pts * 1e6) / 1e6;
+    // Normalize on the source clock. Rounding project frames first can
+    // turn an exact half tick into a value just below the FFmpeg boundary.
+    const ticks = (pts * this.ticks) / fps;
+    return Math.round(Math.round(ticks * 1e6) / 1e6);
+  }
+
+  private async sample(pts: number, fps: number, slot: number) {
     if (!this.track) return null;
-    // WebM timestamps are usually stored in milliseconds. Asking even a
-    // fraction of a tick early would select the preceding frame.
-    const ticks = this.ticks;
-    const time = Math.max(this.first, Math.round((pts * ticks) / fps) / ticks);
+    const time = Math.max(this.first, this.frameKey(pts, fps) / this.ticks);
     const clip = (this.clips[slot] ??= new ClipCursor(this.track));
     return clip.read(time);
   }
 
-  /** The caller owns the URL and must revoke it when the frame is evicted. */
-  async decodeFrame(pts: number, fps: number, slot: number) {
-    const canvas = await this.decodeToCanvas(pts, fps, slot);
-    if (!canvas) return null;
+  /** Read a clip serially. The canvas stays valid until its next read. */
+  async decodeToCanvas(pts: number, fps: number, slot: number) {
+    const frame = await this.sample(pts, fps, slot);
+    return (frame?.canvas as HTMLCanvasElement | undefined) ?? null;
+  }
+
+  /** Slow motion can sample one source image at many different positions. */
+  async decodeFrame(
+    pts: number,
+    fps: number,
+    slot: number,
+    cached: Iterable<PreviewFrame>
+  ) {
+    const frame = await this.sample(pts, fps, slot);
+    if (!frame) return null;
+    for (const image of cached)
+      if (image.timestamp === frame.timestamp) return image;
+    const canvas = frame.canvas as HTMLCanvasElement;
     const blob = await new Promise<Blob | null>(resolve =>
       canvas.toBlob(resolve, this.transparent ? "image/png" : "image/jpeg", 0.9)
     );
-    return blob && URL.createObjectURL(blob);
+    return (
+      blob && { timestamp: frame.timestamp, url: URL.createObjectURL(blob) }
+    );
+  }
+
+  /** Release the cursors and pooled canvases of placements no longer in the frame. */
+  trim(count: number) {
+    while (this.clips.length > count) this.clips.pop()?.dispose();
+  }
+
+  /** Restart a failed decode without disturbing other placements of the file. */
+  reset(slot: number) {
+    this.clips[slot]?.dispose();
+    delete this.clips[slot];
   }
 
   dispose() {
-    for (const clip of this.clips) clip?.dispose();
-    this.clips.length = 0;
+    this.trim(0);
     this.input?.dispose();
     this.input = this.track = undefined;
   }

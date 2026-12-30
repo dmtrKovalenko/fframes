@@ -9,11 +9,13 @@ import type {
   VideoWrite,
 } from "../renderer";
 import { encode, encodeToStream, type JobOptions } from "./Encoder";
-import { abortable, assets, disposeAssets, parseSvg } from "./FrameRenderer";
+import { abortable } from "./abortable";
+import { assets, disposeAssets, parseSvg } from "./FrameRenderer";
 import { loadProjectMedia, prepareProject } from "./MediaResolvers";
 import { registerMixer } from "./AudioMixer";
 
 const inUse = new WeakSet<WasmController>();
+const emptySvg = '<svg xmlns="http://www.w3.org/2000/svg"/>';
 
 // A WASM trap does not unwind wasm-bindgen's borrow guard. A second error
 // during cleanup must not replace the frame error or break player disposal.
@@ -68,11 +70,13 @@ function readParameters(
 }
 
 export class BrowserRenderer<T extends object> implements VideoRenderer<T> {
-  readonly ready: Promise<VideoMeta>;
+  readonly loaded: Promise<VideoMeta | undefined>;
   readonly signal: AbortSignal;
   readonly parameters: readonly VideoParameter[];
   readonly defaults?: Readonly<T>;
   private readonly parameterBridge?: ParameterizedController;
+  private timeline?: Promise<VideoMeta>;
+  private pending?: Promise<void>;
 
   constructor(
     readonly bridge: WasmController,
@@ -104,13 +108,13 @@ export class BrowserRenderer<T extends object> implements VideoRenderer<T> {
     inUse.add(bridge);
     assets(bridge).shaders.create = options.shaders;
     this.signal = assets(bridge).lifetime.signal;
-    this.ready = this.prepare();
-    // A caller may dispose a renderer without ever awaiting ready or starting a render.
-    this.ready.catch(() => {});
+    this.loaded = this.load();
+    // A renderer can be disposed before the first timeline is requested.
+    this.loaded.catch(() => {});
   }
 
-  private async prepare(): Promise<VideoMeta> {
-    const { bridge, options, signal } = this;
+  private async load() {
+    const { bridge, options } = this;
     if (
       options.lockFps !== undefined &&
       !(Number.isSafeInteger(options.lockFps) && options.lockFps > 0)
@@ -118,48 +122,106 @@ export class BrowserRenderer<T extends object> implements VideoRenderer<T> {
       throw new RangeError("lockFps must be a positive integer");
     }
     await loadProjectMedia(bridge, options);
-    signal.throwIfAborted();
-    return this.readMeta(await prepareProject(bridge, options.lockFps));
+    // The default file may not exist in an upload-only project. Resolve the
+    // timeline only once the player or render job supplies its parameters.
+    if (!this.parameterBridge) return this.prepareTimeline();
   }
 
-  /** Resolve only parameterized projects against Rust defaults. */
-  snapshot(data: Partial<T>): T {
-    if (!this.defaults) return structuredClone(data) as T;
+  private prepareTimeline() {
+    return this.readProject(() =>
+      prepareProject(this.bridge, this.options.lockFps)
+    );
+  }
+
+  get ready() {
+    return (this.timeline ??= this.loaded.then(
+      meta => meta ?? this.prepareTimeline()
+    ));
+  }
+
+  // Older WASM bridges borrow the live video across an await. A replacement
+  // player and disposal both have to wait for that borrow to end.
+  private async readProject(read: () => Promise<VideoMeta>) {
+    while (this.pending) await this.pending;
+    this.signal.throwIfAborted();
+    let finish!: () => void;
+    this.pending = new Promise(resolve => {
+      finish = resolve;
+    });
+    try {
+      return this.readMeta(await read());
+    } catch (error) {
+      throw panicError(error);
+    } finally {
+      this.pending = undefined;
+      finish();
+    }
+  }
+
+  /** Keep only supplied inputs. An explicit value can override a conditional default. */
+  inputs(data: Partial<T>): Partial<T> {
+    if (!this.defaults) return structuredClone(data);
     if (Object.prototype.toString.call(data) !== "[object Object]")
       throw new TypeError("Pass parameter overrides as a JavaScript object");
-    const overrides = Object.entries(data).filter(
-      ([, value]) => value !== undefined
-    );
-    return { ...this.defaults, ...Object.fromEntries(overrides) } as T;
+    return Object.fromEntries(
+      Object.entries(data).filter(([, value]) => value !== undefined)
+    ) as Partial<T>;
   }
 
-  private parametersJson(data: T) {
+  /** Controls and frame hooks see the values of the accepted video, including omitted fields. */
+  snapshot(data: Partial<T>, bridge?: WasmController): T {
+    if (!this.defaults) return data as T;
+    const json = bridge?.parameter_values?.();
+    return json ? JSON.parse(json) : { ...this.defaults, ...data };
+  }
+
+  private parametersJson(data: Partial<T>) {
     const overrides: Record<string, unknown> = Object.create(null);
     for (const [name, value] of Object.entries(data)) {
-      // Leave defaults implicit so clap can distinguish them from an explicit
-      // argument when checking conflicts. Reject non-finite numbers before
-      // JSON.stringify can silently turn them into null.
-      if (value === this.defaults?.[name as keyof T]) continue;
+      // Older bridges cannot replay parsed defaults (such as 3 from "3s").
+      // Boolean flags already resolve their effective defaults in clap.
+      if (
+        !this.parameterBridge?.parameter_values &&
+        typeof value !== "boolean" &&
+        value === this.defaults?.[name as keyof T]
+      )
+        continue;
+      // Reject non-finite numbers before JSON.stringify turns them into null.
       if (
         typeof value !== "string" &&
         typeof value !== "boolean" &&
         !Number.isFinite(value)
       )
         throw new TypeError(`Invalid value for parameter "${name}"`);
+      if (
+        typeof value === "number" &&
+        !Number.isSafeInteger(value) &&
+        Number.isInteger(value) &&
+        this.parameters.some(p => p.name === name && p.type === "integer")
+      )
+        throw new TypeError(
+          `Pass the large integer "${name}" as a decimal string`
+        );
       overrides[name] = value;
     }
     return JSON.stringify(overrides);
   }
 
-  async updatePreview(data: T) {
+  async updatePreview(data: Partial<T>) {
     this.signal.throwIfAborted();
-    if (!this.parameterBridge) return this.ready;
+    const bridge = this.parameterBridge;
+    if (!bridge) return this.ready;
     const json = this.parametersJson(data);
-    try {
-      return this.readMeta(await this.parameterBridge.update_params(json));
-    } catch (error) {
-      throw panicError(error);
-    }
+    const { lockFps } = this.options;
+    let metadata = await this.readProject(() =>
+      bridge.update_params(json, lockFps)
+    );
+    // Older bridges only accept the frame rate in prepare(). Reused bridges
+    // can also retain the previous player's override until prepared again.
+    const fps = lockFps ?? metadata.originalFps;
+    if (fps && metadata.fps !== fps) metadata = await this.prepareTimeline();
+    this.timeline = Promise.resolve(metadata);
+    return metadata;
   }
 
   private readMeta(meta: VideoMeta, bridge = this.bridge): VideoMeta {
@@ -227,21 +289,43 @@ export class BrowserRenderer<T extends object> implements VideoRenderer<T> {
     } catch (error) {
       throw panicError(error);
     }
-    // SVG attributes follow CSS, where a word of an unquoted name cannot start
-    // with a digit, as in "Inter 18pt".
-    source = source.replace(
-      /(font-family=")((?:[a-z_][\w-]*\s+)*\d[\w -]*)(?=")/gi,
-      "$1'$2'"
-    );
-    if (source.includes("fframes:asset-")) {
-      const project = assets(this.bridge);
-      source = source.replace(
-        /(href=["'])(fframes:asset-[\w-]+)(?=["'])/g,
-        (_, prefix, id) => prefix + project.imageUrl(id)
-      );
-    }
+    // Svgr::empty() leaves only the project background. Hooks still get an SVG.
+    if (source === "") source = emptySvg;
     const { transformFrame, editFrame } = this.options;
-    const svg = transformFrame ? transformFrame(source, data, index) : source;
+    // Only touch attributes. Authored text may contain literal marker URLs.
+    let prepared: SVGSVGElement | undefined;
+    if (
+      source.includes("fframes:asset-") ||
+      /font-family=["'][^"']*\d/.test(source)
+    ) {
+      prepared = parseSvg(source);
+      const project = assets(this.bridge);
+      for (const image of Array.from(
+        prepared.querySelectorAll("image, feImage")
+      )) {
+        const href =
+          image.getAttributeNode("href") ??
+          image.getAttributeNode("xlink:href");
+        if (href?.value.startsWith("fframes:asset-"))
+          href.value = project.imageUrl(href.value);
+      }
+      // A word of an unquoted CSS family cannot start with a digit, as in "Inter 18pt".
+      for (const element of Array.from(
+        prepared.ownerDocument.querySelectorAll("[font-family]")
+      )) {
+        const name = element.getAttribute("font-family")!;
+        if (/^(?:[a-z_][\w-]*\s+)*\d[\w -]*$/i.test(name))
+          element.setAttribute("font-family", "'" + name + "'");
+      }
+      if (transformFrame) {
+        source = new XMLSerializer().serializeToString(prepared);
+        prepared = undefined;
+      }
+    }
+    const transformed = transformFrame
+      ? transformFrame(source, data, index)
+      : source;
+    const svg = transformed === "" ? emptySvg : transformed;
     // Older controllers replaced the entire draw with a baked-in poster.
     if (
       !bridge.take_shader_draws &&
@@ -252,8 +336,8 @@ export class BrowserRenderer<T extends object> implements VideoRenderer<T> {
       );
     const shaders = svg.includes("fframes:shader-");
     const blends = svg.includes("mix-blend-mode=");
-    if (!editFrame && !shaders && !blends) return svg;
-    const root = parseSvg(svg);
+    if (!editFrame && !shaders && !blends) return prepared ?? svg;
+    const root = prepared ?? parseSvg(svg);
     // Native SVG accepts this as a presentation attribute. Browsers only
     // honor the CSS property, including when rasterizing the SVG as an image.
     if (blends) {
@@ -268,7 +352,7 @@ export class BrowserRenderer<T extends object> implements VideoRenderer<T> {
   }
 
   private async run<R>(
-    data: T,
+    data: Partial<T>,
     config: RenderOptions,
     encodeJob: (
       video: VideoMeta,
@@ -280,40 +364,47 @@ export class BrowserRenderer<T extends object> implements VideoRenderer<T> {
     const job = new AbortController();
     const signals = [this.signal, config.signal, player];
     for (const signal of signals) signal?.throwIfAborted();
-    const snapshot = this.snapshot(data);
+    const inputs = this.inputs(data);
     const cancel = (event: Event) =>
       job.abort((event.target as AbortSignal).reason);
     for (const signal of signals) signal?.addEventListener("abort", cancel);
     let fork:
       | ReturnType<ParameterizedController["snapshot_params"]>
       | undefined;
+    let preparing: Promise<VideoMeta> | undefined;
     try {
       const options = {
         ...config,
         signal: job.signal,
         abort: job.abort.bind(job),
       };
-      let video = await abortable(this.ready, job.signal);
+      let video = await abortable(this.loaded, job.signal);
       job.signal.throwIfAborted();
       // A preview may use fallback media. Never deliver an incomplete file.
       for (const [name, item] of assets(this.bridge).media) {
         if (item.tag === "Error") throw new Error(`${name}: ${item.value}`);
       }
-      if (this.parameterBridge) {
+      if (!video) {
         // A parameter can change the timeline. Resolve it on the job's own
         // video so preview edits and other jobs cannot change its frames.
-        const json = this.parametersJson(snapshot);
+        const json = this.parametersJson(inputs);
         try {
-          fork = this.parameterBridge.snapshot_params(json);
-          video = this.readMeta(
-            await prepareProject(fork, this.options.lockFps, this.bridge),
-            fork
-          );
+          const snapshot = this.parameterBridge!.snapshot_params(json);
+          fork = snapshot;
+          preparing = prepareProject(
+            snapshot,
+            this.options.lockFps,
+            this.bridge,
+            job.signal
+          ).then(meta => this.readMeta(meta, snapshot));
+          video = await abortable(preparing, job.signal);
+          preparing = undefined;
         } catch (error) {
           throw panicError(error);
         }
         job.signal.throwIfAborted();
       }
+      const snapshot = this.snapshot(inputs, fork);
       const result = await encodeJob(
         video,
         index => this.frame(index, snapshot, "render", fork),
@@ -329,12 +420,20 @@ export class BrowserRenderer<T extends object> implements VideoRenderer<T> {
     } finally {
       for (const signal of signals)
         signal?.removeEventListener("abort", cancel);
-      if (fork) releaseBridge(fork.free.bind(fork));
+      if (fork) {
+        const free = fork.free.bind(fork);
+        // Abort the writer immediately. A legacy prepare can still be borrowing
+        // this independent snapshot, so release it only once that call settles.
+        if (preparing) {
+          const release = () => releaseBridge(free);
+          void preparing.then(release, release);
+        } else releaseBridge(free);
+      }
     }
   }
 
   readonly render = (
-    data: T,
+    data: Partial<T>,
     options: RenderOptions = {},
     player?: AbortSignal
   ) =>
@@ -346,7 +445,7 @@ export class BrowserRenderer<T extends object> implements VideoRenderer<T> {
     );
 
   readonly renderTo = async (
-    data: T,
+    data: Partial<T>,
     stream: WritableStream<VideoWrite>,
     options: RenderOptions = {},
     player?: AbortSignal
@@ -369,10 +468,13 @@ export class BrowserRenderer<T extends object> implements VideoRenderer<T> {
     }
   };
 
-  readonly dispose = () => {
-    if (this.signal.aborted) return;
-    disposeAssets(this.bridge);
-    inUse.delete(this.bridge);
-    releaseBridge(this.releaseBridge);
+  readonly dispose = async () => {
+    const first = !this.signal.aborted;
+    if (first) disposeAssets(this.bridge);
+    if (this.pending) await this.pending;
+    if (first) {
+      inUse.delete(this.bridge);
+      releaseBridge(this.releaseBridge);
+    }
   };
 }

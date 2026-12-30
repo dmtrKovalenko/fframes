@@ -1,5 +1,5 @@
 use std::{
-    cell::{RefCell, RefMut},
+    cell::{OnceCell, RefCell, RefMut},
     pin::Pin,
     rc::Rc,
 };
@@ -22,9 +22,9 @@ extern "C" {
     ) -> Result<JsValue, JsValue>;
 }
 
-fn resolve_video_frame(filename: &str, pts: i64, preview: bool) -> Option<fframes::VideoFrameData> {
+fn resolve_video_frame(filename: &str, pts: f64, preview: bool) -> Option<fframes::VideoFrameData> {
     // A JS exception must not unwind through the editor's `RefCell` borrows.
-    let result = __fframes_get_video_frame(filename, pts as f64, preview).ok()?;
+    let result = __fframes_get_video_frame(filename, pts, preview).ok()?;
     if result.is_null() || result.is_undefined() {
         return None;
     }
@@ -58,6 +58,7 @@ struct VideoCtx<T: Video> {
     time_base: Option<fframes::TimeBase>,
     duration_in_frames: usize,
     audio_map: Option<ResolvedAudioMap<AudioTimelineSamples>>,
+    missing_audio: Option<String>,
 }
 
 pub struct WasmEditor<T: Video, TMedia: StaticMediaProvider<'static> + 'static> {
@@ -67,12 +68,14 @@ pub struct WasmEditor<T: Video, TMedia: StaticMediaProvider<'static> + 'static> 
     fonts: RefCell<Rc<wasm_font_source::WasmFontSource>>,
     media_provider: RefCell<Rc<DynamicMediaProvider<'static>>>,
     video_decoders: fframes::VideoDecodersWorker,
+    #[cfg(feature = "params")]
+    #[doc(hidden)]
+    pub parameter_values: RefCell<Option<fframes::params::EditorValues>>,
     shader_draws: RefCell<Vec<fframes::ShaderDraw>>,
 }
 
 impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<TVideo, TMedia> {
     pub fn new(video: TVideo, static_media: &'static TMedia) -> Self {
-        fframes::set_video_frame_resolver(resolve_video_frame);
         // Image and audio lookups through the context must also see embedded
         // media. Dynamic files added later override these entries by name.
         let media_provider = static_media.get_all_image_data().into_iter().fold(
@@ -132,12 +135,15 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
                 duration_in_frames: 0,
                 time_base: None,
                 audio_map: None,
+                missing_audio: None,
             })),
             static_media,
             break_lines_cache: fframes::TextCache::new(20).unwrap(),
             fonts: RefCell::new(fonts),
             media_provider: RefCell::new(media_provider),
             video_decoders: fframes::VideoDecodersWorker::default(),
+            #[cfg(feature = "params")]
+            parameter_values: RefCell::default(),
             shader_draws: RefCell::default(),
         }
     }
@@ -147,8 +153,18 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
         &self,
         video: TVideo,
     ) -> std::future::Ready<Result<video_metadata::VideoMetadata, JsValue>> {
-        let fps = self.video_ctx.borrow().time_base.map(|tb| tb.fps);
-        std::future::ready(self.prepare_metadata(fps, Rc::pin(video)))
+        std::future::ready(self.replace_at_fps(video, None))
+    }
+
+    /// Apply initial parameters and the player's frame rate together, before
+    /// the default video has a timeline. Later edits retain the current rate.
+    pub fn replace_at_fps(
+        &self,
+        video: TVideo,
+        fps: Option<usize>,
+    ) -> Result<video_metadata::VideoMetadata, JsValue> {
+        let fps = fps.or_else(|| self.video_ctx.borrow().time_base.map(|tb| tb.fps));
+        self.prepare_metadata(fps, Rc::pin(video))
     }
 
     /// Resolve the timeline from this bridge's registered media. The future is
@@ -179,46 +195,41 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
         // importing a UI or asking JavaScript to fetch and decode audio again.
         let media = Rc::clone(&self.media_provider.borrow());
         let duration = video.duration();
+        let audio = video.audio();
         let timeline = fframes::ScenesWithAudio::new(&video.define_scenes());
-        let mut video_lengths = duration.used_video_files().unwrap_or_default();
-        video_lengths.extend(timeline.used_video_files().into_iter().flatten());
+        let missing_audio = OnceCell::new();
         let fframes::ResolvedRenderingTimeline {
             duration_in_frames: duration,
             scenes,
             audio_map,
-        } = fframes::resolve_timeline::<AudioTimelineSamples, _>(
+        } = fframes::resolve_media_timeline::<AudioTimelineSamples>(
             &duration,
             &timeline,
             &tb,
-            &video.audio(),
+            &audio,
+            Some(media.as_ref()),
             |file| {
-                // An MP4 may have a shorter audio stream. FromVideo uses its
-                // picture length, while an audio-only Eof follows decoded PCM.
-                let picture = media
-                    .videos
-                    .get(file)
-                    .and_then(|video| video.metadata.as_ref())
-                    .map(|metadata| f64::from(metadata.duration));
-                let audio = media.audio.get(file).and_then(|audio| match audio {
-                    fframes::AudioData::Preloaded(data) => {
-                        Some(data.samples.len() as f64 / f64::from(data.sample_rate))
-                    }
-                    fframes::AudioData::Lazy => None,
-                });
-                let length = if video_lengths.contains(&file) {
-                    picture.or(audio)
-                } else {
-                    audio.or(picture)
-                };
-                length.ok_or_else(|| {
-                    fframes::error::FFramesError::CanNotProcessAudioDuration(file.to_owned())
-                })
+                // Keep preview available and reject incomplete mixes during export.
+                missing_audio.get_or_init(|| file.to_owned());
+                Ok(0.)
             },
         )
         .map_err(|error| JsValue::from_str(&error.to_string()))?;
         if duration == 0 || duration > i32::MAX as usize {
             return Err(JsValue::from_str(
                 "Video duration must fit a positive frame count",
+            ));
+        }
+        // On wasm32 a late track can saturate at the sample limit and disappear
+        // from the resolved map. Check the original tracks for overlong projects.
+        if duration as u64 * tb.sample_rate as u64 / tb.fps as u64 > usize::MAX as u64
+            && audio
+                .unstable_flatten_with_scenes(&timeline)
+                .0
+                .is_some_and(|tracks| !tracks.is_empty())
+        {
+            return Err(JsValue::from_str(
+                "Audio timeline exceeds the browser mixer's sample limit",
             ));
         }
 
@@ -243,6 +254,7 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
             time_base: Some(tb),
             duration_in_frames: duration,
             audio_map,
+            missing_audio: missing_audio.into_inner(),
         }));
 
         Ok(video_metadata)
@@ -259,6 +271,9 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
         skip_missing: bool,
     ) -> Result<wasm_audio::WebAudioMixer, JsValue> {
         let ctx = Rc::clone(&self.video_ctx.borrow());
+        if !skip_missing && let Some(file) = &ctx.missing_audio {
+            return Err(JsValue::from_str(&format!("Missing audio: {file}")));
+        }
         let tb = ctx
             .time_base
             .ok_or_else(|| JsValue::from_str("Prepare the video before mixing audio"))?;
@@ -366,21 +381,23 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
         width: u32,
         height: u32,
         base64_data: Option<String>,
+        bytes: Option<Vec<u8>>,
     ) {
+        // An existing href can resolve to different bytes after registration.
+        Rc::make_mut(&mut self.fonts.borrow_mut()).svg_cache.take();
         let mut media_provider = self.media_mut();
         let base64_data = fframes::media::OwnedSharedString::new_owned(
             base64_data.unwrap_or_else(|| url.clone()),
         );
 
-        media_provider.images.insert(
+        let mut image = fframes::media::ImageData::new_from_web_source(
+            base64_data,
+            url,
             file.clone(),
-            fframes::media::ImageData::new_from_web_source(
-                base64_data,
-                url,
-                file,
-                fframes::media::ImageMetadata { width, height },
-            ),
+            fframes::media::ImageMetadata { width, height },
         );
+        image.web_bytes = bytes.map(Into::into);
+        media_provider.images.insert(file, image);
     }
 
     pub fn add_video_source_placeholder(
@@ -389,21 +406,37 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
         url: String,
         width: u32,
         height: u32,
-        duration: f32,
+        duration: f64,
+        ticks_per_second: Option<f64>,
     ) {
         let mut media_provider = self.media_mut();
+        let path = std::path::PathBuf::from(url);
+        if let Some(previous) = media_provider.videos.remove(&file) {
+            // A silent replacement must not inherit the previous movie's PCM.
+            // On first registration the caller may have supplied audio first.
+            media_provider.audio.remove(&file);
+            media_provider.editor_sources.remove(&previous.path);
+        }
+        media_provider.editor_sources.insert(
+            path.clone(),
+            fframes::EditorVideoSource {
+                duration,
+                ticks_per_second: ticks_per_second.filter(|v| v.is_finite() && *v > 0.0),
+                resolve: resolve_video_frame,
+            },
+        );
         let metadata = fframes::media::GeneralVideoFileMetadata {
             width,
             height,
-            duration,
+            duration: duration as f32,
             fps: 30.0, // hardcoding for user convenience
         };
 
         media_provider.videos.insert(
-            file.clone(),
+            file,
             fframes::media::VideoMedia {
                 metadata: Some(metadata),
-                path: std::path::PathBuf::from(url),
+                path,
             },
         );
     }

@@ -1,6 +1,7 @@
 // @ts-check
 /// <reference types="node" />
 import esbuild from "esbuild";
+import postcss from "postcss";
 import { readFile } from "node:fs/promises";
 const release = process.argv.some(arg => arg.includes("-r"));
 
@@ -20,20 +21,35 @@ let ctx = await esbuild.context({
     {
       name: "editor-styles",
       setup(build) {
-        // Keep Tailwind's reset, tokens and utility classes inside the editor.
-        // Radix mounts tooltip content in a portal outside of the root.
-        build.onLoad({ filter: /\/tw\.css$/ }, async ({ path }) => {
+        build.onLoad({ filter: /[\\/]tw\.css$/ }, async ({ path }) => {
+          const css = postcss.parse(await readFile(path, "utf8"));
           // Tailwind 3 in the host application rejects its own layer names here.
-          const css = (await readFile(path, "utf8")).replace(
-            /@layer [^{;]+/g,
-            rule => rule.replace(/[\w-]+(?=\s*(,|$))/g, "ff-$&")
-          );
+          css.walkAtRules("layer", layer => {
+            layer.params = postcss.list
+              .comma(layer.params)
+              .map(name => "ff-" + name)
+              .join(", ");
+          });
+          // Scope the reset and utilities at build time. Nested rules inherit
+          // their parent's scope and keyframe offsets are not selectors.
+          css.walkRules(rule => {
+            for (let parent = rule.parent; parent; parent = parent.parent) {
+              if (
+                parent.type === "rule" ||
+                (parent.type === "atrule" && parent.name === "keyframes")
+              )
+                return;
+            }
+            rule.selectors = rule.selectors.map(selector =>
+              /:(root|host)\b/.test(selector)
+                ? selector.replace(/:(root|host)\b/g, ".ff-mount")
+                : ":where(.ff-mount) " + selector
+            );
+          });
           return {
             loader: "css",
             contents: `body:has(> #root > .ff-mount > .ff-studio[data-embedded=false]) { margin: 0; }
-              @scope (:has(> .ff-studio), :has(> .ff-tooltip)) {
-                ${css.replaceAll(":root", ":scope")}
-              }`,
+              ${css}`,
           };
         });
       },

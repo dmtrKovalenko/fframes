@@ -68,6 +68,7 @@ const player = renderEditor(renderer, {
   },
 });
 const data: Data = player.getValues();
+const buffering: boolean = player.buffering;
 player.setVolume(35);
 player.setMuted(true);
 player.setPlaybackRate(1.5);
@@ -146,13 +147,29 @@ const automatic = renderEditor(rust);
 const settings: ParameterizedPlayerOptions<Data> = {
   initialValues: { title: "Test" },
   presets: [{ label: "Large", values: { size: 90 } }],
+  onChange(overrides) {
+    rust.render(overrides);
+    // @ts-expect-error Omitted fields still follow Rust defaults.
+    overrides.size.toFixed();
+  },
 };
 renderEditor(rust, settings);
+const completeOnly = {
+  initialValues: defaults,
+  onChange: (data: Data) => data.size.toFixed(),
+};
+renderEditor(renderer, completeOnly);
+// @ts-expect-error A complete initial value does not require all overrides on every edit.
+renderEditor<Data>(rust, completeOnly);
+// @ts-expect-error A parameterized bridge can pass a partial set of overrides too.
+renderEditor<Data>(typedBridge, completeOnly);
 // @ts-expect-error Preset fields must belong to the Rust data model.
 renderEditor(rust, {
   presets: [{ label: "Unknown", values: { color: "orange" } }],
 });
 automatic.update({ title: "Preview" });
+automatic.update({ size: undefined });
+rust.render({ title: undefined });
 // @ts-expect-error The generated form preserves the renderer's type.
 automatic.update({ size: false });
 renderEditor(rust, {
@@ -164,6 +181,7 @@ renderEditor(rust, {
     values.title.toUpperCase();
     const size = parameters.find(p => p.name === "size");
     if (size?.range) update({ size: Math.min(values.size, size.range[1]) });
+    update({ size: undefined });
     return null;
   },
 });

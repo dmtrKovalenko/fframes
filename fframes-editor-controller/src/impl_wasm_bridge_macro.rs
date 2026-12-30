@@ -7,15 +7,18 @@ macro_rules! impl_wasm_bridge_for {
         $crate::impl_wasm_bridge_for!($x $(, $media)?);
 
         impl WasmBridge {
-            fn video_from_params(json: &str) -> Result<$x, JsValue> {
-                $crate::fframes::params::from_json::<$args>(json)
-                    .map($build)
+            fn video_from_params(json: &str) -> Result<($x, $crate::fframes::params::EditorValues), JsValue> {
+                $crate::fframes::params::from_json_with_values::<$args>(json)
+                    .map(|(args, values)| ($build(args), values))
                     .map_err(|e| JsValue::from_str(&e.to_string()))
             }
 
             /// Construct the initial video from the same defaults as the CLI.
             pub fn from_params($(media: &'static $media)?) -> Result<Self, JsValue> {
-                Ok(Self::new(Self::video_from_params("{}")? $(, media as &'static $media)?))
+                let (video, values) = Self::video_from_params("{}")?;
+                let bridge = Self::new(video $(, media as &'static $media)?);
+                bridge.0.parameter_values.replace(Some(values));
+                Ok(bridge)
             }
         }
 
@@ -28,24 +31,39 @@ macro_rules! impl_wasm_bridge_for {
                     .map_err(|e| JsValue::from_str(&e.to_string()))
             }
 
+            /// Effective values of the last accepted inputs, including conditional defaults.
+            #[wasm_bindgen]
+            pub fn parameter_values(&self) -> Option<String> {
+                Some(self.0.parameter_values.borrow().as_ref()?.values.clone())
+            }
+
+            /// Original text for numeric controls whose parsers accept units.
+            #[wasm_bindgen]
+            pub fn parameter_text(&self) -> Option<String> {
+                self.0.parameter_values.borrow().as_ref()?.text.clone()
+            }
+
             /// Validate a complete set of overrides and replace the live video.
             /// Omitted arguments take their CLI defaults. Invalid edits leave the previous video intact.
             #[wasm_bindgen(unchecked_return_type = "Promise<VideoMetadata>")]
-            pub fn update_params(&self, json: String) -> JsValue {
+            pub fn update_params(&self, json: String, fps: Option<usize>) -> JsValue {
                 // Run project code before returning. A panic in an async export
                 // would leave its promise pending forever.
-                $crate::settled(
-                    Self::video_from_params(&json)
-                        .and_then(|video| self.0.replace(video).into_inner()),
-                )
+                $crate::settled(Self::video_from_params(&json).and_then(|(video, values)| {
+                    let metadata = self.0.replace_at_fps(video, fps)?;
+                    self.0.parameter_values.replace(Some(values));
+                    Ok(metadata)
+                }))
             }
 
             /// Create a separate video for a render. Call prepare before drawing
             /// frames and free the returned bridge when the job finishes.
             #[wasm_bindgen]
             pub fn snapshot_params(&self, json: &str) -> Result<WasmBridge, JsValue> {
-                let video = Self::video_from_params(json)?;
-                Ok(Self(self.0.fork_video(video)))
+                let (video, values) = Self::video_from_params(json)?;
+                let fork = self.0.fork_video(video);
+                fork.parameter_values.replace(Some(values));
+                Ok(Self(fork))
             }
         }
     };
@@ -146,6 +164,7 @@ macro_rules! internal_impl_wasm_bridge {
                 self.0.add_lottie_source(file, content)
             }
 
+            /// Supply either an inline data URL or the original compressed image bytes.
             #[wasm_bindgen]
             pub fn add_image_source(
                 &self,
@@ -154,9 +173,10 @@ macro_rules! internal_impl_wasm_bridge {
                 width: u32,
                 height: u32,
                 base64_data: Option<String>,
+                bytes: Option<Vec<u8>>,
             ) {
                 self.0
-                    .add_image_source(file, url, width, height, base64_data);
+                    .add_image_source(file, url, width, height, base64_data, bytes);
             }
 
             #[wasm_bindgen]
@@ -166,10 +186,17 @@ macro_rules! internal_impl_wasm_bridge {
                 url: String,
                 width: u32,
                 height: u32,
-                duration: f32,
+                duration: f64,
+                ticks_per_second: Option<f64>,
             ) {
-                self.0
-                    .add_video_source_placeholder(file, url, width, height, duration);
+                self.0.add_video_source_placeholder(
+                    file,
+                    url,
+                    width,
+                    height,
+                    duration,
+                    ticks_per_second,
+                );
             }
 
             #[wasm_bindgen]

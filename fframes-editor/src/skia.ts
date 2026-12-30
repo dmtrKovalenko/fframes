@@ -4,11 +4,11 @@ import type { ShaderDraw, ShaderRenderer } from "./renderer.js";
 // CanvasKit exposes uniform offsets but does not list the child shaders.
 // SkSL binds these in declaration order.
 function children(source: string) {
-  const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
-  return Array.from(
-    code.matchAll(/\buniform\s+shader\s+(\w+)\s*;/g),
-    m => m[1]
-  );
+  const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, " ");
+  const names: string[] = [];
+  for (const match of code.matchAll(/\buniform\s+shader\s+([^;]+);/g))
+    for (const name of match[1].split(",")) names.push(name.trim());
+  return names;
 }
 
 function uniforms(
@@ -127,6 +127,14 @@ function openSurface(kit: CanvasKit): ShaderRenderer & { lost(): boolean } {
         const values = new Map(layer.uniforms);
         for (const name of children(layer.shader)) {
           const url = values.get(name);
+          // Native Skia binds transparent black to optional image inputs.
+          // Automatic backdrop sampling needs access to the native surface.
+          if (url === undefined && name !== "uBackdrop") {
+            inputs.push(
+              kit.Shader.MakeColor(kit.TRANSPARENT, kit.ColorSpace.SRGB)
+            );
+            continue;
+          }
           const source = typeof url === "string" && images.get(url);
           if (!source) throw new Error("Missing shader image: " + name);
           const image = kit.MakeImageFromCanvasImageSource(source);

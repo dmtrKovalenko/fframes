@@ -768,20 +768,10 @@ impl FFmpegDecoder {
         unsafe { Self::new_with_mode(path, target_fps, buffer_size, DecodeMode::Configured) }
     }
 
-    /// Opens a decoder using the requested hardware policy.
-    /// # Safety
-    /// Has the same libav initialization requirements as [`Self::new`].
-    pub unsafe fn new_with_mode(
-        path: &Path,
-        target_fps: usize,
-        buffer_size: usize,
-        mode: DecodeMode,
-    ) -> Result<Self> {
+    // The caller owns the returned context and must close it with avformat_close_input.
+    unsafe fn open_video_input(path: &Path) -> Result<(*mut AVFormatContext, i32)> {
         crate::libav_log::install();
         unsafe {
-            let filename = path
-                .file_name()
-                .ok_or_else(|| FFramesMediaError::MediaDirectoryProvided)?;
             // libavformat expects UTF-8 paths on every platform (it converts them to
             // wide strings itself on Windows), so raw OS bytes are not portable here.
             let full_path_cstr = CString::new(path.to_string_lossy().as_ref())?;
@@ -798,7 +788,7 @@ impl FFmpegDecoder {
                 if !fmt_ctx.is_null() {
                     avformat_close_input(&raw mut fmt_ctx);
                 }
-                return Err(FFramesMediaError::LibAVAudioDecodingError((
+                return Err(FFramesMediaError::LibAVVideoDecodingError((
                     ret,
                     "Could not open input file".to_string(),
                 )));
@@ -807,14 +797,67 @@ impl FFmpegDecoder {
             let ret = avformat_find_stream_info(fmt_ctx, ptr::null_mut());
             if ret < 0 {
                 avformat_close_input(&raw mut fmt_ctx);
-                return Err(FFramesMediaError::LibAVAudioDecodingError((
+                return Err(FFramesMediaError::LibAVVideoDecodingError((
                     ret,
                     "Could not find stream information".to_string(),
                 )));
             }
 
+            let ret = av_find_best_stream(
+                fmt_ctx,
+                AVMediaType::AVMEDIA_TYPE_VIDEO,
+                -1,
+                -1,
+                ptr::null_mut(),
+                0,
+            );
+            if ret < 0 {
+                avformat_close_input(&raw mut fmt_ctx);
+                return Err(FFramesMediaError::LibAVVideoDecodingError((
+                    ret,
+                    "Could not find video stream info".to_string(),
+                )));
+            }
+            Ok((fmt_ctx, ret))
+        }
+    }
+
+    /// Read the video track's duration in seconds without creating a decoder.
+    /// Returns an error if the file has no video stream or its duration is unknown.
+    pub fn probe_duration(path: &Path) -> Result<f64> {
+        // SAFETY: open_video_input returns a live input and a valid video stream
+        // index. Copy the duration before closing the input and its streams.
+        unsafe {
+            let (mut fmt_ctx, index) = Self::open_video_input(path)?;
+            let stream = *(*fmt_ctx).streams.add(index as usize);
+            let seconds = stream_duration(fmt_ctx, stream) as f64 * av_q2d((*stream).time_base);
+            avformat_close_input(&raw mut fmt_ctx);
+            if !seconds.is_finite() || seconds <= 0.0 {
+                return Err(FFramesMediaError::LibAVVideoDecodingError((
+                    AVERROR_INVALIDDATA,
+                    format!("Unknown video duration for {}", path.display()),
+                )));
+            }
+            Ok(seconds)
+        }
+    }
+
+    /// Opens a decoder using the requested hardware policy.
+    /// # Safety
+    /// Has the same libav initialization requirements as [`Self::new`].
+    pub unsafe fn new_with_mode(
+        path: &Path,
+        target_fps: usize,
+        buffer_size: usize,
+        mode: DecodeMode,
+    ) -> Result<Self> {
+        unsafe {
+            let filename = path
+                .file_name()
+                .ok_or_else(|| FFramesMediaError::MediaDirectoryProvided)?;
+            let (mut fmt_ctx, video_stream_idx) = Self::open_video_input(path)?;
             let (mut codec_ctx, video_stream_info, gpu_frames) =
-                Self::open_codec_context(fmt_ctx, mode)
+                Self::open_codec_context(fmt_ctx, video_stream_idx, mode)
                     .inspect_err(|_| avformat_close_input(&raw mut fmt_ctx))?;
             let frame_buf = FFmpegFrameBuf::new(
                 filename.to_string_lossy().into_owned(),
@@ -881,25 +924,10 @@ impl FFmpegDecoder {
 
     unsafe fn open_codec_context(
         fmt_ctx: *mut AVFormatContext,
+        video_stream_idx: i32,
         mode: DecodeMode,
     ) -> Result<(*mut AVCodecContext, VideoStreamInfo, Option<GpuFrames>)> {
         unsafe {
-            let ret = av_find_best_stream(
-                fmt_ctx,
-                AVMediaType::AVMEDIA_TYPE_VIDEO,
-                -1,
-                -1,
-                ptr::null_mut(),
-                0,
-            );
-            if ret < 0 {
-                return Err(FFramesMediaError::LibAVAudioDecodingError((
-                    ret,
-                    "Could not find video stream info".to_string(),
-                )));
-            }
-            let video_stream_idx = ret;
-
             let stream = *(*fmt_ctx).streams.offset(video_stream_idx as isize);
             let dec = avcodec_find_decoder((*(*stream).codecpar).codec_id);
 

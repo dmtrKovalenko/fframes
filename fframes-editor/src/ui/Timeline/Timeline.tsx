@@ -1,12 +1,12 @@
 import * as React from "react";
 import { useStudio, type Playback } from "../../Studio";
-import type { TimelineRange } from "../../renderer";
+import type { AudioRange } from "../../renderer";
 import { useSize } from "../useSize";
 import { clamp, clock, visibleScenes } from "./time";
 import { Tracks } from "./Tracks";
 
 interface TimelineProps extends Playback {
-  lanes: TimelineRange[][];
+  lanes: AudioRange[][];
   vertical: boolean;
   magnet?: number;
   zoom: number;
@@ -30,7 +30,9 @@ export function Timeline({
   const [ref, size] = useSize<HTMLDivElement>();
   const length = vertical ? size.height : size.width;
   const span = count / zoom;
-  const [offset, setOffset] = React.useState(0);
+  const [offset, setOffset] = React.useState(() =>
+    clamp(frame - span / 2, 0, count - span)
+  );
   const start = clamp(offset, 0, count - span);
   const [hover, setHover] = React.useState<number | null>(null);
   const drag = React.useRef<{ pointer: number; resume: boolean } | null>(null);

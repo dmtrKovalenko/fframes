@@ -8,28 +8,10 @@ import {
 } from "./CanvasFrame";
 import { VideoFrameDecoder } from "./VideoFrameDecoder";
 import { type VideoSource, withVideoResolver } from "./VideoFrameBufferManager";
+import { abortable } from "./abortable";
 import { ShaderFrames } from "./ShaderFrames";
 
 export type FrameSource = (index: number) => string | SVGSVGElement;
-
-/** Stop waiting even if a media source ignores cancellation. */
-export function abortable<T>(
-  task: Promise<T>,
-  signal: AbortSignal,
-  dispose?: () => void
-) {
-  return new Promise<T>((resolve, reject) => {
-    const cancel = () => {
-      reject(signal.reason);
-      dispose?.();
-    };
-    if (signal.aborted) cancel();
-    else signal.addEventListener("abort", cancel, { once: true });
-    task
-      .then(resolve, reject)
-      .finally(() => signal.removeEventListener("abort", cancel));
-  });
-}
 
 const projects = new WeakMap<WasmController, Assets>();
 export class Assets {
@@ -39,8 +21,11 @@ export class Assets {
   shaders = new ShaderFrames(url => this.imageUrl(url));
   lifetime = new AbortController();
   media = new Map<string, processedMedia>();
-  faces = new Set<FontFace>();
-  fonts = new Map<string, { info: FontInfo; data: ArrayBuffer }>();
+  fontFamilies = new Map<string, string>();
+  fonts = new Map<
+    string,
+    { info: FontInfo; data: ArrayBuffer; face: FontFace }
+  >();
   audio = new Map<string, AudioBuffer>();
   videos = new Map<string, VideoSource>();
 
@@ -74,11 +59,11 @@ export function disposeAssets(controller: WasmController) {
   project.shaders.dispose();
   for (const url of project.images.values()) URL.revokeObjectURL(url);
   project.images.clear();
-  for (const face of project.faces) document.fonts.delete(face);
+  for (const { face } of project.fonts.values()) document.fonts.delete(face);
   projects.delete(controller);
 }
 
-function dataUrl(blob: Blob) {
+export function dataUrl(blob: Blob) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
@@ -106,8 +91,23 @@ async function fontCss(project: Assets) {
 }
 
 export function parseSvg(svg: string) {
-  const doc = new DOMParser().parseFromString(svg, "image/svg+xml");
-  const root = doc.documentElement;
+  const parser = new DOMParser();
+  let root = parser.parseFromString(svg, "image/svg+xml").documentElement;
+  // Chromium can insert an error element into a partial, unqualified tree.
+  if (root.querySelector("parsererror")) throw new Error("Invalid SVG frame");
+  // svgr! also emits inline SVG without xmlns. Give the entire tree its SVG
+  // namespace, after XML parsing has excluded comments and malformed input.
+  if (
+    root.tagName === "svg" &&
+    !root.namespaceURI &&
+    !root.hasAttribute("xmlns")
+  ) {
+    const xml = new XMLSerializer().serializeToString(root);
+    root = parser.parseFromString(
+      xml.replace(/^<svg/, '<svg xmlns="http://www.w3.org/2000/svg"'),
+      "image/svg+xml"
+    ).documentElement;
+  }
   if (!(root instanceof SVGSVGElement)) throw new Error("Invalid SVG frame");
   return root;
 }
@@ -115,7 +115,7 @@ export function parseSvg(svg: string) {
 // These tie elements to each other or to the picture behind them, so the frame
 // cannot be split into layers.
 const inseparable =
-  "style, use, feImage, animate, animateMotion, animateTransform, set, [mix-blend-mode], [style*=blend]";
+  "style, use, textPath, feImage, animate, animateMotion, animateTransform, set, [mix-blend-mode], [style*=blend]";
 
 export function createRasterizer(
   controller: WasmController,
@@ -128,15 +128,17 @@ export function createRasterizer(
   const images = new Map<string, string>();
   let fonts: Promise<Blob> | undefined;
   const decoders = new Map<string, VideoFrameDecoder>();
+  const slots = new Map<string, number>();
   const requests = new Map<
     string,
     { name: string; pts: number; slot: number }
   >();
   const frames = new Map<string, HTMLCanvasElement>();
   const painter = new CanvasPainter(frames, project.fonts);
-  /** Decoded SVG layers of the previous frame. */
+  /** Keep only images and decoded SVG layers used by the previous frame. */
   const layers = new Map<string, HTMLImageElement>();
-  const used = new Set<string>();
+  const usedLayers = new Set<string>();
+  const usedImages = new Set<string>();
   let reason = "";
   let warned = false;
   async function draw(index: number, signal: AbortSignal) {
@@ -152,10 +154,20 @@ export function createRasterizer(
         requests.set(url, { name, pts, slot });
         return { ...source, url };
       },
-      () => render(index)
+      () => render(index),
+      slots
     );
     signal.throwIfAborted();
     frames.clear();
+    // A montage should retain decoders only for its visible clips.
+    for (const [name, decoder] of decoders) {
+      const count = slots.get(name);
+      if (count) decoder.trim(count);
+      else {
+        decoder.dispose();
+        decoders.delete(name);
+      }
+    }
     for (const [key, { name, pts, slot }] of requests) {
       let decoder = decoders.get(name);
       if (!decoder) {
@@ -185,27 +197,33 @@ export function createRasterizer(
     const { width: boxWidth, height: boxHeight } = root.viewBox.baseVal;
     if (mode === "svg" || !(boxWidth > 0 && boxHeight > 0))
       await drawSvg(root, signal);
-    else if (root.querySelector(inseparable)) {
+    else if (!painter.supported(root)) {
+      reason = painter.reason;
+      await drawSvg(root, signal);
+    } else if (root.querySelector(inseparable)) {
       reason = `<${root.querySelector(inseparable)!.localName}>`;
       await drawSvg(root, signal);
     } else {
       ctx.save();
       try {
         applyViewBox(ctx, root.viewBox.baseVal);
-        await compose(root, [], root, signal);
+        await compose(root, root, signal);
       } finally {
         ctx.restore();
       }
     }
-    for (const key of layers.keys()) if (!used.has(key)) layers.delete(key);
-    used.clear();
+    for (const key of layers.keys())
+      if (!usedLayers.has(key)) layers.delete(key);
+    for (const url of images.keys())
+      if (!usedImages.has(url)) images.delete(url);
+    usedLayers.clear();
+    usedImages.clear();
   }
 
   // Draw the children in order. What the canvas cannot draw becomes an SVG
   // layer of its own, so it does not force the video through an SVG image.
   async function compose(
     parent: Element,
-    ancestors: Element[],
     root: SVGSVGElement,
     signal: AbortSignal
   ) {
@@ -215,7 +233,7 @@ export function createRasterizer(
       run = [];
       if (nodes.every(node => painter.check(ctx, node)))
         for (const node of nodes) painter.paint(ctx, node);
-      else await drawSvg(isolate(root, ancestors, nodes), signal);
+      else await drawSvg(isolate(root, parent, nodes), signal);
     };
     const isFrame = (node: Element) =>
       node.localName === "image" &&
@@ -226,7 +244,7 @@ export function createRasterizer(
       const video =
         !node.matches(definitions) &&
         (isFrame(node) ||
-          Array.from(node.querySelectorAll("image")).some(isFrame));
+          Array.from(node.querySelectorAll("image, feImage")).some(isFrame));
       if (!video) {
         run.push(node);
         continue;
@@ -237,42 +255,48 @@ export function createRasterizer(
         ctx.save();
         try {
           painter.transform(ctx, node);
-          await compose(node, [...ancestors, node], root, signal);
+          await compose(node, root, signal);
         } finally {
           ctx.restore();
         }
       } else {
         reason = painter.reason;
-        await drawSvg(isolate(root, ancestors, [node]), signal);
+        await drawSvg(isolate(root, parent, [node]), signal);
       }
     }
     await flush();
   }
 
   /** The SVG of some elements alone, with everything they can refer to. */
-  function isolate(
-    root: SVGSVGElement,
-    ancestors: Element[],
-    nodes: Element[]
-  ) {
+  function isolate(root: SVGSVGElement, parent: Element, nodes: Element[]) {
     const svg = root.cloneNode(false) as SVGSVGElement;
+    // Keep the inherited presentation attributes of both the layer and
+    // definitions it uses, such as a gradient using an ancestor's color.
+    const groups = new Map<Element, Element>([[root, svg]]);
+    function copyGroup(element: Element): Element {
+      const existing = groups.get(element);
+      if (existing) return existing;
+      const copy = element.cloneNode(false) as Element;
+      copyGroup(element.parentElement!).appendChild(copy);
+      groups.set(element, copy);
+      return copy;
+    }
     for (const definition of Array.from(root.querySelectorAll(definitions)))
       if (
         !definition.parentElement?.closest(definitions) &&
         !nodes.some(node => node.contains(definition))
       )
-        svg.appendChild(definition.cloneNode(true));
-    const parent = ancestors.reduce<Element>(
-      (parent, group) => parent.appendChild(group.cloneNode(false) as Element),
-      svg
-    );
-    for (const node of nodes) parent.appendChild(node.cloneNode(true));
+        copyGroup(definition.parentElement!).appendChild(
+          definition.cloneNode(true)
+        );
+    const layer = copyGroup(parent);
+    for (const node of nodes) layer.appendChild(node.cloneNode(true));
     return svg;
   }
 
   async function drawSvg(root: SVGSVGElement, signal: AbortSignal) {
     let moving = false;
-    for (const image of Array.from(root.querySelectorAll("image"))) {
+    for (const image of Array.from(root.querySelectorAll("image, feImage"))) {
       const attr =
         image.getAttributeNode("href") ?? image.getAttributeNode("xlink:href");
       if (!attr || /^(data:|#)/.test(attr.value)) continue;
@@ -287,7 +311,7 @@ export function createRasterizer(
             `[fframes] Slow render: ${reason || "this SVG"} cannot be drawn on a canvas together with a video or shader, so each of its frames is encoded as PNG. Move it to an element that does not contain the video.`
           );
         }
-      }
+      } else usedImages.add(url);
       if (!data) {
         const response = await fetch(url, { signal });
         if (!response.ok) throw new Error("Cannot load image: " + url);
@@ -305,7 +329,7 @@ export function createRasterizer(
     // A layer that does not change in the next frame is decoded once.
     if (!moving) {
       layers.set(serialized, image);
-      used.add(serialized);
+      usedLayers.add(serialized);
     }
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -338,6 +362,7 @@ export function createRasterizer(
     decoders.clear();
     frames.clear();
     layers.clear();
+    images.clear();
   }
   return { draw, dispose };
 }

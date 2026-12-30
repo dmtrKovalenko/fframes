@@ -22,6 +22,18 @@ external playMix: (
   float,
 ) => (. unit) => unit = "playMix"
 
+@module("./AudioMixer")
+external playClip: (
+  WasmController.namedRange,
+  AudioBuffer.t,
+  AudioNode.t,
+  int,
+  float,
+  float,
+  float,
+  float,
+) => option<AudioNode.t> = "playClip"
+
 module Make = (Wasm: WasmController.WasmBridge) => {
   let rafId: ref<option<Webapi.rafId>> = ref(None)
   let sources: ref<array<AudioNode.t>> = ref([])
@@ -30,6 +42,8 @@ module Make = (Wasm: WasmController.WasmBridge) => {
   let volume = ref(1.)
   let generation = ref(0)
   let cached: ref<option<(WasmController.videoMeta, mixer)>> = ref(None)
+  let scheduleAudio: ref<option<WasmController.videoMeta => unit>> = ref(None)
+  let refreshAudio = meta => scheduleAudio.contents->Option.forEach(schedule => schedule(meta))
 
   let releaseMixer = () => {
     cached.contents->Option.forEach(((_, mixer)) => mixer->free)
@@ -76,12 +90,22 @@ module Make = (Wasm: WasmController.WasmBridge) => {
     sources := []
   }
 
+  let detachAudio = () => {
+    output.contents->Option.forEach(((ctx, _)) => onStateChange(ctx, None))
+    stopAudio()
+  }
+
+  let resetMixer = () => {
+    detachAudio()
+    releaseMixer()
+  }
+
   let stop = () => {
     generation := generation.contents + 1
     rafId.contents->Option.forEach(Webapi.cancelAnimationFrame)
     rafId := None
-    output.contents->Option.forEach(((ctx, _)) => onStateChange(ctx, None))
-    stopAudio()
+    scheduleAudio := None
+    detachAudio()
   }
 
   let dispose = () => {
@@ -113,27 +137,15 @@ module Make = (Wasm: WasmController.WasmBridge) => {
     rate,
   ) => {
     let time = ctx.currentTime
-    let seconds = frame => frame->Float.fromInt /. video.fps->Float.fromInt
+    let endTime = video.durationInFrames->Float.fromInt /. video.fps->Float.fromInt
     sources :=
       video.audioMap
       ->Js.Nullable.toOption
       ->Option.getWithDefault([])
       ->Array.keepMap(track => {
-        let start = seconds(track.start)
-        let from = Js.Math.max(position, start)
-        let duration = seconds(track.end) -. from
         switch Wasm.media->Map.String.get(track.name) {
-        | Some(MediaLoader.Audio(info)) if duration > 0. && from -. start < info.duration =>
-          let source = ctx->AudioContext.createBufferSource
-          source["playbackRate"]["value"] = rate
-          source->AudioNode.setBuffer(info.audioData)
-          source->AudioNode.connect(gain)
-          source->AudioNode.startWithOffset(
-            ~startTime=time +. (from -. position) /. rate,
-            ~offset=from -. start,
-            ~duration,
-          )
-          Some(source)
+        | Some(MediaLoader.Audio(info)) =>
+          playClip(track, info.audioData, gain, video.fps, position, endTime, rate, time)
         | _ => None
         }
       })
@@ -142,8 +154,14 @@ module Make = (Wasm: WasmController.WasmBridge) => {
   let startAnimation = (~onFrame, ~currentFrame, ~videoMeta: WasmController.videoMeta, ~rate) => {
     stop()
     let session = generation.contents
-    let start = now()
-    let elapsed = () => (now() -. start) /. 1000. *. rate
+    let start = ref(None)
+    let elapsed = () => switch start.contents {
+    | Some(origin) => (now() -. origin) /. 1000. *. rate
+    // Start at sample zero after mixer setup, before scheduling the first blocks.
+    | None =>
+      start := Some(now())
+      0.
+    }
     // Audio may be absent, suspended by autoplay policy, or interrupted by the OS.
     // A single monotonic clock drives the picture independently of its availability.
     let rec tick = _timestamp => {
@@ -160,18 +178,25 @@ module Make = (Wasm: WasmController.WasmBridge) => {
         }
       }
     }
-    rafId := Some(Webapi.requestCancellableAnimationFrame(tick))
-    if videoMeta.hasAudio {
+    // A gain or effect edit needs a new mix at the current fractional time.
+    // Keep the picture clock and its pending animation frame running.
+    let schedule = (videoMeta: WasmController.videoMeta) => if videoMeta.hasAudio {
       try {
         let (ctx, gain) = audioOutput()
+        // Effects can process the entire track. Prepare even if the context
+        // hasn't resumed yet, before starting the initial playback clock.
+        let mixer = mixerFor(videoMeta)
+        // A newly created context can already be running when its first
+        // statechange arrives. Schedule the initial blocks only once.
+        let running = ref(false)
         let syncAudio = () => {
-          if session === generation.contents {
+          let active = audioState(ctx) === "running"
+          if session === generation.contents && active !== running.contents {
+            running := active
             // Web Audio stops its clock during an interruption. Drop the old
             // schedule and restart at the picture's current time on resume.
             stopAudio()
-            if audioState(ctx) === "running" {
-              // Building the effects chain can take longer than a frame.
-              let mixer = mixerFor(videoMeta)
+            if active {
               let position =
                 currentFrame->Float.fromInt /. videoMeta.fps->Float.fromInt +. elapsed()
               switch mixer {
@@ -191,5 +216,12 @@ module Make = (Wasm: WasmController.WasmBridge) => {
       | error => Js.Console.warn2("Cannot start preview audio", error)
       }
     }
+    scheduleAudio := Some(schedule)
+    schedule(videoMeta)
+    // A silent video or suspended context hasn't needed a playback position yet.
+    if start.contents->Option.isNone {
+      start := Some(now())
+    }
+    rafId := Some(Webapi.requestCancellableAnimationFrame(tick))
   }
 }

@@ -6,6 +6,7 @@ import { ResetButton } from "./ResetButton";
 interface Props {
   parameters: readonly VideoParameter[];
   values: object;
+  overrides: object;
   change: (key: string, value?: ParameterValue) => void;
   reset: () => void;
   showReset: boolean;
@@ -20,21 +21,50 @@ interface FieldProps {
 
 // Keep partial text such as "-" or "1e" while typing. Only a complete number
 // changes the parameter, and only leaving an empty field unsets it.
-function NumberField({ id, parameter, value, change }: FieldProps) {
-  const [draft, setDraft] = React.useState<string | null>(null);
+function NumberField({
+  id,
+  parameter,
+  value,
+  change,
+  exact,
+}: FieldProps & { exact?: boolean }) {
+  const [draft, setDraft] = React.useState<{
+    text: string;
+    value: FieldProps["value"];
+  } | null>(null);
+  // A host update, preset or reset can replace the value while we have focus.
+  if (draft && draft.value !== value) setDraft(null);
+  // The initial schema may have a plain number while a conditional default
+  // or an override for the same parser uses units such as "2s".
+  const literal = !exact && typeof value === "string";
   return (
     <input
       id={id}
       title={parameter.help}
-      type="number"
+      type={exact || literal ? "text" : "number"}
+      inputMode={exact ? "numeric" : undefined}
       step={parameter.type === "integer" ? 1 : "any"}
-      value={draft ?? String(value ?? "")}
+      value={draft?.text ?? String(value ?? "")}
       onChange={({ currentTarget: input }) => {
-        setDraft(input.value);
-        if (input.value !== "") change(input.valueAsNumber);
+        if (exact && !/^-?\d+$/.test(input.value)) {
+          if (input.value === "" || input.value === "-")
+            setDraft({ text: input.value, value });
+          return;
+        }
+        const number = exact ? Number(input.value) : input.valueAsNumber;
+        const next =
+          literal ||
+          (parameter.type === "integer" && !Number.isSafeInteger(number))
+            ? input.value
+            : number;
+        setDraft({
+          text: input.value,
+          value: input.value === "" ? value : next,
+        });
+        if (input.value !== "") change(next);
       }}
       onBlur={({ currentTarget: input }) => {
-        if (draft === "") {
+        if (draft?.text === "") {
           if (input.validity.badInput) input.value = "";
           else change(undefined);
         }
@@ -60,14 +90,25 @@ function ParameterField({ id, parameter, value, change }: FieldProps) {
           onChange={event => change(event.currentTarget.checked)}
         />
       );
-    case "select":
+    case "select": {
+      // A command-line argument can be empty, but cannot contain NUL.
+      const resetValue =
+        value === "" || parameter.choices.includes("") ? "\0" : "";
       return (
         <PanelSelect
           {...props}
-          value={text}
-          onChange={event => change(event.currentTarget.value || undefined)}
+          value={value === null ? resetValue : text}
+          onChange={event =>
+            change(
+              event.currentTarget.selectedIndex === 0
+                ? undefined
+                : event.currentTarget.value
+            )
+          }
         >
-          {parameter.default === null && <option value="">Unset</option>}
+          <option value={resetValue}>
+            {value === null || parameter.default === null ? "Unset" : "Default"}
+          </option>
           {/* Clap can accept aliases and case variants outside the displayed choices. */}
           {value !== null && !parameter.choices.includes(text) && (
             <option hidden value={text}>
@@ -75,10 +116,13 @@ function ParameterField({ id, parameter, value, change }: FieldProps) {
             </option>
           )}
           {parameter.choices.map(choice => (
-            <option key={choice}>{choice}</option>
+            <option key={choice} value={choice}>
+              {choice || "(Empty)"}
+            </option>
           ))}
         </PanelSelect>
       );
+    }
     case "color":
       return (
         <input
@@ -89,6 +133,12 @@ function ParameterField({ id, parameter, value, change }: FieldProps) {
         />
       );
     case "slider":
+      // The DOM range control rounds both its bounds and its value to doubles.
+      if (
+        parameter.type === "integer" &&
+        parameter.range?.some(bound => !Number.isSafeInteger(bound))
+      )
+        return <NumberField {...{ id, parameter, value, change }} exact />;
       return (
         <input
           {...props}
@@ -119,6 +169,7 @@ function ParameterField({ id, parameter, value, change }: FieldProps) {
 export function ParameterControls({
   parameters,
   values,
+  overrides,
   change,
   reset,
   showReset,
@@ -137,19 +188,21 @@ export function ParameterControls({
         const { name, control, help } = parameter;
         const id = prefix + name;
         const label = name.replaceAll("-", " ");
-        const value = data[name] ?? parameter.default;
+        const value = data[name] ?? null;
         return (
           <div key={name} title={help}>
             <label htmlFor={id}>{label}</label>
             {(control === "slider" || control === "color") && (
               <output htmlFor={id}>{String(value ?? "Unset")}</output>
             )}
-            {parameter.default === null &&
+            {Object.hasOwn(overrides, name) &&
               value !== null &&
               control !== "select" &&
               control !== "number" && (
                 <ResetButton
-                  label={"Unset " + label}
+                  label={
+                    (parameter.default === null ? "Unset " : "Reset ") + label
+                  }
                   onClick={() => change(name)}
                 />
               )}

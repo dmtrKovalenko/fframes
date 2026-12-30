@@ -57,7 +57,7 @@ function render(frame) {
   );
   const inset = window.__fframes_get_video_frame(
     bridge.clipName,
-    14 + Math.floor(Number(frame) * 1.5),
+    14 + Number(frame) * 1.5,
     false
   );
   const layer = [clip, inset]
@@ -111,7 +111,7 @@ async function mount() {
         </button>
       );
     },
-    transformFrame: (svg, { color }) => svg.replace("red", color),
+    transformFrame: (svg, { color }) => `\n  ${svg.replace("red", color)}\n`,
   });
 }
 const mounted = mount();
@@ -185,7 +185,7 @@ window.testRender = async (format, renderer = "auto") => {
         green > 150 !== frames.length >= 6 ||
         blue > 120 !== Boolean(frames.length % 2) ||
         red < 220 ||
-        insetBlue > 120 !== Boolean(Math.floor(frames.length * 1.5) % 2)
+        insetBlue > 120 !== Boolean(Math.ceil(frames.length * 1.5) % 2)
       )
         throw Error("Wrong video source frame " + frames.length);
       frames.push(item.timestamp);
@@ -345,6 +345,7 @@ window.testEmbed = async () => {
         ...meta,
         width: 180,
         height: 320,
+        backgroundColor: "transparent",
         durationInFrames: 30,
         name: "Test::Portrait",
         scenesTimeline: [{ name: "Only scene", start: 0, end: 30 }],
@@ -354,7 +355,13 @@ window.testEmbed = async () => {
         ],
       }),
     },
-    { container: host, theme: "dark", logo: <span>Custom mark</span> }
+    {
+      container: host,
+      theme: "dark",
+      logo: <span>Custom mark</span>,
+      initialValues: { blank: false },
+      transformFrame: (svg, data) => (data.blank ? "" : svg),
+    }
   );
   await embedded.ready;
   embedded.seek(15);
@@ -365,12 +372,13 @@ window.testStream = async cancel => {
   const data = new Uint8Array(2_000_000);
   let length = 0;
   let state = "open";
-  const failure = new Error("Disk full");
+  const failure = new Error(cancel === "frame" ? "Frame failed" : "Disk full");
+  const blocked = cancel === "pending" || cancel === "frame";
   let interrupted = false;
   const stream = new WritableStream({
     write(chunk, sink) {
       if (cancel === "failure") throw failure;
-      if (cancel === "pending") {
+      if (blocked) {
         return new Promise((_, reject) => {
           sink.signal.addEventListener(
             "abort",
@@ -380,7 +388,7 @@ window.testStream = async cancel => {
             },
             { once: true }
           );
-          queueMicrotask(() => controller.abort());
+          if (cancel === "pending") queueMicrotask(() => controller.abort());
           setTimeout(
             () => reject(Error("Write never received cancellation")),
             3000
@@ -399,8 +407,16 @@ window.testStream = async cancel => {
   });
   const controller = new AbortController();
   const progress = [];
+  const broken =
+    cancel === "frame" &&
+    createRenderer({
+      ...bridge,
+      render_frame() {
+        throw failure;
+      },
+    });
   try {
-    await window.embedded.renderTo(stream, {
+    const options = {
       format: "webm",
       signal: controller.signal,
       onProgress: fraction => {
@@ -409,12 +425,16 @@ window.testStream = async cancel => {
         progress.push(fraction);
         if (cancel === true) controller.abort();
       },
-    });
+    };
+    if (broken) await broken.renderTo({}, stream, options);
+    else await window.embedded.renderTo(stream, options);
   } catch (error) {
-    if (stream.locked || (cancel === "pending" && !interrupted)) throw error;
-    if (cancel === "failure" && error === failure) return "failed";
+    if (stream.locked || (blocked && !interrupted)) throw error;
+    if (error === failure) return "failed";
     if (error === controller.signal.reason && cancel) return state;
     throw error;
+  } finally {
+    if (broken) await broken.dispose();
   }
   if (stream.locked || state !== "closed" || progress.at(-1) !== 1)
     throw Error("Incomplete stream");
@@ -485,7 +505,8 @@ window.testMix = async () => {
   const metadata = () => ({
     ...meta,
     durationInFrames: 1200,
-    audioMap: [{ name: "tone.wav", start: 0, end: 1200 }],
+    audioMap:
+      title === "Silent" ? [] : [{ name: "tone.wav", start: 0, end: 1200 }],
     audioKey: String(gain),
   });
   function apply(json) {
@@ -579,13 +600,82 @@ window.testParallelLoad = async () => {
   if (instances !== 1) throw Error("Started " + instances + " WASM instances");
 };
 
+// Reapplying the rate or refreshing the mix must preserve elapsed subframes.
+window.testPlaybackEdits = async () => {
+  const host = document.createElement("main");
+  document.body.append(host);
+  let frame = 0;
+  let released = 0;
+  let finish;
+  const video = { ...meta, audioMap: [], durationInFrames: 120 };
+  const renderer = await loadRenderer(
+    Promise.resolve({
+      async default() {},
+      create_wasm_bridge: () => ({
+        ...bridge,
+        render_frame: gradient,
+        render_preview_frame: gradient,
+        prepare: async () => video,
+        parameter_schema: () => '{"params":[]}',
+        async update_params(json) {
+          if (JSON.parse(json).hold)
+            await new Promise(resolve => {
+              finish = resolve;
+            });
+          return { ...video, audioKey: json };
+        },
+        snapshot_params() {},
+        free() {
+          released++;
+        },
+      }),
+    })
+  );
+  const player = renderEditor(renderer, {
+    container: host,
+    onFrame: n => {
+      frame = n;
+    },
+  });
+  await player.ready;
+  const original = performance.now;
+  let time = performance.now();
+  try {
+    performance.now = () => time;
+    player.play();
+    time += 1010;
+    await new Promise(requestAnimationFrame);
+    player.setPlaybackRate(1);
+    await new Promise(requestAnimationFrame);
+    if (frame !== 12)
+      throw Error("Reapplying the same rate jumped to " + frame);
+    for (let gain = 1; gain <= 10; gain++) {
+      time += 25;
+      player.update({ gain });
+      await new Promise(requestAnimationFrame);
+    }
+    if (frame !== 15) throw Error("Playback jumped or stalled at " + frame);
+    player.update({ hold: true });
+    const done = renderer.dispose();
+    if (host.childElementCount || released)
+      throw Error("Disposed during a WASM borrow");
+    finish();
+    await done;
+    if (released !== 1) throw Error("Did not release the bridge exactly once");
+  } finally {
+    performance.now = original;
+    finish?.();
+    await renderer.dispose();
+    host.remove();
+  }
+};
+
 // A valid family name for the native renderer, but not for an SVG attribute.
 window.testFontFamily = async () => {
   const host = document.createElement("main");
   host.style.cssText = "width:700px;height:520px";
   document.body.append(host);
-  const draw = () =>
-    '<svg xmlns="http://www.w3.org/2000/svg"><text font-family="Inter 18pt">a</text></svg>';
+  const draw = () => '<svg font-family="Inter 18pt"><text>a</text></svg>';
   const player = renderEditor(
     { ...bridge, render_frame: draw, render_preview_frame: draw },
     { container: host }
@@ -631,7 +721,7 @@ window.testBrokenMarkup = async () => {
   host.remove();
 };
 
-// The next image of a shader layer never loads. Its last picture must stay.
+// A render starts an image load shared with a paused player.
 window.testShaderHold = async () => {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 4;
@@ -640,12 +730,14 @@ window.testShaderHold = async () => {
   host.style.cssText = "width:700px;height:520px";
   document.body.append(host);
   let last = 0;
+  const pending = Promise.withResolvers();
   const player = renderEditor(
     {
       ...bridge,
       prepare: async () => ({ ...meta, hasAudio: false, audioMap: [] }),
       render_frame(i) {
         last = Number(i);
+        if (last === 1) pending.resolve();
         return '<svg xmlns="http://www.w3.org/2000/svg"><image href="fframes:shader-0" width="640" height="360"/></svg>';
       },
       render_preview_frame: gradient,
@@ -666,22 +758,36 @@ window.testShaderHold = async () => {
   const settle = () => new Promise(resolve => setTimeout(resolve, 100));
   player.seek(0);
   await settle();
-  if (!layer()) throw Error("Missing shader layer");
+  if (layer()?.getAttribute("preserveAspectRatio") !== "none")
+    throw Error("The rasterized shader must fill its original bounds");
+  const job = new AbortController();
+  const stream = new WritableStream();
+  const rendering = player
+    .renderTo(stream, { format: "webm", signal: job.signal })
+    .catch(e => e);
+  await pending.promise;
   player.seek(1);
   await settle();
   if (!layer()) throw Error("Shader layer vanished while its image loads");
+  if (!player.buffering) throw Error("The paused shader is still loading");
   player.seek(2);
   await settle();
   if (layer()) throw Error("Another shader's picture was reused");
-  player.dispose();
-  host.remove();
+  job.abort();
+  if (
+    (await Promise.race([rendering, settle()])) !== job.signal.reason ||
+    stream.locked
+  )
+    throw Error("Pending shader input blocked cancellation");
+  window.shader = { player, host, layer };
 };
 
 // Text painted directly on the canvas must look like the browser's SVG text.
 window.testCanvasText = async () => {
-  const data = new Uint8Array(
-    await fetch("/font.ttf").then(response => response.arrayBuffer())
-  );
+  const font = async url =>
+    new Uint8Array(await fetch(url).then(response => response.arrayBuffer()));
+  const data = await font("/font.ttf");
+  const other = await font("/other.ttf");
   const info = { name: "DM Sans", weight: 500, style: "Normal" };
   for (const weight of [400, 500, 700]) {
     const project = createRenderer({
@@ -698,6 +804,27 @@ window.testCanvasText = async () => {
       render_frame: () =>
         `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><text x="40" y="200" fill="white" font-family="DM Sans" font-size="120" font-weight="${weight}">Hamburg</text></svg>`,
     });
+    const container = document.createElement("main");
+    document.body.append(container);
+    const player = renderEditor(project, { container });
+    await player.ready;
+    const width = () =>
+      container.querySelector(".ff-preview text").getComputedTextLength();
+    const before = width();
+    const text = container.querySelector(
+      '.ff-preview text[font-family="DM Sans"]'
+    );
+    if (!text || !getComputedStyle(text).fontFamily.startsWith("fframes-"))
+      throw Error("The preview lost its font or the original SVG selector");
+    // A second video can ship a different file with exactly the same family name.
+    const second = createRenderer({
+      ...bridge,
+      get_static_font_data_by_index: i =>
+        i ? undefined : { data: other, info, name: "other.ttf" },
+    });
+    await second.ready;
+    if (!before || width() !== before)
+      throw Error("The other project changed preview text");
     const ink = [];
     for (const renderer of ["auto", "svg"]) {
       const blob = await project.render(
@@ -714,7 +841,9 @@ window.testCanvasText = async () => {
       ink.push(pixels.reduce((sum, v, i) => (i % 4 ? sum : sum + v), 0));
       input.dispose();
     }
-    project.dispose();
+    await second.dispose();
+    await project.dispose();
+    container.remove();
     if (Math.abs(ink[0] / ink[1] - 1) > 0.03)
       throw Error(`Text at weight ${weight} has ${ink[0] / ink[1]}x the ink`);
   }
@@ -743,7 +872,12 @@ window.testCanvasFrames = async () => {
     slice: video('preserveAspectRatio="xMinYMax slice"'),
     stretch: video('preserveAspectRatio="none"'),
     align: video('preserveAspectRatio="xMaxYMid"'),
+    inherited: `<g color="red"><defs><linearGradient id="red"><stop stop-color="currentColor"/></linearGradient></defs></g>${video('preserveAspectRatio="xMidYMid meet"')}<rect width="80" height="360" opacity=".5" fill="url(#red)"/>`,
     rounded: `<defs><clipPath id="c"><rect x="100" y="40" width="400" height="280" rx="60"/></clipPath></defs>${video('clip-path="url(#c)" opacity="0.7"')}`,
+    opacity: `<rect width="300" height="300" opacity="0.5" fill="white" stroke="white" stroke-opacity="0.5"/><rect x="320" width="300" height="300" opacity="0.5" fill="white" stroke="white"/>`,
+    root: `${video()}<rect width="300" height="300"/>`,
+    clip: `<defs><clipPath id="u"><path d="M0 0H400V360H0Z"/><path d="M200 0V360H640V0Z"/></clipPath></defs>${video('clip-path="url(#u)"')}`,
+    textPath: `<path id="p" d="M20 200H640"/>${video()}<text fill="white" font-size="95"><textPath href="#p">Hello</textPath></text>`,
     outline: `${video()}<text x="40" y="200" ${outlined} stroke-linejoin="round" paint-order="stroke">Way</text><text x="340" y="200" ${outlined}>MW</text>`,
     group: `${video()}<g opacity="0.5" transform="rotate(8)"><rect x="60" y="40" width="300" height="160" rx="30" ry="50" fill="#093" stroke="#fff" stroke-width="14"/><circle cx="330" cy="150" r="80" fill="#fff"/></g><rect x="420" y="220" width="160" height="90" opacity="0.5" fill="#00f" stroke="#ff0" stroke-width="20"/>`,
     strokes: `${video()}<path d="M60 300L160 60L260 300" fill="none" stroke="#fff" stroke-width="30"/><path d="M330 300L430 60L530 300" fill="none" stroke="#ff0" stroke-opacity="0.6" stroke-width="30" stroke-linecap="round" stroke-linejoin="bevel"/><path d="M565 340L590 120L615 340" fill="none" stroke="#fff" stroke-width="16"/><ellipse cx="320" cy="60" rx="90" ry="30" fill-opacity="0.4" fill="#000"/>`,
@@ -759,6 +893,7 @@ window.testCanvasFrames = async () => {
   const { warn } = console;
   const report = [];
   for (const [name, markup] of Object.entries(cases)) {
+    const alpha = name === "inherited";
     const project = createRenderer(
       {
         ...bridge,
@@ -767,12 +902,13 @@ window.testCanvasFrames = async () => {
           i ? undefined : { data, info, name: "DMSans-Medium.ttf" },
         prepare: async () => ({
           ...meta,
+          backgroundColor: alpha ? "transparent" : "black",
           durationInFrames: 1,
           hasAudio: false,
           audioMap: [],
         }),
         render_frame: () =>
-          `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">${markup}</svg>`,
+          `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"${name === "root" ? ' fill="white"' : ""}>${markup}</svg>`,
         take_shader_draws: () => [{ shader: "picture", uniforms: [] }],
       },
       { shaders: () => ({ draw: () => picture, dispose() {} }) }
@@ -799,8 +935,11 @@ window.testCanvasFrames = async () => {
         formats: ALL_FORMATS,
       });
       const track = await input.getPrimaryVideoTrack();
-      const { canvas } = await new CanvasSink(track).getCanvas(0);
-      pictures.push(canvas.getContext("2d").getImageData(0, 0, 640, 360).data);
+      const { canvas } = await new CanvasSink(track, { alpha }).getCanvas(0);
+      const pixels = canvas.getContext("2d").getImageData(0, 0, 640, 360).data;
+      if (alpha && (Math.abs(pixels[3] - 128) > 2 || pixels[639 * 4 + 3] > 2))
+        throw Error(`Lost WebM transparency in ${renderer}`);
+      pictures.push(pixels);
       input.dispose();
     }
     project.dispose();
@@ -814,11 +953,11 @@ window.testCanvasFrames = async () => {
         wrong++;
     report.push(`${name}: ${wrong} pixels, ${encoded} PNG`);
     if (wrong > 230) throw Error("Different picture. " + report.join("; "));
-    const slow = name === "slow";
+    const slow = ["root", "clip", "textPath", "slow"].includes(name);
     if (
       encoded !== Number(slow) ||
       warnings.length !== Number(slow) ||
-      (slow && !warnings[0].includes('<image filter="url(#b)">'))
+      (name === "slow" && !warnings[0].includes('<image filter="url(#b)">'))
     )
       throw Error(`Slow path in ${name}: ${encoded} PNG, ${warnings}`);
   }
@@ -882,10 +1021,16 @@ window.testRenderer = async () => {
       width: 64,
       height: 64,
     }),
-    render_frame: () =>
-      '<svg xmlns="http://www.w3.org/2000/svg"><rect width="64" height="64"/></svg>',
+    render_frame: () => '<svg><rect width="64" height="64"/></svg>',
   };
   source.render_preview_frame = source.render_frame;
+  // A failed mount must not keep ownership of the caller's bridge.
+  try {
+    renderEditor(source, { initialValues: { bad() {} } });
+    throw Error("Accepted a function as project data");
+  } catch (error) {
+    if (error.name !== "DataCloneError") throw error;
+  }
   const renderer = createRenderer(source, {
     editFrame(svg, data) {
       svg.querySelector("rect").setAttribute("fill", data.style.fill);
@@ -985,6 +1130,7 @@ window.testParameters = async () => {
     { name: "dark", type: "boolean", control: "checkbox" },
     { name: "accent", type: "string", control: "color" },
     { name: "size", type: "integer", control: "slider", range: [1, 8] },
+    { name: "id", type: "integer", control: "slider", range: [0, 2 ** 53] },
   ].map(p => ({
     choices: [],
     ...p,
@@ -998,6 +1144,7 @@ window.testParameters = async () => {
     return {
       ...meta,
       name: "Test::Parameters",
+      backgroundColor: "lime",
       hasAudio: false,
       audioMap: [],
       durationInFrames: data.frames,
@@ -1005,26 +1152,38 @@ window.testParameters = async () => {
     };
   }
   function frame(data) {
+    if (data.title === "Blank") return "";
     return `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360">
       <rect width="640" height="360" fill="${data.color}"/><text y="80">${data.title}</text>
     </svg>`;
+  }
+  function resolve(json) {
+    const data = JSON.parse(json);
+    const color = data.title === "Fast" ? "#0000ff" : defaults.color;
+    const resolved = { ...defaults, color, ...data };
+    if (data.title === "Fast" && data.align === undefined)
+      delete resolved.align;
+    return resolved;
   }
   const project = createRenderer({
     ...bridge,
     get_static_audio_data_by_index: () => null,
     parameter_schema: () => JSON.stringify({ params: parameters }),
-    prepare: async () => metadata(defaults),
+    parameter_values: () => JSON.stringify(active),
+    async prepare() {
+      throw Error("Only the user upload exists. Apply overrides first.");
+    },
     render_frame: () => frame(active),
     render_preview_frame: () => frame(active),
     async update_params(json) {
-      const data = { ...defaults, ...JSON.parse(json) };
+      const data = resolve(json);
       if (data.frames < 1) throw Error("Invalid frame count");
       await new Promise(resolve => setTimeout(resolve, 8));
       active = data;
       return metadata(data);
     },
     snapshot_params(json) {
-      const data = { ...defaults, ...JSON.parse(json) };
+      const data = resolve(json);
       snapshots++;
       return {
         prepare: async () => metadata(data),
@@ -1042,15 +1201,42 @@ window.testParameters = async () => {
       };
     },
   });
-  const player = renderEditor(project);
+  const player = renderEditor(project, {
+    onChange(values) {
+      window.savedInputs = values;
+      if (values.title === "Before ready") player.update({ title: "Initial" });
+    },
+    onFrame(frame) {
+      if (frame === 4 && active.frames === 5)
+        player.update({ title: "Clamped" });
+    },
+  });
   player.update({ title: "Before ready" });
   await player.ready;
-  if (active.title !== "Before ready") throw Error("Lost early edit");
+  if (active.title !== "Initial") throw Error("Lost early edit");
   player.seek(10);
   player.update({ title: "First" });
   player.update({ title: "Second" });
   player.update({ title: "Last" });
   const config = { format: "webm" };
+  await checkColor(
+    await project.render({ title: "Blank", frames: 2 }, config),
+    1,
+    2
+  );
+  await checkColor(
+    await project.render({ title: "Fast", frames: 2 }, config),
+    2,
+    2
+  );
+  await checkColor(
+    await project.render(
+      { title: "Fast", frames: 2, color: defaults.color },
+      config
+    ),
+    0,
+    2
+  );
   const trap = await project
     .render({ title: "trap" }, config)
     .catch(error => error);
@@ -1085,11 +1271,28 @@ window.testParameters = async () => {
 };
 
 window.testEarlyAbort = async () => {
-  let release;
-  const waiting = new Promise(resolve => {
-    release = resolve;
+  const waiting = Promise.withResolvers();
+  const preparing = Promise.withResolvers();
+  const snapshot = Promise.withResolvers();
+  let started = 0;
+  let freed = 0;
+  const renderer = createRenderer({
+    ...bridge,
+    prepare: () => waiting.promise,
+    parameter_schema: () => '{"params":[]}',
+    update_params: async () => meta,
+    snapshot_params: () => ({
+      ...bridge,
+      prepare() {
+        started++;
+        preparing.resolve();
+        return snapshot.promise;
+      },
+      free() {
+        freed++;
+      },
+    }),
   });
-  const renderer = createRenderer({ ...bridge, prepare: () => waiting });
   const job = new AbortController();
   let aborted;
   const stream = new WritableStream({
@@ -1106,8 +1309,31 @@ window.testEarlyAbort = async () => {
   const error = await promise.catch(reason => reason);
   if (error !== aborted || error?.name !== "AbortError" || stream.locked)
     throw Error("Cancelling before ready must abort and release the file");
-  release(meta);
+  waiting.resolve(meta);
   await renderer.ready;
+  const file = new WritableStream();
+  const cancel = new AbortController();
+  const pending = renderer
+    .renderTo({}, file, { signal: cancel.signal })
+    .catch(e => e);
+  await preparing.promise;
+  cancel.abort();
+  if ((await pending) !== cancel.signal.reason || file.locked || freed)
+    throw Error(
+      "Cancelling a snapshot must release only the file while WASM is busy"
+    );
+  // The first prepare is still borrowing its snapshot. A second job that
+  // never entered WASM can release its snapshot immediately.
+  const queued = new AbortController();
+  const next = renderer.render({}, { signal: queued.signal }).catch(e => e);
+  await new Promise(requestAnimationFrame);
+  queued.abort();
+  if ((await next) !== queued.signal.reason || freed !== 1)
+    throw Error("Cancelled snapshot remained queued");
+  snapshot.resolve(meta);
+  await new Promise(requestAnimationFrame);
+  if (started !== 1 || freed !== 2)
+    throw Error("Cancelled snapshot was prepared or leaked");
   const unsupported = await renderer
     .render({}, { format: "invalid" })
     .catch(reason => reason);
