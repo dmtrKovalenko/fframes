@@ -413,6 +413,13 @@ cargo fframes new my-cpu-video --backend cpu --yes
 cd my-cpu-video && cargo run --release -- frame 1s
 ```
 
+### Rendering with Skia
+
+GPU previews of transparent artwork convert premultiplied pixels to straight RGBA on an
+exact-size render target. Small or mostly empty thumbnails can use the CPU conversion
+to avoid an extra GPU pass. Opaque backgrounds skip the conversion. Metal previews
+on unified memory also support padded rows, including odd widths and portrait sizes.
+
 ## Requirements
 
 [Rust](https://www.rust-lang.org/learn/get-started) and, for working on the editor, [NodeJS](https://nodejs.org/en/download/).

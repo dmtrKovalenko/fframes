@@ -3,8 +3,8 @@ use crate::skia_backend::{SkiaFFramesRenderer, SkiaPipelineConfig};
 use fframes::{FFramesRendererError, FFramesRendererResult};
 use foreign_types_shared::ForeignType;
 pub use metal_rs;
-use metal_rs::{Device, MTLPixelFormat, TextureDescriptor};
-use metal_rs::{MTLStorageMode, MTLTextureUsage};
+use metal_rs::Device;
+use metal_rs::objc::{Message, runtime::Sel};
 use skia_safe::gpu::DirectContext;
 use skia_safe::gpu::ganesh::context_options::{Enable, ShaderCacheStrategy};
 use skia_safe::{
@@ -150,9 +150,57 @@ impl SkiaMetalCtx {
     pub(crate) fn device_ptr(&self) -> *mut std::ffi::c_void {
         self.device.as_ptr().cast()
     }
+
+    pub(crate) fn surface_context(
+        &self,
+        width: i32,
+        height: i32,
+        readback: bool,
+    ) -> FFramesRendererResult<crate::SkiaContext> {
+        let mut gpu = self.create_context()?;
+        if readback
+            && let Some(desc) = linear_descriptor(self.device(), &gpu, width, height)
+            && let Some(reader) = LinearReader::new(self.device(), &desc)
+            && let Some(surface) = wrap_buffer(&mut gpu, &desc, &reader.buffer)
+        {
+            return Ok(crate::SkiaContext {
+                surface,
+                gpu: Some(gpu),
+                queue_lock: None,
+                reader: Some(Box::new(reader)),
+            });
+        }
+        // The plane shader can sample a Skia-owned target in place.
+        let surface = gpu::surfaces::render_target(
+            &mut gpu,
+            gpu::Budgeted::Yes,
+            &skia_safe::ImageInfo::new(
+                (width, height),
+                ColorType::RGBA8888,
+                skia_safe::AlphaType::Premul,
+                None,
+            ),
+            None,
+            SurfaceOrigin::TopLeft,
+            None,
+            false,
+            None,
+        )
+        .ok_or_else(|| FFramesRendererError::Skia("Failed to create Metal render target".into()))?;
+        Ok(crate::SkiaContext {
+            surface,
+            gpu: Some(gpu),
+            queue_lock: None,
+            reader: None,
+        })
+    }
 }
 
 impl SkiaBackend for SkiaMetalCtx {
+    fn metal_backend(&self) -> Option<&Self> {
+        Some(self)
+    }
+
     #[cfg(target_os = "macos")]
     fn negotiate_hardware_frames(
         &self,
@@ -174,43 +222,151 @@ impl SkiaBackend for SkiaMetalCtx {
         Ok((gpu, Box::new(target)))
     }
 
+    fn create_offscreen_context(
+        &self,
+    ) -> FFramesRendererResult<(Option<DirectContext>, Option<super::QueueLock>)> {
+        Ok((Some(self.create_context()?), None))
+    }
+
     fn create_skia_surface(&self) -> FFramesRendererResult<(Surface, Option<DirectContext>)> {
-        let mut gpu_context = self.create_context()?;
+        let context = self.surface_context(self.width as i32, self.height as i32, false)?;
+        Ok((context.surface, context.gpu))
+    }
+}
 
-        let texture_descriptor = TextureDescriptor::new();
-        texture_descriptor.set_width(self.width as u64);
-        texture_descriptor.set_height(self.height as u64);
-        texture_descriptor.set_pixel_format(MTLPixelFormat::RGBA8Unorm);
-        texture_descriptor.set_usage(
-            MTLTextureUsage::RenderTarget
-                | MTLTextureUsage::ShaderRead
-                | MTLTextureUsage::ShaderWrite,
-        );
-        texture_descriptor.set_storage_mode(MTLStorageMode::Shared);
+/// An RGBA render target backed by a CPU-visible buffer. Only the stride
+/// is rounded up. Padding the texture itself would change clipping and fit.
+pub(crate) struct LinearTexture {
+    desc: metal_rs::TextureDescriptor,
+    pub(crate) row_bytes: u64,
+}
 
-        let texture = self.device.new_texture(&texture_descriptor);
-        let texture_info = unsafe { mtl::TextureInfo::new(texture.as_ptr() as mtl::Handle) };
+pub(crate) fn linear_descriptor(
+    device: &metal_rs::DeviceRef,
+    gpu: &DirectContext,
+    width: i32,
+    height: i32,
+) -> Option<LinearTexture> {
+    let rgba = metal_rs::MTLPixelFormat::RGBA8Unorm;
+    if !device.supports_family(metal_rs::MTLGPUFamily::Apple7)
+        || !device.has_unified_memory()
+        || width.min(height) <= 0
+        || width.max(height) > gpu.max_render_target_size()
+    {
+        return None;
+    }
+    let alignment = device.minimum_linear_texture_alignment_for_pixel_format(rgba);
+    let row_bytes = (width as u64 * 4).checked_next_multiple_of(alignment)?;
+    let desc = metal_rs::TextureDescriptor::new();
+    desc.set_pixel_format(rgba);
+    desc.set_width(width as u64);
+    desc.set_height(height as u64);
+    desc.set_usage(metal_rs::MTLTextureUsage::RenderTarget);
+    desc.set_storage_mode(metal_rs::MTLStorageMode::Shared);
+    Some(LinearTexture { desc, row_bytes })
+}
 
-        let surface = {
-            let backend_render_target = backend_render_targets::make_mtl(
-                (self.width as i32, self.height as i32),
-                &texture_info,
-            );
-
-            gpu::surfaces::wrap_backend_render_target(
-                &mut gpu_context,
-                &backend_render_target,
-                SurfaceOrigin::TopLeft,
-                ColorType::RGBA8888,
-                None,
-                None,
+pub(crate) fn shared_buffer(device: &metal_rs::DeviceRef, size: u64) -> Option<metal_rs::Buffer> {
+    if size > device.max_buffer_length() {
+        return None;
+    }
+    // SAFETY: The new* methods return an owned reference or nil on allocation
+    // failure. Check for nil before constructing the non-null Rust wrapper.
+    unsafe {
+        let raw: *mut metal_rs::MTLBuffer = device
+            .send_message(
+                Sel::register("newBufferWithLength:options:"),
+                (size, metal_rs::MTLResourceOptions::StorageModeShared.bits()),
             )
-            .ok_or_else(|| {
-                FFramesRendererError::Skia("Failed to wrap backend render target".to_string())
-            })?
-        };
+            .ok()?;
+        (!raw.is_null()).then(|| metal_rs::Buffer::from_ptr(raw))
+    }
+}
 
-        Ok((surface, Some(gpu_context)))
+pub(crate) fn wrap_buffer(
+    gpu: &mut DirectContext,
+    layout: &LinearTexture,
+    buffer: &metal_rs::BufferRef,
+) -> Option<Surface> {
+    let desc: &metal_rs::TextureDescriptorRef = &layout.desc;
+    if buffer.length() < layout.row_bytes * desc.height() {
+        return None;
+    }
+    // SAFETY: linear_descriptor checked the alignment. TextureInfo retains
+    // the owned Metal texture before its local reference is dropped.
+    let info = unsafe {
+        let raw: *mut metal_rs::MTLTexture = buffer
+            .send_message(
+                Sel::register("newTextureWithDescriptor:offset:bytesPerRow:"),
+                (desc, 0u64, layout.row_bytes),
+            )
+            .ok()?;
+        if raw.is_null() {
+            return None;
+        }
+        let texture = metal_rs::Texture::from_ptr(raw);
+        mtl::TextureInfo::new(texture.as_ptr().cast())
+    };
+    let target =
+        backend_render_targets::make_mtl((desc.width() as i32, desc.height() as i32), &info);
+    gpu::surfaces::wrap_backend_render_target(
+        gpu,
+        &target,
+        SurfaceOrigin::TopLeft,
+        ColorType::RGBA8888,
+        None,
+        None,
+    )
+}
+
+struct LinearReader {
+    buffer: metal_rs::Buffer,
+    row_bytes: usize,
+}
+
+impl LinearReader {
+    fn new(device: &metal_rs::DeviceRef, layout: &LinearTexture) -> Option<Self> {
+        let height = layout.desc.height();
+        let buffer = shared_buffer(device, layout.row_bytes.checked_mul(height)?)?;
+        let row_bytes = layout.row_bytes as usize;
+        let active = layout.desc.width() as usize * 4;
+        if active < row_bytes {
+            // Canvas clears cover only the active pixels. Initialize the gaps
+            // once before lending the whole mapping as a byte slice.
+            let bytes = buffer.contents().cast::<u8>();
+            for y in 0..height as usize {
+                // SAFETY: The new shared buffer has height rows of row_bytes
+                // bytes and has not been wrapped as a texture yet.
+                unsafe {
+                    bytes
+                        .add(y * row_bytes + active)
+                        .write_bytes(0, row_bytes - active);
+                };
+            }
+        }
+        Some(Self { buffer, row_bytes })
+    }
+}
+
+impl crate::SurfaceReader for LinearReader {
+    fn read_mapped<'a>(
+        &'a mut self,
+        gpu: &'a mut DirectContext,
+        surface: &'a mut Surface,
+    ) -> FFramesRendererResult<Option<crate::SurfacePixels<'a>>> {
+        gpu.flush_surface(surface);
+        if !gpu.submit(gpu::SyncCpu::Yes) {
+            return Err(FFramesRendererError::Skia("Metal readback failed".into()));
+        }
+        // SAFETY: This buffer backs the private preview surface. Skia has
+        // finished writing it and there are no other users.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(self.buffer.contents().cast(), self.buffer.length() as usize)
+        };
+        Ok(Some(crate::SurfacePixels {
+            bytes,
+            row_bytes: self.row_bytes,
+        }))
     }
 }
 

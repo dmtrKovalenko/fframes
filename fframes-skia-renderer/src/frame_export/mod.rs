@@ -165,22 +165,14 @@ impl ContextQueue {
         info: &ImageInfo,
         pixels: &mut [u8],
     ) -> FFramesRendererResult<()> {
-        // A reader copies the bytes of the surface as they are.
-        if let (Some(reader), Some(gpu)) = (self.reader.as_mut(), gpu)
-            && surface.image_info().color_type() == info.color_type()
-        {
-            return reader.read(gpu, surface, pixels);
-        }
-
-        // Skia submits and waits for the GPU in one call, the queue is busy for all of it.
-        let _queue = lock_queue(self.lock.as_ref());
-        if surface.read_pixels(info, pixels, info.min_row_bytes(), (0, 0)) {
-            Ok(())
-        } else {
-            Err(FFramesRendererError::Skia(
-                "failed to read pixels from the Skia surface".to_owned(),
-            ))
-        }
+        crate::frame_renderer::read_surface(
+            gpu,
+            surface,
+            info,
+            pixels,
+            self.lock.as_ref(),
+            self.reader.as_deref_mut(),
+        )
     }
 }
 
