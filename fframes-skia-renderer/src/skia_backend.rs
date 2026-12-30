@@ -85,7 +85,9 @@ impl<TBackend: SkiaBackend> FFramesRenderBackend for SkiaFFramesRenderer<'_, TBa
         &self,
         encoder: &VideoEncoderInfo<'_>,
     ) -> RenderEncodingResult<EncoderInput> {
-        crate::frame_export::negotiate(self.backend, self.frame_export, encoder)
+        crate::frame_export::negotiate(self.backend, self.frame_export, encoder, |input| {
+            encoder.try_open(input)
+        })
     }
 
     fn encoder_frame_renderer(

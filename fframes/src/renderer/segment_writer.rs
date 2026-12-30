@@ -254,6 +254,14 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
             .convert(rgba)
     }
 
+    /// Probe a hardware input with segment zero, before any workers start. A
+    /// successful probe counts towards the device limit and is reused by the
+    /// first worker. Pass the same input to [`Self::with_encoder_input`] for
+    /// later segments. On failure the caller can negotiate another input.
+    pub fn try_open_first(&mut self, input: &EncoderInput) -> RenderEncodingResult<()> {
+        self.ensure_session(0, input, &AtomicBool::new(false))
+    }
+
     /// Opens the hardware encoder of the segment of `claim` before its first frame is
     /// produced. The threads that produce frames call it for every claim, before they
     /// render the frame.
@@ -272,7 +280,15 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
             return Ok(());
         }
 
-        let id = claim.segment;
+        self.ensure_session(claim.segment, &self.input, stopped)
+    }
+
+    fn ensure_session(
+        &self,
+        id: usize,
+        input: &EncoderInput,
+        stopped: &AtomicBool,
+    ) -> RenderEncodingResult<()> {
         let mut encoders = self.encoders.lock().unwrap();
         'room: loop {
             loop {
@@ -298,7 +314,7 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
             loop {
                 let alone = encoders.sessions.len() == 1;
                 drop(encoders);
-                let opened = self.new_encoder(id);
+                let opened = self.new_encoder(id, input);
                 let err = match opened {
                     Ok(encoder) => {
                         self.slot(id)
@@ -353,7 +369,7 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
         self.open.lock().unwrap().entry(id).or_default().clone()
     }
 
-    fn new_encoder(&self, id: usize) -> RenderEncodingResult<Encoder> {
+    fn new_encoder(&self, id: usize, input: &EncoderInput) -> RenderEncodingResult<Encoder> {
         unsafe {
             Encoder::new_with_input(
                 EncoderOutput::IntermediateChunk,
@@ -362,7 +378,7 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
                 self.fps,
                 &self.segment_path(id),
                 self.render_options,
-                &self.input,
+                input,
                 self.logger,
             )
         }
@@ -378,7 +394,7 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
         let mut guard = slot.lock().unwrap();
         if guard.is_none() {
             // a hardware encoder is open by now, see `ensure_encoder`
-            let encoder = self.new_encoder(claim.segment)?;
+            let encoder = self.new_encoder(claim.segment, &self.input)?;
             *guard = Some(Segment::new(encoder, claim.segment));
         }
 
@@ -454,6 +470,7 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{EncoderOptions, FFramesLoggerVariant, fframes_logger::make_logger};
 
     #[test]
     fn only_automatic_directories_are_removed() {
@@ -467,5 +484,52 @@ mod tests {
         assert!(file.exists());
         drop(scratch);
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn probe_tracks_only_successful_sessions_and_first_worker_reuses_it() {
+        let scratch = SegmentDirectory::new(None).unwrap();
+        let chunks = scratch.path().join("chunks");
+        let options = RenderOptions {
+            video_encoder_options: EncoderOptions {
+                preferred_encoder: Some("mpeg4"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let logger = make_logger(FFramesLoggerVariant::Silent);
+        let mut writer = SegmentWriter::new(&chunks, "mp4", (64, 64, 30), &options, &logger);
+        // Exercise the device session bookkeeping on machines without a GPU.
+        writer.is_hardware_encoder = true;
+        let invalid = EncoderInput::software(crate::AVPixelFormat::AV_PIX_FMT_NONE);
+        assert!(writer.try_open_first(&invalid).is_err());
+        let input = EncoderInput::requested(&writer.encoder_info().unwrap()).unwrap();
+        assert!(matches!(
+            writer.try_open_first(&input),
+            Err(RenderEncodingError::CantOpenFile(_))
+        ));
+        assert!(writer.encoders.get_mut().unwrap().sessions.is_empty());
+        assert!(writer.open.get_mut().unwrap().is_empty());
+
+        std::fs::create_dir(&chunks).unwrap();
+        writer.try_open_first(&input).unwrap();
+        let sessions = writer.encoders.get_mut().unwrap();
+        assert!(sessions.opened_once);
+        assert!(sessions.sessions.get(&0) == Some(&Session::Open));
+        let writer = writer.with_encoder_input(input);
+        let stopped = AtomicBool::new(false);
+        for frame in [1, 0] {
+            let claim = FrameClaim {
+                segment: 0,
+                frame,
+                last_in_segment: frame == 1,
+            };
+            writer.ensure_encoder(claim, &stopped).unwrap();
+            writer.submit(claim, &[0; 64 * 64 * 4]).unwrap();
+        }
+        assert!(writer.encoders.lock().unwrap().sessions.is_empty());
+        let files = writer.finish().unwrap();
+        assert_eq!(files.len(), 1);
+        assert!(files[0].metadata().unwrap().len() > 0);
     }
 }

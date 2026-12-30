@@ -1,5 +1,6 @@
 use crate::frame_export::Rendered;
 use crate::{SkiaBackend, SkiaCacheConfig, SkiaEncoderFrameRenderer, SkiaFrameExport};
+use fframes::AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX;
 use fframes::get_thread_count;
 use fframes::{
     AudioTimelineSamples, FFramesContext, FrameClaim, FrameScheduler, RenderOptions,
@@ -151,7 +152,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
         .into_owned();
     let directory = SegmentDirectory::new(render_options.tmp_files_directory)?;
 
-    let writer = SegmentWriter::new(
+    let mut writer = SegmentWriter::new(
         directory.path(),
         &extension,
         (
@@ -164,7 +165,15 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
     );
     let encoder_input = writer
         .encoder_info()
-        .and_then(|encoder| crate::frame_export::negotiate(skia, frame_export, &encoder))
+        .and_then(|encoder| {
+            crate::frame_export::negotiate(skia, frame_export, &encoder, |input| {
+                if input.pixel_format == AV_PIX_FMT_VIDEOTOOLBOX {
+                    writer.try_open_first(input)
+                } else {
+                    encoder.try_open(input)
+                }
+            })
+        })
         .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
     let hardware_encoder = writer.is_hardware_encoder();
 
