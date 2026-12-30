@@ -446,6 +446,51 @@ pub struct FrameLayout {
 }
 
 impl FrameLayout {
+    /// Check every byte range before handing plane pointers to libav. A
+    /// packed layout can have two planes side by side in the same rows.
+    fn validate(&self, format: AVPixelFormat, width: i32, height: i32) -> RenderEncodingResult<()> {
+        let invalid = || RenderEncodingError::Internal("invalid video frame layout".into());
+        if width <= 0 || height <= 0 || self.size > isize::MAX as usize {
+            return Err(invalid());
+        }
+        let mut widths = [0; 4];
+        let mut sizes = [0; 4];
+        // SAFETY: Both libav functions fill arrays of four entries.
+        unsafe {
+            let status = av_image_fill_linesizes(widths.as_mut_ptr(), format, width);
+            if status < 0 {
+                return Err(ffmpeg_error(status));
+            }
+            let strides = widths.map(|w| w as isize);
+            let status =
+                av_image_fill_plane_sizes(sizes.as_mut_ptr(), format, height, strides.as_ptr());
+            if status < 0 {
+                return Err(ffmpeg_error(status));
+            }
+        }
+        for (i, plane) in self.planes.iter().enumerate() {
+            let Some((offset, stride)) = *plane else {
+                if sizes[i] != 0 {
+                    return Err(invalid());
+                }
+                continue;
+            };
+            if sizes[i] == 0 || stride < widths[i] || offset >= self.size {
+                return Err(invalid());
+            }
+            // Palette data has a size but no row stride.
+            let rows = sizes[i].checked_div(widths[i] as usize).unwrap_or(1);
+            let padding = (stride - widths[i]) as usize;
+            let extent = (rows - 1)
+                .checked_mul(padding)
+                .and_then(|n| sizes[i].checked_add(n));
+            if extent.is_none_or(|n| n > self.size - offset) {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
+
     /// The layout libav uses for frames of `format`: lines padded for SIMD access.
     pub fn of(format: AVPixelFormat, width: i32, height: i32) -> RenderEncodingResult<Self> {
         const ALIGN: i32 = 64;
@@ -488,6 +533,23 @@ impl FrameLayout {
     }
 }
 
+#[test]
+fn pool_checks_the_last_byte_of_side_by_side_planes() {
+    let format = AVPixelFormat::AV_PIX_FMT_YUV420P;
+    let mut layout = FrameLayout {
+        size: 96,
+        planes: [Some((0, 8)), Some((64, 8)), Some((68, 8)), None],
+    };
+    assert!(FramePool::with_layout(format, 8, 8, layout).is_ok());
+    layout.size -= 1;
+    assert!(FramePool::with_layout(format, 8, 8, layout).is_err());
+    layout.size += 1;
+    for invalid in [None, Some((usize::MAX, 8)), Some((68, 3)), Some((68, -8))] {
+        layout.planes[2] = invalid;
+        assert!(FramePool::with_layout(format, 8, 8, layout).is_err());
+    }
+}
+
 /// Hands out software [`VideoFrame`]s of one format and size. The pixel buffers go back to
 /// the pool once the encoder is done with a frame, so a render does not allocate per frame.
 pub struct FramePool {
@@ -512,6 +574,7 @@ impl FramePool {
     }
 
     /// A pool with a custom plane layout, for sources that produce all planes in one buffer.
+    /// Rejects missing planes, undersized strides and planes extending beyond the buffer.
     pub fn with_layout(
         format: AVPixelFormat,
         width: i32,
@@ -519,17 +582,36 @@ impl FramePool {
         layout: FrameLayout,
     ) -> RenderEncodingResult<Self> {
         let pool = unsafe { av_buffer_pool_init(layout.size, None) };
+        unsafe { Self::from_raw(pool, format, width, height, layout) }
+    }
+
+    /// Takes ownership of a libav pool, for example one backed by GPU memory.
+    ///
+    /// # Safety
+    /// A non-null `pool` must be a valid `AVBufferPool` that nothing else
+    /// uninitializes. It must yield writable buffers of at least `layout.size`
+    /// bytes. The pool and its buffers must be usable and releasable on any
+    /// thread. The pool is released even if the layout is invalid.
+    pub unsafe fn from_raw(
+        pool: *mut AVBufferPool,
+        format: AVPixelFormat,
+        width: i32,
+        height: i32,
+        layout: FrameLayout,
+    ) -> RenderEncodingResult<Self> {
         if pool.is_null() {
             return Err(RenderEncodingError::CantAllocate("frame pool".to_owned()));
         }
 
-        Ok(Self {
+        let frames = Self {
             pool,
             format,
             width,
             height,
             layout,
-        })
+        };
+        frames.layout.validate(format, width, height)?;
+        Ok(frames)
     }
 
     pub fn layout(&self) -> &FrameLayout {
@@ -669,14 +751,7 @@ impl RgbaFrameConverter {
         let rgba = if premultiplied && let Some(straight) = &mut self.straight_rgba {
             straight.clear();
             straight.extend_from_slice(&rgba[..byte_len]);
-            for pixel in straight.as_chunks_mut::<4>().0 {
-                let alpha = u32::from(pixel[3]);
-                if alpha != 0 && alpha != 255 {
-                    for channel in &mut pixel[..3] {
-                        *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
-                    }
-                }
-            }
+            super::pix_fmt::unpremultiply(straight);
             straight.as_slice()
         } else {
             rgba
