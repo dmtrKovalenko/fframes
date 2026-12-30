@@ -1,0 +1,369 @@
+//! GPU records. Keep fields in the order of the structs in `types.wgsl`.
+//! Four-word rows keep the same offsets in Rust, Metal and SPIR-V.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use bytemuck::{Pod, Zeroable};
+use glam::Vec3;
+
+use crate::color::srgb_to_linear;
+use crate::render::prepare::{Draw, LightInfo, LightKind};
+use crate::{Background, Blending, Camera, Environment, Fog, Shading, Side, Texture};
+
+use super::{PathTracer, RayScene};
+
+const NONE: u32 = u32::MAX;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(super) struct Config {
+    pub size: [u32; 4],
+    pub pass: [u32; 4],
+    pub counts: [u32; 4],
+    origin: [f32; 4],
+    forward: [f32; 4],
+    right: [f32; 4],
+    up: [f32; 4],
+    frame: [f32; 4],
+    pub lens: [f32; 4],
+    background: [f32; 4],
+    ambient: [f32; 4],
+    sky: [f32; 4],
+    ground: [f32; 4],
+    zenith: [f32; 4],
+    horizon: [f32; 4],
+    floor: [f32; 4],
+    environment: [f32; 4],
+    fog_color: [f32; 4],
+    fog: [f32; 4],
+}
+
+impl Config {
+    pub fn for_view(mut self, tracer: &PathTracer, camera: &Camera) -> Self {
+        let w = tracer.renderer.width.max(1);
+        let h = tracer.renderer.height.max(1);
+        let rays = camera.rays(w as f32 / h as f32);
+        self.size = [w, h, 0, 0];
+        self.pass = [tracer.first, tracer.samples, tracer.bounces, tracer.seed];
+        self.origin = rays.origin.extend(f32::from(rays.ortho)).to_array();
+        self.forward = rays.forward.extend(rays.radius).to_array();
+        self.right = rays.right.extend(rays.focus).to_array();
+        self.up = rays
+            .up
+            .extend(f32::from(tracer.renderer.antialias))
+            .to_array();
+        self.frame = [
+            rays.half_size.x,
+            rays.half_size.y,
+            rays.shift.x,
+            rays.shift.y,
+        ];
+        self.lens = [
+            rays.clip.x,
+            rays.clip.y,
+            2. * rays.half_size.y / h as f32,
+            0.,
+        ];
+        self
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(super) struct Vertex {
+    pub pos_u: [f32; 4],
+    normal_v: [f32; 4],
+    color: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(super) struct Node {
+    low: [f32; 3],
+    first: u32,
+    high: [f32; 3],
+    end: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(super) struct Material {
+    base: [f32; 4],
+    emission: [f32; 4],
+    surface: [f32; 4],
+    state: [u32; 4],
+    maps: [u32; 4],
+    factors: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(super) struct Light {
+    color: [f32; 4],
+    position: [f32; 4],
+    direction: [f32; 4],
+    params: [f32; 4],
+    axis: [f32; 4],
+}
+
+impl From<&LightInfo> for Light {
+    fn from(light: &LightInfo) -> Self {
+        let mut result = Self::zeroed();
+        let kind = match light.kind {
+            LightKind::Directional { direction, shadow } => {
+                result.direction = direction.extend(f32::from(shadow.is_some())).to_array();
+                0.
+            }
+            LightKind::Point {
+                position,
+                distance,
+                decay,
+            } => {
+                result.position = position.extend(distance).to_array();
+                result.params[0] = decay;
+                1.
+            }
+            LightKind::Spot {
+                position,
+                direction,
+                distance,
+                decay,
+                cos_outer,
+                cos_inner,
+            } => {
+                result.position = position.extend(distance).to_array();
+                result.direction = direction.extend(1.).to_array();
+                result.params = [decay, cos_outer, cos_inner, 0.];
+                2.
+            }
+        };
+        result.color = light.color.extend(kind).to_array();
+        result
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(super) struct Level {
+    info: [u32; 4],
+    transform: [f32; 4],
+}
+
+/// Each distinct mip chain is stored once. Clones with independent UV transforms
+/// share the texel range and get their own set of level descriptors.
+struct Atlas {
+    levels: Vec<Level>,
+    words: Vec<u32>,
+    chains: HashMap<usize, u32>,
+    textures: HashMap<usize, u32>,
+}
+
+impl Atlas {
+    fn new() -> Self {
+        // The shader decodes sRGB before filtering. The first 256 words are the LUT.
+        let words = (0..256)
+            .map(|i| srgb_to_linear(i as f32 / 255.).to_bits())
+            .collect();
+        Self {
+            levels: Vec::new(),
+            words,
+            chains: HashMap::new(),
+            textures: HashMap::new(),
+        }
+    }
+
+    fn texture(&mut self, texture: Option<&Arc<Texture>>) -> u32 {
+        let Some(t) = texture else { return NONE };
+        let id = Arc::as_ptr(t) as usize;
+        if let Some(&index) = self.textures.get(&id) {
+            return index;
+        }
+        let index = self.levels.len() as u32;
+        self.textures.insert(id, index);
+        let key = Arc::as_ptr(t.shared_levels()) as usize;
+        let previous = self.chains.get(&key);
+        let mut offset = previous.copied().unwrap_or(self.words.len() as u32);
+        let transform = [t.repeat.x, t.repeat.y, t.offset.x, t.offset.y];
+        let count = t.levels().count() as u32;
+        for (w, h, rgba) in t.levels() {
+            self.levels.push(Level {
+                info: [offset, w, h, count | (u32::from(t.srgb) << 31)],
+                transform,
+            });
+            if previous.is_none() {
+                self.words
+                    .extend(rgba.iter().map(|c| u32::from_le_bytes(*c)));
+            }
+            offset += w * h;
+        }
+        self.chains
+            .entry(key)
+            .or_insert(self.levels[index as usize].info[0]);
+        index
+    }
+
+    fn material(&mut self, draw: &Draw<'_>) -> Material {
+        let m = draw.material;
+        let mut map =
+            |texture: &Option<Arc<Texture>>| self.texture(texture.as_ref().filter(|_| draw.has_uv));
+        let shading = match m.shading {
+            Shading::Standard => 0,
+            Shading::Unlit => 1,
+            Shading::Normals => 2,
+            Shading::ShadowCatcher => 3,
+        };
+        let side = match m.side {
+            Side::Front => 0,
+            Side::Back => 1,
+            Side::Double => 2,
+        };
+        let flags = u32::from(draw.cast_shadow)
+            | (u32::from(draw.receive_shadow) << 1)
+            | (u32::from(m.is_blended()) << 2)
+            | (u32::from(m.blending == Blending::Additive) << 3)
+            | (u32::from(m.fog) << 4)
+            | (u32::from(m.flat_shading) << 5);
+        Material {
+            base: m.color.0.extend(m.opacity).to_array(),
+            emission: (m.emissive.0 * m.emissive_intensity)
+                .extend(m.env_intensity)
+                .to_array(),
+            surface: [m.metalness, m.roughness, m.clearcoat, m.clearcoat_roughness],
+            state: [shading, side, flags, map(&m.ao_map)],
+            maps: [
+                map(&m.map),
+                map(&m.emissive_map),
+                map(&m.metal_rough_map),
+                map(&m.normal_map),
+            ],
+            factors: [m.normal_scale, 0., 0., 0.],
+        }
+    }
+
+    fn panorama(&mut self, panorama: &crate::EnvironmentMap) -> u32 {
+        let index = self.levels.len() as u32;
+        let count = panorama.levels().count() as u32;
+        for (w, h, rgb) in panorama.levels() {
+            self.levels.push(Level {
+                info: [self.words.len() as u32, w as u32, h as u32, count],
+                transform: [0.; 4],
+            });
+            self.words
+                .extend(rgb.iter().flat_map(|c| c.to_array().map(f32::to_bits)));
+        }
+        index
+    }
+}
+
+pub(super) struct Data {
+    pub config: Config,
+    pub vertices: Vec<Vertex>,
+    pub triangles: Vec<[u32; 4]>,
+    pub nodes: Vec<Node>,
+    pub materials: Vec<Material>,
+    pub lights: Vec<Light>,
+    pub levels: Vec<Level>,
+    pub texels: Vec<u32>,
+}
+
+impl Data {
+    pub fn new(scene: &RayScene<'_>) -> Self {
+        let world = &scene.world;
+        let streams = &world.streams;
+        let vertices = streams
+            .pos
+            .iter()
+            .enumerate()
+            .map(|(i, pos)| Vertex {
+                pos_u: pos.extend(streams.uv[i].x).to_array(),
+                normal_v: streams.nrm[i].extend(streams.uv[i].y).to_array(),
+                color: streams.col[i].to_array(),
+            })
+            .collect();
+        let triangles = scene
+            .bvh
+            .order
+            .iter()
+            .map(|&i| {
+                let t = world.tris[i as usize];
+                [t.v[0], t.v[1], t.v[2], t.draw]
+            })
+            .collect();
+        let nodes = scene
+            .bvh
+            .nodes
+            .iter()
+            .map(|node| Node {
+                low: node.bounds.min.to_array(),
+                high: node.bounds.max.to_array(),
+                first: node.first,
+                end: node.end,
+            })
+            .collect::<Vec<_>>();
+        let mut atlas = Atlas::new();
+        let materials = world.draws.iter().map(|d| atlas.material(d)).collect();
+        let mut lights: Vec<_> = scene.lights.direct.iter().map(Light::from).collect();
+        let mut config = Config::zeroed();
+        config.counts = [nodes.len() as u32, lights.len() as u32, 0, NONE];
+        config.ambient = scene.lights.ambient.extend(0.).to_array();
+        let (sky, ground) = scene.lights.hemisphere.unwrap_or_default();
+        config.sky = sky.extend(0.).to_array();
+        config.ground = ground.extend(0.).to_array();
+        config.background = match scene.scene.background {
+            Background::Transparent => [0.; 4],
+            Background::Color(c) => c.0.extend(1.).to_array(),
+            Background::Environment { blur } => [blur, 0., 0., -1.],
+        };
+        if let Some(fog) = scene.scene.fog {
+            config.fog_color = fog.color().0.extend(1.).to_array();
+            config.fog = match fog {
+                Fog::Linear { near, far, .. } => [1., near, far, 0.],
+                Fog::Exp2 { density, .. } => [2., density, 0., 0.],
+            };
+        }
+        match &scene.scene.environment {
+            Environment::None => {}
+            Environment::Studio(studio) => {
+                config.environment = rotation(studio.rotation, studio.intensity);
+                config.zenith = studio.sky.0.extend(0.).to_array();
+                config.horizon = studio.horizon.0.extend(0.).to_array();
+                config.floor = studio.ground.0.extend(0.).to_array();
+                config.counts[2] = studio.softboxes.len() as u32;
+                for b in &studio.softboxes {
+                    let (u, v) = b.axes();
+                    lights.push(Light {
+                        color: b.color.0.extend(0.).to_array(),
+                        direction: b.direction.extend(0.).to_array(),
+                        position: u.extend(b.half_size.x).to_array(),
+                        axis: v.extend(b.half_size.y).to_array(),
+                        params: [0.; 4],
+                    });
+                }
+            }
+            Environment::Map {
+                map,
+                intensity,
+                rotation: angle,
+            } => {
+                config.environment = rotation(*angle, *intensity);
+                config.counts[3] = atlas.panorama(map);
+            }
+        }
+        Self {
+            config,
+            vertices,
+            triangles,
+            nodes,
+            materials,
+            lights,
+            levels: atlas.levels,
+            texels: atlas.words,
+        }
+    }
+}
+
+fn rotation(angle: f32, intensity: f32) -> [f32; 4] {
+    let (sin, cos) = (-angle).sin_cos();
+    Vec3::new(sin, cos, intensity).extend(0.).to_array()
+}
