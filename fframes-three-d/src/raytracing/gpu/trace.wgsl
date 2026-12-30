@@ -1,6 +1,6 @@
-fn secondary(p: vec3f, face: vec3f, dir: vec3f, distance: f32) -> Ray {
-    let epsilon = 9.536743e-7 * max(vmax(abs(p)),0.1);
-    return Ray(p+face*select(-epsilon,epsilon,dot(face,dir)>=0.), epsilon*0.25, dir, distance-epsilon);
+fn secondary(p: vec3f, s: Surface, dir: vec3f, distance: f32) -> Ray {
+    let offset = select(-s.epsilon,s.epsilon,dot(s.face,dir)>=0.);
+    return Ray(p+s.face*offset, s.epsilon*0.25, dir, distance-s.epsilon);
 }
 
 fn attenuation(dist: f32, cutoff: f32, decay: f32) -> f32 {
@@ -40,7 +40,7 @@ fn lighting(p: vec3f, s: Surface, receive: bool, rng: ptr<function,Rng>, can_bou
         }
         if (dot(s.face,dir)<=0. && vmax(s.through)==0.) || vmax(incident)<=0. { continue; }
         if receive && casts {
-            let attenuation_rgb = transmittance(secondary(p,s.face,dir,distance));
+            let attenuation_rgb = transmittance(secondary(p,s,dir,distance));
             incident *= attenuation_rgb;
             visibility *= vmax(attenuation_rgb);
         }
@@ -166,7 +166,7 @@ fn radiance(primary: Ray, rng: ptr<function,Rng>) -> vec4f {
         env_intensity = m.emission.w;
         last = 0.;
         cone.x = diameter;
-        ray = secondary(p,s.face,next.dir,FAR);
+        ray = secondary(p,s,next.dir,FAR);
         depth++;
     }
     return vec4f(clamp(color,vec3f(0.),vec3f(30000.)),coverage);
