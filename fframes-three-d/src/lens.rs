@@ -140,6 +140,11 @@ impl Camera {
             radius: 0.0,
             focus: 1.0,
         };
+        // A parallel view can start behind the camera. Rays measure from that plane then.
+        if rays.ortho && self.near < 0.0 {
+            rays.origin += forward * self.near;
+            rays.clip = Vec2::new(0.0, self.far - self.near);
+        }
         if let Some(focus) = self.focus
             && !rays.ortho
             && focus.distance > 0.0
