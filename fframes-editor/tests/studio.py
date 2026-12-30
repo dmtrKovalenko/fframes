@@ -173,6 +173,13 @@ with sync_playwright() as playwright:
     page.evaluate("mix.player.setPlaybackRate(0.9)")
     page.wait_for_function("mix.peak > 0.35 && mix.peak < 0.45")
     assert page.evaluate("mix.loudest(2.5)") < 0.41, "Audio blocks overlap"
+    # Some Chromium builds dispatch "ended" twice at high speed.
+    assert page.evaluate("""() => {
+        const { nodes } = clocks.at(-1);
+        const [node] = nodes;
+        for (let i = 0; i < 3; i++) node.dispatchEvent(new Event("ended"));
+        return nodes.size;
+    }""") <= 3, "A repeated ended event queued more audio"
     page.evaluate("clocks.at(-1).suspend()")
     page.wait_for_function("clocks.at(-1).state === 'suspended'")
     page.evaluate("mix.player.setVolume(100)")

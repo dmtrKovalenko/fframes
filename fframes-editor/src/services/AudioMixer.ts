@@ -48,7 +48,8 @@ export function playMix(
     node.connect(gain);
     pending.add(node);
     node.onended = () => {
-      pending.delete(node);
+      // Some Chromium builds dispatch this twice at high speed.
+      if (!pending.delete(node)) return;
       node.disconnect();
       schedule();
     };
