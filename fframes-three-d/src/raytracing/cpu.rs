@@ -310,7 +310,7 @@ impl RayScene<'_> {
             if depth == bounces {
                 break;
             }
-            let Some(sample) = surface.scatter(rng) else {
+            let Some(sample) = surface.scatter(rng, depth == 0) else {
                 break;
             };
             let out = sample.out;
