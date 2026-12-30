@@ -8,6 +8,10 @@ description = "A video generation framework"
 homepage = "https://fframes.studio"
 build = "build.rs"
 
+[[example]]
+name = "paper_light"
+required-features = ["3d", "cli", "compile-time-svgtree"]
+
 [[bench]]
 name = "yuv420_conversion"
 harness = false
