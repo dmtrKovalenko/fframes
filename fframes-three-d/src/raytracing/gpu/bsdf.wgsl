@@ -55,8 +55,10 @@ fn evaluate(hit: Hit, tri: vec4u, m: Material, view: vec3f, diameter: f32) -> Su
     let mr = sample_map(m.maps.z,fp);
     var normal = normalize_or(a.normal_v.xyz*w.x+b.normal_v.xyz*w.y+c.normal_v.xyz*w.z,geo);
     if (m.state.z & FLAT) != 0u { normal = geo; }
+    var variance = 0.;
     if m.maps.w != NONE {
         let texel = sample_map(m.maps.w,fp).xyz * 2.-1.;
+        variance = clamp((0.986-dot(texel,texel))*0.3*sq(m.factors.x),0.,0.04);
         let t = normalize_or(fp.du-normal*dot(normal,fp.du),vec3f(0));
         let side = normalize_or(fp.dv-normal*dot(normal,fp.dv),vec3f(0));
         normal = normalize_or((t*texel.x-side*texel.y)*m.factors.x+normal*texel.z,normal);
@@ -64,7 +66,11 @@ fn evaluate(hit: Hit, tri: vec4u, m: Material, view: vec3f, diameter: f32) -> Su
     if dot(normal,face)<0. { normal = -normal; }
     if dot(normal,view)<=0. { normal = face; }
     let opacity = select(1.,clamp(base.w,0.,1.), (m.state.z & BLEND)!=0u);
-    let params = clamp(m.surface*vec4f(mr.z,mr.y,1.,1.),vec4f(0),vec4f(1));
+    var params = clamp(m.surface*vec4f(mr.z,mr.y,1.,1.),vec4f(0),vec4f(1));
+    if variance>0. {
+        params.y = sqrt(sqrt(min(sq(sq(params.y))+variance,1.)));
+        params.w = sqrt(sqrt(min(sq(sq(params.w))+variance,1.)));
+    }
     let pigment = select(m.back.rgb,m.front,hit.front);
     let inks = sqrt(max(front.rgb*back.rgb,vec3f(0)));
     let through = m.through.rgb*(m.base.rgb*tint.rgb)*inks*(1.-params.x);
