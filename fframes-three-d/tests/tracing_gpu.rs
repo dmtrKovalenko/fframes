@@ -372,3 +372,44 @@ fn spectral_sheet_backlight_matches_the_cpu() {
         }
     }
 }
+
+#[test]
+fn tangent_highlights_and_fiber_sheen_match_the_cpu() {
+    let detail = Texture::from_height(64, 32, vec2(0.06, 0.03), |u, v| {
+        4e-5 * (std::f32::consts::TAU * (v * 5. + u)).cos()
+    })
+    .repeat(2., 1.)
+    .offset(0.3, 0.5);
+    let mut scene = Scene::new().environment(Environment::studio());
+    scene.add(
+        Node::mesh(
+            Geometry::plane(2., 2.),
+            Material::standard(0x003b_1721)
+                .roughness(0.38)
+                .normal_map(detail),
+        )
+        .optics(
+            Optics::default()
+                .anisotropy(0.76, 0.4)
+                .sheen(0x00d5_9891, 0.65),
+        )
+        .rotate_z(0.2)
+        .rotate_y(0.25),
+    );
+    scene.add(Node::light(Light::sun(Rgb::WHITE, 2., vec3(0.7, -0.1, 1.))));
+    let camera = Camera::perspective(30.).at(0., 0., 2.5);
+    for backend in [
+        TraceBackend::Compute,
+        #[cfg(feature = "ray-query")]
+        TraceBackend::RayQuery,
+    ] {
+        let tracer = Renderer::new(39, 31)
+            .ray_traced()
+            .backend(backend)
+            .samples(8)
+            .bounces(2);
+        if available(&tracer) {
+            compare(&tracer, &scene, &camera, 0.0005);
+        }
+    }
+}

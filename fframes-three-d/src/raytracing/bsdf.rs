@@ -23,6 +23,10 @@ pub(super) struct Surface {
     pub view: Vec3,
     /// Current index divided by the index on the opposite side, zero for opaque surfaces.
     pub eta: f32,
+    tangent: Vec3,
+    aspect: f32,
+    sheen: Vec3,
+    sheen_roughness: f32,
     metalness: f32,
     roughness: f32,
     coat: f32,
@@ -67,13 +71,15 @@ impl RayScene<'_> {
         let m = draw.material;
         let optics = self.scene[draw.node].optics.as_deref();
         let reverse = optics.and_then(|o| o.back_map.as_deref());
+        let strength = optics.map_or(0., |o| o.anisotropy.clamp(0., 1.));
         let textured = draw.has_uv
             && (m.map.is_some()
                 || m.emissive_map.is_some()
                 || m.metal_rough_map.is_some()
                 || m.normal_map.is_some()
                 || m.ao_map.is_some()
-                || reverse.is_some());
+                || reverse.is_some()
+                || strength > 0.);
         let fp = textured.then(|| self.footprint(hit, view, diameter));
         let sample = |texture: Option<&Texture>| match (&fp, texture) {
             (Some(fp), Some(map)) => map.sample_grad(hit.uv, fp.dx, fp.dy),
@@ -118,7 +124,19 @@ impl RayScene<'_> {
         if normal.dot(view) <= 0. {
             normal = face;
         }
+        let mut tangent = basis(normal).0;
+        if strength > 0. {
+            if let Some(fp) = &fp {
+                tangent = (fp.du - normal * normal.dot(fp.du)).normalize_or(tangent);
+            }
+            let (sin, cos) = optics.map_or(0., |o| o.rotation).sin_cos();
+            tangent = tangent * cos + normal.cross(tangent) * sin;
+        }
         Surface {
+            tangent,
+            aspect: (1. - 0.9 * strength).sqrt(),
+            sheen: optics.map_or(Vec3::ZERO, |o| o.sheen.0) * (1. - metalness),
+            sheen_roughness: optics.map_or(1., |o| o.sheen_roughness.clamp(0.07, 1.)),
             base: base.truncate() * pigment,
             through,
             emission: m.emissive.0
@@ -159,6 +177,49 @@ impl Surface {
         self.base * (1. - self.metalness)
     }
 
+    fn widths(&self, alpha: f32) -> Vec2 {
+        Vec2::new(alpha / self.aspect, alpha * self.aspect)
+    }
+
+    fn slope(&self, direction: Vec3, widths: Vec2) -> Vec2 {
+        let x = self.tangent;
+        let y = self.normal.cross(x);
+        Vec2::new(x.dot(direction), y.dot(direction)) * widths
+    }
+
+    fn masking_ratio(&self, light: Vec3, widths: Vec2) -> f32 {
+        // Smith G2 / G1 after cancelling the visible normal density.
+        let g = |v: Vec3| {
+            let cosine = v.dot(self.normal).abs().max(1e-5);
+            (1. + self.slope(v, widths).length_squared() / (cosine * cosine)).sqrt()
+        };
+        let gv = g(self.view);
+        (1. + gv) / (gv + g(light))
+    }
+
+    fn specular(&self, h: Vec3, light: Vec3, nh: f32, nl: f32, nv: f32) -> f32 {
+        if self.aspect == 1. {
+            return lobe(nh, nl, nv, self.roughness);
+        }
+        let widths = self.widths(self.roughness.max(0.045).powi(2));
+        let v = (self.slope(self.view, widths).length_squared() + nv * nv).sqrt();
+        let l = (self.slope(light, widths).length_squared() + nl * nl).sqrt();
+        let area = self.slope(h, widths.recip()).length_squared() + nh * nh;
+        let d = 1. / (PI * widths.x * widths.y * area * area);
+        d * 0.5 / (nl * v + nv * l).max(1e-6)
+    }
+
+    /// Charlie normal distribution with Neubelt visibility. A separate
+    /// color lets a dark substrate catch light along its fibers.
+    fn fibers(&self, nh: f32, nl: f32, nv: f32) -> Vec3 {
+        if self.sheen == Vec3::ZERO {
+            return Vec3::ZERO;
+        }
+        let inverse = 1. / self.sheen_roughness.powi(2);
+        let distribution = (2. + inverse) * (1. - nh * nh).max(0.).powf(0.5 * inverse) / (2. * PI);
+        self.sheen * (distribution / (4. * (nl + nv - nl * nv)).max(1e-5))
+    }
+
     fn fresnel(&self, cosine: f32) -> Vec3 {
         schlick(Vec3::splat(0.04).lerp(self.base, self.metalness), cosine)
     }
@@ -187,12 +248,13 @@ impl Surface {
         let h = (light + self.view).normalize_or(n);
         let nh = n.dot(h).clamp(0., 1.);
         let vh = self.view.dot(h);
+        let specular = self.specular(h, light, nh, nl, nv);
         if self.eta > 0. {
-            return Vec3::splat(fresnel(self.eta, vh).0 * lobe(nh, nl, nv, self.roughness) * nl);
+            return Vec3::splat(fresnel(self.eta, vh).0 * specular * nl);
         }
         let f = self.fresnel(vh);
         let coat = self.coat_fresnel(vh);
-        let base = self.diffuse() * (Vec3::ONE - f) / PI + f * lobe(nh, nl, nv, self.roughness);
+        let base = self.diffuse() * (Vec3::ONE - f) / PI + f * specular + self.fibers(nh, nl, nv);
         (base * (1. - coat) + Vec3::splat(coat * lobe(nh, nl, nv, self.coat_roughness))) * nl
     }
 
@@ -202,9 +264,9 @@ impl Surface {
         let n = self.normal;
         let v = self.view;
         let nv = n.dot(v).max(1e-5);
-        let (x, y) = basis(n);
-        let a = self.roughness * self.roughness;
-        let h = visible_normal(Vec3::new(v.dot(x), v.dot(y), nv), a, rng.disk());
+        let (x, y) = (self.tangent, n.cross(self.tangent));
+        let widths = self.widths(self.roughness * self.roughness);
+        let h = visible_normal(Vec3::new(v.dot(x), v.dot(y), nv), widths, rng.disk());
         let half = x * h.x + y * h.y + n * h.z;
         let cosine = v.dot(half).clamp(0., 1.);
         let (probability, transmitted) = fresnel(self.eta, cosine);
@@ -220,9 +282,7 @@ impl Surface {
         if reflect != (out.dot(self.face) > 0.) || reflect != (out.dot(n) > 0.) {
             return None;
         }
-        let g = |c: f32| (1. + a * a * (1. / (c * c) - 1.)).sqrt();
-        let gv = g(nv);
-        let weight = scale * (1. + gv) / (gv + g(out.dot(n).abs().max(1e-5)));
+        let weight = scale * self.masking_ratio(out, widths);
         Some((out.normalize_or(-v), Vec3::splat(weight)))
     }
 
@@ -254,11 +314,11 @@ impl Surface {
         let coat = self.coat_fresnel(nv);
         let f = self.fresnel(nv);
         let spec = f.max_element();
-        let diffuse = (self.diffuse() * (Vec3::ONE - f)).max_element();
+        let diffuse = (self.diffuse() * (Vec3::ONE - f) + self.sheen).max_element();
         let p = spec / (spec + diffuse).max(1e-6);
         let selection = rng.next();
         let disk = rng.disk();
-        let (x, y) = basis(n);
+        let (x, y) = (self.tangent, n.cross(self.tangent));
         let is_coat = selection < coat;
         let is_specular = selection < coat + (1. - coat) * p;
         let (out, weight) = if is_coat || is_specular {
@@ -268,8 +328,13 @@ impl Surface {
                 self.roughness
             };
             let a = roughness * roughness;
+            let widths = if is_coat {
+                Vec2::splat(a)
+            } else {
+                self.widths(a)
+            };
             let local = Vec3::new(v.dot(x), v.dot(y), nv);
-            let h = visible_normal(local, a, disk);
+            let h = visible_normal(local, widths, disk);
             let half = x * h.x + y * h.y + n * h.z;
             let out = (-v).reflect(half);
             let nl = n.dot(out);
@@ -283,27 +348,29 @@ impl Surface {
             } else {
                 self.fresnel(vh) * ((1. - fc) / ((1. - coat) * p))
             };
-            // Smith G2 / G1 after cancelling the visible normal density.
-            let g = |c: f32| (1. + a * a * (1. / (c * c) - 1.)).sqrt();
-            let gv = g(nv);
-            (out, scale * ((1. + gv) / (gv + g(nl))))
+            (out, scale * self.masking_ratio(out, widths))
         } else {
             let z = (1. - disk.length_squared()).max(0.).sqrt();
             let out = x * disk.x + y * disk.y + n * z;
-            let vh = v.dot((v + out).normalize_or(n));
+            let half = (v + out).normalize_or(n);
+            let vh = v.dot(half);
             let scale = (1. - self.coat_fresnel(vh)) / ((1. - coat) * (1. - p));
-            (out, self.diffuse() * (Vec3::ONE - self.fresnel(vh)) * scale)
+            let fiber = self.fibers(n.dot(half), z, nv);
+            (
+                out,
+                (self.diffuse() * (Vec3::ONE - self.fresnel(vh)) + fiber * PI) * scale,
+            )
         };
         (out.dot(self.face) > 0. && weight.is_finite()).then_some((out, weight))
     }
 }
 
 /// GGX visible normal sampling in the stretched tangent frame (Heitz, 2018).
-fn visible_normal(v: Vec3, alpha: f32, disk: Vec2) -> Vec3 {
-    if alpha == 0. {
+fn visible_normal(v: Vec3, widths: Vec2, disk: Vec2) -> Vec3 {
+    if widths == Vec2::ZERO {
         return Vec3::Z;
     }
-    let stretch = Vec3::new(alpha, alpha, 1.);
+    let stretch = widths.extend(1.);
     let view = (v * stretch).normalize();
     let t = Vec3::new(-view.y, view.x, 0.).normalize_or(Vec3::X);
     let side = view.cross(t);
