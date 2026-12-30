@@ -97,6 +97,10 @@ pub(super) struct Material {
     maps: [u32; 4],
     factors: [f32; 4],
     glass: [f32; 4],
+    front: [f32; 3],
+    back_map: u32,
+    back: [f32; 4],
+    through: [f32; 4],
 }
 
 #[repr(C)]
@@ -205,8 +209,17 @@ impl Atlas {
         index
     }
 
-    fn material(&mut self, draw: &Draw<'_>, volume: Option<crate::Dielectric>) -> Material {
+    fn material(
+        &mut self,
+        draw: &Draw<'_>,
+        optics: Option<&crate::Optics>,
+        volume: Option<crate::Dielectric>,
+    ) -> Material {
         let m = draw.material;
+        let (front, back, through) = match optics.map(|o| o.transmission) {
+            Some(crate::Transmission::Sheet(s)) => (s.front.0, s.back.0, s.through.0),
+            _ => (Vec3::ONE, Vec3::ONE, Vec3::ZERO),
+        };
         let mut map =
             |texture: &Option<Arc<Texture>>| self.texture(texture.as_ref().filter(|_| draw.has_uv));
         let shading = match m.shading {
@@ -239,6 +252,10 @@ impl Atlas {
                 map(&m.metal_rough_map),
                 map(&m.normal_map),
             ],
+            front: front.to_array(),
+            back_map: optics.map_or(NONE, |o| map(&o.back_map)),
+            back: back.extend(0.).to_array(),
+            through: through.extend(0.).to_array(),
             factors: [m.normal_scale, volume.map_or(0., |v| v.dispersion), 0., 0.],
             glass: volume.map_or([0.; 4], |v| {
                 v.absorption
@@ -329,7 +346,13 @@ impl Data {
             .draws
             .iter()
             .enumerate()
-            .map(|(i, d)| atlas.material(d, scene.volume(i as u32)))
+            .map(|(i, d)| {
+                atlas.material(
+                    d,
+                    scene.scene[d.node].optics.as_deref(),
+                    scene.volume(i as u32),
+                )
+            })
             .collect();
         let mut lights: Vec<_> = scene.lights.direct.iter().map(Light::from).collect();
         let mut config = Config::zeroed();

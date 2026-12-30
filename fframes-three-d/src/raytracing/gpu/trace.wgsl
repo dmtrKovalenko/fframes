@@ -13,7 +13,8 @@ fn attenuation(dist: f32, cutoff: f32, decay: f32) -> f32 {
 // RGB stores the light and W the visibility used by a shadow catcher.
 fn lighting(p: vec3f, s: Surface, receive: bool) -> vec4f {
     let ambient = cfg.ambient.rgb+mix(cfg.ground.rgb,cfg.sky.rgb,s.normal.y*0.5+0.5);
-    var light = diffuse(s)*ambient*(s.occlusion/PI);
+    let back = cfg.ambient.rgb+mix(cfg.sky.rgb,cfg.ground.rgb,s.normal.y*0.5+0.5);
+    var light = (diffuse(s)*ambient+transmitted(s,1.)*back)*(s.occlusion/PI);
     var visibility = 1.;
     for (var i=0u; i<cfg.counts.y; i++) {
         let source = lights[i];
@@ -33,7 +34,7 @@ fn lighting(p: vec3f, s: Surface, receive: bool) -> vec4f {
             }
             casts = true;
         }
-        if dot(s.face,dir)<=0. || vmax(incident)<=0. { continue; }
+        if (dot(s.face,dir)<=0. && vmax(s.through)==0.) || vmax(incident)<=0. { continue; }
         if receive && casts {
             let attenuation_rgb = transmittance(secondary(p,s.face,dir,distance));
             incident *= attenuation_rgb;
@@ -75,8 +76,10 @@ fn radiance(primary: Ray, rng: ptr<function,Rng>) -> vec4f {
             }
             break;
         }
-        let p = ray.origin+ray.dir*hit.t;
         let tri = triangles[hit.triangle];
+        let p = hit.weights.x*vertices[tri.x].pos_u.xyz
+              + hit.weights.y*vertices[tri.y].pos_u.xyz
+              + hit.weights.z*vertices[tri.z].pos_u.xyz;
         let m = materials[tri.w];
         let diameter = cone.x+hit.t*cone.y;
         var s = evaluate(hit,tri,m,-ray.dir,diameter);

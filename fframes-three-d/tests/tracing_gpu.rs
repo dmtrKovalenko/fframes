@@ -329,3 +329,46 @@ fn nested_glass_and_tinted_shadows_match_the_cpu() {
         }
     }
 }
+
+#[test]
+fn spectral_sheet_backlight_matches_the_cpu() {
+    let stock = SheetLayer::diffuse(Spectrum::uniform(0.07), Spectrum::uniform(1.2));
+    let dye = SheetLayer::dye(Spectrum::from_fn(|nm| 90. / (nm - 350.)));
+    let back = Texture::from_fn(8, 8, |u, v| Rgb::linear(u, v, 0.6)).repeat(3., 2.);
+    let mut scene = Scene::new().environment(Environment::studio());
+    scene.add(
+        Node::mesh(Geometry::plane(2., 1.), Material::standard(Rgb::WHITE))
+            .optics(Optics::sheet(dye.then(stock)).back_map(back))
+            .rotate_y(0.5),
+    );
+    scene.add(Node::light(Light::sun(
+        Rgb::WHITE,
+        3.,
+        vec3(0.15, 0.05, -1.),
+    )));
+    scene.add(Node::mesh(Geometry::plane(3., 3.), Material::unlit(0x0090_5214)).at(0., 0., -1.));
+    for backend in [
+        TraceBackend::Compute,
+        #[cfg(feature = "ray-query")]
+        TraceBackend::RayQuery,
+    ] {
+        let tracer = Renderer::new(47, 25)
+            .ray_traced()
+            .backend(backend)
+            .samples(12);
+        if available(&tracer) {
+            compare(
+                &tracer,
+                &scene,
+                &Camera::perspective(38.).at(-0.2, 0.2, 2.5),
+                0.00001,
+            );
+            compare(
+                &tracer,
+                &scene,
+                &Camera::perspective(70.).at(0., 0., -0.9),
+                0.00001,
+            );
+        }
+    }
+}

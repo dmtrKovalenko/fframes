@@ -9,10 +9,12 @@ mod error;
 mod gpu;
 mod optics;
 mod sampling;
+mod sheet;
 mod tracer;
 
 pub use error::TraceError;
-pub use optics::{Dielectric, Optics};
+pub use optics::{Dielectric, Optics, Transmission};
+pub use sheet::{Sheet, SheetLayer, Spectrum};
 pub use tracer::{PathTracer, TraceBackend, TraceDevice};
 
 use std::sync::OnceLock;
@@ -105,7 +107,7 @@ impl<'s> RayScene<'s> {
     /// material sides. Textures, opacity and shadow settings do not affect picking.
     pub fn hit(&self, ray: Ray) -> Option<RayHit> {
         let intersection = self.trace(ray, Query::Closest)?;
-        Some(self.surface(ray, intersection))
+        Some(self.surface(intersection))
     }
 
     /// Whether a shadow-casting mesh intersects the ray segment. This geometric
@@ -115,7 +117,7 @@ impl<'s> RayScene<'s> {
         self.trace(ray, Query::AnyShadow).is_some()
     }
 
-    fn surface(&self, ray: Ray, hit: Intersection) -> RayHit {
+    fn surface(&self, hit: Intersection) -> RayHit {
         let tri = self.world.tris[hit.triangle as usize];
         let draw = &self.world.draws[tri.draw as usize];
         let [a, b, c] = tri.v.map(|i| i as usize);
@@ -133,7 +135,9 @@ impl<'s> RayScene<'s> {
             node: draw.node,
             triangle: hit.triangle,
             distance: hit.distance,
-            position: ray.at(hit.distance),
+            // Reconstruct on the triangle. Subtracting two long, nearly equal
+            // camera vectors can put an outgoing ray on the wrong side of a sheet.
+            position: x * s.pos[a] + y * s.pos[b] + z * s.pos[c],
             geometric_normal,
             normal,
             front_face: hit.front_face,

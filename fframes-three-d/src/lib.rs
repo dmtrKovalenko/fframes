@@ -129,7 +129,8 @@ pub use light::{DirectionalLight, Light, PointLight, Shadow, SpotLight};
 pub use material::{Blending, Material, Shading, Side};
 pub use math::{Aabb, Mat3, Mat4, Quat, Vec2, Vec3, Vec4, deg, euler, euler_deg, vec2, vec3, vec4};
 pub use raytracing::{
-    Dielectric, Optics, PathTracer, RayHit, RayScene, TraceBackend, TraceDevice, TraceError,
+    Dielectric, Optics, PathTracer, RayHit, RayScene, Sheet, SheetLayer, Spectrum, TraceBackend,
+    TraceDevice, TraceError, Transmission,
 };
 pub use render::{Bloom, LinearFrame, Pixels, Renderer, ToneMapping};
 pub use scene::{

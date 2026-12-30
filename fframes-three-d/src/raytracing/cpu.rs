@@ -77,14 +77,20 @@ impl RayScene<'_> {
 
     fn lighting(&self, hit: &RayHit, surface: &Surface, receive_shadow: bool) -> (Vec3, f32) {
         let mut irradiance = self.lights.ambient;
+        let mut back = self.lights.ambient;
         if let Some((sky, ground)) = self.lights.hemisphere {
-            irradiance += ground.lerp(sky, surface.normal.y * 0.5 + 0.5);
+            let t = surface.normal.y * 0.5 + 0.5;
+            irradiance += ground.lerp(sky, t);
+            back += sky.lerp(ground, t);
         }
-        let mut radiance = surface.diffuse() * irradiance * (surface.occlusion / PI);
+        let mut radiance = (surface.diffuse() * irradiance + surface.transmitted(1.) * back)
+            * (surface.occlusion / PI);
         let mut visibility = 1.;
         for light in &self.lights.direct {
             let (l, incident, distance) = light.sample(hit.position);
-            if surface.face.dot(l) <= 0. || incident.max_element() <= 0. {
+            if (surface.face.dot(l) <= 0. && surface.through == Vec3::ZERO)
+                || incident.max_element() <= 0.
+            {
                 continue;
             }
             let casts = !matches!(light.kind, LightKind::Directional { shadow: None, .. });
