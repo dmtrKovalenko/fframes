@@ -88,7 +88,10 @@
 //! - `3d`: [`three_d`], 3D scenes with the building blocks of three.js, rendered into an
 //!   `<image>` of the frame. Runs on the CPU, also in the editor.
 //! - `wgpu`: `wgpu_layer` puts textures rendered with wgpu into frames, and the Skia
-//!   Vulkan backend draws them without a readback. With `3d`, the 3D renders on the GPU.
+//!   Vulkan backend draws them without a readback. With `3d`, this also enables GPU
+//!   rasterization and compute path tracing.
+//! - `ray-query` enables `3d`, `wgpu` and experimental Metal and Vulkan ray queries.
+//!   Select `three_d::TraceBackend::RayQuery` on the path tracer to use them.
 //! - Codecs `h264`, `h265`, `aac`, `mp3lame`, `opus`, `vpx`: compile the library into the static
 //!   `FFmpeg` build. Some of them need `libav-agree-gpl`, `libav-agree-nonfree` or
 //!   `libav-agree-version3`, which state that you accept the corresponding `FFmpeg` license terms.

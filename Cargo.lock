@@ -1254,6 +1254,7 @@ dependencies = [
  "fframes-media-dir-macro",
  "fframes_three_d",
  "futures",
+ "getrandom 0.2.15",
  "image",
  "indicatif",
  "kamadak-exif",
@@ -1297,7 +1298,6 @@ dependencies = [
  "console_error_panic_hook",
  "fframes",
  "futures",
- "getrandom 0.2.15",
  "js-sys",
  "lazy_static",
  "serde-wasm-bindgen",
@@ -1404,6 +1404,7 @@ dependencies = [
  "fframes-media",
  "glam",
  "gltf",
+ "half",
  "image",
  "lru",
  "png 0.17.16",
@@ -2953,6 +2954,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
 dependencies = [
  "ttf-parser",
+]
+
+[[package]]
+name = "paper-light"
+version = "1.5.0"
+dependencies = [
+ "fframes",
+ "fframes_skia_renderer",
 ]
 
 [[package]]
