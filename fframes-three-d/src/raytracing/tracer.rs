@@ -1,0 +1,137 @@
+use rayon::prelude::*;
+
+use crate::render::shutter_offsets;
+use crate::{Camera, LinearFrame, Pixels, Renderer, Scene};
+
+use super::RayScene;
+
+/// Offline renderer for reflections, indirect light and physically sampled focus.
+///
+/// Reuse a normal scene and camera. The final image has the same exposure, bloom
+/// and tone mapping as a rasterized frame. Each pixel and sample has its own random
+/// sequence, independent of the order of rendering frames or tiles.
+///
+/// ```rust
+/// use fframes::three_d::*;
+///
+/// let scene = Scene::new().environment(Environment::studio());
+/// let camera = Camera::perspective(45.).at(0., 0., 3.);
+/// let tracer = Renderer::new(640, 360).ray_traced().samples(16).bounces(4);
+/// let image = tracer.render(&scene, &camera);
+/// ```
+///
+/// Meshes use the same textures, material sides, vertex colors and shadow flags
+/// as the rasterizer. Rays can reflect from any standard material with no planar
+/// reflector. The `reflection` slider applies only to the planar raster effect.
+/// Particles are screen-space sprites. Render them as a separate layer if needed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathTracer {
+    pub(super) renderer: Renderer,
+    pub(super) samples: u32,
+    pub(super) bounces: u32,
+    pub(super) seed: u32,
+    pub(super) first: u32,
+}
+
+impl Renderer {
+    /// Traces light paths instead of rasterizing the triangles. Starts with
+    /// eight samples per pixel and up to four bounces.
+    pub fn ray_traced(self) -> PathTracer {
+        PathTracer {
+            renderer: self,
+            samples: 8,
+            bounces: 4,
+            seed: 0,
+            first: 0,
+        }
+    }
+}
+
+impl PathTracer {
+    /// Camera samples per pixel and per shutter moment. Zero selects one.
+    pub fn samples(mut self, count: u32) -> Self {
+        self.samples = count.max(1);
+        self
+    }
+
+    /// Maximum number of secondary rays along each path, from zero to 32.
+    /// At zero, the camera sees emission and explicit lights only.
+    pub fn bounces(mut self, count: u32) -> Self {
+        self.bounces = count.min(32);
+        self
+    }
+
+    /// Scrambles the samples. A fixed value keeps the noise stable across frames.
+    pub fn seed(mut self, seed: u32) -> Self {
+        self.seed = seed;
+        self
+    }
+
+    /// Starts a new pass at this sample index. Average equal-length passes in
+    /// linear light for a progressive render without repeating previous rays.
+    pub fn sample_offset(mut self, first: u32) -> Self {
+        self.first = first;
+        self
+    }
+
+    /// Renders into the image type used by `svgr!`.
+    pub fn render(&self, scene: &Scene, camera: &Camera) -> fframes_media::ImageData<'static> {
+        self.render_pixels(scene, camera).into_image()
+    }
+
+    /// Renders premultiplied sRGB pixels.
+    pub fn render_pixels(&self, scene: &Scene, camera: &Camera) -> Pixels {
+        self.render_linear(scene, camera).develop(&self.renderer)
+    }
+
+    /// Renders linear light before bloom, exposure and tone mapping.
+    pub fn render_linear(&self, scene: &Scene, camera: &Camera) -> LinearFrame {
+        self.render_prepared(&RayScene::new(scene), camera)
+    }
+
+    /// Reuses the same hierarchy for multiple cameras or progressive passes.
+    pub fn render_prepared(&self, posed: &RayScene<'_>, camera: &Camera) -> LinearFrame {
+        self.render_cpu(posed, camera)
+    }
+
+    /// Samples motion and focus together. The closure gets a centered offset
+    /// in `-0.5..0.5`, as in [`Renderer::render_motion_blur`]. Only the current
+    /// pose and a running average are kept, regardless of shutter sample count.
+    pub fn render_motion_blur_linear(
+        &self,
+        moments: usize,
+        mut moment: impl FnMut(f32) -> (Scene, Camera),
+    ) -> LinearFrame {
+        let mut offsets = shutter_offsets(moments);
+        let mut average = {
+            let (scene, camera) = moment(offsets.next().unwrap_or_default());
+            self.render_linear(&scene, &camera)
+        };
+        let mut pass = self.clone();
+        for (index, offset) in offsets.enumerate() {
+            pass.first = pass.first.wrapping_add(self.samples);
+            let (scene, camera) = moment(offset);
+            let next = pass.render_linear(&scene, &camera);
+            let weight = 1. / (index + 2) as f32;
+            average
+                .pixels_mut()
+                .par_iter_mut()
+                .zip(next.pixels())
+                .for_each(|(a, b)| {
+                    *a += (*b - *a) * weight;
+                });
+        }
+        average
+    }
+
+    /// Renders a moving scene for use in an SVG frame.
+    pub fn render_motion_blur(
+        &self,
+        moments: usize,
+        moment: impl FnMut(f32) -> (Scene, Camera),
+    ) -> fframes_media::ImageData<'static> {
+        self.render_motion_blur_linear(moments, moment)
+            .develop(&self.renderer)
+            .into_image()
+    }
+}

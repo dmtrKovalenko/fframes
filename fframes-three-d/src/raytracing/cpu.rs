@@ -1,0 +1,206 @@
+//! One independent light path per sample. Tiles can be evaluated in any order.
+
+use std::f32::consts::PI;
+
+use glam::{Vec2, Vec3, Vec4};
+use rayon::prelude::*;
+
+use crate::render::prepare::LightKind;
+use crate::{Background, Blending, Camera, LinearFrame, Ray, RayHit, Shading};
+
+use super::bsdf::Surface;
+use super::sampling::Sampler;
+use super::{PathTracer, RayScene};
+
+impl PathTracer {
+    pub(super) fn render_cpu(&self, scene: &RayScene<'_>, camera: &Camera) -> LinearFrame {
+        let w = self.renderer.width.max(1);
+        let h = self.renderer.height.max(1);
+        let camera = camera.rays(w as f32 / h as f32);
+        let size = Vec2::new(w as f32, h as f32);
+        let step = 2. * camera.half_size.y / h as f32;
+        let cone = if camera.ortho {
+            Vec2::new(step, 0.)
+        } else {
+            Vec2::new(0., step)
+        };
+        let mut data = vec![Vec4::ZERO; w as usize * h as usize];
+        data.par_chunks_mut(128)
+            .enumerate()
+            .for_each(|(tile, pixels)| {
+                for (local, pixel) in pixels.iter_mut().enumerate() {
+                    let i = (tile * 128 + local) as u32;
+                    let p = Vec2::new((i % w) as f32, (i / w) as f32);
+                    let mut sum = Vec4::ZERO;
+                    for index in 0..self.samples {
+                        let mut rng = Sampler::new(i, self.seed, self.first.wrapping_add(index));
+                        let jitter = rng.pair();
+                        let uv = (p + if self.renderer.antialias {
+                            jitter
+                        } else {
+                            Vec2::splat(0.5)
+                        }) / size;
+                        let pupil = rng.disk();
+                        let ray = camera.ray(uv, pupil);
+                        sum += scene.radiance(ray, cone, &mut rng, self.bounces);
+                    }
+                    *pixel = sum / self.samples as f32;
+                }
+            });
+        LinearFrame::from_rgba(w, h, data).expect("one pixel per camera sample location")
+    }
+}
+
+/// Move the ray to the visible side. Scale the offset with world position to
+/// keep it representable, including on a small mesh far from the world origin.
+fn secondary(position: Vec3, face: Vec3, direction: Vec3, distance: f32) -> Ray {
+    let epsilon = 8. * f32::EPSILON * position.abs().max_element().max(0.1);
+    Ray {
+        origin: position + face * epsilon,
+        direction,
+        min: epsilon * 0.25,
+        max: distance - epsilon,
+    }
+}
+
+impl RayScene<'_> {
+    fn background(&self, direction: Vec3) -> Vec4 {
+        match self.scene.background {
+            Background::Transparent => Vec4::ZERO,
+            Background::Color(c) => c.0.extend(1.),
+            Background::Environment { blur } => {
+                self.scene.environment.radiance(direction, blur).extend(1.)
+            }
+        }
+    }
+
+    fn lighting(&self, hit: &RayHit, surface: &Surface, receive_shadow: bool) -> (Vec3, f32) {
+        let mut irradiance = self.lights.ambient;
+        if let Some((sky, ground)) = self.lights.hemisphere {
+            irradiance += ground.lerp(sky, surface.normal.y * 0.5 + 0.5);
+        }
+        let mut radiance = surface.diffuse() * irradiance * (surface.occlusion / PI);
+        let mut visibility = 1.;
+        for light in &self.lights.direct {
+            let (l, incident, distance) = light.sample(hit.position);
+            if surface.face.dot(l) <= 0. || incident.max_element() <= 0. {
+                continue;
+            }
+            let casts = !matches!(light.kind, LightKind::Directional { shadow: None, .. });
+            if receive_shadow
+                && casts
+                && self.occluded(secondary(hit.position, surface.face, l, distance))
+            {
+                visibility = 0.;
+                continue;
+            }
+            radiance += surface.direct(l) * incident;
+        }
+        (radiance, visibility)
+    }
+
+    fn radiance(&self, mut ray: Ray, mut cone: Vec2, rng: &mut Sampler, bounces: u32) -> Vec4 {
+        let mut color = Vec3::ZERO;
+        let mut weight = Vec3::ONE;
+        let mut coverage = 0.;
+        let mut depth = 0;
+        let mut env_intensity = 1.;
+        // Each bounce may also cross transparent or additive layers. Bound
+        // those crossings separately to avoid spending scattering bounces on them.
+        for _ in 0..=bounces + 24 {
+            let Some(hit) = self.hit(ray) else {
+                if depth == 0 {
+                    let bg = self.background(ray.direction);
+                    color += weight * bg.truncate();
+                    coverage += (1. - coverage) * bg.w;
+                } else {
+                    color +=
+                        weight * self.scene.environment.radiance(ray.direction, 0.) * env_intensity;
+                }
+                break;
+            };
+            let tri = self.world.tris[hit.triangle as usize];
+            let draw = &self.world.draws[tri.draw as usize];
+            let m = draw.material;
+            let diameter = cone.x + hit.distance * cone.y;
+            let surface = self.evaluate(&hit, -ray.direction, diameter);
+            let mut alpha = surface.opacity;
+            let additive = m.blending == Blending::Additive;
+            let mut scatter = false;
+            let mut light = match m.shading {
+                Shading::Unlit => surface.base + surface.emission,
+                Shading::Normals => surface.normal * 0.5 + 0.5,
+                Shading::ShadowCatcher => {
+                    let (_, visibility) = self.lighting(&hit, &surface, draw.receive_shadow);
+                    alpha *= 1. - visibility;
+                    Vec3::ZERO
+                }
+                Shading::Standard => {
+                    // Stochastic coverage preserves the full indirect contribution
+                    // of a partially covered surface without branching the path.
+                    if !additive && alpha < 1. {
+                        if rng.next() >= alpha {
+                            ray.min = hit.distance.next_up();
+                            continue;
+                        }
+                        alpha = 1.;
+                    }
+                    scatter = !additive;
+                    self.lighting(&hit, &surface, draw.receive_shadow).0 + surface.emission
+                }
+            };
+            let mut transmission = 1.;
+            if m.fog
+                && let Some(fog) = self.scene.fog
+            {
+                let f = fog.factor(hit.distance);
+                transmission = 1. - f;
+                light = if additive {
+                    light * transmission
+                } else {
+                    light.lerp(fog.color().0, f)
+                };
+            }
+            color += weight * light * alpha;
+            if !additive {
+                if depth == 0 {
+                    coverage += (1. - coverage) * alpha;
+                }
+                if !scatter {
+                    weight *= 1. - alpha;
+                }
+            }
+            if weight.max_element() <= 0. {
+                break;
+            }
+            if !scatter {
+                ray.min = hit.distance.next_up();
+                continue;
+            }
+            if depth == bounces {
+                break;
+            }
+            let Some((out, multiplier)) = surface.scatter(rng) else {
+                break;
+            };
+            weight *= multiplier * (transmission * surface.occlusion);
+            if !weight.is_finite() || weight.max_element() <= 0. {
+                break;
+            }
+            if depth >= 3 {
+                let survival = weight.max_element().clamp(0.05, 0.95);
+                if rng.next() >= survival {
+                    break;
+                }
+                weight /= survival;
+            }
+            env_intensity = m.env_intensity;
+            cone.x = diameter;
+            ray = secondary(hit.position, surface.face, out, f32::INFINITY);
+            depth += 1;
+        }
+        color
+            .clamp(Vec3::ZERO, Vec3::splat(30_000.))
+            .extend(coverage)
+    }
+}
