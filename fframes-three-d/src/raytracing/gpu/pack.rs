@@ -268,10 +268,10 @@ pub(super) struct Data {
 }
 
 impl Data {
-    pub fn new(scene: &RayScene<'_>) -> Self {
+    pub fn new(scene: &RayScene<'_>, native: bool) -> Self {
         let world = &scene.world;
         let streams = &world.streams;
-        let vertices = streams
+        let mut vertices: Vec<_> = streams
             .pos
             .iter()
             .enumerate()
@@ -281,31 +281,47 @@ impl Data {
                 color: streams.col[i].to_array(),
             })
             .collect();
-        let triangles = scene
-            .bvh
-            .order
-            .iter()
-            .map(|&i| {
-                let t = world.tris[i as usize];
-                [t.v[0], t.v[1], t.v[2], t.draw]
-            })
-            .collect();
-        let nodes = scene
-            .bvh
-            .nodes
-            .iter()
-            .map(|node| Node {
-                low: node.bounds.min.to_array(),
-                high: node.bounds.max.to_array(),
-                first: node.first,
-                end: node.end,
-            })
-            .collect::<Vec<_>>();
+        let pack = |t: &crate::render::prepare::WorldTri| [t.v[0], t.v[1], t.v[2], t.draw];
+        let (triangles, nodes): (Vec<_>, Vec<_>) = if native {
+            // Skip the CPU sort entirely. The GPU builds its hierarchy directly
+            // from the current world-space positions and valid triangle indices.
+            let triangles = world
+                .tris
+                .iter()
+                .filter(|t| t.v.iter().all(|&i| streams.pos[i as usize].is_finite()))
+                .map(pack)
+                .collect::<Vec<_>>();
+            if triangles.is_empty() {
+                // Some drivers require a nonempty build. The shader skips it
+                // when the real triangle count is zero.
+                vertices = vec![Vertex::zeroed(); 3];
+            }
+            (triangles, Vec::new())
+        } else {
+            let bvh = scene.hierarchy();
+            let triangles = bvh
+                .order
+                .iter()
+                .map(|&i| pack(&world.tris[i as usize]))
+                .collect();
+            let nodes = bvh
+                .nodes
+                .iter()
+                .map(|node| Node {
+                    low: node.bounds.min.to_array(),
+                    high: node.bounds.max.to_array(),
+                    first: node.first,
+                    end: node.end,
+                })
+                .collect();
+            (triangles, nodes)
+        };
         let mut atlas = Atlas::new();
         let materials = world.draws.iter().map(|d| atlas.material(d)).collect();
         let mut lights: Vec<_> = scene.lights.direct.iter().map(Light::from).collect();
         let mut config = Config::zeroed();
-        config.counts = [nodes.len() as u32, lights.len() as u32, 0, NONE];
+        let count = if native { triangles.len() } else { nodes.len() };
+        config.counts = [count as u32, lights.len() as u32, 0, NONE];
         config.ambient = scene.lights.ambient.extend(0.).to_array();
         let (sky, ground) = scene.lights.hemisphere.unwrap_or_default();
         config.sky = sky.extend(0.).to_array();

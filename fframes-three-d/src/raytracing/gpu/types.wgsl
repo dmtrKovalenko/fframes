@@ -13,7 +13,7 @@ const FLAT = 32u;
 struct Config {
     size: vec4u,       // width, height, first tile row, rows
     samples: vec4u,    // first sample, count, bounces, seed
-    counts: vec4u,     // nodes, lights, studio boxes, panorama index
+    counts: vec4u,     // hierarchy size, lights, studio boxes, panorama index
     origin: vec4f,     // position, orthographic
     forward: vec4f,    // direction, aperture radius
     right: vec4f,      // direction, focus distance
@@ -54,7 +54,6 @@ struct Level { info: vec4u, transform: vec4f }
 @group(0) @binding(0) var<uniform> cfg: Config;
 @group(0) @binding(1) var<storage, read> vertices: array<Vertex>;
 @group(0) @binding(2) var<storage, read> triangles: array<vec4u>;
-@group(0) @binding(3) var<storage, read> nodes: array<Node>;
 @group(0) @binding(4) var<storage, read> materials: array<Material>;
 @group(0) @binding(5) var<storage, read> lights: array<Light>;
 @group(0) @binding(6) var<storage, read> levels: array<Level>;

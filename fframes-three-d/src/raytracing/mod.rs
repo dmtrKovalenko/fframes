@@ -13,6 +13,8 @@ mod tracer;
 pub use error::TraceError;
 pub use tracer::{PathTracer, TraceBackend, TraceDevice};
 
+use std::sync::OnceLock;
+
 use glam::{Vec2, Vec3, Vec4};
 
 use crate::render::prepare::{self, Lights, World};
@@ -61,24 +63,32 @@ pub struct RayScene<'s> {
     scene: &'s Scene,
     lights: Lights,
     world: World<'s>,
-    bvh: Bvh,
+    bvh: OnceLock<Bvh>,
     #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
-    compute: std::sync::OnceLock<Result<gpu::Uploaded, TraceError>>,
+    compute: OnceLock<Result<gpu::Uploaded, TraceError>>,
+    #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+    native: OnceLock<Result<gpu::Uploaded, TraceError>>,
 }
 
 impl<'s> RayScene<'s> {
-    /// Prepares world-space triangles and their bounding volume hierarchy.
+    /// Prepares world-space triangles. Each backend builds its acceleration
+    /// structure on first use. Native ray queries never need the CPU hierarchy.
     pub fn new(scene: &'s Scene) -> Self {
         let (world, lights) = prepare::build_world(scene);
-        let bvh = Bvh::build(&world);
         Self {
             scene,
             lights,
             world,
-            bvh,
+            bvh: OnceLock::new(),
             #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
-            compute: std::sync::OnceLock::new(),
+            compute: OnceLock::new(),
+            #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+            native: OnceLock::new(),
         }
+    }
+
+    fn hierarchy(&self) -> &Bvh {
+        self.bvh.get_or_init(|| Bvh::build(&self.world))
     }
 
     /// Closest geometric hit in the inclusive interval of `ray`. Respects
@@ -136,7 +146,8 @@ impl<'s> RayScene<'s> {
         let inverse = ray.direction.recip();
         let mut closest = None;
         let mut index = 0;
-        while let Some(node) = self.bvh.nodes.get(index) {
+        let hierarchy = self.hierarchy();
+        while let Some(node) = hierarchy.nodes.get(index) {
             let inside = intersects(ray, inverse, node.bounds);
             if node.first == u32::MAX && !inside {
                 index = node.end as usize;
@@ -146,7 +157,7 @@ impl<'s> RayScene<'s> {
             if !inside || node.first == u32::MAX {
                 continue;
             }
-            for &triangle in &self.bvh.order[node.first as usize..node.end as usize] {
+            for &triangle in &hierarchy.order[node.first as usize..node.end as usize] {
                 let tri = self.world.tris[triangle as usize];
                 let draw = &self.world.draws[tri.draw as usize];
                 if shadow && !draw.cast_shadow {

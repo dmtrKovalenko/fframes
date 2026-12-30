@@ -15,6 +15,9 @@ doctest = false
 # The `3d` and `wgpu` features of fframes turn it on.
 gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck", "dep:half", "fframes-media/wgpu"]
 
+# Opt in to wgpu's experimental acceleration structures. Only used by TraceBackend::RayQuery.
+ray-query = ["gpu"]
+
 [dependencies]
 # Not fframes: fframes re-exports this crate as `fframes::three_d` (feature `3d`).
 fframes-media.workspace = true

@@ -2,6 +2,7 @@
 //! One tile and one staging buffer are shared across all frames on this device.
 
 mod pack;
+mod query;
 
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -31,18 +32,24 @@ pub(super) struct Engine {
 pub(super) struct Uploaded {
     config: Config,
     bindings: wgpu::BindGroup,
+    _acceleration: Option<wgpu::Tlas>,
 }
 
-pub(super) fn engine() -> Result<&'static Engine, TraceError> {
-    static ENGINE: OnceLock<Result<Engine, TraceError>> = OnceLock::new();
-    ENGINE
-        .get_or_init(Engine::new)
+pub(super) fn engine(backend: TraceBackend) -> Result<&'static Engine, TraceError> {
+    static COMPUTE: OnceLock<Result<Engine, TraceError>> = OnceLock::new();
+    static NATIVE: OnceLock<Result<Engine, TraceError>> = OnceLock::new();
+    let cell = if backend == TraceBackend::RayQuery {
+        &NATIVE
+    } else {
+        &COMPUTE
+    };
+    cell.get_or_init(|| Engine::new(backend))
         .as_ref()
         .map_err(Clone::clone)
 }
 
 impl Engine {
-    fn new() -> Result<Self, TraceError> {
+    fn new(backend: TraceBackend) -> Result<Self, TraceError> {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::PRIMARY;
         let instance = wgpu::Instance::new(descriptor);
@@ -55,7 +62,7 @@ impl Engine {
         .map_err(|e| TraceError::Unavailable(e.to_string()))?;
         let details = adapter.get_info();
         let info = TraceDevice {
-            backend: TraceBackend::Compute,
+            backend,
             api: format!("{:?}", details.backend),
             name: details.name,
             software: details.device_type == wgpu::DeviceType::Cpu,
@@ -66,21 +73,30 @@ impl Engine {
             max_buffer_size: limits.max_buffer_size,
             ..wgpu::Limits::default()
         };
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        let mut desc = wgpu::DeviceDescriptor {
             label: Some("fframes path tracer"),
             required_limits,
             ..wgpu::DeviceDescriptor::default()
-        }))
-        .map_err(|e| TraceError::Unavailable(e.to_string()))?;
+        };
+        let (extension, intersection) = if backend == TraceBackend::RayQuery {
+            query::enable(&adapter, &mut desc)?;
+            ("enable wgpu_ray_query;\n", include_str!("query.wgsl"))
+        } else {
+            ("", include_str!("intersect.wgsl"))
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&desc))
+            .map_err(|e| TraceError::Unavailable(e.to_string()))?;
 
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let source = concat!(
+        let source = [
+            extension,
             include_str!("types.wgsl"),
-            include_str!("intersect.wgsl"),
+            intersection,
             include_str!("texture.wgsl"),
             include_str!("bsdf.wgsl"),
             include_str!("trace.wgsl"),
-        );
+        ]
+        .concat();
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fframes path tracer"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -137,6 +153,15 @@ impl Engine {
         name: &str,
         items: &[T],
     ) -> Result<wgpu::Buffer, TraceError> {
+        self.storage_with_usage(name, items, wgpu::BufferUsages::empty())
+    }
+
+    fn storage_with_usage<T: Pod + Zeroable>(
+        &self,
+        name: &str,
+        items: &[T],
+        extra: wgpu::BufferUsages,
+    ) -> Result<wgpu::Buffer, TraceError> {
         // A runtime WGSL array needs at least one element even for an empty scene.
         let zero = T::zeroed();
         let contents = if items.is_empty() {
@@ -159,30 +184,54 @@ impl Engine {
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(name),
                 contents,
-                usage: wgpu::BufferUsages::STORAGE,
+                usage: wgpu::BufferUsages::STORAGE | extra,
             }))
     }
 
     fn upload(&self, scene: &RayScene<'_>) -> Result<Uploaded, TraceError> {
-        let data = Data::new(scene);
-        let buffers = [
-            self.storage("vertices", &data.vertices)?,
-            self.storage("triangles", &data.triangles)?,
-            self.storage("hierarchy", &data.nodes)?,
-            self.storage("materials", &data.materials)?,
-            self.storage("lights", &data.lights)?,
-            self.storage("mip levels", &data.levels)?,
-            self.storage("texels", &data.texels)?,
-        ];
-        let entries = std::iter::once(&self.config)
-            .chain(&buffers)
-            .chain([&self.output])
-            .enumerate()
-            .map(|(i, buffer)| wgpu::BindGroupEntry {
-                binding: i as u32,
-                resource: buffer.as_entire_binding(),
-            })
-            .collect::<Vec<_>>();
+        let native = self.info.backend == TraceBackend::RayQuery;
+        let data = Data::new(scene, native);
+        let usage = if native {
+            wgpu::BufferUsages::BLAS_INPUT
+        } else {
+            wgpu::BufferUsages::empty()
+        };
+        let vertices = self.storage_with_usage("vertices", &data.vertices, usage)?;
+        let triangles = self.storage("triangles", &data.triangles)?;
+        let materials = self.storage("materials", &data.materials)?;
+        let lights = self.storage("lights", &data.lights)?;
+        let levels = self.storage("mip levels", &data.levels)?;
+        let texels = self.storage("texels", &data.texels)?;
+        let acceleration = if native {
+            Some(query::build(&self.device, &self.queue, &data, &vertices)?)
+        } else {
+            None
+        };
+        let hierarchy;
+        let traversal = if let Some(tlas) = &acceleration {
+            tlas.as_binding()
+        } else {
+            hierarchy = self.storage("hierarchy", &data.nodes)?;
+            hierarchy.as_entire_binding()
+        };
+        let entries = [
+            self.config.as_entire_binding(),
+            vertices.as_entire_binding(),
+            triangles.as_entire_binding(),
+            traversal,
+            materials.as_entire_binding(),
+            lights.as_entire_binding(),
+            levels.as_entire_binding(),
+            texels.as_entire_binding(),
+            self.output.as_entire_binding(),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, resource)| wgpu::BindGroupEntry {
+            binding: i as u32,
+            resource,
+        })
+        .collect::<Vec<_>>();
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let bindings = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("traced scene"),
@@ -195,6 +244,7 @@ impl Engine {
         Ok(Uploaded {
             config: data.config,
             bindings,
+            _acceleration: acceleration,
         })
     }
 
@@ -204,8 +254,12 @@ impl Engine {
         scene: &RayScene<'_>,
         camera: &Camera,
     ) -> Result<LinearFrame, TraceError> {
-        let uploaded = scene
-            .compute
+        let upload = if self.info.backend == TraceBackend::RayQuery {
+            &scene.native
+        } else {
+            &scene.compute
+        };
+        let uploaded = upload
             .get_or_init(|| self.upload(scene))
             .as_ref()
             .map_err(Clone::clone)?;

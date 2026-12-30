@@ -5,13 +5,17 @@ use crate::{Camera, LinearFrame, Pixels, Renderer, Scene};
 
 use super::{RayScene, TraceError};
 
-/// The intersection engine. Both use the same scene and sample indexing.
+/// The intersection engines all use the same scene and sample indexing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TraceBackend {
     /// Portable CPU path tracing, also available in the WebAssembly editor.
     Cpu,
     /// A compute shader that traverses the triangle hierarchy on the device.
     Compute,
+    /// Native acceleration structures and inline ray queries. Requires the
+    /// `ray-query` Cargo feature, a compatible Metal or Vulkan adapter and an
+    /// explicit selection here. This opts in to an experimental wgpu API.
+    RayQuery,
 }
 
 /// The device selected for a strict render, including software Vulkan adapters.
@@ -95,7 +99,7 @@ impl PathTracer {
             });
         }
         #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
-        return Ok(super::gpu::engine()?.info.clone());
+        return Ok(super::gpu::engine(self.backend)?.info.clone());
         #[cfg(not(all(feature = "gpu", not(target_arch = "wasm32"))))]
         Err(TraceError::Unavailable(
             "compile for a native target with the gpu feature".into(),
@@ -145,8 +149,18 @@ impl PathTracer {
 
     /// Reuses the same hierarchy for multiple cameras or progressive passes.
     pub fn render_prepared(&self, posed: &RayScene<'_>, camera: &Camera) -> LinearFrame {
-        self.try_render_prepared(posed, camera)
-            .unwrap_or_else(|_| self.render_cpu(posed, camera))
+        if let Ok(frame) = self.try_render_prepared(posed, camera) {
+            return frame;
+        }
+        if self.backend == TraceBackend::RayQuery
+            && let Ok(frame) = self
+                .clone()
+                .backend(TraceBackend::Compute)
+                .try_render_prepared(posed, camera)
+        {
+            return frame;
+        }
+        self.render_cpu(posed, camera)
     }
 
     /// As [`Self::render_prepared`], but returns an error on a missing device,
@@ -160,7 +174,7 @@ impl PathTracer {
             return Ok(self.render_cpu(posed, camera));
         }
         #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
-        return super::gpu::engine()?.render(self, posed, camera);
+        return super::gpu::engine(self.backend)?.render(self, posed, camera);
         #[cfg(not(all(feature = "gpu", not(target_arch = "wasm32"))))]
         Err(TraceError::Unavailable(
             "compile for a native target with the gpu feature".into(),
