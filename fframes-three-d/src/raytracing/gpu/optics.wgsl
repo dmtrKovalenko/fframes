@@ -35,7 +35,7 @@ fn interface_fresnel(eta: f32, cosine: f32) -> vec2f {
     return vec2f(0.5*(rs*rs+rp*rp),b);
 }
 
-fn glass_scatter(s: Surface, rng: ptr<function,Rng>) -> Scatter {
+fn glass_scatter(s: Surface, rng: ptr<function,Rng>, primary: bool) -> Scatter {
     let n = s.normal;
     let v = s.view;
     let nv = max(dot(n,v),1e-5);
@@ -46,7 +46,7 @@ fn glass_scatter(s: Surface, rng: ptr<function,Rng>) -> Scatter {
     let half_vector = x*h.x+y*h.y+n*h.z;
     let cosine = clamp(dot(v,half_vector),0.,1.);
     let boundary = interface_fresnel(s.eta,cosine);
-    let reflected = random(rng)<boundary.x;
+    let reflected = choice(rng,primary)<boundary.x;
     var dir: vec3f;
     var scale = 1.;
     if reflected {

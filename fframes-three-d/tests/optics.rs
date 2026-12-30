@@ -126,3 +126,44 @@ fn direct_shadow_segments_respect_opacity_and_additive_layers() {
     assert!(posed.occluded(normal_ray()));
     assert_eq!(posed.transmittance(normal_ray()), Rgb(Vec3::splat(0.375)));
 }
+
+#[test]
+fn primary_fresnel_events_are_stratified_across_resume_points() {
+    // n = 5/3 has F0 = 1/16. At normal incidence exactly one of sixteen
+    // rays should return to the white card on the camera side.
+    let mut scene = Scene::new();
+    scene.add(
+        Node::mesh(
+            Geometry::plane(4., 4.),
+            Material::standard(Rgb::WHITE).roughness(0.),
+        )
+        .optics(Optics::glass(5. / 3.)),
+    );
+    scene.add(
+        Node::mesh(Geometry::plane(4., 4.), Material::unlit(Rgb::WHITE))
+            .rotate_y(std::f32::consts::PI)
+            .at(0., 0., 2.),
+    );
+    let posed = RayScene::new(&scene);
+    let camera = Camera::orthographic(1.).at(0., 0., 1.);
+    let frame = |offset, count| {
+        Renderer::new(32, 16)
+            .cpu()
+            .ray_traced()
+            .seed(17)
+            .bounces(1)
+            .sample_offset(offset)
+            .samples(count)
+            .render_prepared(&posed, &camera)
+    };
+    let a = frame(32, 7);
+    let b = frame(39, 9);
+    let full = frame(32, 16);
+    for ((x, y), pixel) in a.pixels().iter().zip(b.pixels()).zip(full.pixels()) {
+        assert!(
+            pixel.abs_diff_eq(vec4(0.0625, 0.0625, 0.0625, 1.), 1e-5),
+            "{pixel:?}"
+        );
+        assert!(pixel.abs_diff_eq((*x * 7. + *y * 9.) / 16., 1e-6));
+    }
+}
