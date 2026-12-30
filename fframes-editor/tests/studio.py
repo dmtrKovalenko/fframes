@@ -194,6 +194,10 @@ with sync_playwright() as playwright:
     assert page.evaluate("clocks.at(-1).nodes.size") == 0
     page.evaluate("mix.player.dispose(); mix.host.remove()")
     page.evaluate("testShaderHold()")
+    page.evaluate("testBrokenMarkup()")
+    # React logs the error it hands to the player.
+    assert [e.split(":")[0] for e in errors] == ["InvalidCharacterError"]
+    errors.clear()
     page.evaluate("testCanvasText()")
     page.evaluate("testDecoderCancel()")
     assert page.evaluate("testCancel()") == "AbortError"

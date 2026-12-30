@@ -1,6 +1,6 @@
 use crate::node::{Node, NodeType};
 use proc_macro2::TokenStream;
-use quote::{quote, ToTokens};
+use quote::quote;
 use std::fmt::Write as _;
 
 #[allow(dead_code)]
@@ -37,12 +37,13 @@ pub(crate) fn prepare_svg_nodes_for_format_statement(
                 let _ = write!(out, " {}", node.name_as_string().unwrap());
                 if let Some(node_value) = node.value {
                     out.push_str(r#"="{}""#);
-                    values.push(node_value.into_token_stream());
+                    values.push(quote! { #fframes_crate_ident::Escaped(&(#node_value)) });
                 }
             }
             NodeType::Text => {
                 out.push_str("{}");
-                values.push(node.value.unwrap().into_token_stream());
+                let value = node.value.unwrap();
+                values.push(quote! { #fframes_crate_ident::Escaped(#value) });
             }
             NodeType::Block => {
                 out.push_str("{}");

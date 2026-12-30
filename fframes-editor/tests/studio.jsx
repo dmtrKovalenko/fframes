@@ -563,6 +563,39 @@ window.testMix = async () => {
   };
 };
 
+// React cannot create an element with an invalid name.
+window.testBrokenMarkup = async () => {
+  const host = document.createElement("main");
+  host.style.cssText = "width:700px;height:520px";
+  document.body.append(host);
+  const errors = [];
+  const player = renderEditor(
+    { ...bridge, render_frame: gradient, render_preview_frame: gradient },
+    {
+      container: host,
+      initialValues: { name: "good" },
+      transformFrame: (svg, { name }) =>
+        svg.replace("</svg>", `<${name}/></svg>`),
+      onError: error => errors.push(error.name),
+    }
+  );
+  await player.ready;
+  const settle = () => new Promise(resolve => setTimeout(resolve, 50));
+  const shown = () => host.querySelector(".ff-preview svg")?.lastChild.nodeName;
+  player.play();
+  player.update({ name: "3" });
+  await settle();
+  if (shown() !== "good" || errors.join() !== "InvalidCharacterError")
+    throw Error(`Broken markup replaced the player: ${shown()} ${errors}`);
+  if (!host.querySelector("button[aria-label=Play]"))
+    throw Error("Playback continued without a picture");
+  player.update({ name: "fixed" });
+  await settle();
+  if (shown() !== "fixed") throw Error("The player did not recover");
+  player.dispose();
+  host.remove();
+};
+
 // The next image of a shader layer never loads. Its last picture must stay.
 window.testShaderHold = async () => {
   const canvas = document.createElement("canvas");

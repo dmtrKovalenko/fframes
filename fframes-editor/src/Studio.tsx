@@ -164,6 +164,7 @@ interface Studio {
   playback: React.MutableRefObject<Playback | null>;
   video: VideoMeta;
   controller: WasmController;
+  onError: (error: unknown) => void;
   thumbnail: (frame: number) => string | SVGSVGElement;
   controls: (transport: Playback) => React.ReactNode;
   render: ControlsProps<object>["render"];

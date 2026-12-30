@@ -2,7 +2,7 @@
 
 use std::sync::LazyLock;
 
-use conference_splash_screen::{ConferenceMedia, ConferenceVideo, talks};
+use conference_splash_screen::{talks, ConferenceMedia, ConferenceVideo};
 use fframes::params::clap;
 use fframes_editor_controller::prelude::*;
 

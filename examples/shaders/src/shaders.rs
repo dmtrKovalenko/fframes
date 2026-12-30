@@ -109,7 +109,7 @@ impl Video for ShadersVideo<'_> {
 
                 <g opacity={title_opacity}>
                     <text x="120" y="500" font-family="DM Sans" font-weight="500" font-size="128" fill="#ffffff">
-                        {Svgr::text(self.args.title.as_str())}
+                        {self.args.title.as_str()}
                     </text>
                     <text x="126" y="580" font-family="DM Sans" font-weight="500" font-size="40" fill="#f5f3ff" fill-opacity="0.8">
                         "SkSL and Shadertoy, drawn by Skia"

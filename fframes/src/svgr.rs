@@ -12,21 +12,13 @@ pub struct Svgr<'a> {
 }
 
 impl<'a> Svgr<'a> {
-    /// Insert user-provided text as literal SVG text, including `<` and `&`.
+    /// Insert literal SVG text, including `<` and `&`, like a string in `svgr!` braces.
     /// Use this inside a `<text>` or `<tspan>` element.
     pub fn text(value: impl Into<std::borrow::Cow<'a, str>>) -> Self {
-        let value = value.into();
-        #[cfg(all(feature = "compile-time-svgtree", not(target_arch = "wasm32")))]
-        return match value {
+        match value.into() {
             std::borrow::Cow::Borrowed(s) => s.into(),
             std::borrow::Cow::Owned(s) => s.into(),
-        };
-        #[cfg(any(not(feature = "compile-time-svgtree"), target_arch = "wasm32"))]
-        value
-            .replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-            .into()
+        }
     }
 
     #[cfg(all(feature = "compile-time-svgtree", not(target_arch = "wasm32")))]
@@ -97,6 +89,36 @@ impl<'a> Svgr<'a> {
     }
 }
 
+/// Writes a value of `svgr!` as XML text or as a double quoted attribute. The compile-time
+/// tree stores the same values without a round trip through markup.
+#[doc(hidden)]
+pub struct Escaped<T>(pub T);
+
+impl<T: fmt::Display> fmt::Display for Escaped<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        struct Writer<'a, 'b>(&'a mut fmt::Formatter<'b>);
+
+        impl fmt::Write for Writer<'_, '_> {
+            fn write_str(&mut self, text: &str) -> fmt::Result {
+                for part in text.split_inclusive(['&', '<', '>', '"']) {
+                    let (plain, escape) = match part.as_bytes().last() {
+                        Some(b'&') => (&part[..part.len() - 1], "&amp;"),
+                        Some(b'<') => (&part[..part.len() - 1], "&lt;"),
+                        Some(b'>') => (&part[..part.len() - 1], "&gt;"),
+                        Some(b'"') => (&part[..part.len() - 1], "&quot;"),
+                        _ => (part, ""),
+                    };
+                    self.0.write_str(plain)?;
+                    self.0.write_str(escape)?;
+                }
+                Ok(())
+            }
+        }
+
+        fmt::Write::write_fmt(&mut Writer(f), format_args!("{}", self.0))
+    }
+}
+
 /// `None` is nothing, so `{clip.image(&frame, ctx).map(|image| svgr!(...))}` draws the
 /// element only while there is an image.
 impl<'a> From<Option<Svgr<'a>>> for Svgr<'a> {
@@ -109,7 +131,7 @@ impl<'a> From<Option<Svgr<'a>>> for Svgr<'a> {
 impl From<String> for Svgr<'_> {
     fn from(value: String) -> Self {
         Svgr {
-            value,
+            value: Escaped(value).to_string(),
             marker: std::marker::PhantomData,
         }
     }
@@ -169,7 +191,7 @@ impl<'a> FromIterator<Svgr<'a>> for Svgr<'a> {
 impl<'a> From<&'a str> for Svgr<'a> {
     fn from(val: &'a str) -> Self {
         Svgr {
-            value: val.to_string(),
+            value: Escaped(val).to_string(),
             marker: std::marker::PhantomData,
         }
     }
@@ -213,5 +235,19 @@ impl fmt::Display for Svgr<'_> {
 impl fmt::Display for Svgr<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Escaped;
+
+    #[test]
+    fn escapes_markup_in_values() {
+        assert_eq!(
+            Escaped(r#"/a.png?x=1&y="2"<ß>"#).to_string(),
+            "/a.png?x=1&amp;y=&quot;2&quot;&lt;ß&gt;"
+        );
+        assert_eq!(Escaped(1.5_f32).to_string(), "1.5");
     }
 }

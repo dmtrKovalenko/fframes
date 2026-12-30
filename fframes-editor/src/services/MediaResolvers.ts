@@ -429,7 +429,10 @@ export async function loadProjectMedia(
     }
     const name = path.split("/").pop()!;
     const extension = name.split(".").pop()!.toLowerCase();
-    if (!Object.prototype.hasOwnProperty.call(resolvers, extension)) continue;
+    if (!Object.prototype.hasOwnProperty.call(resolvers, extension)) {
+      console.warn("Skipped media with an unsupported extension: " + path);
+      continue;
+    }
     if (files.has(name))
       throw new Error("Duplicate dynamic media filename: " + name);
     files.set(name, { url, resolve: resolvers[extension] });

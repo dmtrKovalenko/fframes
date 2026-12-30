@@ -28,6 +28,11 @@ let make = () => {
   let theme = Theme.useTheme(context.options.theme->Belt.Option.getWithDefault(#system))
   let (player, dispatch) = context.usePlayer()
   let seek = React.useCallback1(frame => dispatch(Seek(frame)), [dispatch])
+  // Parse once per frame. The view re-renders for other reasons too.
+  let picture = React.useMemo1(
+    () => player.svg->VDom.parseReactElement({htmlparser2: {xmlMode: true}}),
+    [player.svg],
+  )
   useRefresh(Hooks.useEvent(meta => dispatch(Refresh(meta))))
 
   <Tooltip.Provider>
@@ -47,7 +52,7 @@ let make = () => {
       volume=?{player.volume}
       setVolume={value => dispatch(SetVolume(value))}
       media={<MediaList media=context.media />}>
-      {player.svg->VDom.parseReactElement({htmlparser2: {xmlMode: true}})}
+      {picture}
     </StudioView>
   </Tooltip.Provider>
 }

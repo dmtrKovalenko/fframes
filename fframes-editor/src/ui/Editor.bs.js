@@ -35,6 +35,13 @@ function Editor(Props) {
                       _0: frame
                     });
         }), [dispatch]);
+  var picture = React.useMemo((function () {
+          return HtmlReactParser(player.svg, {
+                      htmlparser2: {
+                        xmlMode: true
+                      }
+                    });
+        }), [player.svg]);
   var prim = Hooks.useEvent(function (meta) {
         return Curry._1(dispatch, {
                     TAG: /* Refresh */2,
@@ -84,11 +91,7 @@ function Editor(Props) {
     media: React.createElement($$MediaList.make, {
           media: context.media
         }),
-    children: HtmlReactParser(player.svg, {
-          htmlparser2: {
-            xmlMode: true
-          }
-        })
+    children: picture
   };
   if (player.magnet !== undefined) {
     tmp.magnet = player.magnet;
@@ -107,6 +110,6 @@ export {
   useRefresh ,
   StudioView$1 as StudioView,
   make$1 as make,
-  
+
 }
 /* make Not a pure module */

@@ -377,6 +377,7 @@ export function renderEditor<T extends object>(
               replace(structuredClone(variants[index].values), index),
             reset,
             controller: bridge,
+            onError: report,
             thumbnail: index => renderer.frame(index, applied, "thumbnail"),
             get video() {
               return video;

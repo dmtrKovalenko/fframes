@@ -79,7 +79,8 @@ function paint(
     if (fill === "none") return true;
     if (
       !/^(#[0-9a-f]{3,8}|[a-z]+|rgba?\([\d.,% /]+\))$/i.test(fill) ||
-      /^(currentcolor|inherit|unset|initial|revert)$/i.test(fill)
+      /^(currentcolor|inherit|unset|initial|revert)$/i.test(fill) ||
+      !CSS.supports("color", fill)
     )
       return false;
     ctx.fillStyle = fill;

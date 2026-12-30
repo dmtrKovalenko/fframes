@@ -17,6 +17,7 @@ import { clamp, packAudio, visibleScenes } from "./Timeline/time";
 import { ProjectPanel } from "./ProjectPanel";
 import { PlaybackTools } from "./PlaybackTools";
 import { useSize } from "./useSize";
+import { Picture } from "./Picture";
 
 interface Props extends Playback {
   theme: string;
@@ -205,7 +206,7 @@ export function StudioView(props: Props) {
       if (e.key === "Escape" && !e.metaKey) {
         if (root.current?.querySelector(":popover-open")) return;
         if (fullscreen) toggleFullscreen();
-        else if (expanded) setExpanded(false);
+        else if (expanded) toggleProject();
         else if (!timeline) setTimeline(true);
         return;
       }
@@ -398,7 +399,15 @@ export function StudioView(props: Props) {
                 togglePlayback();
               }}
             >
-              {picture}
+              <Picture
+                source={children}
+                onError={error => {
+                  pause();
+                  studio.onError(error);
+                }}
+              >
+                {picture}
+              </Picture>
               {flash && (
                 <span className="ff-flash" key={flash}>
                   {flash === "play" ? <PlayTriangle /> : <PauseSm />}

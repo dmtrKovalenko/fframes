@@ -3,8 +3,8 @@ use std::sync::LazyLock;
 
 use fframes_editor_controller::prelude::*;
 use pixel_memory_example::{
+    rand::{rngs::StdRng, SeedableRng},
     PixelVideo, RandomPhotos,
-    rand::{SeedableRng, rngs::StdRng},
 };
 
 impl_wasm_bridge_for!(PixelVideo<'static>);
