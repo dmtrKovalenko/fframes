@@ -62,6 +62,12 @@ impl SurfaceGuide {
         Rgb::srgb8(self.base[0], self.base[1], self.base[2])
     }
 
+    /// Squared distance in the encoded guide colors.
+    pub(super) fn color_distance(self, other: Self) -> f32 {
+        let rgb = |p: Self| Vec3::from_array(p.base.map(f32::from));
+        rgb(self).distance_squared(rgb(other)) / (255. * 255.)
+    }
+
     pub(super) fn same_subject(self, other: Self) -> bool {
         self.node == other.node && self.mirror == other.mirror
     }
@@ -99,6 +105,11 @@ impl GuideFrame {
     /// One guide per pixel, starting at the top left.
     pub fn surfaces(&self) -> &[SurfaceGuide] {
         &self.surfaces
+    }
+
+    /// Whether a previous pose was provided when capturing these guides.
+    pub fn has_motion(&self) -> bool {
+        !self.motion.is_empty()
     }
 
     /// A vector is available only if the previous view saw the same subject

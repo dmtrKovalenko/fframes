@@ -4,6 +4,7 @@
 mod bsdf;
 mod bvh;
 mod cpu;
+mod denoise;
 mod error;
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 mod gpu;
@@ -14,6 +15,7 @@ mod sampling;
 mod sheet;
 mod tracer;
 
+pub use denoise::Denoiser;
 pub use error::TraceError;
 pub use guides::{GuideFrame, GuidePass, Motion, SurfaceGuide};
 pub use optics::{Dielectric, Optics, Transmission};
