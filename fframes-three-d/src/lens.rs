@@ -50,7 +50,9 @@ impl Lens {
             return None;
         }
         let mut camera = Camera::perspective(fov).focus(distance, blur);
+        // Keep the subject between the clip planes at any focus distance.
         camera.near = camera.near.min(distance * 0.5);
+        camera.far = camera.far.max(distance * 2.0);
         Some(camera)
     }
 }
