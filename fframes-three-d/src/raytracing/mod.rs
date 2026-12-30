@@ -26,7 +26,7 @@ pub use tracer::{PathTracer, TraceBackend, TraceDevice};
 
 use std::sync::OnceLock;
 
-use glam::{Vec2, Vec3, Vec4};
+use glam::{Vec2, Vec3, Vec3A, Vec4};
 
 use crate::render::prepare::{self, Lights, World};
 use crate::{Aabb, NodeId, Ray, Scene, Side};
@@ -167,12 +167,20 @@ impl<'s> RayScene<'s> {
             return None;
         }
         let projection = Projection::new(ray.direction);
-        let inverse = ray.direction.recip();
+        let origin = Vec3A::from(ray.origin);
+        let inverse = Vec3A::from(ray.direction).recip();
+        let parallel = !inverse.is_finite();
         let mut closest = None;
         let mut index = 0;
         let hierarchy = self.hierarchy();
         while let Some(node) = hierarchy.nodes.get(index) {
-            let inside = intersects(ray, inverse, node.bounds);
+            let inside = if parallel {
+                intersects_parallel(ray, Vec3::from(inverse), node.bounds)
+            } else {
+                let a = (Vec3A::from(node.bounds.min) - origin) * inverse;
+                let b = (Vec3A::from(node.bounds.max) - origin) * inverse;
+                a.min(b).max_element().max(ray.min) <= a.max(b).min_element().min(ray.max)
+            };
             if node.first == u32::MAX && !inside {
                 index = node.end as usize;
                 continue;
@@ -187,7 +195,9 @@ impl<'s> RayScene<'s> {
                 if query != Query::Closest && !draw.cast_shadow {
                     continue;
                 }
-                let points = tri.v.map(|i| self.world.streams.pos[i as usize]);
+                let [a, b, c] = tri.v;
+                let pos = &self.world.streams.pos;
+                let points = [pos[a as usize], pos[b as usize], pos[c as usize]];
                 if let Some(hit) = projection.intersect(ray, points, draw.material.side, triangle) {
                     if query == Query::AnyShadow {
                         return Some(hit);
@@ -217,12 +227,7 @@ struct Intersection {
 }
 
 #[inline]
-fn intersects(ray: Ray, inverse: Vec3, bounds: Aabb) -> bool {
-    if inverse.is_finite() {
-        let a = (bounds.min - ray.origin) * inverse;
-        let b = (bounds.max - ray.origin) * inverse;
-        return a.min(b).max_element().max(ray.min) <= a.max(b).min_element().min(ray.max);
-    }
+fn intersects_parallel(ray: Ray, inverse: Vec3, bounds: Aabb) -> bool {
     // A parallel ray can lie on the face of a box. Avoid 0 * infinity there.
     let (mut near, mut far) = (ray.min, ray.max);
     for axis in 0..3 {
@@ -271,8 +276,11 @@ impl Projection {
         side: Side,
         triangle: u32,
     ) -> Option<Intersection> {
-        let p = points.map(|v| v - ray.origin);
-        let [a, b, c] = p.map(|v| Vec2::new(v[self.x], v[self.y]) - self.shear * v[self.z]);
+        let project = |v: Vec3| Vec2::new(v[self.x], v[self.y]) - self.shear * v[self.z];
+        let p = points[0] - ray.origin;
+        let q = points[1] - ray.origin;
+        let r = points[2] - ray.origin;
+        let (a, b, c) = (project(p), project(q), project(r));
         let edges = Vec3::new(b.perp_dot(c), c.perp_dot(a), a.perp_dot(b));
         if edges.min_element() < 0.0 && edges.max_element() > 0.0 {
             return None;
@@ -283,7 +291,7 @@ impl Projection {
             return None;
         }
         let weights = edges / det;
-        let distance = weights.dot(Vec3::from_array(p.map(|v| v[self.z]))) * self.scale;
+        let distance = weights.dot(Vec3::new(p[self.z], q[self.z], r[self.z])) * self.scale;
         (distance.is_finite() && distance >= ray.min && distance <= ray.max).then_some(
             Intersection {
                 triangle,
