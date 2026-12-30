@@ -148,7 +148,7 @@ fn radiance(primary: Ray, rng: ptr<function,Rng>) -> vec4f {
             continue;
         }
         if depth==cfg.samples.z { break; }
-        let next = scatter(s,rng);
+        let next = scatter(s,rng,depth==0u);
         scatter_pdf = 0.;
         if !next.specular_only && cfg.options.y!=0u { scatter_pdf = density(s,next.dir); }
         if s.eta>0. && dot(next.dir,s.face)<0. {

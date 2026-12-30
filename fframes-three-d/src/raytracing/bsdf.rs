@@ -349,7 +349,7 @@ impl Surface {
 
     /// A rough dielectric samples a visible microfacet, then chooses specular
     /// reflection or Snell refraction by the unpolarized Fresnel probability.
-    fn glass(&self, rng: &mut Sampler) -> Option<Scatter> {
+    fn glass(&self, rng: &mut Sampler, primary: bool) -> Option<Scatter> {
         let n = self.normal;
         let v = self.view;
         let nv = n.dot(v).max(1e-5);
@@ -359,7 +359,7 @@ impl Surface {
         let half = x * h.x + y * h.y + n * h.z;
         let cosine = v.dot(half).clamp(0., 1.);
         let (probability, transmitted) = fresnel(self.eta, cosine);
-        let reflect = rng.next() < probability;
+        let reflect = rng.choice(primary) < probability;
         let (out, scale) = if reflect {
             ((-v).reflect(half), 1.)
         } else {
@@ -380,13 +380,13 @@ impl Surface {
     }
 
     /// Draws a direction and returns the corresponding radiance multiplier.
-    pub fn scatter(&self, rng: &mut Sampler) -> Option<Scatter> {
+    pub fn scatter(&self, rng: &mut Sampler, primary: bool) -> Option<Scatter> {
         if self.eta > 0. {
-            return self.glass(rng);
+            return self.glass(rng, primary);
         }
         if self.through.max_element() > 0. {
             let p = self.through.max_element().clamp(0.05, 0.95);
-            if rng.next() < p {
+            if rng.choice(primary) < p {
                 let sample = rng.disk();
                 let cosine = (1. - sample.length_squared()).max(0.).sqrt();
                 let (x, y) = basis(self.normal);

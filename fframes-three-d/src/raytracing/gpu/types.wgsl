@@ -112,6 +112,13 @@ fn random(rng: ptr<function, Rng>) -> f32 {
     return f32(val >> 8u) * (1.0 / 16777216.0);
 }
 
+fn choice(rng: ptr<function,Rng>, primary: bool) -> f32 {
+    if !primary { return random(rng); }
+    (*rng).dimension += 1u;
+    let value = reverseBits((*rng).index) ^ scramble((*rng).pixel ^ 0x52dce729u);
+    return f32(value >> 8u) * (1.0 / 16777216.0);
+}
+
 fn disk(rng: ptr<function, Rng>) -> vec2f {
     let radius = sqrt(random(rng));
     let theta = TAU * random(rng);

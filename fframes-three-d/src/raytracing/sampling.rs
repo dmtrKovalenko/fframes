@@ -56,6 +56,20 @@ impl Sampler {
         (value >> 8) as f32 * (1. / 16_777_216.)
     }
 
+    /// Use a digitally shifted van der Corput sequence for the first
+    /// reflection/transmission decision. Every aligned block of 2^k paths
+    /// visits all 2^k probability bins once, even across separate passes.
+    /// Later bounces must draw from independent dimensions.
+    #[inline]
+    pub fn choice(&mut self, primary: bool) -> f32 {
+        if !primary {
+            return self.next();
+        }
+        self.dimension += 1;
+        let value = self.index.reverse_bits() ^ mix(self.pixel ^ 0x52dc_e729);
+        (value >> 8) as f32 * (1. / 16_777_216.)
+    }
+
     /// Cycles the three wavelength samples at each pixel. Different pixels
     /// begin the cycle on different channels.
     pub fn channel(&self) -> usize {

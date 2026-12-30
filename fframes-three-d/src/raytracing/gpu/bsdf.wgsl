@@ -219,11 +219,11 @@ fn density(s: Surface, l: vec3f) -> f32 {
 
 struct Scatter { dir: vec3f, weight: vec3f, specular_only: bool }
 
-fn scatter(s: Surface, rng: ptr<function,Rng>) -> Scatter {
-    if s.eta>0. { return glass_scatter(s,rng); }
+fn scatter(s: Surface, rng: ptr<function,Rng>, primary: bool) -> Scatter {
+    if s.eta>0. { return glass_scatter(s,rng,primary); }
     if vmax(s.through)>0. {
         let p = clamp(vmax(s.through),0.05,0.95);
-        if random(rng)<p {
+        if choice(rng,primary)<p {
             let point = disk(rng);
             let cosine = sqrt(max(0.,1.-dot(point,point)));
             let x = tangent(s.normal);
