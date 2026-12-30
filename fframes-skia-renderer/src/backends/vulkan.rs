@@ -497,8 +497,8 @@ impl SkiaVulkanCtx {
 
 impl SkiaBackend for SkiaVulkanCtx {
     #[cfg(feature = "wgpu")]
-    fn shared_gpu_id(&self) -> Option<u64> {
-        self.shared_gpu.as_ref().map(fframes::SharedGpu::id)
+    fn shared_gpu(&self) -> Option<&fframes::SharedGpu> {
+        self.shared_gpu.as_ref()
     }
 
     fn create_skia_surface(&self) -> FFramesRendererResult<(Surface, Option<DirectContext>)> {

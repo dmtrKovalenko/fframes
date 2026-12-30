@@ -9,7 +9,7 @@
 
 use std::cell::Cell;
 use std::num::NonZeroUsize;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::media::ImageData;
 pub use crate::media::{image_pixels, rendered_image};
@@ -17,11 +17,18 @@ use crate::{Svgr, usvgr};
 
 /// The number of images of static trees that one render keeps.
 const STATIC_IMAGES: NonZeroUsize = NonZeroUsize::new(64).unwrap();
+type StaticImage = Arc<Mutex<Option<ImageData<'static>>>>;
 
 /// Renders converted svgr trees into images for
 /// [`FFramesContext::render_svgr`](crate::FFramesContext::render_svgr). A backend shares
 /// one rasterizer between all threads of a render.
 pub trait SvgrRasterizer: Sync {
+    /// The device that can sample this rasterizer's textures in place.
+    #[cfg(all(feature = "wgpu", not(target_arch = "wasm32")))]
+    fn shared_gpu(&self) -> Option<crate::SharedGpu> {
+        None
+    }
+
     /// Renders `tree` scaled to `width` x `height` pixels over a transparent background.
     /// Returns premultiplied RGBA pixels ([`rendered_image`]) or a texture on the GPU of
     /// the backend (`fframes::wgpu_layer`). `None` when the backend cannot render it.
@@ -32,7 +39,11 @@ pub trait SvgrRasterizer: Sync {
 /// trees, which render once.
 pub struct SvgrImages<'a> {
     rasterizer: Option<Box<dyn SvgrRasterizer + 'a>>,
-    static_images: Mutex<lru::LruCache<(u64, u32, u32), ImageData<'static>>>,
+    /// A selected backend can share a GPU or require pixels. An unbound
+    /// preview inherits the calling thread's device.
+    #[cfg(all(feature = "wgpu", not(target_arch = "wasm32")))]
+    gpu: Option<crate::GpuScope>,
+    static_images: Mutex<lru::LruCache<(u64, u32, u32), StaticImage>>,
 }
 
 /// What [`SvgrImages::enter`] makes available to the thread.
@@ -52,8 +63,21 @@ impl<'a> SvgrImages<'a> {
     /// returns. Without one `render_svgr` returns `None`.
     pub fn new(rasterizer: Option<Box<dyn SvgrRasterizer + 'a>>) -> Self {
         Self {
+            #[cfg(all(feature = "wgpu", not(target_arch = "wasm32")))]
+            gpu: rasterizer
+                .as_ref()
+                .map(|r| crate::GpuScope::new(r.shared_gpu())),
             rasterizer,
             static_images: Mutex::new(lru::LruCache::new(STATIC_IMAGES)),
+        }
+    }
+
+    /// A standalone preview has a fallback for nested SVGs before the
+    /// caller picks a frame renderer. It has not selected a device yet.
+    pub(crate) fn unbound(rasterizer: Option<Box<dyn SvgrRasterizer + 'a>>) -> Self {
+        Self {
+            rasterizer,
+            ..Self::new(None)
         }
     }
 
@@ -80,40 +104,48 @@ impl<'a> SvgrImages<'a> {
             font_db,
         };
         let _restore = Restore(ACTIVE.replace(std::ptr::from_ref(&scope).cast()));
+        #[cfg(all(feature = "wgpu", not(target_arch = "wasm32")))]
+        if let Some(gpu) = &self.gpu {
+            return gpu.enter(f);
+        }
         f()
     }
 }
 
 impl Scope<'_> {
     fn render(&self, svgr: Svgr<'_>, width: u32, height: u32) -> Option<ImageData<'static>> {
-        let images = self.images;
-        let rasterizer = images.rasterizer.as_deref()?;
-        let key = static_hash(&svgr).map(|hash| (hash, width, height));
-        let cached = |key| {
-            images
-                .static_images
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(&key)
-                .cloned()
+        let rasterizer = self.images.rasterizer.as_deref()?;
+        let Some(hash) = static_hash(&svgr) else {
+            return self.rasterize(rasterizer, svgr, width, height);
         };
-        if let Some(image) = key.and_then(cached) {
-            return Some(image);
+        // Concurrent first frames must share the same image and its GPU
+        // texture. Wait only for this tree, leaving other sizes and trees free.
+        let slot = self
+            .images
+            .static_images
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert((hash, width, height), StaticImage::default)
+            .clone();
+        let mut image = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if image.is_none() {
+            *image = self.rasterize(rasterizer, svgr, width, height);
         }
+        image.clone()
+    }
 
+    fn rasterize(
+        &self,
+        rasterizer: &dyn SvgrRasterizer,
+        svgr: Svgr<'_>,
+        width: u32,
+        height: u32,
+    ) -> Option<ImageData<'static>> {
         let tree = svgr
             .into_svg_tree(self.options, &mut usvgr::Cache::default(), self.font_db)
             .inspect_err(|e| log::warn!("fframes: render_svgr can not convert the tree: {e}"))
             .ok()?;
-        let image = rasterizer.rasterize(&tree, width, height)?;
-        if let Some(key) = key {
-            images
-                .static_images
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .put(key, image.clone());
-        }
-        Some(image)
+        rasterizer.rasterize(&tree, width, height)
     }
 }
 
@@ -147,4 +179,54 @@ fn static_hash(svgr: &Svgr<'_>) -> Option<u64> {
     }
     let _ = svgr;
     None
+}
+
+#[cfg(all(test, feature = "compile-time-svgtree"))]
+#[test]
+fn concurrent_static_rasters_share_the_first_successful_image() {
+    use std::sync::Barrier;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Rasterizer<'a>(&'a AtomicUsize);
+    impl SvgrRasterizer for Rasterizer<'_> {
+        fn rasterize(&self, _: &usvgr::Tree, w: u32, h: u32) -> Option<ImageData<'static>> {
+            if self.0.fetch_add(1, Ordering::Relaxed) == 0 {
+                return None;
+            }
+            Some(rendered_image(w, h, vec![0; (w * h * 4) as usize]))
+        }
+    }
+
+    let attempts = AtomicUsize::new(0);
+    let images = SvgrImages::new(Some(Box::new(Rasterizer(&attempts))));
+    let render = || {
+        images.enter(
+            &usvgr::Options::default(),
+            &usvgr::fontdb::Database::new(),
+            || {
+                render_svgr(
+                    crate::svgr!(<svg width="2" height="2"><rect width="2" height="2"/></svg>),
+                    2,
+                    2,
+                )
+            },
+        )
+    };
+    assert!(render().is_none());
+    let start = Barrier::new(8);
+    std::thread::scope(|scope| {
+        let tasks: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    render().unwrap()
+                })
+            })
+            .collect();
+        for task in tasks {
+            let image = task.join().unwrap();
+            assert!(Arc::ptr_eq(&image.image, &render().unwrap().image));
+        }
+    });
+    assert_eq!(attempts.load(Ordering::Relaxed), 2);
 }

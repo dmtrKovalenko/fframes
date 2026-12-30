@@ -357,7 +357,7 @@ impl<'a, 'media: 'a, TVideo: Video> Previewer<'a, 'media, TVideo> {
             timeline_index,
             worker: Worker::new(10),
             converter_text_cache_capacity: 10,
-            svgr_images: crate::SvgrImages::new(default_svgr_rasterizer()),
+            svgr_images: crate::SvgrImages::unbound(default_svgr_rasterizer()),
         })
     }
 

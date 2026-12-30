@@ -37,6 +37,7 @@
 //! submissions before it frees a texture, not for the frames of the backend.
 
 use std::any::{Any, TypeId};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
@@ -79,6 +80,10 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_PIXELS: AtomicU64 = AtomicU64::new(0);
 static ACTIVE: Mutex<Weak<SharedGpuInner>> = Mutex::new(Weak::new());
 static LAYERS: Markers<WgpuLayer> = Markers::new("fframes-wgpu:");
+
+thread_local! {
+    static RENDER_GPU: RefCell<Option<GpuScope>> = const { RefCell::new(None) };
+}
 
 impl SharedGpu {
     /// `queue` is the queue the backend submits frames to. The backend holds `queue_lock`
@@ -165,14 +170,42 @@ pub fn register_shared_gpu(gpu: &SharedGpu) {
     *ACTIVE.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&gpu.inner);
 }
 
-/// The GPU of the backend that renders the video, when the backend shares it (the Skia
-/// Vulkan backend with its `wgpu` feature). `None` with every other backend: the CPU
-/// backend, Skia without the feature, the editor. Render into pixels then.
+/// The GPU a render's workers should use for layers.
+#[derive(Clone, Debug)]
+pub struct GpuScope {
+    device: Option<SharedGpu>,
+}
+
+impl GpuScope {
+    /// Use `None` for a backend that needs pixels, even if another
+    /// render has registered a shared device.
+    pub fn new(device: Option<SharedGpu>) -> Self {
+        Self { device }
+    }
+
+    /// Make this choice available through [`shared_gpu`] on the current
+    /// thread. Restore the outer scope on return or unwinding.
+    pub fn enter<R>(&self, render: impl FnOnce() -> R) -> R {
+        struct Restore(Option<GpuScope>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                RENDER_GPU.replace(self.0.take());
+            }
+        }
+        let _restore = Restore(RENDER_GPU.replace(Some(self.clone())));
+        render()
+    }
+}
+
+/// The GPU of the current render. Skia supports sharing with
+/// `metal-wgpu` on Metal and `wgpu` on Vulkan. If there is no shared
+/// device, this returns `None` and the caller can render into pixels.
 ///
-/// It is the GPU of the Skia Vulkan context that was made last and is still alive. The
-/// tiny-skia CPU backend draws no layers, so do not keep such a context alive while it
-/// renders.
+/// Outside a [`GpuScope`] this returns the GPU last registered by a backend.
 pub fn shared_gpu() -> Option<SharedGpu> {
+    if let Some(scope) = RENDER_GPU.with_borrow(Clone::clone) {
+        return scope.device;
+    }
     let inner = ACTIVE
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

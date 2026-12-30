@@ -14,7 +14,7 @@ mod image;
 mod occlusion;
 mod resources;
 mod shader;
-#[cfg(feature = "wgpu")]
+#[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
 pub(crate) mod wgpu_layer;
 
 pub use shader::compile_shader;
@@ -163,7 +163,7 @@ pub struct RenderCache {
     static_has_filters: AHashMap<u64, bool>,
     /// The `fframes::SharedGpu` the context of this cache draws on: wgpu layers rendered
     /// there are sampled in place, all others are read back.
-    #[cfg_attr(not(feature = "wgpu"), allow(dead_code))]
+    #[cfg_attr(not(any(feature = "wgpu", feature = "metal-wgpu")), allow(dead_code))]
     shared_gpu: Option<u64>,
 }
 
@@ -1191,7 +1191,7 @@ fn render_raster_image(
     cache: &mut RenderCache,
     alpha: f32,
 ) {
-    #[cfg(feature = "wgpu")]
+    #[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
     if let Some(layer) = fframes::resolve_wgpu_layer(img) {
         if let Some(image) = wgpu_layer::image(&layer, canvas, cache.shared_gpu) {
             draw_raster_image(&image, view_box, rendering_mode, canvas, alpha);

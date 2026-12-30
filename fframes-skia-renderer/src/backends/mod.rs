@@ -156,9 +156,18 @@ pub trait SkiaBackend: Sync + Send {
         None
     }
 
+    /// Device used for layers while this backend generates frames.
+    #[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
+    fn shared_gpu(&self) -> Option<&fframes::SharedGpu> {
+        None
+    }
+
     /// The [`fframes::SharedGpu::id`] of the device this backend's contexts draw on, when
     /// the backend shares it with wgpu: layers rendered on it are sampled in place.
     fn shared_gpu_id(&self) -> Option<u64> {
+        #[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
+        return self.shared_gpu().map(fframes::SharedGpu::id);
+        #[cfg(not(any(feature = "wgpu", feature = "metal-wgpu")))]
         None
     }
 

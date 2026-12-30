@@ -1309,6 +1309,7 @@ dependencies = [
  "low-poly-art-example",
  "metal",
  "png 0.17.16",
+ "pollster",
  "skia-safe",
  "svgr",
  "thingbuf",
