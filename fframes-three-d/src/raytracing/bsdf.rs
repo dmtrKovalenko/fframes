@@ -9,6 +9,7 @@ use crate::render::shade;
 use crate::{RayHit, Texture};
 
 use super::RayScene;
+use super::optics::fresnel;
 use super::sampling::{Sampler, basis};
 
 pub(super) struct Surface {
@@ -19,6 +20,8 @@ pub(super) struct Surface {
     pub face: Vec3,
     pub normal: Vec3,
     pub view: Vec3,
+    /// Current index divided by the index on the opposite side, zero for opaque surfaces.
+    pub eta: f32,
     metalness: f32,
     roughness: f32,
     coat: f32,
@@ -103,6 +106,7 @@ impl RayScene<'_> {
             face,
             normal,
             view,
+            eta: 0.,
             metalness: (m.metalness * mr.z).clamp(0., 1.),
             roughness: (m.roughness * mr.y).clamp(0., 1.),
             coat: m.clearcoat.clamp(0., 1.),
@@ -122,6 +126,9 @@ fn lobe(nh: f32, nl: f32, nv: f32, roughness: f32) -> f32 {
 
 impl Surface {
     pub fn diffuse(&self) -> Vec3 {
+        if self.eta > 0. {
+            return Vec3::ZERO;
+        }
         self.base * (1. - self.metalness)
     }
 
@@ -144,14 +151,50 @@ impl Surface {
         let h = (light + self.view).normalize_or(n);
         let nh = n.dot(h).clamp(0., 1.);
         let vh = self.view.dot(h);
+        if self.eta > 0. {
+            return Vec3::splat(fresnel(self.eta, vh).0 * lobe(nh, nl, nv, self.roughness) * nl);
+        }
         let f = self.fresnel(vh);
         let coat = self.coat_fresnel(vh);
         let base = self.diffuse() * (Vec3::ONE - f) / PI + f * lobe(nh, nl, nv, self.roughness);
         (base * (1. - coat) + Vec3::splat(coat * lobe(nh, nl, nv, self.coat_roughness))) * nl
     }
 
+    /// A rough dielectric samples a visible microfacet, then chooses specular
+    /// reflection or Snell refraction by the unpolarized Fresnel probability.
+    fn glass(&self, rng: &mut Sampler) -> Option<(Vec3, Vec3)> {
+        let n = self.normal;
+        let v = self.view;
+        let nv = n.dot(v).max(1e-5);
+        let (x, y) = basis(n);
+        let a = self.roughness * self.roughness;
+        let h = visible_normal(Vec3::new(v.dot(x), v.dot(y), nv), a, rng.disk());
+        let half = x * h.x + y * h.y + n * h.z;
+        let cosine = v.dot(half).clamp(0., 1.);
+        let (probability, transmitted) = fresnel(self.eta, cosine);
+        let reflect = rng.next() < probability;
+        let (out, scale) = if reflect {
+            ((-v).reflect(half), 1.)
+        } else {
+            (
+                -v * self.eta + half * (self.eta * cosine - transmitted),
+                self.eta * self.eta,
+            )
+        };
+        if reflect != (out.dot(self.face) > 0.) || reflect != (out.dot(n) > 0.) {
+            return None;
+        }
+        let g = |c: f32| (1. + a * a * (1. / (c * c) - 1.)).sqrt();
+        let gv = g(nv);
+        let weight = scale * (1. + gv) / (gv + g(out.dot(n).abs().max(1e-5)));
+        Some((out.normalize_or(-v), Vec3::splat(weight)))
+    }
+
     /// Draws a direction and returns the corresponding radiance multiplier.
     pub fn scatter(&self, rng: &mut Sampler) -> Option<(Vec3, Vec3)> {
+        if self.eta > 0. {
+            return self.glass(rng);
+        }
         let n = self.normal;
         let v = self.view;
         let nv = n.dot(v).max(1e-5);

@@ -9,6 +9,7 @@ use crate::render::prepare::LightKind;
 use crate::{Background, Blending, Camera, LinearFrame, Ray, RayHit, Shading};
 
 use super::bsdf::Surface;
+use super::optics::Media;
 use super::sampling::Sampler;
 use super::{PathTracer, RayScene};
 
@@ -51,12 +52,12 @@ impl PathTracer {
     }
 }
 
-/// Move the ray to the visible side. Scale the offset with world position to
+/// Move the ray to its outgoing side. Scale the offset with world position to
 /// keep it representable, including on a small mesh far from the world origin.
 fn secondary(position: Vec3, face: Vec3, direction: Vec3, distance: f32) -> Ray {
     let epsilon = 8. * f32::EPSILON * position.abs().max_element().max(0.1);
     Ray {
-        origin: position + face * epsilon,
+        origin: position + face * epsilon.copysign(face.dot(direction)),
         direction,
         min: epsilon * 0.25,
         max: distance - epsilon,
@@ -87,14 +88,14 @@ impl RayScene<'_> {
                 continue;
             }
             let casts = !matches!(light.kind, LightKind::Directional { shadow: None, .. });
-            if receive_shadow
-                && casts
-                && self.occluded(secondary(hit.position, surface.face, l, distance))
-            {
-                visibility = 0.;
-                continue;
-            }
-            radiance += surface.direct(l) * incident;
+            let filter = if receive_shadow && casts {
+                self.transmittance(secondary(hit.position, surface.face, l, distance))
+                    .0
+            } else {
+                Vec3::ONE
+            };
+            visibility *= filter.max_element();
+            radiance += surface.direct(l) * incident * filter;
         }
         (radiance, visibility)
     }
@@ -105,6 +106,10 @@ impl RayScene<'_> {
         let mut coverage = 0.;
         let mut depth = 0;
         let mut env_intensity = 1.;
+        let mut media = Media::air();
+        let mut dispersed = false;
+        let channel = rng.channel();
+        let mut last = 0.;
         // Each bounce may also cross transparent or additive layers. Bound
         // those crossings separately to avoid spending scattering bounces on them.
         for _ in 0..=bounces + 24 {
@@ -123,7 +128,12 @@ impl RayScene<'_> {
             let draw = &self.world.draws[tri.draw as usize];
             let m = draw.material;
             let diameter = cone.x + hit.distance * cone.y;
-            let surface = self.evaluate(&hit, -ray.direction, diameter);
+            let mut surface = self.evaluate(&hit, -ray.direction, diameter);
+            let (filter, eta) =
+                media.segment(self, tri.draw, hit.front_face, hit.distance - last, channel);
+            last = hit.distance;
+            weight *= filter;
+            surface.eta = eta;
             let mut alpha = surface.opacity;
             let additive = m.blending == Blending::Additive;
             let mut scatter = false;
@@ -144,6 +154,15 @@ impl RayScene<'_> {
                             continue;
                         }
                         alpha = 1.;
+                    }
+                    if eta > 0.
+                        && !dispersed
+                        && self.volume(tri.draw).is_some_and(|v| v.dispersion != 0.)
+                    {
+                        let mut mask = Vec3::ZERO;
+                        mask[channel] = 3.;
+                        weight *= mask;
+                        dispersed = true;
                     }
                     scatter = !additive;
                     self.lighting(&hit, &surface, draw.receive_shadow).0 + surface.emission
@@ -183,6 +202,14 @@ impl RayScene<'_> {
             let Some((out, multiplier)) = surface.scatter(rng) else {
                 break;
             };
+            if eta > 0. && out.dot(surface.face) < 0. {
+                if !media.cross(tri.draw, hit.front_face) {
+                    break;
+                }
+                if hit.front_face {
+                    weight *= surface.base;
+                }
+            }
             weight *= multiplier * (transmission * surface.occlusion);
             if !weight.is_finite() || weight.max_element() <= 0. {
                 break;
@@ -195,6 +222,7 @@ impl RayScene<'_> {
                 weight /= survival;
             }
             env_intensity = m.env_intensity;
+            last = 0.;
             cone.x = diameter;
             ray = secondary(hit.position, surface.face, out, f32::INFINITY);
             depth += 1;

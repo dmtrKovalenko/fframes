@@ -1,0 +1,129 @@
+use fframes_three_d::*;
+
+fn slab(depth: f32, optics: Optics) -> Node {
+    Node::mesh(
+        Geometry::cuboid(3., 3., depth),
+        Material::standard(Rgb::WHITE).roughness(0.),
+    )
+    .optics(optics)
+}
+
+fn normal_ray() -> Ray {
+    Ray::new(vec3(0.22, -0.2, 3.), -Vec3::Z)
+}
+
+#[test]
+fn solid_glass_loses_energy_at_both_boundaries_and_in_the_volume() {
+    let color = vec3(0.9, 0.6, 0.25);
+    let glass = Optics::glass(1.5).attenuation(color, 0.5);
+    let mut scene = Scene::new();
+    let id = scene.add(slab(0.5, glass));
+    let transmission = RayScene::new(&scene).transmittance(normal_ray()).0;
+    // Schlick's normal-incidence limit is exact here. Each face reflects 4%.
+    assert!(
+        transmission.abs_diff_eq(color * 0.96 * 0.96, 2e-6),
+        "{transmission:?}"
+    );
+    scene[id].scale.z = 2.;
+    let thicker = RayScene::new(&scene).transmittance(normal_ray()).0;
+    assert!(thicker.abs_diff_eq(color * color * 0.96 * 0.96, 2e-6));
+    let mut clone = scene.clone();
+    clone[id]
+        .optics_mut()
+        .unwrap()
+        .volume
+        .as_mut()
+        .unwrap()
+        .absorption = Vec3::ZERO;
+    assert!(
+        RayScene::new(&clone)
+            .transmittance(normal_ray())
+            .0
+            .abs_diff_eq(Vec3::splat(0.96 * 0.96), 2e-6)
+    );
+    assert_eq!(RayScene::new(&scene).transmittance(normal_ray()).0, thicker);
+}
+
+#[test]
+fn a_nested_volume_replaces_the_medium_for_only_its_own_segment() {
+    let mut scene = Scene::new();
+    let red = vec3(0.5, 1., 1.);
+    let green = vec3(1., 0.5, 1.);
+    scene.add(slab(2., Optics::glass(1.5).attenuation(red, 1.)));
+    scene.add(slab(1., Optics::glass(1.5).attenuation(green, 1.)));
+    let posed = RayScene::new(&scene);
+    let result = posed.transmittance(normal_ray()).0;
+    // Equal indices give no additional reflection at the internal boundary.
+    assert!(
+        result.abs_diff_eq(red * green * 0.96 * 0.96, 2e-6),
+        "{result:?}"
+    );
+    let mut to_lamp = normal_ray();
+    to_lamp.max = 3.;
+    let partial = posed.transmittance(to_lamp).0;
+    assert!(
+        partial.abs_diff_eq((red * green).map(f32::sqrt) * 0.96, 2e-6),
+        "{partial:?}"
+    );
+}
+
+#[test]
+fn internal_reflection_and_brewster_angle() {
+    let mut scene = Scene::new();
+    scene.add(slab(0.5, Optics::glass(1.5)));
+    let posed = RayScene::new(&scene);
+    // The camera starts inside the slab. 60 degrees exceeds the critical angle.
+    let inside = Ray::new(Vec3::ZERO, vec3(3_f32.sqrt(), 0., 1.));
+    assert_eq!(posed.transmittance(inside), Rgb::BLACK);
+    // At Brewster's angle the parallel polarization has zero reflectance.
+    let mut ray = Ray::new(vec3(-0.15, 0., 0.35), vec3(1.5, 0., -1.));
+    ray.max = 0.21;
+    let rs = ((1.5_f32.powi(2) - 1.) / (1.5_f32.powi(2) + 1.)).powi(2);
+    let direct = posed.transmittance(ray).0;
+    assert!(
+        direct.abs_diff_eq(Vec3::splat(1. - rs * 0.5), 1e-5),
+        "{direct:?}"
+    );
+}
+
+#[test]
+fn a_ray_bends_at_entry_and_returns_parallel_after_exit() {
+    let camera = Camera::perspective(30.)
+        .at(-1., 0., 1.5)
+        .look_at(vec3(0., 0., 0.5));
+    let mut scene = Scene::new();
+    scene.add(slab(1., Optics::glass(1.5)));
+    // A 45 degree incident ray travels 1/sqrt(3.5) horizontally in the glass.
+    // The narrow target is one meter past the back face.
+    let expected = 1. + 1. / 3.5_f32.sqrt();
+    scene.add(
+        Node::mesh(Geometry::plane(0.005, 1.), Material::unlit(Rgb::WHITE)).at(expected, 0., -1.5),
+    );
+    let tracer = Renderer::new(1, 1)
+        .cpu()
+        .antialias(false)
+        .ray_traced()
+        .samples(512)
+        .bounces(2);
+    let color = tracer.render_linear(&scene, &camera).pixels()[0];
+    assert!(
+        color.x > 0.85 && color.x < 0.96 && color.w == 1.,
+        "{color:?}"
+    );
+}
+
+#[test]
+fn direct_shadow_segments_respect_opacity_and_additive_layers() {
+    let mut scene = Scene::new();
+    scene.add(Node::mesh(
+        Geometry::plane(1., 1.),
+        Material::glow(Rgb::WHITE, 3.),
+    ));
+    scene.add(
+        Node::mesh(Geometry::plane(1., 1.), Material::standard(0).opacity(0.25)).at(0., 0., 1.),
+    );
+    scene.add(Node::mesh(Geometry::plane(1., 1.), Material::unlit(0).opacity(0.5)).at(0., 0., 0.5));
+    let posed = RayScene::new(&scene);
+    assert!(posed.occluded(normal_ray()));
+    assert_eq!(posed.transmittance(normal_ray()), Rgb(Vec3::splat(0.375)));
+}

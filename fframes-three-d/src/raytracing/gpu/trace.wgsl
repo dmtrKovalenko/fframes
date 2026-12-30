@@ -1,6 +1,6 @@
 fn secondary(p: vec3f, face: vec3f, dir: vec3f, distance: f32) -> Ray {
     let epsilon = 9.536743e-7 * max(vmax(abs(p)),0.1);
-    return Ray(p+face*epsilon, epsilon*0.25, dir, distance-epsilon);
+    return Ray(p+face*select(-epsilon,epsilon,dot(face,dir)>=0.), epsilon*0.25, dir, distance-epsilon);
 }
 
 fn attenuation(dist: f32, cutoff: f32, decay: f32) -> f32 {
@@ -35,11 +35,9 @@ fn lighting(p: vec3f, s: Surface, receive: bool) -> vec4f {
         }
         if dot(s.face,dir)<=0. || vmax(incident)<=0. { continue; }
         if receive && casts {
-            let blocker = intersect(secondary(p,s.face,dir,distance),true);
-            if blocker.triangle != NONE {
-                visibility = 0.;
-                continue;
-            }
+            let attenuation_rgb = transmittance(secondary(p,s.face,dir,distance));
+            incident *= attenuation_rgb;
+            visibility *= vmax(attenuation_rgb);
         }
         light += direct(s,dir)*incident;
     }
@@ -61,6 +59,10 @@ fn radiance(primary: Ray, rng: ptr<function,Rng>) -> vec4f {
     var coverage = 0.;
     var depth = 0u;
     var env_intensity = 1.;
+    var media = vec4u(NONE);
+    var dispersed = false;
+    let channel = ((*rng).pixel%3u + (*rng).index%3u)%3u;
+    var last = 0.;
     for (var i=0u; i<=cfg.samples.z+24u; i++) {
         let hit = intersect(ray,false);
         if hit.triangle == NONE {
@@ -77,7 +79,11 @@ fn radiance(primary: Ray, rng: ptr<function,Rng>) -> vec4f {
         let tri = triangles[hit.triangle];
         let m = materials[tri.w];
         let diameter = cone.x+hit.t*cone.y;
-        let s = evaluate(hit,tri,m,-ray.dir,diameter);
+        var s = evaluate(hit,tri,m,-ray.dir,diameter);
+        let seg = segment(media,tri.w,hit.front,hit.t-last,channel);
+        last = hit.t;
+        weight *= seg.rgb;
+        s.eta = seg.w;
         let additive = (m.state.z & ADD)!=0u;
         let receive = (m.state.z & RECEIVE)!=0u;
         var alpha = s.opacity;
@@ -97,6 +103,12 @@ fn radiance(primary: Ray, rng: ptr<function,Rng>) -> vec4f {
                     continue;
                 }
                 alpha = 1.;
+            }
+            if s.eta>0. && !dispersed && m.factors.y!=0. {
+                var mask = vec3f(0);
+                mask[channel] = 3.;
+                weight *= mask;
+                dispersed = true;
             }
             bounce = !additive;
             light = lighting(p,s,receive).rgb+s.emission;
@@ -120,6 +132,11 @@ fn radiance(primary: Ray, rng: ptr<function,Rng>) -> vec4f {
         }
         if depth==cfg.samples.z { break; }
         let next = scatter(s,rng);
+        if s.eta>0. && dot(next.dir,s.face)<0. {
+            if hit.front && media.w!=NONE {break;}
+            media = cross_boundary(media,tri.w,hit.front);
+            if hit.front {weight *= s.base;}
+        }
         weight *= next.weight*(transmission*s.occlusion);
         if vmax(weight)<=0. { break; }
         if depth>=3u {
@@ -128,6 +145,7 @@ fn radiance(primary: Ray, rng: ptr<function,Rng>) -> vec4f {
             weight /= survival;
         }
         env_intensity = m.emission.w;
+        last = 0.;
         cone.x = diameter;
         ray = secondary(p,s.face,next.dir,FAR);
         depth++;
