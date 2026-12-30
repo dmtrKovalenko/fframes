@@ -120,15 +120,15 @@ impl RayScene<'_> {
         let mut visibility = 1.;
         for light in &self.lights.direct {
             let (mut l, incident, distance) = light.sample(hit.position);
-            if sun_radius > 0.
-                && matches!(
-                    light.kind,
-                    LightKind::Directional {
-                        shadow: Some(_),
-                        ..
-                    }
-                )
-            {
+            let strength = match light.kind {
+                LightKind::Directional { shadow, .. } => {
+                    shadow.map_or(0., |i| self.lights.shadow_casters[i].1.strength)
+                }
+                _ => 1.,
+            };
+            let strength = strength.clamp(0., 1.);
+            let sun = matches!(light.kind, LightKind::Directional { .. });
+            if sun_radius > 0. && sun && strength > 0. {
                 let (x, y) = basis(l);
                 let d = rng.disk() * sun_radius;
                 l = (l + x * d.x + y * d.y).normalize();
@@ -138,16 +138,9 @@ impl RayScene<'_> {
             {
                 continue;
             }
-            let casts = !matches!(light.kind, LightKind::Directional { shadow: None, .. });
-            let filter = if receive_shadow && casts {
-                self.transmittance(secondary(
-                    hit.position,
-                    surface.face,
-                    surface.epsilon,
-                    l,
-                    distance,
-                ))
-                .0
+            let filter = if receive_shadow && strength > 0. {
+                let shadow = secondary(hit.position, surface.face, surface.epsilon, l, distance);
+                Vec3::ONE.lerp(self.transmittance(shadow).0, strength)
             } else {
                 Vec3::ONE
             };
@@ -281,6 +274,7 @@ impl RayScene<'_> {
             };
             let mut transmission = 1.;
             if m.fog
+                && m.shading != Shading::ShadowCatcher
                 && let Some(fog) = self.scene.fog
             {
                 let f = fog.factor(hit.distance);

@@ -21,7 +21,7 @@ fn lighting(p: vec3f, s: Surface, receive: bool, rng: ptr<function,Rng>, can_bou
         var incident = source.color.rgb;
         var dir = -source.direction.xyz;
         var distance = FAR;
-        var casts = source.direction.w!=0.;
+        var strength = source.direction.w;
         if source.color.w>0. {
             let d = source.position.xyz-p;
             distance = length(d);
@@ -32,15 +32,15 @@ fn lighting(p: vec3f, s: Surface, receive: bool, rng: ptr<function,Rng>, can_bou
                 let t = clamp((cosine-source.params.y)/max(source.params.z-source.params.y,1e-6),0.,1.);
                 incident *= t*t*(3.-2.*t);
             }
-            casts = true;
-        } else if casts && cfg.options.w!=0u {
+            strength = 1.;
+        } else if strength>0. && cfg.options.w!=0u {
             let x = tangent(dir);
             let point = disk(rng)*bitcast<f32>(cfg.options.w);
             dir = normalize(dir+x*point.x+cross(dir,x)*point.y);
         }
         if (dot(s.face,dir)<=0. && vmax(s.through)==0.) || vmax(incident)<=0. { continue; }
-        if receive && casts {
-            let attenuation_rgb = transmittance(secondary(p,s,dir,distance));
+        if receive && strength>0. {
+            let attenuation_rgb = mix(vec3f(1),transmittance(secondary(p,s,dir,distance)),strength);
             incident *= attenuation_rgb;
             visibility *= vmax(attenuation_rgb);
         }
@@ -131,7 +131,7 @@ fn radiance(primary: Ray, rng: ptr<function,Rng>) -> vec4f {
             light = lighting(p,s,receive,rng,bounce && depth<cfg.samples.z).rgb+s.emission;
         }
         var transmission = 1.;
-        if (m.state.z & FOG)!=0u && cfg.fog.x!=0. {
+        if (m.state.z & FOG)!=0u && m.state.x!=3u && cfg.fog.x!=0. {
             var f = clamp((hit.t-cfg.fog.y)/max(cfg.fog.z-cfg.fog.y,1e-6),0.,1.);
             if cfg.fog.x==2. { f = 1.-exp(-sq(cfg.fog.y*hit.t)); }
             transmission = 1.-f;

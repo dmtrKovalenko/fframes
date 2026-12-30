@@ -29,7 +29,7 @@ fn intersect(ray: Ray, shadow: bool) -> Hit {
         let hi = select(max(a,b), vec3f(FAR), parallel);
         let outside = any(select(vec3<bool>(false), parallel, ray.origin < node.low)) ||
                       any(select(vec3<bool>(false), parallel, ray.origin > node.high));
-        let missed = outside || max(ray.t_min, vmax(lo)) > min(hit.t, vmin(hi));
+        let missed = outside || max(ray.t_min, vmax(lo)) > min(hit.t, vmin(hi)*1.0000005);
         i += 1u;
         if node.first == NONE {
             if missed { i = node.end; }

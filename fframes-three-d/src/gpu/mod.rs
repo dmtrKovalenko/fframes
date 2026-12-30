@@ -1363,6 +1363,11 @@ impl Gpu {
         scene: &Scene,
         camera: &Camera,
     ) -> Option<LinearFrame> {
+        // The CPU renders a frame that does not fit into one readback buffer.
+        let row = u64::from(renderer.width) * 8 + u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        if row * u64::from(renderer.height) > self.device.limits().max_buffer_size {
+            return None;
+        }
         let cx = self.render_moments(renderer, &[(scene, camera)]);
         let (width, height) = (cx.width, cx.height);
         let stride = (width * 8).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
