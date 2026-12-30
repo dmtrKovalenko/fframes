@@ -19,6 +19,15 @@ pub trait Video: Sync + Sized {
     /// (e.g. encoder libx265 with yuva420p pixel format) when rendering the video.
     const BACKGROUND_COLOR: Color = Color::BLACK;
 
+    /// Size of this video in pixels, for videos that follow their input, such as uploaded
+    /// footage. Prototype: only the web player and its renders use it.
+    fn size(&self) -> crate::VideoSize {
+        crate::VideoSize {
+            width: Self::WIDTH,
+            height: Self::HEIGHT,
+        }
+    }
+
     /// Defines either dynamic or inferred duration of the video
     fn duration(&self) -> Duration<'_>;
 

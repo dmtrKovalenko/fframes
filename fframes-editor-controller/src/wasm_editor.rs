@@ -6,7 +6,7 @@ use std::{
 
 use fframes::{
     AudioTimelineSamples, AudioTimelineUnit, DynamicMediaProvider, FFramesContext, FFramesMode,
-    Frame, ResolvedAudioMap, StaticMediaProvider, Video, VideoSize,
+    Frame, ResolvedAudioMap, StaticMediaProvider, Video,
 };
 use wasm_bindgen::prelude::*;
 
@@ -223,6 +223,7 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
         }
 
         let video_metadata = video_metadata::VideoMetadata::new::<TVideo>(
+            video.size(),
             duration as i32,
             tb,
             audio_map.as_ref(),
@@ -451,10 +452,7 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
                     ),
                     &FFramesContext {
                         duration_in_frames: ctx.duration_in_frames,
-                        current_video_size: VideoSize {
-                            width: TVideo::WIDTH,
-                            height: TVideo::HEIGHT,
-                        },
+                        current_video_size: ctx.video.size(),
                         mode,
                         time_base,
                         font_source: Some(fonts.as_ref()),

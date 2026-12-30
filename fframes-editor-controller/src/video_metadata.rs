@@ -41,14 +41,15 @@ pub struct VideoMetadata {
 
 impl VideoMetadata {
     pub fn new<TVideo: fframes::Video>(
+        size: fframes::VideoSize,
         duration: i32,
         tb: TimeBase,
         audio_map: Option<&ResolvedAudioMap<AudioTimelineSamples>>,
         scenes: Option<&ResolvedScenesTimeline>,
     ) -> Self {
         Self {
-            width: TVideo::WIDTH as f64,
-            height: TVideo::HEIGHT as f64,
+            width: size.width as f64,
+            height: size.height as f64,
             duration,
             fps: tb.fps as f64,
             original_fps: (tb.fps != TVideo::FPS).then_some(TVideo::FPS as f64),

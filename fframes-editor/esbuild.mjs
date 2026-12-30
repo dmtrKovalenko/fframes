@@ -7,13 +7,14 @@ const release = process.argv.some(arg => arg.includes("-r"));
 let ctx = await esbuild.context({
   entryPoints: [
     "./src/fframes-editor.tsx",
+    "./src/player.tsx",
     "./src/renderer.ts",
     { in: "./tw.css", out: "fframes-editor" },
   ],
   outdir: "dist",
   bundle: true,
   splitting: true,
-  chunkNames: "fframes-runtime",
+  chunkNames: "fframes-runtime-[hash]",
   treeShaking: true,
   format: "esm",
   plugins: [

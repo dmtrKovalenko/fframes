@@ -16,6 +16,7 @@
     "dist/*.js",
     "dist/*.css",
     "dist/fframes-editor.d.ts",
+    "dist/player.d.ts",
     "dist/renderer.d.ts",
     "dist/Studio.d.ts",
     "dist/skia.d.ts"
@@ -77,6 +78,10 @@
       "types": "./dist/renderer.d.ts",
       "import": "./dist/renderer.js"
     },
+    "./player": {
+      "types": "./dist/player.d.ts",
+      "import": "./dist/player.js"
+    },
     "./dist/*": "./dist/*",
     "./package.json": "./package.json",
     "./skia": {
@@ -91,6 +96,9 @@
       ],
       "skia": [
         "dist/skia.d.ts"
+      ],
+      "player": [
+        "dist/player.d.ts"
       ]
     }
   },
