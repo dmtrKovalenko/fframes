@@ -64,6 +64,11 @@ fn invalid_optics_and_parallel_rays() {
         assert!(lens.camera(d).is_none());
     }
     assert!(Lens { f_stop: 0., ..lens }.camera(1.).is_none());
+    // The subject stays inside the clip planes, near and far.
+    for d in [0.081, 1., 2000.] {
+        let camera = lens.camera(d).unwrap();
+        assert!(camera.near < d && d < camera.far);
+    }
     assert!(
         Lens {
             sensor_height_mm: 0.,
