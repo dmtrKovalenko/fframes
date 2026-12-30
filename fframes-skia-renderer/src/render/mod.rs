@@ -140,6 +140,8 @@ pub struct RenderCache {
     path_converter: PathConverter,
     // Bounded reuse for dynamic paths and styles on both raster and GPU surfaces.
     geometry: resources::ResourceCache<resources::Geometry, { 4 * 1024 * 1024 }>,
+    /// Solid fills differ only in color and antialiasing.
+    solid_fill: skia_safe::Paint,
     fills: resources::ResourceCache<resources::Fill, { 256 * 1024 }>,
     strokes: resources::ResourceCache<resources::Stroke, { 256 * 1024 }>,
     /// `static_hash` → recorded `skia_safe::Picture` of an entire static
@@ -960,6 +962,7 @@ fn draw_path_with_alpha(
 /// building a Skia path.
 enum Geometry {
     Path(skia_safe::Path),
+    Rect(skia_safe::Rect),
     Oval(skia_safe::Rect),
     RRect(skia_safe::RRect),
 }
@@ -968,10 +971,29 @@ impl Geometry {
     fn draw(&self, canvas: &Canvas, paint: &skia_safe::Paint) {
         match self {
             Geometry::Path(path) => canvas.draw_path(path, paint),
+            Geometry::Rect(rect) => canvas.draw_rect(rect, paint),
             Geometry::Oval(rect) => canvas.draw_oval(rect, paint),
             Geometry::RRect(rrect) => canvas.draw_rrect(rrect, paint),
         };
     }
+}
+
+/// usvgr emits a plain rectangle as a closed four-corner path, even
+/// when fast shapes are enabled. Check the contour, never just its bounds.
+fn plain_rect(path: &usvgr::Path) -> Option<skia_safe::Rect> {
+    use usvgr::tiny_skia_path::PathVerb::{Close, Line, Move};
+    let data = path.data();
+    let [a, b, c, d] = data.points() else {
+        return None;
+    };
+    (matches!(data.verbs(), [Move, Line, Line, Line, Close])
+        && a.y == b.y
+        && b.x == c.x
+        && c.y == d.y
+        && d.x == a.x
+        && a.x < c.x
+        && a.y < c.y)
+        .then(|| skia_safe::Rect::from_ltrb(a.x, a.y, c.x, c.y))
 }
 
 /// [`geometry_path`] for drawing. Dashed strokes keep the path: Skia dashes an oval or rounded
@@ -984,6 +1006,10 @@ fn geometry(
     cache: &mut RenderCache,
 ) -> Geometry {
     match fast_shape {
+        None if !dashed => match plain_rect(path) {
+            Some(rect) => Geometry::Rect(rect),
+            None => Geometry::Path(cache.convert_path(path)),
+        },
         Some(usvgr::FastShapeKind::Ellipse(rect)) if !dashed => Geometry::Oval(to_rect(rect)),
         Some(usvgr::FastShapeKind::RoundRect { rect, rx, ry }) if !dashed => {
             Geometry::RRect(skia_safe::RRect::new_rect_xy(to_rect(rect), rx, ry))
@@ -1044,6 +1070,23 @@ fn fill_path(
     }
 
     let anti_alias = path.rendering_mode().use_shape_antialiasing();
+    if let usvgr::Paint::Color(c) = fill.paint() {
+        // A canvas records the paint by value. Reuse one fill paint without
+        // hashing, caching, or allocating one for each animated color.
+        let paint = &mut cache.solid_fill;
+        paint.set_anti_alias(anti_alias);
+        paint.set_color(skia_safe::Color::from_argb(
+            fill.opacity().to_u8(),
+            c.red,
+            c.green,
+            c.blue,
+        ));
+        if alpha < 1.0 {
+            paint.set_alpha_f(paint.alpha_f() * alpha);
+        }
+        sk_path.draw(canvas, paint);
+        return;
+    }
     let cache_key = path
         .static_hash()
         .map(|hash| (hash, fill_fingerprint(fill, anti_alias)));
