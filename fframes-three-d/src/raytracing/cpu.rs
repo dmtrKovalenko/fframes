@@ -63,7 +63,7 @@ impl PathTracer {
 
 /// Move the ray to its outgoing side. Scale the offset with world position to
 /// keep it representable, including on a small mesh far from the world origin.
-fn secondary(position: Vec3, face: Vec3, direction: Vec3, distance: f32) -> Ray {
+pub(super) fn secondary(position: Vec3, face: Vec3, direction: Vec3, distance: f32) -> Ray {
     let epsilon = 8. * f32::EPSILON * position.abs().max_element().max(0.1);
     Ray {
         origin: position + face * epsilon.copysign(face.dot(direction)),
