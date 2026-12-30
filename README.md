@@ -101,7 +101,8 @@ texture, and a 3D material can sample an SVG rendered by `ctx.render_svgr`. See
 [svg-in-3d](examples/svg-in-3d) for nested layers. A caller-supplied Metal queue or
 an unavailable shared device uses pixel readback.
 
-Exports and CLI frame previews select their backend's device on each worker.
+Exports, CLI frame previews and native playback select their backend's device on each worker.
+Playback workers build nested SVGs on the window's GPU, with a CPU fallback for CPU windows.
 When using `Previewer` directly, pass `.with_svgr_rasterizer(backend.svgr_rasterizer())`
 so nested SVGs and 3D layers use the same device, even during concurrent renders.
 

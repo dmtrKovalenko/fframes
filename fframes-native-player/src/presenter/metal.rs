@@ -1,6 +1,8 @@
 use std::ffi::c_void;
+use std::sync::Arc;
 
 use core_graphics_types::geometry::CGSize;
+use fframes_skia_renderer::SkiaBackend;
 use fframes_skia_renderer::metal::SkiaMetalCtx;
 use fframes_skia_renderer::metal::metal_rs::foreign_types::{ForeignType, ForeignTypeRef};
 use fframes_skia_renderer::metal::metal_rs::objc::Message;
@@ -21,7 +23,7 @@ use crate::error::{PlayerError, PlayerResult};
 pub(super) struct MetalTarget {
     gpu: DirectContext,
     layer: MetalLayer,
-    backend: SkiaMetalCtx,
+    backend: Arc<SkiaMetalCtx>,
 }
 
 impl MetalTarget {
@@ -51,12 +53,16 @@ impl MetalTarget {
         Ok(Self {
             gpu,
             layer,
-            backend,
+            backend: Arc::new(backend),
         })
     }
 }
 
 impl WindowTarget for MetalTarget {
+    fn backend(&self) -> Option<Arc<dyn SkiaBackend>> {
+        Some(self.backend.clone())
+    }
+
     fn is_gpu(&self) -> bool {
         true
     }

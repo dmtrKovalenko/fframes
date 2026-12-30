@@ -13,7 +13,7 @@ use winit::window::{CursorIcon, Fullscreen, Window, WindowId};
 use crate::controls::{Control, ControlsState, format_time};
 use crate::error::PlayerError;
 use crate::options::PlayerBackend;
-use crate::presenter::Presenter;
+use crate::presenter::{Presenter, WorkerBackend};
 use crate::scheduler::Scheduler;
 
 /// The control bar hides after this long without pointer movement while playing.
@@ -76,6 +76,7 @@ pub(crate) struct AppConfig<'a> {
 pub(crate) struct App<'s> {
     config: AppConfig<'s>,
     scheduler: &'s Scheduler,
+    worker_backend: &'s WorkerBackend,
     #[cfg(feature = "audio")]
     audio: Option<&'s crate::audio::AudioOutput>,
 
@@ -111,6 +112,7 @@ impl<'s> App<'s> {
     pub(crate) fn new(
         config: AppConfig<'s>,
         scheduler: &'s Scheduler,
+        worker_backend: &'s WorkerBackend,
         #[cfg(feature = "audio")] audio: Option<&'s crate::audio::AudioOutput>,
     ) -> Self {
         let now = Instant::now();
@@ -123,6 +125,7 @@ impl<'s> App<'s> {
         let mut app = Self {
             looping: config.looping,
             scheduler,
+            worker_backend,
             #[cfg(feature = "audio")]
             audio,
             window: None,
@@ -471,7 +474,10 @@ impl ApplicationHandler<FrameReady> for App<'_> {
             self.config.background,
             duration_label,
         ) {
-            Ok(presenter) => self.presenter = Some(presenter),
+            Ok(presenter) => {
+                let _ = self.worker_backend.set(presenter.backend());
+                self.presenter = Some(presenter);
+            }
             Err(err) => return self.fail(event_loop, err),
         }
 

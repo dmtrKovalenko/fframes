@@ -50,7 +50,32 @@ use winit::dpi::LogicalSize;
 use winit::event_loop::EventLoop;
 
 use crate::app::{App, AppConfig, FrameReady};
+use crate::presenter::WorkerBackend;
 use crate::scheduler::Scheduler;
+
+/// Give all workers the same static image cache and the device of the window.
+/// Offscreen Skia contexts are created lazily when a video nests an SVG.
+fn render_workers(
+    device: &WorkerBackend,
+    count: usize,
+    work: impl Fn(&fframes::SvgrImages<'_>) + Sync,
+) {
+    let rasterizer: Box<dyn fframes::SvgrRasterizer + '_> = match device.wait() {
+        Some(gpu) => Box::new(fframes_skia_renderer::SkiaSvgrRasterizer::new(
+            gpu.as_ref(),
+            fframes_skia_renderer::SkiaCacheConfig::default(),
+            count,
+        )),
+        None => Box::new(fframes::cpu::CpuSvgrRasterizer),
+    };
+    let images = fframes::SvgrImages::new(Some(rasterizer));
+    std::thread::scope(|workers| {
+        for _ in 1..count {
+            workers.spawn(|| work(&images));
+        }
+        work(&images);
+    });
+}
 
 /// Opens a window and plays `video` in real time until the window is closed.
 ///
@@ -122,9 +147,7 @@ pub fn play<'a, 'media: 'a, TVideo: Video + Sync>(
         },
     };
 
-    // The window owns the Skia context, so the trees of `render_svgr` render on the CPU.
-    let svgr_images = fframes::SvgrImages::new(Some(Box::new(fframes::cpu::CpuSvgrRasterizer)));
-
+    let worker_backend = WorkerBackend::new();
     let scheduler = Scheduler::new(
         timeline.duration_in_frames,
         options.prefetch_frames,
@@ -152,13 +175,14 @@ pub fn play<'a, 'media: 'a, TVideo: Video + Sync>(
             start_frame: options.start_frame,
         },
         &scheduler,
+        &worker_backend,
         #[cfg(feature = "audio")]
         audio.as_ref(),
     );
 
     let result = std::thread::scope(|scope| {
-        for _ in 0..options.render_threads() {
-            scope.spawn(|| {
+        scope.spawn(|| {
+            render_workers(&worker_backend, options.render_threads(), |svgr_images| {
                 let db = font_source.as_db_ref();
                 svgr_images.enter(&usvg_options, db, || {
                     scheduler.run_worker(
@@ -173,7 +197,7 @@ pub fn play<'a, 'media: 'a, TVideo: Video + Sync>(
                     );
                 });
             });
-        }
+        });
 
         #[cfg(feature = "audio")]
         if let (Some(audio), Some(audio_map)) = (audio.as_ref(), timeline.audio_map.as_ref()) {
@@ -184,6 +208,8 @@ pub fn play<'a, 'media: 'a, TVideo: Video + Sync>(
         let result = event_loop.run_app(&mut app);
 
         scheduler.shutdown();
+        // Wake the workers even if creating the window failed before `resumed`.
+        let _ = worker_backend.set(None);
         #[cfg(feature = "audio")]
         if let Some(audio) = audio.as_ref() {
             audio.shutdown();
@@ -268,4 +294,61 @@ fn initial_window_size<TVideo: Video>(options: &PlayerOptions) -> LogicalSize<u3
     let (width, height) = (TVideo::WIDTH as f64, TVideo::HEIGHT as f64);
     let scale = (1280. / width).min(720. / height).min(1.);
     LogicalSize::new((width * scale) as u32, (height * scale) as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use fframes_skia_renderer::SkiaBackend;
+
+    use super::*;
+
+    fn check_worker_images(backend: Option<Arc<dyn SkiaBackend>>) {
+        let shared = backend
+            .as_ref()
+            .is_some_and(|gpu| gpu.shared_gpu_id().is_some());
+        let device = WorkerBackend::new();
+        let count = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            scope.spawn(|| render_workers(&device, 3, |images| {
+                let ctx = FFramesContext {
+                    time_base: TimeBase { fps: 30, sample_rate: 48_000 },
+                    current_video_size: VideoSize { width: 16, height: 16 },
+                    duration_in_frames: 1,
+                    mode: fframes::FFramesMode::Renderer,
+                    scenes: None,
+                    media_source: None,
+                    font_source: None,
+                    abort_signal: None,
+                };
+                let image = images.enter(&usvgr::Options::default(), &usvgr::fontdb::Database::new(), || {
+                    ctx.render_svgr(fframes::svgr!(
+                        <svg width="16" height="16"><rect width="16" height="16" fill="#ff0000" /></svg>
+                    ), 16, 16)
+                }).unwrap();
+                let pixels = fframes::media::image_pixels(&image.image).unwrap();
+                assert_eq!(&pixels.data[..4], &[255, 0, 0, 255]);
+                // A GPU image yields a distinct allocation on readback.
+                assert_eq!(!Arc::ptr_eq(&image.image, &pixels), shared);
+                count.fetch_add(1, Ordering::Relaxed);
+            }));
+            assert!(device.set(backend).is_ok());
+        });
+        assert_eq!(count.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn workers_render_nested_images_on_the_selected_backend() {
+        check_worker_images(None);
+        #[cfg(feature = "metal")]
+        if let Ok(device) = fframes_skia_renderer::metal::SkiaMetalCtx::new(16, 16) {
+            check_worker_images(Some(Arc::new(device)));
+        }
+        #[cfg(feature = "vulkan")]
+        if let Ok(device) = fframes_skia_renderer::vulkan::SkiaVulkanCtx::new(16, 16) {
+            check_worker_images(Some(Arc::new(device)));
+        }
+    }
 }
