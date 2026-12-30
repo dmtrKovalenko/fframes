@@ -12,7 +12,7 @@ fn front_facing(tri: vec4u, dir: vec3f) -> bool {
 fn intersect(ray: Ray, shadow: bool) -> Hit {
     let miss = Hit(NONE,ray.t_max,vec3f(0),false);
     if cfg.counts.x == 0u || ray.t_min > ray.t_max { return miss; }
-    let flags = select(RAY_FLAG_NONE,RAY_FLAG_TERMINATE_ON_FIRST_HIT,shadow);
+    let flags = select(RAY_FLAG_NONE,RAY_FLAG_TERMINATE_ON_FIRST_HIT,shadow && cfg.options.x == 0u);
     var q: ray_query;
     rayQueryInitialize(&q,scene,RayDesc(flags,0xffu,ray.t_min,ray.t_max,ray.origin,ray.dir));
     while rayQueryProceed(&q) {

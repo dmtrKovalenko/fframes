@@ -11,6 +11,7 @@ struct Surface {
     roughness: f32,
     coat: f32,
     coat_roughness: f32,
+    eta: f32,
 }
 
 fn uv(v: Vertex) -> vec2f { return vec2f(v.pos_u.w, v.normal_v.w); }
@@ -57,10 +58,12 @@ fn evaluate(hit: Hit, tri: vec4u, m: Material, view: vec3f, diameter: f32) -> Su
     let opacity = select(1.,clamp(base.w,0.,1.), (m.state.z & BLEND)!=0u);
     let params = clamp(m.surface*vec4f(mr.z,mr.y,1.,1.),vec4f(0),vec4f(1));
     return Surface(base.rgb,m.emission.rgb*sample_map(m.maps.y,fp).rgb,opacity,
-                   sample_map(m.state.w,fp).x,face,normal,view,params.x,params.y,params.z,params.w);
+                   sample_map(m.state.w,fp).x,face,normal,view,params.x,params.y,params.z,params.w,0.);
 }
 
-fn diffuse(s: Surface) -> vec3f { return s.base*(1.-s.metalness); }
+fn diffuse(s: Surface) -> vec3f {
+    return select(s.base*(1.-s.metalness),vec3f(0),s.eta>0.);
+}
 
 fn schlick(cosine: f32) -> f32 {
     let k = 1.-clamp(cosine,0.,1.);
@@ -90,6 +93,9 @@ fn direct(s: Surface, l: vec3f) -> vec3f {
     let h = normalize_or(l+s.view,s.normal);
     let nh = clamp(dot(s.normal,h),0.,1.);
     let vh = dot(s.view,h);
+    if s.eta>0. {
+        return vec3f(interface_fresnel(s.eta,vh).x*lobe(nh,nl,nv,s.roughness)*nl);
+    }
     let f = fresnel(s,vh);
     let coat = coat_fresnel(s,vh);
     let base = diffuse(s)*(1.-f)/PI + f*lobe(nh,nl,nv,s.roughness);
@@ -112,6 +118,7 @@ fn visible_normal(v: vec3f, alpha: f32, point: vec2f) -> vec3f {
 struct Scatter { dir: vec3f, weight: vec3f }
 
 fn scatter(s: Surface, rng: ptr<function,Rng>) -> Scatter {
+    if s.eta>0. { return glass_scatter(s,rng); }
     let n = s.normal;
     let v = s.view;
     let nv = max(dot(n,v),1e-5);

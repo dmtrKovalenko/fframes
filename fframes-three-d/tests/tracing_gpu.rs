@@ -281,3 +281,51 @@ fn native_queries_require_explicit_opt_in() {
         &[Vec4::ONE]
     );
 }
+
+#[test]
+fn nested_glass_and_tinted_shadows_match_the_cpu() {
+    let mut scene = Scene::new()
+        .environment(Environment::studio())
+        .background(Background::Color(Rgb::linear(0.25, 0.22, 0.19)));
+    scene.add(
+        Node::mesh(
+            Geometry::sphere(0.61, 28, 24),
+            Material::standard(Rgb::WHITE).roughness(0.03),
+        )
+        .optics(
+            Optics::glass(1.51)
+                .dispersion(0.03)
+                .attenuation([0.7, 0.5, 0.87], 1.),
+        ),
+    );
+    scene.add(
+        Node::mesh(
+            Geometry::sphere(0.46, 21, 14),
+            Material::standard(Rgb::WHITE).roughness(0.),
+        )
+        .optics(Optics::glass(1.33).attenuation([0.6, 1., 0.8], 0.7)),
+    );
+    scene.add(
+        Node::mesh(
+            Geometry::plane(6., 6.),
+            Material::standard(Rgb::linear(0.3, 0.7, 0.9)),
+        )
+        .at(0., 0., -1.),
+    );
+    scene.add(Node::light(Light::sun(Rgb::WHITE, 1.3, vec3(1., 0., 2.))));
+    let camera = Camera::perspective(40.).at(0., 0., 2.);
+    for backend in [
+        TraceBackend::Compute,
+        #[cfg(feature = "ray-query")]
+        TraceBackend::RayQuery,
+    ] {
+        let tracer = Renderer::new(37, 29)
+            .ray_traced()
+            .backend(backend)
+            .samples(18)
+            .bounces(6);
+        if available(&tracer) {
+            compare(&tracer, &scene, &camera, 0.003);
+        }
+    }
+}
