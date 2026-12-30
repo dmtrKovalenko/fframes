@@ -1,3 +1,5 @@
+use std::hash::{Hash, Hasher};
+
 use fframes::{
     AudioTimelineSamples, AudioTimelineUnit, NamedRange, ResolvedAudioMap, ResolvedScenesTimeline,
     TimeBase,
@@ -33,6 +35,7 @@ pub struct VideoMetadata {
     name: &'static str,
     background_color: fframes::Color,
     audio_map: Option<Vec<NamedRange>>,
+    audio_key: Option<String>,
     scenes: Option<Vec<NamedRange>>,
 }
 
@@ -61,6 +64,12 @@ impl VideoMetadata {
                     })
                     .collect()
             }),
+            audio_key: audio_map.map(|map| {
+                // Frame ranges miss level, fade and effect edits.
+                let mut hasher = std::hash::DefaultHasher::new();
+                format!("{:?}", map.tracks()).hash(&mut hasher);
+                format!("{:x}", hasher.finish())
+            }),
             scenes: scenes.map(Into::into),
         }
     }
@@ -84,6 +93,12 @@ impl VideoMetadata {
     #[wasm_bindgen(getter, js_name = audioMap, unchecked_return_type = "TimelineRange[] | undefined")]
     pub fn audio_map(&self) -> JsValue {
         serde_wasm_bindgen::to_value(&self.audio_map).unwrap()
+    }
+
+    /// Identifies the resolved mix, including levels, fades and effects.
+    #[wasm_bindgen(getter, js_name = audioKey)]
+    pub fn audio_key(&self) -> Option<String> {
+        self.audio_key.clone()
     }
 
     /// Scene names and resolved frame intervals, including single-scene projects.

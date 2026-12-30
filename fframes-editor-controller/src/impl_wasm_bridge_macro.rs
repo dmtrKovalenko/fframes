@@ -30,9 +30,14 @@ macro_rules! impl_wasm_bridge_for {
 
             /// Validate a complete set of overrides and replace the live video.
             /// Omitted arguments take their CLI defaults. Invalid edits leave the previous video intact.
-            #[wasm_bindgen]
-            pub async fn update_params(&self, json: String) -> Result<VideoMetadata, JsValue> {
-                self.update_video(Self::video_from_params(&json)?).await
+            #[wasm_bindgen(unchecked_return_type = "Promise<VideoMetadata>")]
+            pub fn update_params(&self, json: String) -> JsValue {
+                // Run project code before returning. A panic in an async export
+                // would leave its promise pending forever.
+                $crate::settled(
+                    Self::video_from_params(&json)
+                        .and_then(|video| self.0.replace(video).into_inner()),
+                )
             }
 
             /// Create a separate video for a render. Call prepare before drawing
@@ -86,17 +91,15 @@ macro_rules! internal_impl_wasm_bridge {
     () => {
         #[wasm_bindgen]
         impl WasmBridge {
-            #[wasm_bindgen(catch)]
-            pub async fn prepare(&self, fps: Option<i32>) -> Result<VideoMetadata, JsValue> {
-                self.0
-                    .prepare(
-                        fps.map(|fps| {
-                            TryInto::<usize>::try_into(fps)
-                                .map_err(|err| JsValue::from_str(&err.to_string()))
-                        })
-                        .transpose()?,
-                    )
-                    .await
+            #[wasm_bindgen(unchecked_return_type = "Promise<VideoMetadata>")]
+            pub fn prepare(&self, fps: Option<i32>) -> JsValue {
+                // See update_params: a panic must throw instead of never settling.
+                $crate::settled(
+                    fps.map(<usize as ::std::convert::TryFrom<i32>>::try_from)
+                        .transpose()
+                        .map_err(|err| JsValue::from_str(&err.to_string()))
+                        .and_then(|fps| self.0.prepare(fps).into_inner()),
+                )
             }
 
             #[wasm_bindgen]

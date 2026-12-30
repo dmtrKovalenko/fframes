@@ -25,6 +25,8 @@ export interface VideoMeta {
   readonly hasAudio: boolean;
   /** Audio source filenames and their intervals on the video timeline. */
   readonly audioMap: TimelineRange[] | null | undefined;
+  /** Changes with any setting of the audio mix, including levels and effects. */
+  readonly audioKey?: string | undefined;
   /** Scene names and their intervals, which can overlap. */
   readonly scenesTimeline: TimelineRange[] | null | undefined;
 }

@@ -192,7 +192,7 @@ export function createRasterizer(
     await project.shaders.rasterize(root, frames, width / video.width, signal);
     if (
       mode === "auto" &&
-      paintCanvasFrame(ctx, root, frames, video.backgroundColor)
+      paintCanvasFrame(ctx, root, frames, video.backgroundColor, project.fonts)
     )
       return;
     const hasBackground =

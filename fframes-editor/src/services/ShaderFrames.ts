@@ -17,6 +17,8 @@ export class ShaderFrames {
   private backend?: ShaderRenderer;
   private layers = new WeakMap<SVGSVGElement, Layer[]>();
   private images = new Map<string, HTMLImageElement>();
+  // The last picture of each preview layer, shown while its next image loads.
+  private held: { shader: string; url: string }[] = [];
 
   capture(root: SVGSVGElement, bridge: WasmController) {
     const draws = bridge.take_shader_draws?.();
@@ -69,7 +71,8 @@ export class ShaderFrames {
     const layers = this.layers.get(root);
     if (!layers) return;
     const images = new Map<string, HTMLImageElement>();
-    for (const layer of layers) {
+    this.held.length = Math.min(this.held.length, layers.length);
+    for (const [index, layer] of layers.entries()) {
       let ready = true;
       for (const [, value] of layer.draw.uniforms) {
         if (typeof value !== "string") continue;
@@ -80,7 +83,11 @@ export class ShaderFrames {
         images.set(value, image);
       }
       if (!ready) {
-        layer.element.remove();
+        // Video frames have a new URL each time. Removing the layer would flash.
+        const held = this.held[index];
+        if (held?.shader === layer.draw.shader)
+          layer.element.href.baseVal = held.url;
+        else layer.element.remove();
         continue;
       }
       try {
@@ -97,6 +104,10 @@ export class ShaderFrames {
           throw error;
         layer.element.href.baseVal = this.paint(layer, 0.5, images).toDataURL();
       }
+      this.held[index] = {
+        shader: layer.draw.shader,
+        url: layer.element.href.baseVal,
+      };
     }
   }
 
@@ -133,6 +144,7 @@ export class ShaderFrames {
     for (const image of this.images.values())
       image.onload = image.onerror = null;
     this.images.clear();
+    this.held.length = 0;
     this.backend?.dispose();
   }
 }

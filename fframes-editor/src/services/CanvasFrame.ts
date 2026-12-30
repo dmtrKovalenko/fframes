@@ -1,3 +1,21 @@
+import type { FontInfo } from "../renderer";
+
+export type Fonts = ReadonlyMap<string, { info: FontInfo }>;
+
+// Canvas has no font-synthesis property and fakes bold when a family has no
+// heavy face. Ask for the face that the player and the native renderer use.
+function fontWeight(value: string, family: string, fonts?: Fonts) {
+  const weight =
+    value === "bold" ? 700 : value === "normal" ? 400 : Number(value);
+  const faces = Array.from(fonts?.values() ?? [], font => font.info).filter(
+    info => info.name.toLowerCase() === family.toLowerCase()
+  );
+  const upright = faces.filter(info => info.style.toLowerCase() === "normal");
+  if (!faces.length) return weight;
+  const usable = upright.length ? upright : faces;
+  return Math.min(weight, Math.max(...usable.map(info => info.weight)));
+}
+
 // A conservative fast path. Unsupported SVG features are always rasterized by
 // the browser as a complete SVG, including any layers already visited here.
 const attributes: Record<string, Set<string>> = {
@@ -40,7 +58,8 @@ function supported(element: Element) {
 function paint(
   ctx: CanvasRenderingContext2D,
   element: SVGGraphicsElement,
-  frames?: Map<string, HTMLCanvasElement>
+  frames?: Map<string, HTMLCanvasElement>,
+  fonts?: Fonts
 ): boolean {
   if (
     !supported(element) ||
@@ -54,7 +73,8 @@ function paint(
       const { a, b, c, d, e, f } = transform.getItem(i).matrix;
       ctx.transform(a, b, c, d, e, f);
     }
-    if (element.localName === "g") return paintChildren(ctx, element, frames);
+    if (element.localName === "g")
+      return paintChildren(ctx, element, frames, fonts);
     const fill = element.getAttribute("fill") ?? "black";
     if (fill === "none") return true;
     if (
@@ -115,7 +135,9 @@ function paint(
         )
           return false;
         const align = element.getAttribute("text-anchor");
-        ctx.font = weight + " " + size + "px " + JSON.stringify(family);
+        ctx.font = `${fontWeight(weight, family, fonts)} ${size}px ${JSON.stringify(family)}`;
+        // Other modes draw heavier glyphs than SVG text. Missing in older TypeScript DOM types.
+        Object.assign(ctx, { textRendering: "geometricPrecision" });
         ctx.textAlign =
           align === "middle" ? "center" : align === "end" ? "right" : "left";
         ctx.direction = "ltr";
@@ -136,14 +158,18 @@ function paint(
 function paintChildren(
   ctx: CanvasRenderingContext2D,
   parent: Element,
-  frames?: Map<string, HTMLCanvasElement>
+  frames?: Map<string, HTMLCanvasElement>,
+  fonts?: Fonts
 ): boolean {
   for (
     let node = parent.firstElementChild;
     node;
     node = node.nextElementSibling
   ) {
-    if (!(node instanceof SVGGraphicsElement) || !paint(ctx, node, frames))
+    if (
+      !(node instanceof SVGGraphicsElement) ||
+      !paint(ctx, node, frames, fonts)
+    )
       return false;
   }
   return true;
@@ -161,7 +187,8 @@ export function paintCanvasFrame(
   ctx: CanvasRenderingContext2D,
   svg: SVGSVGElement,
   frames: Map<string, HTMLCanvasElement>,
-  backgroundColor?: string
+  backgroundColor?: string,
+  fonts?: Fonts
 ) {
   if (!supported(svg)) return false;
   const { x, y, width, height } = svg.viewBox.baseVal;
@@ -175,7 +202,7 @@ export function paintCanvasFrame(
     ctx.translate((w - width * scale) / 2, (h - height * scale) / 2);
     ctx.scale(scale, scale);
     ctx.translate(-x, -y);
-    return paintChildren(ctx, svg, frames);
+    return paintChildren(ctx, svg, frames, fonts);
   } finally {
     ctx.restore();
   }

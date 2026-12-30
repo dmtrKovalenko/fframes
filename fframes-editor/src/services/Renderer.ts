@@ -31,6 +31,16 @@ export function releaseBridge(free?: () => void) {
   }
 }
 
+// The trap itself only says "unreachable". The panic hook logs the real message.
+function panicError(error: unknown) {
+  return error instanceof WebAssembly.RuntimeError
+    ? new Error(
+        "The video panicked with these values. See the browser console for details.",
+        { cause: error }
+      )
+    : error;
+}
+
 function hasParameters(
   bridge: WasmController
 ): bridge is ParameterizedController {
@@ -145,9 +155,12 @@ export class BrowserRenderer<T extends object> implements VideoRenderer<T> {
   async updatePreview(data: T) {
     this.signal.throwIfAborted();
     if (!this.parameterBridge) return this.ready;
-    return this.readMeta(
-      await this.parameterBridge.update_params(this.parametersJson(data))
-    );
+    const json = this.parametersJson(data);
+    try {
+      return this.readMeta(await this.parameterBridge.update_params(json));
+    } catch (error) {
+      throw panicError(error);
+    }
   }
 
   private readMeta(meta: VideoMeta, bridge = this.bridge): VideoMeta {
@@ -164,6 +177,7 @@ export class BrowserRenderer<T extends object> implements VideoRenderer<T> {
         durationInFrames,
         originalFps,
         audioMap,
+        audioKey,
         scenesTimeline,
       } = meta;
       if (
@@ -185,6 +199,7 @@ export class BrowserRenderer<T extends object> implements VideoRenderer<T> {
           durationInFrames,
           originalFps,
           audioMap,
+          audioKey,
           scenesTimeline,
           hasAudio: !!audioMap?.length,
         },
@@ -277,13 +292,16 @@ export class BrowserRenderer<T extends object> implements VideoRenderer<T> {
       if (this.parameterBridge) {
         // A parameter can change the timeline. Resolve it on the job's own
         // video so preview edits and other jobs cannot change its frames.
-        fork = this.parameterBridge.snapshot_params(
-          this.parametersJson(snapshot)
-        );
-        video = this.readMeta(
-          await prepareProject(fork, this.options.lockFps, this.bridge),
-          fork
-        );
+        const json = this.parametersJson(snapshot);
+        try {
+          fork = this.parameterBridge.snapshot_params(json);
+          video = this.readMeta(
+            await prepareProject(fork, this.options.lockFps, this.bridge),
+            fork
+          );
+        } catch (error) {
+          throw panicError(error);
+        }
         job.signal.throwIfAborted();
       }
       const result = await encodeJob(

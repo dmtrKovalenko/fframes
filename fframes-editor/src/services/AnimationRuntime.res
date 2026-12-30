@@ -10,6 +10,8 @@ open Belt
 type mixer
 @module("./AudioMixer") external openMixer: WasmController.videoMeta => option<mixer> = "openMixer"
 @send external free: mixer => unit = "free"
+// The returned function stops playback. Without the explicit uncurried arity ReScript
+// treats this call as partial and starts the audio only when asked to stop it.
 @module("./AudioMixer")
 external playMix: (
   mixer,
@@ -18,13 +20,12 @@ external playMix: (
   WasmController.videoMeta,
   float,
   float,
-  unit,
-) => unit = "playMix"
+) => (. unit) => unit = "playMix"
 
 module Make = (Wasm: WasmController.WasmBridge) => {
   let rafId: ref<option<Webapi.rafId>> = ref(None)
   let sources: ref<array<AudioNode.t>> = ref([])
-  let stopMix: ref<option<unit => unit>> = ref(None)
+  let stopMix: ref<option<(. unit) => unit>> = ref(None)
   let output: ref<option<(AudioContext.t, AudioNode.t)>> = ref(None)
   let volume = ref(1.)
   let generation = ref(0)
@@ -52,7 +53,7 @@ module Make = (Wasm: WasmController.WasmBridge) => {
   }
 
   let stopAudio = () => {
-    stopMix.contents->Option.forEach(stop => stop())
+    stopMix.contents->Option.forEach(stop => stop(. ()))
     stopMix := None
     sources.contents->Array.forEach(source => {
       source->AudioNode.stop

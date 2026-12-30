@@ -65,6 +65,13 @@ with sync_playwright() as playwright:
             path=root.parent / "examples/audio-announce/dynamic_media/audio.mp3"
         ),
     )
+    page.route(
+        "http://localhost/font.ttf",
+        lambda route: route.fulfill(
+            path=root.parent / "examples/hello-world/media/DMSans-Medium.ttf"
+        ),
+    )
+    page.route("http://localhost/pending.png", lambda route: None)
     page.goto("http://localhost/")
     heading = page.get_by_role("heading", name="Host")
     host_font = heading.evaluate("node => getComputedStyle(node).fontSize")
@@ -145,6 +152,27 @@ with sync_playwright() as playwright:
     page.evaluate("other.player.dispose()")
     page.wait_for_function("other.released === 1 && clocks[1].state === 'closed'")
     page.evaluate("other.shadow.host.remove()")
+    page.evaluate("testMix()")
+    page.evaluate("mix.player.play()")
+    page.wait_for_function("mix.peak > 0.4")
+    page.evaluate("mix.player.update({gain: 0.05})")
+    page.wait_for_function("mix.peak > 0.04 && mix.peak < 0.06")
+    page.evaluate("mix.player.update({title: 'Same mix'})")
+    page.wait_for_function("mix.host.innerText.includes('Same mix')")
+    assert page.evaluate("mix.mixers") == 2
+    page.evaluate("mix.player.update({gain: -1})")
+    page.wait_for_function("mix.host.innerText.includes('The video panicked')")
+    message = page.evaluate("mix.player.render().catch(error => error.message)")
+    assert message.startswith("The video panicked")
+    page.evaluate("mix.player.update({gain: 0.5, title: 'Fixed'})")
+    page.wait_for_function("mix.host.innerText.includes('Fixed') && mix.peak > 0.4")
+    page.evaluate("mix.player.pause()")
+    page.wait_for_function("mix.peak === 0")
+    page.wait_for_timeout(300)
+    assert page.evaluate("mix.peak") == 0, "Paused audio kept playing"
+    page.evaluate("mix.player.dispose(); mix.host.remove()")
+    page.evaluate("testShaderHold()")
+    page.evaluate("testCanvasText()")
     page.evaluate("testDecoderCancel()")
     assert page.evaluate("testCancel()") == "AbortError"
     codec, audio, count, last = page.evaluate("testRender('webm')")

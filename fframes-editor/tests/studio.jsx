@@ -474,6 +474,162 @@ async function checkColor(blob, channel, expected = meta.durationInFrames) {
   }
 }
 
+// A mixer that makes sound, whose level is a parameter, in a bridge that can panic.
+window.testMix = async () => {
+  const host = document.createElement("main");
+  host.style.cssText = "width:700px;height:520px";
+  document.body.append(host);
+  let gain = 0.5;
+  let title = "";
+  let mixers = 0;
+  const metadata = () => ({
+    ...meta,
+    durationInFrames: 1200,
+    audioMap: [{ name: "tone.wav", start: 0, end: 1200 }],
+    audioKey: String(gain),
+  });
+  function apply(json) {
+    const data = { gain: 0.5, title: "", ...JSON.parse(json) };
+    // A WASM trap leaves a synchronous export as an exception.
+    if (data.gain < 0) throw new WebAssembly.RuntimeError("unreachable");
+    ({ gain, title } = data);
+    return Promise.resolve(metadata());
+  }
+  const source = {
+    ...bridge,
+    get_static_audio_data_by_index: () => null,
+    parameter_schema: () =>
+      JSON.stringify({
+        params: [
+          { name: "gain", control: "number", type: "number", default: 0.5 },
+          { name: "title", control: "text", type: "string", default: "" },
+        ].map(p => ({ ...p, value: p.default, choices: [] })),
+      }),
+    prepare: async () => metadata(),
+    render_frame: () =>
+      `<svg xmlns="http://www.w3.org/2000/svg"><text>${title}</text></svg>`,
+    render_preview_frame: gradient,
+    update_params: apply,
+    snapshot_params(json) {
+      return { ...source, prepare: () => apply(json), free() {} };
+    },
+    create_audio_mixer() {
+      mixers++;
+      const level = gain;
+      return {
+        mix(start, left, right) {
+          for (let i = 0; i < left.length; i++)
+            left[i] = right[i] = level * Math.sin((start + i) / 20);
+        },
+        free() {},
+      };
+    },
+  };
+  const player = renderEditor(source, { container: host, volume: 100 });
+  await player.ready;
+  window.mix = {
+    host,
+    player,
+    get mixers() {
+      return mixers;
+    },
+    get peak() {
+      const samples = new Float32Array(2048);
+      clocks.at(-1).analyser.getFloatTimeDomainData(samples);
+      return Math.max(...samples);
+    },
+  };
+};
+
+// The next image of a shader layer never loads. Its last picture must stay.
+window.testShaderHold = async () => {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 4;
+  const images = [canvas.toDataURL(), "/pending.png"];
+  const host = document.createElement("main");
+  host.style.cssText = "width:700px;height:520px";
+  document.body.append(host);
+  let last = 0;
+  const player = renderEditor(
+    {
+      ...bridge,
+      prepare: async () => ({ ...meta, hasAudio: false, audioMap: [] }),
+      render_frame(i) {
+        last = Number(i);
+        return '<svg xmlns="http://www.w3.org/2000/svg"><image href="fframes:shader-0" width="640" height="360"/></svg>';
+      },
+      render_preview_frame: gradient,
+      take_shader_draws: () => [
+        {
+          shader: last < 2 ? "one" : "two",
+          uniforms: [["photo", images[Math.min(last, 1)]]],
+        },
+      ],
+    },
+    {
+      container: host,
+      shaders: () => ({ draw: () => canvas, dispose() {} }),
+    }
+  );
+  await player.ready;
+  const layer = () => host.querySelector(".ff-preview image");
+  const settle = () => new Promise(resolve => setTimeout(resolve, 100));
+  player.seek(0);
+  await settle();
+  if (!layer()) throw Error("Missing shader layer");
+  player.seek(1);
+  await settle();
+  if (!layer()) throw Error("Shader layer vanished while its image loads");
+  player.seek(2);
+  await settle();
+  if (layer()) throw Error("Another shader's picture was reused");
+  player.dispose();
+  host.remove();
+};
+
+// Text painted directly on the canvas must look like the browser's SVG text.
+window.testCanvasText = async () => {
+  const data = new Uint8Array(
+    await fetch("/font.ttf").then(response => response.arrayBuffer())
+  );
+  const info = { name: "DM Sans", weight: 500, style: "Normal" };
+  for (const weight of [400, 500, 700]) {
+    const project = createRenderer({
+      ...bridge,
+      get_static_audio_data_by_index: () => null,
+      get_static_font_data_by_index: i =>
+        i ? undefined : { data, info, name: "DMSans-Medium.ttf" },
+      prepare: async () => ({
+        ...meta,
+        durationInFrames: 1,
+        hasAudio: false,
+        audioMap: [],
+      }),
+      render_frame: () =>
+        `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><text x="40" y="200" fill="white" font-family="DM Sans" font-size="120" font-weight="${weight}">Hamburg</text></svg>`,
+    });
+    const ink = [];
+    for (const renderer of ["auto", "svg"]) {
+      const blob = await project.render(
+        {},
+        { format: "webm", renderer, videoBitrate: 8_000_000 }
+      );
+      const input = new Input({
+        source: new BlobSource(blob),
+        formats: ALL_FORMATS,
+      });
+      const track = await input.getPrimaryVideoTrack();
+      const { canvas } = await new CanvasSink(track).getCanvas(0);
+      const pixels = canvas.getContext("2d").getImageData(0, 0, 640, 360).data;
+      ink.push(pixels.reduce((sum, v, i) => (i % 4 ? sum : sum + v), 0));
+      input.dispose();
+    }
+    project.dispose();
+    if (Math.abs(ink[0] / ink[1] - 1) > 0.03)
+      throw Error(`Text at weight ${weight} has ${ink[0] / ink[1]}x the ink`);
+  }
+};
+
 window.testModules = async () => {
   let initialized = false;
   let released = 0;

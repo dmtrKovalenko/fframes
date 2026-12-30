@@ -71,7 +71,7 @@ function sameRanges(
 }
 
 // Keep the metadata reference stable for edits that only affect the picture.
-// The transport restarts its clock when the timeline changes.
+// The transport rebuilds its mix and restarts its clock when they change.
 function sameTimeline(a: VideoMeta, b: VideoMeta) {
   return (
     a.durationInFrames === b.durationInFrames &&
@@ -79,6 +79,7 @@ function sameTimeline(a: VideoMeta, b: VideoMeta) {
     a.width === b.width &&
     a.height === b.height &&
     sameRanges(a.scenesTimeline, b.scenesTimeline) &&
+    a.audioKey === b.audioKey &&
     sameRanges(a.audioMap, b.audioMap)
   );
 }

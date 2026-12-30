@@ -12,9 +12,8 @@ function openMixer(prim) {
   return AudioMixer.openMixer(prim);
 }
 
-function playMix(prim0, prim1, prim2, prim3, prim4, prim5, prim6) {
-  AudioMixer.playMix(prim0, prim1, prim2, prim3, prim4, prim5);
-
+function playMix(prim0, prim1, prim2, prim3, prim4, prim5) {
+  return AudioMixer.playMix(prim0, prim1, prim2, prim3, prim4, prim5);
 }
 
 function Make(Wasm) {
@@ -72,7 +71,7 @@ function Make(Wasm) {
   };
   var stopAudio = function (param) {
     Belt_Option.forEach(stopMix.contents, (function (stop) {
-            return Curry._1(stop, undefined);
+            return stop();
           }));
     stopMix.contents = undefined;
     Belt_Array.forEach(sources.contents, (function (source) {
@@ -191,14 +190,12 @@ function Make(Wasm) {
         }
         var mixer = mixerFor(videoMeta);
         var position = currentFrame / videoMeta.fps + elapsed(undefined);
-        if (mixer === undefined) {
+        if (mixer !== undefined) {
+          stopMix.contents = playMix(Caml_option.valFromOption(mixer), ctx, gain, videoMeta, position, rate);
+          return ;
+        } else {
           return scheduleLegacy(ctx, gain, videoMeta, position, rate);
         }
-        var mixer$1 = Caml_option.valFromOption(mixer);
-        stopMix.contents = (function (param) {
-            return playMix(mixer$1, ctx, gain, videoMeta, position, rate, param);
-          });
-
       };
       ctx.onstatechange = syncAudio;
       if (ctx.state === "running") {
@@ -241,6 +238,6 @@ export {
   openMixer ,
   playMix ,
   Make ,
-  
+
 }
 /* ./AudioMixer Not a pure module */
