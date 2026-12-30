@@ -9,8 +9,9 @@ use crate::render::prepare::LightKind;
 use crate::{Background, Blending, Camera, LinearFrame, Ray, RayHit, Shading};
 
 use super::bsdf::Surface;
+use super::lights::share;
 use super::optics::Media;
-use super::sampling::Sampler;
+use super::sampling::{Sampler, basis};
 use super::{PathTracer, RayScene};
 
 impl PathTracer {
@@ -43,7 +44,7 @@ impl PathTracer {
                         }) / size;
                         let pupil = rng.disk();
                         let ray = camera.ray(uv, pupil);
-                        sum += scene.radiance(ray, cone, &mut rng, self.bounces);
+                        sum += scene.radiance(ray, cone, &mut rng, self);
                     }
                     *pixel = sum / self.samples as f32;
                 }
@@ -75,7 +76,15 @@ impl RayScene<'_> {
         }
     }
 
-    fn lighting(&self, hit: &RayHit, surface: &Surface, receive_shadow: bool) -> (Vec3, f32) {
+    fn lighting(
+        &self,
+        hit: &RayHit,
+        surface: &Surface,
+        receive_shadow: bool,
+        rng: &mut Sampler,
+        sun_radius: f32,
+        can_bounce: bool,
+    ) -> (Vec3, f32) {
         let mut irradiance = self.lights.ambient;
         let mut back = self.lights.ambient;
         if let Some((sky, ground)) = self.lights.hemisphere {
@@ -87,7 +96,20 @@ impl RayScene<'_> {
             * (surface.occlusion / PI);
         let mut visibility = 1.;
         for light in &self.lights.direct {
-            let (l, incident, distance) = light.sample(hit.position);
+            let (mut l, incident, distance) = light.sample(hit.position);
+            if sun_radius > 0.
+                && matches!(
+                    light.kind,
+                    LightKind::Directional {
+                        shadow: Some(_),
+                        ..
+                    }
+                )
+            {
+                let (x, y) = basis(l);
+                let d = rng.disk() * sun_radius;
+                l = (l + x * d.x + y * d.y).normalize();
+            }
             if (surface.face.dot(l) <= 0. && surface.through == Vec3::ZERO)
                 || incident.max_element() <= 0.
             {
@@ -101,12 +123,39 @@ impl RayScene<'_> {
                 Vec3::ONE
             };
             visibility *= filter.max_element();
-            radiance += surface.direct(l) * incident * filter;
+            radiance += surface.direct(l, false) * incident * filter;
+        }
+        if let Some(light) = self.sample_emitter(hit.position, rng) {
+            let l = light.direction;
+            let response = surface.direct(l, true);
+            if response.max_element() > 0. {
+                let filter = if receive_shadow {
+                    let mut shadow = secondary(hit.position, surface.face, l, light.distance);
+                    // Stop on the near side of the sampled face, even for
+                    // grazing light or an origin displaced from the surface.
+                    shadow.max -= (4. * shadow.min + 1e-6 * light.distance) / light.cosine;
+                    self.transmittance(shadow).0
+                } else {
+                    Vec3::ONE
+                };
+                let alternative = if can_bounce { surface.density(l) } else { 0. };
+                let mis = share(light.density, alternative);
+                visibility *= filter.max_element();
+                radiance += response * light.radiance * filter * (mis / light.density);
+            }
         }
         (radiance, visibility)
     }
 
-    fn radiance(&self, mut ray: Ray, mut cone: Vec2, rng: &mut Sampler, bounces: u32) -> Vec4 {
+    fn radiance(
+        &self,
+        mut ray: Ray,
+        mut cone: Vec2,
+        rng: &mut Sampler,
+        tracer: &PathTracer,
+    ) -> Vec4 {
+        let bounces = tracer.bounces;
+        let mut scatter_pdf = 0.;
         let mut color = Vec3::ZERO;
         let mut weight = Vec3::ONE;
         let mut coverage = 0.;
@@ -140,6 +189,12 @@ impl RayScene<'_> {
             last = hit.distance;
             weight *= filter;
             surface.eta = eta;
+            let area_pdf = self.emitters.density[tri.draw as usize];
+            if area_pdf > 0. && scatter_pdf > 0. {
+                let cosine = hit.geometric_normal.dot(ray.direction).abs().max(1e-6);
+                surface.emission *=
+                    share(scatter_pdf, area_pdf * hit.distance * hit.distance / cosine);
+            }
             let mut alpha = surface.opacity;
             let additive = m.blending == Blending::Additive;
             let mut scatter = false;
@@ -147,7 +202,14 @@ impl RayScene<'_> {
                 Shading::Unlit => surface.base + surface.emission,
                 Shading::Normals => surface.normal * 0.5 + 0.5,
                 Shading::ShadowCatcher => {
-                    let (_, visibility) = self.lighting(&hit, &surface, draw.receive_shadow);
+                    let (_, visibility) = self.lighting(
+                        &hit,
+                        &surface,
+                        draw.receive_shadow,
+                        rng,
+                        tracer.sun_radius,
+                        false,
+                    );
                     alpha *= 1. - visibility;
                     Vec3::ZERO
                 }
@@ -171,7 +233,15 @@ impl RayScene<'_> {
                         dispersed = true;
                     }
                     scatter = !additive;
-                    self.lighting(&hit, &surface, draw.receive_shadow).0 + surface.emission
+                    self.lighting(
+                        &hit,
+                        &surface,
+                        draw.receive_shadow,
+                        rng,
+                        tracer.sun_radius,
+                        scatter && depth < bounces,
+                    )
+                    .0 + surface.emission
                 }
             };
             let mut transmission = 1.;
@@ -205,8 +275,14 @@ impl RayScene<'_> {
             if depth == bounces {
                 break;
             }
-            let Some((out, multiplier)) = surface.scatter(rng) else {
+            let Some(sample) = surface.scatter(rng) else {
                 break;
+            };
+            let out = sample.out;
+            scatter_pdf = if !sample.specular_only && !self.emitters.entries.is_empty() {
+                surface.density(out)
+            } else {
+                0.
             };
             if eta > 0. && out.dot(surface.face) < 0. {
                 if !media.cross(tri.draw, hit.front_face) {
@@ -216,7 +292,7 @@ impl RayScene<'_> {
                     weight *= surface.base;
                 }
             }
-            weight *= multiplier * (transmission * surface.occlusion);
+            weight *= sample.weight * (transmission * surface.occlusion);
             if !weight.is_finite() || weight.max_element() <= 0. {
                 break;
             }

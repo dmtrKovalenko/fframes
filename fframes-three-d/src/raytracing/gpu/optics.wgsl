@@ -56,7 +56,7 @@ fn glass_scatter(s: Surface, rng: ptr<function,Rng>) -> Scatter {
         scale = s.eta*s.eta;
     }
     if reflected!=(dot(dir,s.face)>0.) || reflected!=(dot(dir,n)>0.) {return Scatter();}
-    return Scatter(normalize_or(dir,-v),vec3f(scale*masking_ratio(s,dir,width)));
+    return Scatter(normalize_or(dir,-v),vec3f(scale*masking_ratio(s,dir,width)),!reflected || s.roughness<SMOOTH);
 }
 
 // Straight shadow segments collect surface tint and Beer absorption.
