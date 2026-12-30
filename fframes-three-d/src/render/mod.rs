@@ -2,11 +2,13 @@
 //! (the CPU backend, the Skia backend, the wasm editor) and gives the same pixels on all
 //! of them.
 
-mod post;
+mod film;
+mod linear;
+pub(crate) mod post;
 pub(crate) mod prepare;
 mod raster;
 pub(crate) mod reflection;
-mod shade;
+pub(crate) mod shade;
 pub(crate) mod shadow;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,6 +16,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use glam::{Vec2, Vec4};
 use rayon::prelude::*;
 
+pub use film::{Film, Halation, ToneCurve};
+pub use linear::LinearFrame;
 pub use post::{Bloom, ToneMapping};
 
 use crate::{Camera, Scene};
@@ -231,6 +235,24 @@ impl Renderer {
         self.pixels(&[(scene, camera)])
     }
 
+    /// Renders linear light before bloom and tone mapping. On the GPU this
+    /// reads back the floating-point target. For display without custom
+    /// processing, [`Self::render`] can keep the image on the shared GPU.
+    pub fn render_linear(&self, scene: &Scene, camera: &Camera) -> LinearFrame {
+        #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+        if self.gpu
+            && let Some(gpu) = crate::gpu::gpu()
+            && let Some(frame) = gpu.render_linear(self, scene, camera)
+        {
+            return frame;
+        }
+        LinearFrame {
+            width: self.width,
+            height: self.height,
+            data: self.render_hdr(scene, camera),
+        }
+    }
+
     /// Renders a frame with motion blur. It renders `samples` moments in the shutter time
     /// and averages them before bloom and tone mapping.
     ///
@@ -304,15 +326,12 @@ impl Renderer {
                 *p *= scale;
             }
         }
-        let (width, height) = (self.width as usize, self.height as usize);
-        if let Some(bloom) = &self.bloom {
-            post::bloom(&mut hdr, width, height, bloom);
-        }
-        Pixels {
+        LinearFrame {
             width: self.width,
             height: self.height,
-            rgba: post::encode(&hdr, width, height, self.exposure, self.tone_mapping),
+            data: hdr,
         }
+        .develop(self)
     }
 
     /// Premultiplied linear HDR pixels, before bloom and tone mapping.
@@ -397,7 +416,7 @@ impl Renderer {
 }
 
 /// The moments of a shutter that is centered on the frame, in `-0.5..0.5`.
-fn shutter_offsets(samples: usize) -> impl Iterator<Item = f32> {
+pub(crate) fn shutter_offsets(samples: usize) -> impl Iterator<Item = f32> {
     let samples = samples.max(1);
     (0..samples).map(move |i| (i as f32 + 0.5) / samples as f32 - 0.5)
 }

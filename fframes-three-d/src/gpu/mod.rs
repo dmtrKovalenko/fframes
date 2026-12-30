@@ -32,7 +32,7 @@ use wgpu::util::DeviceExt;
 use crate::material::Shading;
 use crate::render::prepare::{self, LightInfo, LightKind, Lights};
 use crate::render::shadow::fit;
-use crate::render::{Pixels, Renderer, ToneMapping};
+use crate::render::{LinearFrame, Pixels, Renderer, ToneMapping};
 use crate::scene::{Background, Fog, Object};
 use crate::{Blending, Camera, Environment, Geometry, Material, Mesh, Scene, Side, Texture};
 
@@ -564,23 +564,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Converts a finite `f32` to the bits of an `f16`, clamped to the `f16` range. This is
 /// enough for HDR panoramas.
 fn to_f16(value: f32) -> u16 {
-    let value = value.clamp(-65504.0, 65504.0);
-    let bits = value.to_bits();
-    let sign = ((bits >> 16) & 0x8000) as u16;
-    let exponent = ((bits >> 23) & 0xff) as i32 - 127 + 15;
-    let mantissa = bits & 0x007f_ffff;
-    if exponent <= 0 {
-        if exponent < -10 {
-            return sign;
-        }
-        let m = (mantissa | 0x0080_0000) >> (1 - exponent);
-        return sign | ((m + 0x1000) >> 13) as u16;
-    }
-    if exponent >= 31 {
-        return sign | 0x7bff;
-    }
-
-    sign | ((exponent as u16) << 10) | ((mantissa + 0x1000) >> 13) as u16
+    half::f16::from_f32(value.clamp(-65504.0, 65504.0)).to_bits()
 }
 
 impl Gpu {
@@ -1372,6 +1356,50 @@ impl Gpu {
         pixels
     }
 
+    /// Only the linear API needs a staging buffer for the half-float target.
+    pub(crate) fn render_linear(
+        &self,
+        renderer: &Renderer,
+        scene: &Scene,
+        camera: &Camera,
+    ) -> Option<LinearFrame> {
+        // The CPU renders a frame that does not fit into one readback buffer.
+        let row = u64::from(renderer.width) * 8 + u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        if row * u64::from(renderer.height) > self.device.limits().max_buffer_size {
+            return None;
+        }
+        let cx = self.render_moments(renderer, &[(scene, camera)]);
+        let (width, height) = (cx.width, cx.height);
+        let stride = (width * 8).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("linear frame readback"),
+            size: u64::from(stride) * u64::from(height),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let submission = self.copy_to_buffer(encoder, cx.result().texture(), &buffer, stride);
+        self.give_back(cx);
+        let pixels = read_buffer(&self.device, submission, &buffer, |data| {
+            use rayon::prelude::*;
+            let mut pixels = vec![Vec4::ZERO; width as usize * height as usize];
+            pixels
+                .par_chunks_mut(width as usize)
+                .zip(data.par_chunks(stride as usize))
+                .for_each(|(dst, src)| {
+                    let values: &[[u16; 4]] = bytemuck::cast_slice(&src[..width as usize * 8]);
+                    for (pixel, channels) in dst.iter_mut().zip(values) {
+                        *pixel =
+                            Vec4::from_array(channels.map(|v| half::f16::from_bits(v).to_f32()));
+                    }
+                });
+            pixels
+        })?;
+        LinearFrame::from_rgba(width, height, pixels)
+    }
+
     /// Renders the moments into a texture that the backend samples in place, see
     /// `fframes::wgpu_layer`. Does not wait for the GPU.
     fn render_layer(
@@ -2151,48 +2179,70 @@ impl Gpu {
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         self.post_process(cx, renderer, &mut encoder, &cx.output_view);
-        encoder.copy_texture_to_buffer(
-            cx.output.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &cx.readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(cx.padded_row),
-                    rows_per_image: Some(height),
-                },
-            },
-            cx.output.size(),
-        );
-        let submission = self.submit(encoder.finish());
-        let slice = cx.readback.slice(..);
-        let (sender, receiver) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |result| {
-            let _ = sender.send(result);
-        });
-        let _ = self.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: None,
-        });
+        let submission = self.copy_to_buffer(encoder, &cx.output, &cx.readback, cx.padded_row);
         let row = (width * 4) as usize;
         let mut rgba = vec![0u8; row * height as usize];
-        if let Ok(Ok(())) = receiver.recv()
-            && let Ok(mapped) = slice.get_mapped_range()
-        {
+        read_buffer(&self.device, submission, &cx.readback, |data| {
             for (dst, src) in rgba
                 .chunks_exact_mut(row)
-                .zip(mapped.chunks(cx.padded_row as usize))
+                .zip(data.chunks(cx.padded_row as usize))
             {
                 dst.copy_from_slice(&src[..row]);
             }
-            drop(mapped);
-            cx.readback.unmap();
-        }
+        });
         Pixels {
             width,
             height,
             rgba,
         }
     }
+
+    fn copy_to_buffer(
+        &self,
+        mut encoder: wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        buffer: &wgpu::Buffer,
+        stride: u32,
+    ) -> wgpu::SubmissionIndex {
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: Some(texture.height()),
+                },
+            },
+            texture.size(),
+        );
+        self.submit(encoder.finish())
+    }
+}
+
+/// Waits for this copy only and releases the mapping before a buffer is reused.
+pub(crate) fn read_buffer<T>(
+    device: &wgpu::Device,
+    submission: wgpu::SubmissionIndex,
+    buffer: &wgpu::Buffer,
+    read: impl FnOnce(&[u8]) -> T,
+) -> Option<T> {
+    let slice = buffer.slice(..);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |result| {
+        let _ = sender.send(result);
+    });
+    let ready = device.poll(wgpu::PollType::Wait {
+        submission_index: Some(submission),
+        timeout: None,
+    });
+    if ready.is_err() || !matches!(receiver.recv(), Ok(Ok(()))) {
+        buffer.unmap();
+        return None;
+    }
+    let value = slice.get_mapped_range().ok().map(|mapped| read(&mapped));
+    buffer.unmap();
+    value
 }
 
 /// `view` for positions relative to the camera, which `view` moves to the origin: the
@@ -2626,6 +2676,17 @@ impl FrameContext {
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             ))
         };
+        let color_target = |label: &str| {
+            view(&texture_desc(
+                label,
+                width,
+                height,
+                HDR,
+                wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+            ))
+        };
         let buffer = |label: &str, size: u64, usage: wgpu::BufferUsages| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -2661,14 +2722,14 @@ impl FrameContext {
             msaa_color: multisampled("msaa color", HDR),
             msaa_key: multisampled("msaa key", KEY),
             depth: multisampled("depth", DEPTH),
-            hdr: sampled("hdr", HDR, width, height),
+            hdr: color_target("hdr"),
             key: sampled("key", KEY, width, height),
             tiles: sampled("dof tiles", KEY, tiles_w, tiles_h),
             near: sampled("dof near", KEY, tiles_w, tiles_h),
             half_hdr: sampled("half", HDR, half_w, half_h),
             half_key: sampled("half key", KEY, half_w, half_h),
-            dof: sampled("dof", HDR, width, height),
-            accum: sampled("accumulation", HDR, width, height),
+            dof: color_target("dof"),
+            accum: color_target("accumulation"),
             bloom,
             output_view: output.create_view(&wgpu::TextureViewDescriptor::default()),
             output,

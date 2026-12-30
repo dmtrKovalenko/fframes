@@ -5,10 +5,11 @@
 use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 
 use crate::scene::{Mesh, Object};
-use crate::{Blending, Camera, Light, Material, Scene, Side};
+use crate::{Blending, Camera, Light, Material, NodeId, Scene, Side};
 
 /// A mesh instance of the frame.
 pub(crate) struct Draw<'s> {
+    pub node: NodeId,
     pub material: &'s Material,
     pub cast_shadow: bool,
     pub receive_shadow: bool,
@@ -121,7 +122,7 @@ pub(crate) fn build_world(scene: &Scene) -> (World<'_>, Lights) {
         let m = worlds[id.index()];
         match &node.object {
             Object::Group => {}
-            Object::Mesh(mesh) => push_mesh(&mut world, mesh, &m, &worlds),
+            Object::Mesh(mesh) => push_mesh(&mut world, id, mesh, &m, &worlds),
             Object::Light(light) => push_light(&mut lights, light, &m),
             Object::Particles(particles) => {
                 let scale = m.x_axis.truncate().length();
@@ -192,7 +193,7 @@ pub(crate) fn push_light(lights: &mut Lights, light: &Light, m: &Mat4) {
 
 /// Adds `mesh` with the world matrix `m`. `worlds` holds the world matrices of all nodes,
 /// for the joints of skinned meshes.
-fn push_mesh<'s>(world: &mut World<'s>, mesh: &'s Mesh, m: &Mat4, worlds: &[Mat4]) {
+fn push_mesh<'s>(world: &mut World<'s>, node: NodeId, mesh: &'s Mesh, m: &Mat4, worlds: &[Mat4]) {
     let g = &*mesh.geometry;
     if g.indices.is_empty() || g.positions.is_empty() {
         return;
@@ -208,6 +209,7 @@ fn push_mesh<'s>(world: &mut World<'s>, mesh: &'s Mesh, m: &Mat4, worlds: &[Mat4
     };
     let draw = world.draws.len() as u32;
     world.draws.push(Draw {
+        node,
         material: &mesh.material,
         cast_shadow: mesh.cast_shadow,
         receive_shadow: mesh.receive_shadow,
