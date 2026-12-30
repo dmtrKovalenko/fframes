@@ -3,7 +3,8 @@ use crate::{SkiaBackend, SkiaCacheConfig, SkiaEncoderFrameRenderer, SkiaFrameExp
 use fframes::get_thread_count;
 use fframes::{
     AudioTimelineSamples, FFramesContext, FrameClaim, FrameScheduler, RenderOptions,
-    ResolvedRenderingTimeline, SegmentWriter, TextCache, Video, VideoDecodersWorker, usvgr,
+    ResolvedRenderingTimeline, SegmentDirectory, SegmentWriter, TextCache, Video,
+    VideoDecodersWorker, usvgr,
 };
 use fframes::{FFramesLogger, FFramesRendererError, FFramesRendererResult, concatenator};
 use std::path::Path;
@@ -148,14 +149,10 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
         .ok_or(FFramesRendererError::InvalidOutput)?
         .to_string_lossy()
         .into_owned();
-    let tmp_path = std::env::temp_dir().join(format!("fframes-skia-{}", uuid::Uuid::new_v4()));
-    let directory = render_options.tmp_files_directory.unwrap_or(&tmp_path);
-    if !directory.exists() {
-        std::fs::create_dir(directory)?;
-    }
+    let directory = SegmentDirectory::new(render_options.tmp_files_directory)?;
 
     let writer = SegmentWriter::new(
-        directory,
+        directory.path(),
         &extension,
         (
             ctx.current_video_size.width as i32,
@@ -364,7 +361,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
         .map_err(FFramesRendererError::ConcatChunkError)?;
     }
 
-    logger.success(output, Some(directory));
+    logger.success(output, render_options.tmp_files_directory);
     Ok(())
 }
 

@@ -1,7 +1,7 @@
 use super::{
     EncoderFrameRenderer, EncoderInput, FrameRenderer, FrameScheduler, RgbaFrameConverter,
-    SegmentWriter, VideoFrame, get_thread_count, render_backend::FFramesRenderBackend,
-    renderer_error::RenderEncodingError,
+    SegmentDirectory, SegmentWriter, VideoFrame, get_thread_count,
+    render_backend::FFramesRenderBackend, renderer_error::RenderEncodingError,
 };
 use crate::{
     AbortSignal, AudioTimelineSamples, Frame, RenderOptions, ResolvedRenderingTimeline, SvgrImages,
@@ -16,7 +16,6 @@ use std::{
 };
 use svgr::{PixmapPool, SvgrCache, tiny_skia::Color};
 use usvgr::fontdb;
-use uuid::Uuid;
 
 use super::{
     concatenator,
@@ -174,12 +173,7 @@ impl FFramesRenderBackend for CpuRenderingBackend {
             .extension()
             .ok_or(FFramesRendererError::InvalidOutput)?;
 
-        let session = Uuid::new_v4();
-        let tmp_path = std::env::temp_dir().join(format!("fframes-{session}"));
-        let directory = render_options.tmp_files_directory.unwrap_or(&tmp_path);
-        if !directory.exists() {
-            std::fs::create_dir(directory)?;
-        }
+        let directory = SegmentDirectory::new(render_options.tmp_files_directory)?;
 
         // The scheduler and segments work in output frames; `frame_offset` maps them back to
         // video frames when only a range is rendered.
@@ -195,7 +189,7 @@ impl FFramesRenderBackend for CpuRenderingBackend {
                 .min_segment_frames(ctx.time_base.fps),
         );
         let writer = SegmentWriter::new(
-            directory,
+            directory.path(),
             extension.to_string_lossy().as_ref(),
             (
                 video_size.width as i32,
@@ -331,7 +325,7 @@ impl FFramesRenderBackend for CpuRenderingBackend {
             .map_err(FFramesRendererError::ConcatChunkError)?;
         }
 
-        logger.success(output, Some(directory));
+        logger.success(output, render_options.tmp_files_directory);
         Ok(())
     }
 

@@ -12,6 +12,41 @@ use super::renderer_error::{RenderEncodingError, RenderEncodingResult};
 use super::scheduler::FrameClaim;
 use crate::RenderOptions;
 
+/// Only a directory created for this render is removed, including on early returns.
+#[doc(hidden)]
+pub struct SegmentDirectory {
+    path: PathBuf,
+    temporary: bool,
+}
+
+impl SegmentDirectory {
+    pub fn new(requested: Option<&PathBuf>) -> std::io::Result<Self> {
+        let path = requested.cloned().unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("fframes-{}", uuid::Uuid::new_v4()))
+        });
+        // Never take ownership of an existing directory, even on a name collision.
+        if requested.is_none() || !path.is_dir() {
+            std::fs::create_dir(&path)?;
+        }
+        Ok(Self {
+            path,
+            temporary: requested.is_none(),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for SegmentDirectory {
+    fn drop(&mut self) {
+        if self.temporary {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
 struct Segment {
     encoder: Encoder,
     packet: AvPacketAutoFree,
@@ -413,5 +448,24 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
         let mut finished = self.finished.into_inner().unwrap();
         finished.sort_by_key(|(segment, _)| *segment);
         Ok(finished.into_iter().map(|(_, path)| path).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_automatic_directories_are_removed() {
+        let scratch = SegmentDirectory::new(None).unwrap();
+        let dir = scratch.path().to_owned();
+        let supplied = dir.join("keep");
+        let explicit = SegmentDirectory::new(Some(&supplied)).unwrap();
+        let file = explicit.path().join("segment.mp4");
+        std::fs::write(&file, b"data").unwrap();
+        drop(explicit);
+        assert!(file.exists());
+        drop(scratch);
+        assert!(!dir.exists());
     }
 }
