@@ -720,6 +720,111 @@ window.testCanvasText = async () => {
   }
 };
 
+// The canvas must draw what the browser's SVG draws, and a video frame may
+// pass through a PNG only where the SDK warns about it.
+window.testCanvasFrames = async () => {
+  const picture = document.createElement("canvas");
+  picture.width = 320;
+  picture.height = 240;
+  const paint = picture.getContext("2d");
+  const sky = paint.createLinearGradient(0, 0, 320, 240);
+  sky.addColorStop(0, "#0af");
+  sky.addColorStop(1, "#f50");
+  paint.fillStyle = sky;
+  paint.fillRect(0, 0, 320, 240);
+  paint.fillStyle = "#fff";
+  paint.fillRect(40, 30, 60, 60);
+  const video = (attributes = "") =>
+    `<image href="fframes:shader-0" width="640" height="360" ${attributes}/>`;
+  const outlined =
+    'font-family="DM Sans" font-size="90" font-weight="500" fill="#fff" stroke="#c00" stroke-width="12"';
+  const cases = {
+    fit: video('preserveAspectRatio="xMidYMid meet"'),
+    slice: video('preserveAspectRatio="xMinYMax slice"'),
+    stretch: video('preserveAspectRatio="none"'),
+    align: video('preserveAspectRatio="xMaxYMid"'),
+    rounded: `<defs><clipPath id="c"><rect x="100" y="40" width="400" height="280" rx="60"/></clipPath></defs>${video('clip-path="url(#c)" opacity="0.7"')}`,
+    outline: `${video()}<text x="40" y="200" ${outlined} stroke-linejoin="round" paint-order="stroke">Way</text><text x="340" y="200" ${outlined}>MW</text>`,
+    group: `${video()}<g opacity="0.5" transform="rotate(8)"><rect x="60" y="40" width="300" height="160" rx="30" ry="50" fill="#093" stroke="#fff" stroke-width="14"/><circle cx="330" cy="150" r="80" fill="#fff"/></g><rect x="420" y="220" width="160" height="90" opacity="0.5" fill="#00f" stroke="#ff0" stroke-width="20"/>`,
+    strokes: `${video()}<path d="M60 300L160 60L260 300" fill="none" stroke="#fff" stroke-width="30"/><path d="M330 300L430 60L530 300" fill="none" stroke="#ff0" stroke-opacity="0.6" stroke-width="30" stroke-linecap="round" stroke-linejoin="bevel"/><path d="M565 340L590 120L615 340" fill="none" stroke="#fff" stroke-width="16"/><ellipse cx="320" cy="60" rx="90" ry="30" fill-opacity="0.4" fill="#000"/>`,
+    // The canvas cannot draw these. They become layers around the video.
+    layers: `<defs><linearGradient id="g"><stop stop-color="#f0f"/><stop offset="1" stop-color="#0f0"/></linearGradient></defs><rect width="640" height="360" fill="url(#g)"/><g transform="translate(120 60) scale(.6)"><g transform="rotate(5)">${video()}<rect x="40" y="40" width="200" height="100" fill="url(#g)"/></g></g><text x="40" y="330" font-family="DM Sans" font-size="60" fill="url(#g)">Over</text>`,
+    slow: `<filter id="b"><feGaussianBlur stdDeviation="6"/></filter>${video('filter="url(#b)"')}`,
+  };
+  const data = new Uint8Array(
+    await fetch("/font.ttf").then(response => response.arrayBuffer())
+  );
+  const info = { name: "DM Sans", weight: 500, style: "Normal" };
+  const { toDataURL } = HTMLCanvasElement.prototype;
+  const { warn } = console;
+  const report = [];
+  for (const [name, markup] of Object.entries(cases)) {
+    const project = createRenderer(
+      {
+        ...bridge,
+        get_static_audio_data_by_index: () => null,
+        get_static_font_data_by_index: i =>
+          i ? undefined : { data, info, name: "DMSans-Medium.ttf" },
+        prepare: async () => ({
+          ...meta,
+          durationInFrames: 1,
+          hasAudio: false,
+          audioMap: [],
+        }),
+        render_frame: () =>
+          `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">${markup}</svg>`,
+        take_shader_draws: () => [{ shader: "picture", uniforms: [] }],
+      },
+      { shaders: () => ({ draw: () => picture, dispose() {} }) }
+    );
+    const pictures = [];
+    let encoded = 0;
+    const warnings = [];
+    for (const renderer of ["auto", "svg"]) {
+      if (renderer === "auto") {
+        HTMLCanvasElement.prototype.toDataURL = function (...options) {
+          encoded++;
+          return toDataURL.apply(this, options);
+        };
+        console.warn = message => warnings.push(message);
+      }
+      const blob = await project
+        .render({}, { format: "webm", renderer, videoBitrate: 20_000_000 })
+        .finally(() => {
+          HTMLCanvasElement.prototype.toDataURL = toDataURL;
+          console.warn = warn;
+        });
+      const input = new Input({
+        source: new BlobSource(blob),
+        formats: ALL_FORMATS,
+      });
+      const track = await input.getPrimaryVideoTrack();
+      const { canvas } = await new CanvasSink(track).getCanvas(0);
+      pictures.push(canvas.getContext("2d").getImageData(0, 0, 640, 360).data);
+      input.dispose();
+    }
+    project.dispose();
+    // Antialiasing may differ by a step along an edge, a misplaced part does not.
+    const [auto, svg] = pictures;
+    let wrong = 0;
+    for (let i = 0; i < svg.length; i += 4)
+      if (
+        Math.max(...[0, 1, 2].map(c => Math.abs(auto[i + c] - svg[i + c]))) > 48
+      )
+        wrong++;
+    report.push(`${name}: ${wrong} pixels, ${encoded} PNG`);
+    if (wrong > 230) throw Error("Different picture. " + report.join("; "));
+    const slow = name === "slow";
+    if (
+      encoded !== Number(slow) ||
+      warnings.length !== Number(slow) ||
+      (slow && !warnings[0].includes('<image filter="url(#b)">'))
+    )
+      throw Error(`Slow path in ${name}: ${encoded} PNG, ${warnings}`);
+  }
+  return report.join("; ");
+};
+
 window.testModules = async () => {
   let initialized = false;
   let released = 0;
