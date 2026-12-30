@@ -1,6 +1,7 @@
 """Run after the editor build with Python Playwright and Chromium installed (or set CHROMIUM_PATH)."""
 
 import os
+import re
 from pathlib import Path
 from subprocess import check_output
 
@@ -79,6 +80,9 @@ with sync_playwright() as playwright:
     heading = page.get_by_role("heading", name="Host")
     host_font = heading.evaluate("node => getComputedStyle(node).fontSize")
     page.add_style_tag(path=root / "dist/fframes-editor.css")
+    # Tailwind 3 fails to build an application that imports these names.
+    css = (root / "dist/fframes-editor.css").read_text()
+    assert not re.search(r"@layer [^{;]*\b(?<!-)(base|components|utilities)\b", css)
     assert heading.evaluate("node => getComputedStyle(node).fontSize") == host_font
     assert heading.is_visible()
     page.add_script_tag(content=bundle.decode())
@@ -201,6 +205,8 @@ with sync_playwright() as playwright:
     assert page.evaluate("clocks.at(-1).nodes.size") == 0
     page.evaluate("mix.player.dispose(); mix.host.remove()")
     page.evaluate("testShaderHold()")
+    page.evaluate("testParallelLoad()")
+    page.evaluate("testFontFamily()")
     page.evaluate("testBrokenMarkup()")
     # React logs the error it hands to the player.
     assert [e.split(":")[0] for e in errors] == ["InvalidCharacterError"]

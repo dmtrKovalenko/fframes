@@ -227,6 +227,12 @@ export class BrowserRenderer<T extends object> implements VideoRenderer<T> {
     } catch (error) {
       throw panicError(error);
     }
+    // SVG attributes follow CSS, where a word of an unquoted name cannot start
+    // with a digit, as in "Inter 18pt".
+    source = source.replace(
+      /(font-family=")((?:[a-z_][\w-]*\s+)*\d[\w -]*)(?=")/gi,
+      "$1'$2'"
+    );
     if (source.includes("fframes:asset-")) {
       const project = assets(this.bridge);
       source = source.replace(

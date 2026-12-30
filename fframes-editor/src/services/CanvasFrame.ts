@@ -122,7 +122,9 @@ function paint(
         ctx.fill(new Path2D(element.getAttribute("d") ?? ""));
         return true;
       case "text": {
-        const family = element.getAttribute("font-family");
+        const family = element
+          .getAttribute("font-family")
+          ?.replace(/^'(.*)'$/, "$1");
         const weight = element.getAttribute("font-weight") ?? "normal";
         const size = Number(element.getAttribute("font-size"));
         if (

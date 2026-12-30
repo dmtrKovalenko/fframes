@@ -23,7 +23,11 @@ let ctx = await esbuild.context({
         // Keep Tailwind's reset, tokens and utility classes inside the editor.
         // Radix mounts tooltip content in a portal outside of the root.
         build.onLoad({ filter: /\/tw\.css$/ }, async ({ path }) => {
-          const css = await readFile(path, "utf8");
+          // Tailwind 3 in the host application rejects its own layer names here.
+          const css = (await readFile(path, "utf8")).replace(
+            /@layer [^{;]+/g,
+            rule => rule.replace(/[\w-]+(?=\s*(,|$))/g, "ff-$&")
+          );
           return {
             loader: "css",
             contents: `body:has(> #root > .ff-mount > .ff-studio[data-embedded=false]) { margin: 0; }

@@ -563,6 +563,41 @@ window.testMix = async () => {
   };
 };
 
+// StrictMode and pages with several players load one module at the same time.
+window.testParallelLoad = async () => {
+  let instances = 0;
+  const project = {
+    async default() {
+      await new Promise(resolve => setTimeout(resolve, 5));
+      instances++;
+    },
+    create_wasm_bridge: () => ({ ...bridge, free() {} }),
+  };
+  const load = () => loadRenderer(Promise.resolve(project));
+  const renderers = await Promise.all([load(), load()]);
+  renderers.forEach(renderer => renderer.dispose());
+  if (instances !== 1) throw Error("Started " + instances + " WASM instances");
+};
+
+// A valid family name for the native renderer, but not for an SVG attribute.
+window.testFontFamily = async () => {
+  const host = document.createElement("main");
+  host.style.cssText = "width:700px;height:520px";
+  document.body.append(host);
+  const draw = () =>
+    '<svg xmlns="http://www.w3.org/2000/svg"><text font-family="Inter 18pt">a</text></svg>';
+  const player = renderEditor(
+    { ...bridge, render_frame: draw, render_preview_frame: draw },
+    { container: host }
+  );
+  await player.ready;
+  const family = getComputedStyle(host.querySelector(".ff-preview text"));
+  if (family.fontFamily !== '"Inter 18pt"')
+    throw Error("Wrong family: " + family.fontFamily);
+  player.dispose();
+  host.remove();
+};
+
 // React cannot create an element with an invalid name.
 window.testBrokenMarkup = async () => {
   const host = document.createElement("main");

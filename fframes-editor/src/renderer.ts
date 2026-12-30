@@ -295,6 +295,20 @@ export function createRenderer<T extends object>(
   return new BrowserRenderer(bridge, options);
 }
 
+const started = new WeakMap<VideoModule["default"], Promise<unknown>>();
+
+// Overlapping calls to the generated function each start an instance and keep
+// the last one. Bridges of the others would then use the wrong memory.
+function start(module: VideoModule) {
+  let start = started.get(module.default);
+  if (!start) {
+    start = module.default();
+    started.set(module.default, start);
+    start.catch(() => started.delete(module.default));
+  }
+  return start;
+}
+
 /**
  * Load a trusted project on demand. Keep the generated JavaScript and its
  * WASM next to each other. The host controls the import, including its URL.
@@ -325,7 +339,7 @@ export async function loadRenderer<T extends object>(
   let renderer: BrowserRenderer<T> | undefined;
   try {
     const project = await module;
-    await project.default();
+    await start(project);
     bridge = project.create_wasm_bridge();
     renderer = new BrowserRenderer(bridge, options, bridge.free.bind(bridge));
     await renderer.ready;
