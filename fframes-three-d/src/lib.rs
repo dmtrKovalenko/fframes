@@ -134,7 +134,7 @@ pub use raytracing::{
     Dielectric, Optics, PathTracer, RayHit, RayScene, Sheet, SheetLayer, Spectrum, TraceBackend,
     TraceDevice, TraceError, Transmission,
 };
-pub use render::{Bloom, LinearFrame, Pixels, Renderer, ToneMapping};
+pub use render::{Bloom, Film, Halation, LinearFrame, Pixels, Renderer, ToneCurve, ToneMapping};
 pub use scene::{
     Background, Fog, Instances, Mesh, Node, NodeId, Object, Particle, Particles, Reflector, Scene,
     Skin,
