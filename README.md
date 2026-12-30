@@ -404,6 +404,8 @@ cd my-cpu-video && cargo run --release -- frame 1s
 For 2D video, the ordinary `metal` feature already supports direct rendering into
 VideoToolbox frames. On supported Apple GPUs it also writes packed YUV planes into
 shared buffers for software encoders such as x264. These paths are selected automatically.
+If VideoToolbox omits a frame, the renderer retries that segment once with the same
+settings. A second incomplete result stops the export before the segments are joined.
 
 GPU previews of transparent artwork convert premultiplied pixels to straight RGBA on an
 exact-size render target. Small or mostly empty thumbnails can use the CPU conversion
