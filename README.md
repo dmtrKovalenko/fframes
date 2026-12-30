@@ -410,6 +410,12 @@ exact-size render target. Small or mostly empty thumbnails can use the CPU conve
 to avoid an extra GPU pass. Opaque backgrounds skip the conversion. Metal previews
 on unified memory also support padded rows, including odd widths and portrait sizes.
 
+The renderer preserves the selected codec and quality settings. When libx264 is selected
+and `codec_params` is `None`, fframes uses its ultrafast preset. At 4K the scheduler
+can run more of these encoders in parallel. If memory is limited, lower
+`SkiaPipelineConfig::encoder_threads` or set `FFRAMES_NUM_THREADS` when using the default
+configuration. This keeps the same segment boundaries and codec settings.
+
 ## Requirements
 
 [Rust](https://www.rust-lang.org/learn/get-started) and, for working on the editor, [NodeJS](https://nodejs.org/en/download/).
