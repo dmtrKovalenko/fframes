@@ -124,12 +124,14 @@ pub(super) struct Light {
     axis: [f32; 4],
 }
 
-impl From<&LightInfo> for Light {
-    fn from(light: &LightInfo) -> Self {
+impl Light {
+    fn new(light: &LightInfo, shadows: &[(Vec3, crate::Shadow)]) -> Self {
         let mut result = Self::zeroed();
         let kind = match light.kind {
             LightKind::Directional { direction, shadow } => {
-                result.direction = direction.extend(f32::from(shadow.is_some())).to_array();
+                result.direction = direction
+                    .extend(shadow.map_or(0., |i| shadows[i].1.strength.clamp(0., 1.)))
+                    .to_array();
                 0.
             }
             LightKind::Point {
@@ -398,7 +400,12 @@ impl Data {
                 )
             })
             .collect();
-        let mut lights: Vec<_> = scene.lights.direct.iter().map(Light::from).collect();
+        let mut lights: Vec<_> = scene
+            .lights
+            .direct
+            .iter()
+            .map(|l| Light::new(l, &scene.lights.shadow_casters))
+            .collect();
         let mut config = Config::zeroed();
         let count = if native { triangles.len() } else { nodes.len() };
         config.counts = [count as u32, lights.len() as u32, 0, NONE];

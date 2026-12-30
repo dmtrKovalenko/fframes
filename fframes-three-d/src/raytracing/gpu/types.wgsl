@@ -82,8 +82,9 @@ fn vmin(v: vec3f) -> f32 { return min(v.x, min(v.y, v.z)); }
 fn sq(x: f32) -> f32 { return x*x; }
 
 fn accepts(m: Material, front: bool, shadow: bool) -> bool {
-    return (m.state.y == 2u || front == (m.state.y == 0u)) &&
-           (!shadow || (m.state.z & CAST) != 0u);
+    // Both sides cast shadows, as in the shadow map of the rasterizer.
+    if shadow { return (m.state.z & CAST) != 0u; }
+    return m.state.y == 2u || front == (m.state.y == 0u);
 }
 
 struct Rng { pixel: u32, index: u32, dimension: u32 }

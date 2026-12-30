@@ -178,7 +178,8 @@ impl<'s> RayScene<'s> {
             } else {
                 let a = (Vec3A::from(node.bounds.min) - origin) * inverse;
                 let b = (Vec3A::from(node.bounds.max) - origin) * inverse;
-                a.min(b).max_element().max(ray.min) <= a.max(b).min_element().min(ray.max)
+                let far = a.max(b).min_element() * SLAB_ERROR;
+                a.min(b).max_element().max(ray.min) <= far.min(ray.max)
             };
             if node.first == u32::MAX && !inside {
                 index = node.end as usize;
@@ -197,7 +198,13 @@ impl<'s> RayScene<'s> {
                 let [a, b, c] = tri.v;
                 let pos = &self.world.streams.pos;
                 let points = [pos[a as usize], pos[b as usize], pos[c as usize]];
-                if let Some(hit) = projection.intersect(ray, points, draw.material.side, triangle) {
+                // Both sides cast shadows, as in the shadow map of the rasterizer.
+                let side = if query == Query::Closest {
+                    draw.material.side
+                } else {
+                    Side::Double
+                };
+                if let Some(hit) = projection.intersect(ray, points, side, triangle) {
                     if query == Query::AnyShadow {
                         return Some(hit);
                     }
@@ -209,6 +216,10 @@ impl<'s> RayScene<'s> {
         closest
     }
 }
+
+/// Widens the far side of a box by the rounding of the slab test, so that a grazing ray
+/// does not miss a triangle on the edge of its box.
+const SLAB_ERROR: f32 = 1. + 4. * f32::EPSILON;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Query {
@@ -234,7 +245,7 @@ fn intersects_parallel(ray: Ray, inverse: Vec3, bounds: Aabb) -> bool {
             let a = (bounds.min[axis] - ray.origin[axis]) * inverse[axis];
             let b = (bounds.max[axis] - ray.origin[axis]) * inverse[axis];
             near = near.max(a.min(b));
-            far = far.min(a.max(b));
+            far = far.min(a.max(b) * SLAB_ERROR);
         } else if ray.origin[axis] < bounds.min[axis] || ray.origin[axis] > bounds.max[axis] {
             return false;
         }
