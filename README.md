@@ -206,6 +206,10 @@ pass `--native-rays` after `--`. On macOS, add `videotoolbox` for H.264 output.
 Replace `--scale 0.5` with `--scale 3` and `frame 2s` with `render -o paper.mp4` for the
 six-second 4K clip. See the [path tracing guide](fframes-three-d/src/raytracing/README.md).
 
+The [workspace binary](examples/paper-light) renders the same scene for the visual tests.
+Run `just e2e cpu --example paper-light` to compare the boat at [2 seconds](e2e/snapshots/paper-light/2s.png)
+and [4 seconds](e2e/snapshots/paper-light/4s.png). Use `skia-cpu` or `gpu` to check the Skia backends.
+
 #### [arm](examples/arm)
 
 In this 37-second GPU-rendered 3D short, a robot spells fframes, drops a letter and picks it up again.

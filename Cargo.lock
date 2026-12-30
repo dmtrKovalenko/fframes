@@ -2957,6 +2957,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "paper-light"
+version = "1.5.0"
+dependencies = [
+ "fframes",
+ "fframes_skia_renderer",
+]
+
+[[package]]
 name = "parking_lot"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

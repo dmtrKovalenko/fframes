@@ -38,6 +38,7 @@ members = [
     "examples/conference-splash-screen/editor/editor-bridge",
     "examples/teej-podcast",
     "examples/teej-podcast/editor/editor-bridge",
+    "examples/paper-light",
     "examples/pixel-memory",
     "examples/pixel-memory/editor/editor-bridge",
     "examples/shaders",
