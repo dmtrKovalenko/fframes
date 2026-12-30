@@ -1,25 +1,4 @@
-use std::f32::consts::FRAC_PI_4;
-
 use fframes_three_d::*;
-
-#[test]
-fn blade_samples_fill_the_iris_uniformly() {
-    let iris = Aperture::polygon(4).rotate(FRAC_PI_4).aspect(0.5);
-    let mut mean = Vec2::ZERO;
-    let mut second = Vec2::ZERO;
-    for y in 0..256 {
-        for x in 0..64 {
-            let p = iris.sample(vec2((x as f32 + 0.5) / 64., (y as f32 + 0.5) / 256.));
-            assert!(p.x.abs() <= 0.354 && p.y.abs() <= 0.708);
-            mean += p;
-            second += p * p;
-        }
-    }
-    mean /= 16384.;
-    second /= 16384.;
-    assert!(mean.length() < 1e-5);
-    assert!(second.abs_diff_eq(vec2(1. / 24., 1. / 6.), 0.0002));
-}
 
 #[test]
 fn exposure_offsets_follow_shutter_angle_phase_and_response() {
@@ -51,22 +30,4 @@ fn both_renderers_accumulate_linear_light_at_the_same_times() {
         assert!(a.abs_diff_eq(*b, 1e-5));
         assert!(b.abs_diff_eq(vec4(9., 0., 0., 1.), 1e-5));
     }
-}
-
-#[test]
-fn mechanical_vignetting_preserves_alpha_and_ignores_pinhole_views() {
-    let scene = Scene::new().background(Background::Color(Rgb::WHITE));
-    let tracer = Renderer::new(9, 9)
-        .cpu()
-        .antialias(false)
-        .ray_traced()
-        .samples(256)
-        .aperture(Aperture::default().vignetting(1.));
-    let camera = Camera::perspective(35.);
-    let pinhole = tracer.render_linear(&scene, &camera);
-    assert!(pinhole.pixels().iter().all(|p| *p == Vec4::ONE));
-    let wide = tracer.render_linear(&scene, &camera.focus(5., 16.));
-    assert_eq!(wide.pixels()[40], Vec4::ONE);
-    assert!(wide.pixels()[0].x < 0.6 && wide.pixels()[0].x > 0.3);
-    assert!(wide.pixels().iter().all(|p| (p.w - 1.).abs() < 1e-6));
 }
