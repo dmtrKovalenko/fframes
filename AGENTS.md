@@ -630,7 +630,7 @@ svgr!(<image href={layer.href()} x="0" y="0" width="1920" height="1080" />)
   may outlive the backend context (`SkiaVulkanCtx`); they hold the GPU memory until then.
 - Every Skia context then submits to the wgpu queue. The queue orders a layer before the
   frame that samples it. Submit only with `gpu.submit`, which holds the backend's queue lock.
-- The tiny-skia CPU backend needs pixels. Exports and CLI previews select the
+- The tiny-skia CPU backend needs pixels. Exports, the CLI and the native player select the
   backend on each worker. For a standalone `Previewer`, pass
   `.with_svgr_rasterizer(backend.svgr_rasterizer())` so another active device cannot take over.
 
