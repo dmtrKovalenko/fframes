@@ -1,7 +1,4 @@
-use rayon::prelude::*;
-
-use crate::render::shutter_offsets;
-use crate::{Camera, LinearFrame, Pixels, Renderer, Scene};
+use crate::{Aperture, Camera, LinearFrame, Pixels, Renderer, Scene, Shutter};
 
 use super::{RayScene, TraceError};
 
@@ -58,6 +55,7 @@ pub struct PathTracer {
     pub(super) seed: u32,
     pub(super) first: u32,
     pub(super) sun_radius: f32,
+    pub(super) aperture: Aperture,
 }
 
 impl Renderer {
@@ -76,6 +74,7 @@ impl Renderer {
             seed: 0,
             first: 0,
             sun_radius: 0.,
+            aperture: Aperture::default(),
         }
     }
 }
@@ -118,6 +117,13 @@ impl PathTracer {
     /// At zero, the camera sees emission and explicit lights only.
     pub fn bounces(mut self, count: u32) -> Self {
         self.bounces = count.min(32);
+        self
+    }
+
+    /// Sets the shape of out-of-focus highlights. Has no effect on a
+    /// pinhole or orthographic camera.
+    pub fn aperture(mut self, aperture: Aperture) -> Self {
+        self.aperture = aperture;
         self
     }
 
@@ -192,34 +198,33 @@ impl PathTracer {
         ))
     }
 
-    /// Samples motion and focus together. The closure gets a centered offset
-    /// in `-0.5..0.5`, as in [`Renderer::render_motion_blur`]. Only the current
-    /// pose and a running average are kept, regardless of shutter sample count.
-    pub fn render_motion_blur_linear(
+    /// Traces an exposure with a custom shutter. Offsets are in frames.
+    /// Each pose gets a distinct range of path samples. Only the running
+    /// average and the current pose are kept in memory.
+    pub fn render_exposure(
         &self,
+        shutter: Shutter,
         moments: usize,
         mut moment: impl FnMut(f32) -> (Scene, Camera),
     ) -> LinearFrame {
-        let mut offsets = shutter_offsets(moments);
-        let mut average = {
-            let (scene, camera) = moment(offsets.next().unwrap_or_default());
-            self.render_linear(&scene, &camera)
-        };
         let mut pass = self.clone();
-        for (index, offset) in offsets.enumerate() {
-            pass.first = pass.first.wrapping_add(self.samples);
+        shutter.integrate(moments, |index, offset| {
+            pass.first = self
+                .first
+                .wrapping_add(self.samples.wrapping_mul(index as u32));
             let (scene, camera) = moment(offset);
-            let next = pass.render_linear(&scene, &camera);
-            let weight = 1. / (index + 2) as f32;
-            average
-                .pixels_mut()
-                .par_iter_mut()
-                .zip(next.pixels())
-                .for_each(|(a, b)| {
-                    *a += (*b - *a) * weight;
-                });
-        }
-        average
+            pass.render_linear(&scene, &camera)
+        })
+    }
+
+    /// Samples motion and focus together. The closure gets a centered offset
+    /// in `-0.5..0.5`, as in [`Renderer::render_motion_blur`].
+    pub fn render_motion_blur_linear(
+        &self,
+        moments: usize,
+        moment: impl FnMut(f32) -> (Scene, Camera),
+    ) -> LinearFrame {
+        self.render_exposure(Shutter::new(360.), moments, moment)
     }
 
     /// Renders a moving scene for use in an SVG frame.

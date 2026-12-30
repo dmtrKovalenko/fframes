@@ -20,6 +20,7 @@ struct Config {
     right: vec4f,      // direction, focus distance
     up: vec4f,         // direction, antialias
     frame: vec4f,      // half size, lens shift
+    aperture: vec4f,   // blades, angle, aspect, vignetting
     lens: vec4f,       // near, far, cone spread, accumulated samples
     background: vec4f,
     ambient: vec4f,

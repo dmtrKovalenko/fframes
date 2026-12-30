@@ -27,6 +27,7 @@ pub(super) struct Config {
     right: [f32; 4],
     up: [f32; 4],
     frame: [f32; 4],
+    aperture: [f32; 4],
     pub lens: [f32; 4],
     background: [f32; 4],
     ambient: [f32; 4],
@@ -60,6 +61,13 @@ impl Config {
             rays.half_size.y,
             rays.shift.x,
             rays.shift.y,
+        ];
+        let iris = tracer.aperture;
+        self.aperture = [
+            f32::from(iris.blades),
+            iris.angle,
+            iris.aspect,
+            iris.vignetting,
         ];
         self.lens = [
             rays.clip.x,
