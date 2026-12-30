@@ -56,6 +56,12 @@ impl Sampler {
         (value >> 8) as f32 * (1. / 16_777_216.)
     }
 
+    /// Cycles the three wavelength samples at each pixel. Different pixels
+    /// begin the cycle on different channels.
+    pub fn channel(&self) -> usize {
+        ((self.pixel % 3 + self.index % 3) % 3) as usize
+    }
+
     pub fn pair(&mut self) -> Vec2 {
         Vec2::new(self.next(), self.next())
     }

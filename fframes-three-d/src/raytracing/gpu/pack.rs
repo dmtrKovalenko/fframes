@@ -21,6 +21,7 @@ pub(super) struct Config {
     pub size: [u32; 4],
     pub pass: [u32; 4],
     pub counts: [u32; 4],
+    options: [u32; 4],
     origin: [f32; 4],
     forward: [f32; 4],
     right: [f32; 4],
@@ -95,6 +96,7 @@ pub(super) struct Material {
     state: [u32; 4],
     maps: [u32; 4],
     factors: [f32; 4],
+    glass: [f32; 4],
 }
 
 #[repr(C)]
@@ -203,7 +205,7 @@ impl Atlas {
         index
     }
 
-    fn material(&mut self, draw: &Draw<'_>) -> Material {
+    fn material(&mut self, draw: &Draw<'_>, volume: Option<crate::Dielectric>) -> Material {
         let m = draw.material;
         let mut map =
             |texture: &Option<Arc<Texture>>| self.texture(texture.as_ref().filter(|_| draw.has_uv));
@@ -237,7 +239,13 @@ impl Atlas {
                 map(&m.metal_rough_map),
                 map(&m.normal_map),
             ],
-            factors: [m.normal_scale, 0., 0., 0.],
+            factors: [m.normal_scale, volume.map_or(0., |v| v.dispersion), 0., 0.],
+            glass: volume.map_or([0.; 4], |v| {
+                v.absorption
+                    .max(Vec3::ZERO)
+                    .extend(v.ior.clamp(1., 4.))
+                    .to_array()
+            }),
         }
     }
 
@@ -317,11 +325,17 @@ impl Data {
             (triangles, nodes)
         };
         let mut atlas = Atlas::new();
-        let materials = world.draws.iter().map(|d| atlas.material(d)).collect();
+        let materials = world
+            .draws
+            .iter()
+            .enumerate()
+            .map(|(i, d)| atlas.material(d, scene.volume(i as u32)))
+            .collect();
         let mut lights: Vec<_> = scene.lights.direct.iter().map(Light::from).collect();
         let mut config = Config::zeroed();
         let count = if native { triangles.len() } else { nodes.len() };
         config.counts = [count as u32, lights.len() as u32, 0, NONE];
+        config.options[0] = u32::from(scene.filtered_shadows);
         config.ambient = scene.lights.ambient.extend(0.).to_array();
         let (sky, ground) = scene.lights.hemisphere.unwrap_or_default();
         config.sky = sky.extend(0.).to_array();

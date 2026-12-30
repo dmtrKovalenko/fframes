@@ -14,6 +14,7 @@ struct Config {
     size: vec4u,       // width, height, first tile row, rows
     samples: vec4u,    // first sample, count, bounces, seed
     counts: vec4u,     // hierarchy size, lights, studio boxes, panorama index
+    options: vec4u,    // colored shadows
     origin: vec4f,     // position, orthographic
     forward: vec4f,    // direction, aperture radius
     right: vec4f,      // direction, focus distance
@@ -40,7 +41,8 @@ struct Material {
     surface: vec4f, // metalness, roughness, coat, coat roughness
     state: vec4u,   // shading, side, flags, occlusion map
     maps: vec4u,    // base, emission, metal-roughness, normal
-    factors: vec4f,
+    factors: vec4f, // normal strength, dispersion
+    glass: vec4f,   // absorption per meter, index of refraction
 }
 struct Light {
     color: vec4f,

@@ -7,10 +7,12 @@ mod cpu;
 mod error;
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 mod gpu;
+mod optics;
 mod sampling;
 mod tracer;
 
 pub use error::TraceError;
+pub use optics::{Dielectric, Optics};
 pub use tracer::{PathTracer, TraceBackend, TraceDevice};
 
 use std::sync::OnceLock;
@@ -62,6 +64,7 @@ pub struct RayHit {
 pub struct RayScene<'s> {
     scene: &'s Scene,
     lights: Lights,
+    filtered_shadows: bool,
     world: World<'s>,
     bvh: OnceLock<Bvh>,
     #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
@@ -75,7 +78,14 @@ impl<'s> RayScene<'s> {
     /// structure on first use. Native ray queries never need the CPU hierarchy.
     pub fn new(scene: &'s Scene) -> Self {
         let (world, lights) = prepare::build_world(scene);
+        let filtered_shadows = world.draws.iter().any(|d| {
+            d.cast_shadow
+                && (d.material.is_blended()
+                    || d.material.shading == crate::Shading::ShadowCatcher
+                    || scene[d.node].optics.is_some())
+        });
         Self {
+            filtered_shadows,
             scene,
             lights,
             world,
@@ -94,14 +104,15 @@ impl<'s> RayScene<'s> {
     /// Closest geometric hit in the inclusive interval of `ray`. Respects
     /// material sides. Textures, opacity and shadow settings do not affect picking.
     pub fn hit(&self, ray: Ray) -> Option<RayHit> {
-        let intersection = self.trace(ray, false)?;
+        let intersection = self.trace(ray, Query::Closest)?;
         Some(self.surface(ray, intersection))
     }
 
     /// Whether a shadow-casting mesh intersects the ray segment. This geometric
-    /// test treats even a transparent surface as a blocker.
+    /// test treats even a transparent surface as a blocker. For filtered light
+    /// through transparent blockers, use [`Self::transmittance`].
     pub fn occluded(&self, ray: Ray) -> bool {
-        self.trace(ray, true).is_some()
+        self.trace(ray, Query::AnyShadow).is_some()
     }
 
     fn surface(&self, ray: Ray, hit: Intersection) -> RayHit {
@@ -132,7 +143,7 @@ impl<'s> RayScene<'s> {
         }
     }
 
-    fn trace(&self, mut ray: Ray, shadow: bool) -> Option<Intersection> {
+    fn trace(&self, mut ray: Ray, query: Query) -> Option<Intersection> {
         if !(ray.origin.is_finite()
             && ray.direction.is_finite()
             && ray.direction != Vec3::ZERO
@@ -160,12 +171,12 @@ impl<'s> RayScene<'s> {
             for &triangle in &hierarchy.order[node.first as usize..node.end as usize] {
                 let tri = self.world.tris[triangle as usize];
                 let draw = &self.world.draws[tri.draw as usize];
-                if shadow && !draw.cast_shadow {
+                if query != Query::Closest && !draw.cast_shadow {
                     continue;
                 }
                 let points = tri.v.map(|i| self.world.streams.pos[i as usize]);
                 if let Some(hit) = projection.intersect(ray, points, draw.material.side, triangle) {
-                    if shadow {
+                    if query == Query::AnyShadow {
                         return Some(hit);
                     }
                     ray.max = hit.distance;
@@ -175,6 +186,13 @@ impl<'s> RayScene<'s> {
         }
         closest
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Query {
+    Closest,
+    AnyShadow,
+    ClosestShadow,
 }
 
 #[derive(Clone, Copy)]
