@@ -17,8 +17,8 @@
 //! use the same shading. On average, a GPU frame differs from the CPU frame by less than
 //! one 8-bit step. Without a usable GPU, the CPU renders.
 //!
-//! A backend can share its GPU, see `fframes::shared_gpu`. The Skia Vulkan backend does
-//! this with its `wgpu` feature. [`Renderer::render`] then renders on that device into a
+//! Skia can share its GPU with `metal-wgpu` on Metal or `wgpu` on Vulkan.
+//! See `fframes::shared_gpu`. [`Renderer::render`] then renders on that device into a
 //! texture that Skia draws. The 3D image stays on the GPU until the encoder.
 //!
 //! A texture can show fframes content: [`Texture::from_image`] of
@@ -27,6 +27,26 @@
 //! svgr image stays a texture too, and the GPU makes its mipmap levels.
 //!
 //! Units are meters and radians. Colors as hex numbers or `&str` are sRGB.
+//!
+//! For a physical camera, [`Lens::camera`] sets the field of view and depth of field
+//! from the focal length, sensor height, f-stop and focus distance. [`Camera::compose`]
+//! places a world point anywhere in the frame. [`Camera::rays`] reverses the projection.
+//!
+//! # Path tracing
+//!
+//! [`Renderer::ray_traced`] renders the same mesh scene with secondary rays for
+//! reflections, transmission, shadows and indirect light. It returns an image
+//! for the same SVG layer. See [`raytracing`] for backend selection, setup and
+//! a complete example of printing a linear frame.
+//!
+//! | Shot | API |
+//! | --- | --- |
+//! | Focus and lens shift | [`Lens`], [`Camera::compose`], [`Aperture`] |
+//! | Shutter timing and motion blur | [`Shutter`], [`PathTracer::render_exposure`] |
+//! | Paper, thin ink layers, glass and water | [`Optics`], [`SheetLayer`], [`Spectrum`] |
+//! | Surface relief | [`Texture::from_height`], [`Geometry::displacement_map`] |
+//! | Soft boxes and focused light | [`Node::rect_light`], [`CausticPass`] |
+//! | Reconstruction and grading | [`GuidePass`], [`Denoiser`], [`LinearFrame`], [`Film`] |
 //!
 //! # Example
 //!
@@ -99,13 +119,16 @@ mod animation;
 mod camera;
 mod color;
 mod environment;
+mod exposure;
 mod geometry;
 mod gltf;
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 mod gpu;
+mod lens;
 mod light;
 mod material;
 pub mod math;
+pub mod raytracing;
 mod render;
 mod scene;
 mod texture;
@@ -114,14 +137,21 @@ pub use animation::{AnimationClip, Channel, Interpolation, Keyframes};
 pub use camera::{Camera, Focus};
 pub use color::Rgb;
 pub use environment::{Environment, EnvironmentMap, SoftBox, Studio};
+pub use exposure::{Aperture, Shutter};
 pub use geometry::{
     Geometry, Glyph, GlyphShapes, MorphTarget, Shape, SkinWeights, StlError, TextError,
 };
 pub use gltf::{Model, ModelError, ModelInstance};
+pub use lens::{CameraRays, Lens, Ray};
 pub use light::{DirectionalLight, Light, PointLight, Shadow, SpotLight};
 pub use material::{Blending, Material, Shading, Side};
 pub use math::{Aabb, Mat3, Mat4, Quat, Vec2, Vec3, Vec4, deg, euler, euler_deg, vec2, vec3, vec4};
-pub use render::{Bloom, Pixels, Renderer, ToneMapping};
+pub use raytracing::{
+    CausticPass, Denoiser, Dielectric, GuideFrame, GuidePass, LightMap, Motion, Optics, PathTracer,
+    RayHit, RayScene, Sheet, SheetLayer, Spectrum, SurfaceGuide, TraceBackend, TraceDevice,
+    TraceError, Transmission,
+};
+pub use render::{Bloom, Film, Halation, LinearFrame, Pixels, Renderer, ToneCurve, ToneMapping};
 pub use scene::{
     Background, Fog, Instances, Mesh, Node, NodeId, Object, Particle, Particles, Reflector, Scene,
     Skin,

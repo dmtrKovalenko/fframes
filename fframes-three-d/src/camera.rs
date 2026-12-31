@@ -150,7 +150,16 @@ impl Camera {
 
     /// The unit direction to the right of the image.
     pub fn right(&self) -> Vec3 {
-        self.forward().cross(self.up).normalize_or(Vec3::X)
+        let forward = self.forward();
+        forward.cross(self.up).try_normalize().unwrap_or_else(|| {
+            // Even with a parallel up vector, keep a complete orthonormal basis.
+            if forward.y.abs() > 0.99 {
+                let right = Vec3::X - forward.x * forward;
+                right.normalize()
+            } else {
+                forward.cross(Vec3::Y).normalize()
+            }
+        })
     }
 
     /// The unit up direction of the image, after roll.

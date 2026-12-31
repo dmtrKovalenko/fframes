@@ -6,6 +6,8 @@ use fframes::{
 };
 use skia_safe::{AlphaType, ColorType, ImageInfo, Surface, gpu};
 
+#[cfg(feature = "metal")]
+mod metal_planes;
 mod planes;
 #[cfg(all(target_os = "macos", feature = "metal"))]
 pub(crate) mod videotoolbox;
@@ -165,22 +167,14 @@ impl ContextQueue {
         info: &ImageInfo,
         pixels: &mut [u8],
     ) -> FFramesRendererResult<()> {
-        // A reader copies the bytes of the surface as they are.
-        if let (Some(reader), Some(gpu)) = (self.reader.as_mut(), gpu)
-            && surface.image_info().color_type() == info.color_type()
-        {
-            return reader.read(gpu, surface, pixels);
-        }
-
-        // Skia submits and waits for the GPU in one call, the queue is busy for all of it.
-        let _queue = lock_queue(self.lock.as_ref());
-        if surface.read_pixels(info, pixels, info.min_row_bytes(), (0, 0)) {
-            Ok(())
-        } else {
-            Err(FFramesRendererError::Skia(
-                "failed to read pixels from the Skia surface".to_owned(),
-            ))
-        }
+        crate::frame_renderer::read_surface(
+            gpu,
+            surface,
+            info,
+            pixels,
+            self.lock.as_ref(),
+            self.reader.as_deref_mut(),
+        )
     }
 }
 
@@ -188,7 +182,7 @@ enum Target {
     Hardware(Box<dyn HardwareFrameTarget>),
     Planes {
         surface: Surface,
-        exporter: planes::PlaneExporter,
+        exporter: Box<planes::PlaneExporter>,
     },
     Rgba {
         surface: Surface,
@@ -198,9 +192,38 @@ enum Target {
 
 /// A frame as it leaves the GPU thread.
 pub(crate) enum Rendered {
-    Frame(VideoFrame),
+    Frame(SubmittedFrame),
     /// Premultiplied RGBA that still has to be converted, which the encoder threads do.
     Rgba(Vec<u8>),
+}
+
+pub(crate) struct SubmittedFrame {
+    // Dropped before the frame, including on pipeline cancellation.
+    #[cfg(feature = "metal")]
+    completion: Option<metal_planes::Completion>,
+    frame: VideoFrame,
+}
+
+impl From<VideoFrame> for SubmittedFrame {
+    fn from(frame: VideoFrame) -> Self {
+        Self {
+            #[cfg(feature = "metal")]
+            completion: None,
+            frame,
+        }
+    }
+}
+
+impl SubmittedFrame {
+    // Only Metal can report a GPU submission error here. Keep one interface for all backends.
+    #[cfg_attr(not(feature = "metal"), allow(clippy::unnecessary_wraps))]
+    pub(crate) fn wait(self) -> FFramesRendererResult<VideoFrame> {
+        #[cfg(feature = "metal")]
+        if let Some(completion) = self.completion {
+            completion.wait()?;
+        }
+        Ok(self.frame)
+    }
 }
 
 /// Skia as a `fframes::EncoderFrameRenderer`: draws frames on one GPU context and returns
@@ -246,12 +269,23 @@ impl<'b> SkiaEncoderFrameRenderer<'b> {
         } else {
             // Scaled renders (`scale_resolution`) need a surface of the output size, not
             // the one the backend was created with.
+            #[cfg(feature = "metal")]
+            let metal = backend.metal_backend();
+            #[cfg(feature = "metal")]
+            let context = match metal {
+                Some(metal) => {
+                    metal.surface_context(width, height, mode == SkiaFrameExport::CpuConversion)?
+                }
+                None => crate::context_with_size(backend, width, height)?,
+            };
+            #[cfg(not(feature = "metal"))]
+            let context = crate::context_with_size(backend, width, height)?;
             let SkiaContext {
                 surface,
                 mut gpu,
                 queue_lock,
                 reader,
-            } = crate::context_with_size(backend, width, height)?;
+            } = context;
             let exporter = match gpu.as_mut() {
                 Some(gpu) if mode != SkiaFrameExport::CpuConversion => planes::PlaneExporter::new(
                     gpu,
@@ -259,13 +293,17 @@ impl<'b> SkiaEncoderFrameRenderer<'b> {
                     input.color_matrix,
                     width,
                     height,
-                )
-                .and_then(Result::ok),
+                    #[cfg(feature = "metal")]
+                    metal.map(crate::metal::SkiaMetalCtx::command_queue),
+                ),
                 _ => None,
             };
 
             let target = match exporter {
-                Some(exporter) => Target::Planes { surface, exporter },
+                Some(exporter) => Target::Planes {
+                    surface,
+                    exporter: Box::new(exporter),
+                },
                 None => Target::Rgba {
                     surface,
                     // Always read back as RGBA regardless of the surface's native (often
@@ -321,6 +359,19 @@ impl<'b> SkiaEncoderFrameRenderer<'b> {
         &mut self,
         tree: &usvgr::Tree,
         background: skia_safe::Color,
+        asynchronous: bool,
+        rgba_buffer: impl FnOnce(usize) -> Vec<u8>,
+    ) -> FFramesRendererResult<Rendered> {
+        crate::with_autorelease_pool(|| {
+            self.render_frame(tree, background, asynchronous, rgba_buffer)
+        })
+    }
+
+    fn render_frame(
+        &mut self,
+        tree: &usvgr::Tree,
+        background: skia_safe::Color,
+        asynchronous: bool,
         rgba_buffer: impl FnOnce(usize) -> Vec<u8>,
     ) -> FFramesRendererResult<Rendered> {
         let (width, height) = (self.width, self.height);
@@ -346,15 +397,15 @@ impl<'b> SkiaEncoderFrameRenderer<'b> {
                     .as_mut()
                     .expect("hardware targets are created on a GPU context");
                 draw(target.begin_frame(gpu)?)?;
-                target.finish_frame(gpu).map(Rendered::Frame)
+                target
+                    .finish_frame(gpu)
+                    .map(|frame| Rendered::Frame(frame.into()))
             }
             Target::Planes { surface, exporter } => {
                 draw(surface)?;
-                exporter.convert(surface)?;
-
-                let (gpu, queue) = (self.gpu.as_mut(), &mut self.queue);
+                let gpu = self.gpu.as_mut().expect("plane conversion needs a GPU");
                 exporter
-                    .read_back(|planes, info, pixels| queue.read(gpu, planes, info, pixels))
+                    .export(surface, gpu, &mut self.queue, asynchronous)
                     .map(Rendered::Frame)
             }
             Target::Rgba { surface, info } => {
@@ -398,8 +449,8 @@ impl EncoderFrameRenderer for SkiaEncoderFrameRenderer<'_> {
         let background =
             skia_safe::Color::from_argb(background.a, background.r, background.g, background.b);
 
-        match self.render(tree, background, |size| vec![0; size])? {
-            Rendered::Frame(frame) => Ok(frame),
+        match self.render(tree, background, false, |size| vec![0; size])? {
+            Rendered::Frame(frame) => frame.wait(),
             Rendered::Rgba(pixels) => {
                 let encoding_error = |err| FFramesRendererError::from_chunk(0, err);
                 if self.converter.is_none() {
