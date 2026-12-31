@@ -287,13 +287,18 @@ impl Presenter {
                 bar.flash(canvas, center, pixel_scale, progress, playing);
             }
 
+            let mut copy_button = None;
             if let Some(ui) = studio_layout.as_mut() {
                 canvas.save();
                 canvas.scale((pixel_scale, pixel_scale));
                 if studio > 0. {
                     let (dx, dy) = ui.closed_offset();
+                    let offset = (dx * (1. - studio), dy * (1. - studio));
+                    if review.feedback_until().is_some() {
+                        copy_button = ui.copy_button(review).map(|rect| rect.with_offset(offset));
+                    }
                     canvas.save();
-                    canvas.translate((dx * (1. - studio), dy * (1. - studio)));
+                    canvas.translate(offset);
                     ui.draw(canvas, bar, controls, model, scroll, review);
                     canvas.restore();
                 }
@@ -308,10 +313,14 @@ impl Presenter {
             if !review.is_open() {
                 bar.draw(canvas, layout, controls);
             }
-            if review.is_open() || review.animating(controls.motion.now) {
+            if review.is_open()
+                || review.animating(controls.motion.now)
+                || review.feedback_until().is_some()
+            {
                 canvas.save();
                 canvas.scale((pixel_scale, pixel_scale));
                 review.draw(canvas, bar, bounds, displayed_frame, controls.motion.now);
+                review.draw_copy_feedback(canvas, bar, bounds, copy_button);
                 canvas.restore();
             }
         })

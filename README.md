@@ -376,9 +376,13 @@ window is open. The event starts with `"event":"fframes.review"`, `text` and `fr
 If present, `image_path` comes next so the agent can open the drawing right away.
 
 After the first submission, click **Copy all** above the timeline or use
-`Cmd/Ctrl+Shift+C` to copy every submitted comment for an agent. The clipboard
-always contains the JSON lines in submission order, including marks and comments from
-other scenes. Unsent drafts stay out of the export.
+`Cmd/Ctrl+Shift+C` to copy every submitted comment for an agent. When the button is
+hidden or covered, the preview briefly shows **Copied all** or **Copy failed** over the picture.
+On success, the clipboard contains the JSON lines in submission order, including marks
+and comments from other scenes. Unsent drafts stay out of the export, even when text
+is selected. Before the first submission, the shortcut leaves the clipboard unchanged.
+Outside a draft, `Cmd/Ctrl+C` also copies all submitted comments. In a draft it copies
+only selected text and leaves the clipboard unchanged when nothing is selected.
 Comments live in memory until the window closes. An agent running a [live review](skills/fframes-video/SKILL.md#follow-live-preview-comments)
 should keep reading stdout until the preview exits and process the last lines on exit.
 Submitting a comment does not start a new agent turn.

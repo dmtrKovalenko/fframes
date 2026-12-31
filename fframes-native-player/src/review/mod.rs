@@ -3,6 +3,7 @@
 mod anchor;
 mod attachment;
 mod editor;
+mod feedback;
 mod output;
 mod playback;
 mod view;
@@ -441,10 +442,9 @@ impl Review {
         }
         if command
             && matches!(key, Key::Character("C" | "c"))
-            && (mods.shift_key() || !self.editing() || self.editor.selection().is_empty())
-            && !self.comments.is_empty()
+            && (mods.shift_key() || !self.editing())
         {
-            return Some(Action::CopyAll);
+            return (!self.comments.is_empty()).then_some(Action::CopyAll);
         }
         if let Mode::Sent(i) = self.mode {
             return match key {
@@ -776,11 +776,31 @@ mod tests {
     }
 
     #[test]
+    fn copy_all_before_first_submission_leaves_selected_draft_private() {
+        let mut review = draft();
+        review.commit("unsent");
+        review.key(Key::Character("a"), None, ModifiersState::SUPER);
+        for command in [ModifiersState::CONTROL, ModifiersState::SUPER] {
+            assert_eq!(
+                review.key(Key::Character("C"), None, command | ModifiersState::SHIFT),
+                None
+            );
+            assert_eq!(review.editor.selection(), 0..6);
+            assert!(review.clipboard.is_none());
+            assert!(review.feedback.is_none());
+        }
+    }
+
+    #[test]
     fn copy_all_matches_stdout_across_frames_and_excludes_the_draft() {
         let mut review = draft();
         let mut out = Output::default();
-        let command = ModifiersState::SUPER;
-        assert_eq!(review.key(Key::Character("c"), None, command), None);
+        let plain_copy = |review: &mut Review, expected| {
+            for command in [ModifiersState::CONTROL, ModifiersState::SUPER] {
+                assert_eq!(review.key(Key::Character("c"), None, command), expected);
+            }
+        };
+        plain_copy(&mut review, None);
         review.commit("First\nline");
         review.press(Point::new(300., 200.), false);
         review.move_to(Some(Point::new(340., 210.)));
@@ -794,20 +814,30 @@ mod tests {
         review.release(MouseButton::Right);
         review.send(&mut out);
         assert_eq!(review.copy_label(), "Copy all (2)");
-        assert_eq!(
-            review.key(Key::Character("c"), None, command),
-            Some(Action::CopyAll)
-        );
+        plain_copy(&mut review, Some(Action::CopyAll));
         review.view(0);
-        assert_eq!(
-            review.key(Key::Character("c"), None, command),
-            Some(Action::CopyAll)
-        );
+        plain_copy(&mut review, Some(Action::CopyAll));
         review.begin("Demo", (1920, 1080), 800, &timeline, start);
+        plain_copy(&mut review, None);
         review.commit("unsent");
-        review.key(Key::Character("a"), None, command);
+        plain_copy(&mut review, None);
+        assert!(review.clipboard.is_none());
+        assert!(review.feedback.is_none());
+        assert_eq!(review.active().unwrap().text, "unsent");
+        for command in [ModifiersState::CONTROL, ModifiersState::SUPER] {
+            assert_eq!(
+                review.key(Key::Character("C"), None, command | ModifiersState::SHIFT),
+                Some(Action::CopyAll)
+            );
+        }
+        review.key(Key::Character("a"), None, ModifiersState::SUPER);
+        assert_eq!(review.editor.selection(), 0..6);
         assert_eq!(
-            review.key(Key::Character("C"), None, command | ModifiersState::SHIFT),
+            review.key(
+                Key::Character("C"),
+                None,
+                ModifiersState::SUPER | ModifiersState::SHIFT
+            ),
             Some(Action::CopyAll)
         );
         let exported = review.export();
