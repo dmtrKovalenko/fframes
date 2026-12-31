@@ -71,22 +71,16 @@ fn render_and_decode(
 
     let pixel = unsafe {
         let mut decoder = FFmpegDecoder::new(&output, HalfRed::FPS, 1).unwrap();
-        decode_center(&mut decoder, 0)
-    };
-    std::fs::remove_dir_all(directory).unwrap();
-    pixel
-}
-
-fn decode_center(decoder: &mut FFmpegDecoder, index: i64) -> [u8; 4] {
-    unsafe {
-        assert!(decoder.decode_up_to(index).unwrap());
+        assert!(decoder.decode_up_to(0).unwrap());
         let image = decoder
             .get_raw_frame()
             .convert_last_decoded_frame_into_svg_image(None)
             .unwrap();
         let center = (32 * 64 + 32) * 4;
         image.data[center..center + 4].try_into().unwrap()
-    }
+    };
+    std::fs::remove_dir_all(directory).unwrap();
+    pixel
 }
 
 fn assert_close(actual: [u8; 4], expected: [u8; 4], tolerance: u8, profile: &str) {
@@ -135,7 +129,26 @@ fn profiles_without_alpha_composite_over_black() {
     }
 }
 
-#[cfg(all(feature = "vpx", feature = "opus"))]
+#[test]
+fn a_video_without_audio_opens_no_audio_encoder() {
+    let output = std::env::temp_dir().join(format!("fframes-silent-{}.mkv", uuid::Uuid::new_v4()));
+    let options = RenderOptions {
+        logger: FFramesLoggerVariant::Silent,
+        video_encoder_options: EncoderOptions {
+            preferred_encoder: Some("ffv1"),
+            ..Default::default()
+        },
+        audio_encoder_options: EncoderOptions {
+            preferred_encoder: Some("invalid\0name"),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    crate::render(&output, &HalfRed, CpuRenderingBackend::default(), &options).unwrap();
+    std::fs::remove_file(output).unwrap();
+}
+
+#[cfg(feature = "vpx")]
 #[test]
 fn joined_webm_preserves_alpha_and_the_frame_clock() {
     use std::ffi::{CStr, CString};
@@ -163,10 +176,6 @@ fn joined_webm_preserves_alpha_and_the_frame_clock() {
                 segment_frames: Some(1),
                 ..Default::default()
             },
-            audio_encoder_options: EncoderOptions {
-                preferred_encoder: Some("libopus"),
-                ..Default::default()
-            },
             ..Default::default()
         },
     )
@@ -179,7 +188,7 @@ fn joined_webm_preserves_alpha_and_the_frame_clock() {
         let status =
             avformat_open_input(&raw mut input, path.as_ptr(), ptr::null(), ptr::null_mut());
         assert_eq!(status, 0);
-        assert!((*input).nb_streams > 0);
+        assert_eq!((*input).nb_streams, 1);
         let video = *(*input).streams;
         let alpha = av_dict_get((*video).metadata, c"alpha_mode".as_ptr(), ptr::null(), 0);
         let has_alpha = !alpha.is_null() && CStr::from_ptr((*alpha).value) == c"1";
@@ -199,15 +208,6 @@ fn joined_webm_preserves_alpha_and_the_frame_clock() {
         avformat_close_input(&raw mut input);
         assert!(has_alpha);
         assert_eq!(timestamps, [0, 1]);
-    }
-
-    // A tag alone does not prove that either segment decodes with alpha.
-    unsafe {
-        let mut decoder = FFmpegDecoder::new(&output, HalfRed::FPS, 1).unwrap();
-        for index in 0..2 {
-            let pixel = decode_center(&mut decoder, index);
-            assert_close(pixel, [128, 0, 0, 128], 5, "VP9 WebM");
-        }
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

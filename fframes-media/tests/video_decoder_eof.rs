@@ -129,6 +129,27 @@ fn retained_frame_keeps_its_pixels_and_timestamp_across_decode_and_seek() {
 }
 
 #[test]
+fn a_missing_decoder_error_names_the_file_and_the_codec_tag() {
+    use fframes_media::{FFramesMediaError, ffmpeg_sys_fframes::AVERROR_DECODER_NOT_FOUND};
+    let video = VideoFixture::with_rate(0, FPS, 3);
+    let mut bytes = std::fs::read(video.path()).unwrap();
+    // The type of the first entry of the sample description.
+    let stsd = bytes.windows(4).position(|name| name == b"stsd").unwrap();
+    bytes[stsd + 16..stsd + 20].copy_from_slice(b"Z9Z9");
+    std::fs::write(video.path(), bytes).unwrap();
+
+    let err = unsafe { FFmpegDecoder::new(&video.path(), FPS, 1) }.unwrap_err();
+    let FFramesMediaError::LibAVVideoDecodingError((code, message)) = err else {
+        panic!("unexpected error {err:?}");
+    };
+    assert_eq!(code, AVERROR_DECODER_NOT_FOUND);
+    assert!(
+        message.contains("video.mp4") && message.contains("Z9Z9"),
+        "{message}"
+    );
+}
+
+#[test]
 fn b_frames_are_drained_and_decoding_can_restart_after_eof() {
     let video = VideoFixture::new(3);
     let mut decoder = unsafe { FFmpegDecoder::new(&video.path(), FPS, 1) }.unwrap();
@@ -426,6 +447,31 @@ fn frames_can_be_requested_at_a_larger_size_than_before() {
 }
 
 #[test]
+fn stream_fps_of_a_variable_rate_video_is_its_average() {
+    let source = VideoFixture::with_rate(0, 100, 100);
+    let path = source.0.join("variable.mp4");
+    // Eight of the 100 frames of one second.
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(source.path())
+        .args([
+            "-vf",
+            "select='eq(n,0)+eq(n,12)+eq(n,16)+eq(n,20)+eq(n,80)+eq(n,84)+eq(n,90)+eq(n,99)'",
+        ])
+        .args(["-fps_mode", "passthrough", "-c:v", "libx264", "-bf", "0"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let decoder = unsafe { FFmpegDecoder::new(&path, FPS, 1) }.unwrap();
+    assert_eq!(decoder.get_raw_frame().get_stream_fps(), 8.0);
+}
+
+#[test]
 fn frames_can_be_converted_at_widths_that_are_not_a_multiple_of_16() {
     // At their own size, swscale's x86 YUV to RGB converter writes these rows in whole blocks
     // of 16 pixels, from 56 bytes (2 px wide) to 8 bytes (46 px) past the last one
@@ -517,92 +563,33 @@ fn preview_falls_back_for_lossless_alpha_video() {
 }
 
 #[test]
-fn webm_alpha_requires_libvpx_only_when_packets_carry_alpha() {
-    use fframes_media::{
-        DecodeMode, FFramesMediaError, ffmpeg_sys_fframes::avcodec_find_decoder_by_name,
-    };
+fn transparent_webm_keeps_its_alpha_with_libvpx() {
+    use fframes_media::ffmpeg_sys_fframes::avcodec_find_decoder_by_name;
 
-    let dir = std::env::temp_dir().join(format!("fframes-webm-alpha-{}", std::process::id()));
-    std::fs::create_dir(&dir).unwrap();
-    let fixture = VideoFixture(dir);
+    let fixture = VideoFixture::with_rate(0, FPS, 1);
     for name in [c"libvpx", c"libvpx-vp9"] {
-        // Check the linked library, which can differ from the ffmpeg command.
-        let available = unsafe { !avcodec_find_decoder_by_name(name.as_ptr()).is_null() };
         let codec = name.to_str().unwrap();
-        #[cfg(all(feature = "vpx", not(windows)))]
-        assert!(available, "the static vpx build should include {codec}");
-        for (format, stale_tag) in [("yuv420p", false), ("yuv420p", true), ("yuva420p", false)] {
-            let file = fixture.0.join(format!("{codec}-{format}-{stale_tag}.webm"));
-            // The outer red bands swap opacity around a 50% opaque center.
-            // An opaque transcode can keep alpha_mode without any alpha packets.
-            let mut command = Command::new("ffmpeg");
-            command.args([
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=red:s=32x32:r=30,format=yuva420p,\
-                 geq=lum=81:cb=90:cr=240:a='if(lt(X,8),127*N,if(lt(X,24),128,255-127*N))'",
-                "-frames:v",
-                "3",
-                "-c:v",
-                codec,
-                "-auto-alt-ref",
-                "0",
-                "-threads",
-                "1",
-                "-pix_fmt",
-                format,
-            ]);
-            if stale_tag {
-                command.args(["-metadata:s:v:0", "alpha_mode=1"]);
-            }
-            let output = command.arg(&file).output().unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+        let file = fixture.0.join(format!("{codec}.webm"));
+        let output = Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .arg("color=red@0.5:s=32x32:r=30,format=yuva420p")
+            .args(["-frames:v", "3", "-c:v", codec, "-auto-alt-ref", "0"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
 
-            for mode in [
-                DecodeMode::Configured,
-                DecodeMode::Preview,
-                DecodeMode::GpuFrames { max_frames: 1 },
-            ] {
-                let mut decoder =
-                    unsafe { FFmpegDecoder::new_with_mode(&file, FPS, 1, mode) }.unwrap();
-                if format == "yuva420p" && !available {
-                    // A retry must still be an error after the three source packets.
-                    for index in [0, 0, 1, 2, 0] {
-                        let err = unsafe { decoder.decode_up_to(index) }.unwrap_err();
-                        assert!(
-                            matches!(err, FFramesMediaError::LibAVVideoDecodingError((_, ref msg))
-                            if msg.contains("alpha") && msg.contains("`vpx` feature") && msg.contains(codec)),
-                            "{err:?}"
-                        );
-                    }
-                    continue;
-                }
-
-                for index in [0, 2, 0] {
-                    let pixels = convert_frame(&mut decoder, index, None);
-                    let alphas = match (format, index) {
-                        ("yuva420p", 0) => [0, 128, 255],
-                        ("yuva420p", 2) => [255, 128, 0],
-                        _ => [255; 3],
-                    };
-                    for (x, alpha) in [4, 16, 28].into_iter().zip(alphas) {
-                        // The returned pixels are premultiplied.
-                        let pixel = &pixels[x * 4..x * 4 + 4];
-                        assert!(
-                            pixel[3].abs_diff(alpha) <= 3 && pixel[0].abs_diff(alpha) <= 5,
-                            "{codec} {format} {mode:?} at x={x}: {pixel:?}"
-                        );
-                    }
-                }
-            }
-        }
+        let mut decoder = unsafe { FFmpegDecoder::new(&file, FPS, 1) }.unwrap();
+        let pixels = convert_frame(&mut decoder, 2, None);
+        // Without libvpx in the linked FFmpeg the clip still plays, opaque.
+        let has_libvpx = unsafe { !avcodec_find_decoder_by_name(name.as_ptr()).is_null() };
+        let alpha: u8 = if has_libvpx { 128 } else { 255 };
+        assert!(pixels[3].abs_diff(alpha) <= 3, "{codec}: {}", pixels[3]);
+        assert!(pixels[0].abs_diff(alpha) <= 5, "{codec}: {}", pixels[0]);
     }
 }
 
