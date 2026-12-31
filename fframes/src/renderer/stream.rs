@@ -510,7 +510,9 @@ impl Stream {
         unsafe {
             let (codec, st, mut context) = Self::prepare_stream_codec(
                 encoder_options.preferred_encoder,
-                (*(*oc).oformat).video_codec,
+                encoder_options
+                    .codec
+                    .unwrap_or((*(*oc).oformat).video_codec),
                 oc,
             )?;
             let c = context.0;
@@ -616,6 +618,28 @@ impl Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_requested_video_codec_replaces_the_one_of_the_container() {
+        let options = EncoderOptions {
+            codec: Some(AVCodecID::AV_CODEC_ID_FFV1),
+            ..Default::default()
+        };
+        let info = crate::VideoEncoderInfo::for_output("out.mkv".as_ref(), (64, 48, 30), &options)
+            .unwrap();
+        assert_eq!(info.name(), "ffv1");
+
+        unsafe {
+            let mut oc = std::ptr::null_mut();
+            let format = c"matroska".as_ptr();
+            avformat_alloc_output_context2(&raw mut oc, std::ptr::null(), format, std::ptr::null());
+            let input = EncoderInput::for_options(&options);
+            let mut stream = Stream::make_video(64, 48, EncoderRate::Integer(30), oc, &options, &input, 1).unwrap();
+            assert_eq!((*stream.enc).codec_id, AVCodecID::AV_CODEC_ID_FFV1);
+            stream.free();
+            avformat_free_context(oc);
+        }
+    }
 
     #[test]
     fn make_audio_preserves_codec_tag_after_copying_context_parameters() {
