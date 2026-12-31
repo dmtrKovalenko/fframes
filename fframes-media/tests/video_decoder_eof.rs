@@ -424,6 +424,21 @@ fn a_frame_requested_again_at_another_size_is_converted_to_that_size() {
 }
 
 #[test]
+fn preview_holds_the_last_frame_after_an_out_of_order_cache_hit() {
+    let video = VideoFixture::with_rate(3, 24, 48);
+    let mut decoder = unsafe {
+        FFmpegDecoder::new_with_mode(&video.path(), FPS, 1, fframes_media::DecodeMode::Software)
+    }
+    .unwrap();
+    // At 30 fps offsets 58 and 59 both show the last frame (47/24 s). In between, a slower
+    // worker requests an earlier frame from the recent ones.
+    let last = convert_frame(&mut decoder, 58, None);
+    assert!(convert_frame(&mut decoder, 55, None) != last);
+    assert!(convert_frame(&mut decoder, 59, None) == last);
+    assert_eq!(decoder.seeks(), 0);
+}
+
+#[test]
 fn last_frame_is_shown_until_the_stream_ends_at_a_higher_fps() {
     // 48 frames at 24 fps last 2 s, i.e. 60 frames at 30 fps. Offset 59 (1.967 s) falls after the
     // last frame's timestamp (1.958 s) but before the end, so it must still show that frame.
