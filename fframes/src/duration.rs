@@ -28,6 +28,17 @@ pub enum Duration<'a> {
     __Subtract(Rc<(Duration<'a>, Duration<'a>)>),
 }
 
+/// Timestamps past the last frame saturate. A duration must not: an open undamped spring
+/// (`f32::MAX` seconds) would render `usize::MAX` frames.
+fn duration_frames(seconds: f64, fps: usize) -> crate::error::Result<usize> {
+    match crate::time_base::seconds_to_frames(seconds, fps) {
+        usize::MAX => Err(crate::error::FFramesError::UserError(format!(
+            "Duration {seconds:e} s at {fps} fps has too many frames. Set a shorter, finite duration."
+        ))),
+        frames => Ok(frames),
+    }
+}
+
 impl<'a> Add for Duration<'a> {
     type Output = Duration<'a>;
 
@@ -103,18 +114,13 @@ impl<'a> Duration<'a> {
             duration.to_frames_with_scenes(fps, related_audio_map, resolve_duration, scene_frames)
         };
         match self {
-            Duration::FromAudio(file) => Ok(crate::time_base::seconds_to_frames(
-                resolve_duration(MediaKind::Audio, file)?,
-                fps,
-            )),
-            Duration::FromVideo(file) => Ok(crate::time_base::seconds_to_frames(
-                resolve_duration(MediaKind::Video, file)?,
-                fps,
-            )),
-            Duration::Seconds(seconds) => Ok(crate::time_base::seconds_to_frames(
-                f64::from(*seconds),
-                fps,
-            )),
+            Duration::FromAudio(file) => {
+                duration_frames(resolve_duration(MediaKind::Audio, file)?, fps)
+            }
+            Duration::FromVideo(file) => {
+                duration_frames(resolve_duration(MediaKind::Video, file)?, fps)
+            }
+            Duration::Seconds(seconds) => duration_frames(f64::from(*seconds), fps),
             Duration::Frames(frames) => Ok(*frames),
             Duration::Auto => {
                 if let Some(total) = scene_frames {
