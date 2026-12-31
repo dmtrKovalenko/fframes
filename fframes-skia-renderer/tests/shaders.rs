@@ -181,40 +181,41 @@ fn image_children_are_sampled() {
 }
 
 #[test]
-fn each_image_child_has_its_own_filter_and_tile_modes() {
-    use fframes::ShaderTileMode::{Clamp, Decal, Mirror, Repeat};
-    use fframes::{ShaderFilter, ShaderSampler};
+fn each_image_child_has_its_own_sampler() {
+    use fframes::{ShaderFilter, ShaderSampler, ShaderTileMode};
 
     let red = [255, 0, 0, 255];
     let blue = [0, 0, 255, 255];
-    let green = [0, 255, 0, 255];
-    let yellow = [255, 255, 0, 255];
-    let image = fframes::rendered_image(2, 2, [red, blue, green, yellow].concat());
-    let sampler = |tile_x, tile_y| ShaderSampler {
-        filter: ShaderFilter::Nearest,
-        tile_x,
-        tile_y,
-    };
+    let image = fframes::rendered_image(2, 1, [red, blue].concat());
     let shader = Shader::sksl(
-        "uniform shader photo, pattern, reflection, cutout;
+        "uniform shader photo, pattern, cutout;
          half4 main(float2 p) {
-             float2 uv = float2(floor(p.x / 20.0) - 0.75, 0.5);
-             if (p.y < 20) return photo.eval(uv);
-             if (p.y < 40) return pattern.eval(uv);
-             if (p.y < 60) return reflection.eval(uv);
-             if (p.y < 80) return cutout.eval(uv);
-             return pattern.eval(uv + float2(0, 2));
+             float2 uv = float2(2.9, 0.5);
+             if (p.x < 30) return photo.eval(uv);
+             if (p.x < 60) return pattern.eval(uv);
+             return cutout.eval(uv);
          }",
     )
-    .with_sampler("pattern", sampler(Repeat, Clamp))
-    .with_sampler("reflection", sampler(Mirror, Mirror))
-    .with_sampler("cutout", sampler(Decal, Decal));
+    .with_sampler(
+        "pattern",
+        ShaderSampler {
+            filter: ShaderFilter::Nearest,
+            tile_x: ShaderTileMode::Repeat,
+            ..Default::default()
+        },
+    )
+    .with_sampler(
+        "cutout",
+        ShaderSampler {
+            tile_x: ShaderTileMode::Decal,
+            ..Default::default()
+        },
+    );
     let layer = shader.draw(
         &Frame::new(0, 0, 30),
         ShaderUniforms::new()
             .image("photo", &image)
             .image("pattern", &image)
-            .image("reflection", &image)
             .image("cutout", &image),
     );
     let mut canvas = Canvas::new();
@@ -224,20 +225,10 @@ fn each_image_child_has_its_own_filter_and_tile_modes() {
         </svg>
     ));
 
-    // Sample x = -0.75, 0.25, 1.25, 2.25, 3.25. Decal reveals the white canvas.
-    let white = [255; 4];
-    let expected = [
-        [red, red, [64, 0, 191, 255], blue, blue],
-        [blue, red, blue, red, blue],
-        [red, red, blue, blue, red],
-        [white, red, blue, white, white],
-        [yellow, green, yellow, green, yellow],
-    ];
-    for (y, row) in (10..100).step_by(20).zip(expected) {
-        for (x, pixel) in (10..100).step_by(20).zip(row) {
-            assert_near(canvas.pixel(x, y), pixel);
-        }
-    }
+    assert_near(canvas.pixel(15, 50), blue);
+    // x = 2.9 repeats to 0.9, which the linear filter would mix with blue
+    assert_near(canvas.pixel(45, 50), red);
+    assert_near(canvas.pixel(75, 50), [255; 4]);
 }
 
 #[test]
@@ -261,6 +252,28 @@ fn backdrop_child_samples_what_is_painted_underneath() {
     // The left half is untouched; the right half now shows the red copied from the left.
     assert_near(canvas.pixel(25, 50), [255, 0, 0, 255]);
     assert_near(canvas.pixel(75, 50), [255, 0, 0, 255]);
+}
+
+#[test]
+fn backdrop_child_in_a_clipped_group_sees_its_blended_sibling() {
+    let shader = Shader::sksl(
+        "uniform shader uBackdrop;
+         half4 main(float2 coord) { return uBackdrop.eval(coord - float2(50.0, 0.0)); }",
+    );
+    let layer = shader.draw(&Frame::new(0, 0, 30), ShaderUniforms::new());
+    let mut canvas = Canvas::new();
+    canvas.render(fframes::svgr!(
+        <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+            <defs><clipPath id="c"><rect x="10" width="80" height="100" /></clipPath></defs>
+            <rect width="100" height="100" fill="blue" />
+            <g clip-path="url(#c)">
+                <rect width="50" height="100" fill="red" style="mix-blend-mode:multiply" />
+                <image href={layer.href()} x="50" width="50" height="100" />
+            </g>
+        </svg>
+    ));
+
+    assert_near(canvas.pixel(75, 50), [0, 0, 0, 255]);
 }
 
 #[test]

@@ -179,3 +179,30 @@ fn unchanged_static_content_is_served_from_the_cache() {
 
     assert!(pixels.iter().all(|px| *px == RED));
 }
+
+#[test]
+fn clipped_groups_isolate_the_blending_of_their_content() {
+    let mut frame = Frame::new();
+
+    for (color, expected) in [("red", RED), ("lime", [0, 255, 0, 255])] {
+        frame.render(fframes::svgr!(
+            <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                <defs>
+                    <clipPath id="window"><rect x="10" y="10" width="80" height="80" /></clipPath>
+                </defs>
+                <rect width="100" height="100" fill="blue" />
+                <g clip-path="url(#window)">
+                    <rect width="35" height="100" fill="red" style="mix-blend-mode:multiply" />
+                </g>
+                <g clip-path="url(#window)">
+                    <rect x="35" width="30" height="100" fill={color} style="mix-blend-mode:multiply" />
+                </g>
+            </svg>
+        ));
+
+        // The content blends with the empty group, not with the blue backdrop.
+        assert_eq!(frame.pixel(20, 50), RED);
+        assert_eq!(frame.pixel(50, 50), expected);
+        assert_eq!(frame.pixel(80, 50), BLUE);
+    }
+}

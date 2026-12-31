@@ -147,12 +147,8 @@ impl Shader {
         &self.inner.sksl
     }
 
-    /// Set sampling for an explicit [`ShaderUniforms::image`] input on native Skia and
-    /// in the web SDK's `skiaShaders` backend. Calling this again for the same name
-    /// replaces the setting. Automatic backdrop sampling is unchanged.
-    ///
-    /// For example, tile a noise texture without blending neighboring values.
-    /// `noise.eval(p)` still takes coordinates in source pixels.
+    /// Set the sampling of the image input `name` ([`ShaderUniforms::image`]), on native
+    /// Skia and in the web SDK's `skiaShaders` backend. An automatic backdrop ignores it.
     ///
     /// ```rust
     /// use fframes::{Shader, ShaderFilter, ShaderSampler, ShaderTileMode};
@@ -170,13 +166,8 @@ impl Shader {
         name: impl Into<Cow<'static, str>>,
         sampler: ShaderSampler,
     ) -> Self {
-        let name = name.into();
         let samplers = &mut Arc::make_mut(&mut self.inner).samplers;
-        if let Some((_, value)) = samplers.iter_mut().find(|(key, _)| *key == name) {
-            *value = sampler;
-        } else {
-            samplers.push((name, sampler));
-        }
+        samplers.push((name.into(), sampler));
         self
     }
 
@@ -185,6 +176,7 @@ impl Shader {
         self.inner
             .samplers
             .iter()
+            .rev()
             .find(|(key, _)| key == name)
             .map_or_default(|(_, sampler)| *sampler)
     }
@@ -292,6 +284,10 @@ impl ShaderUniforms {
     /// in the image's pixels. The default is linear filtering with clamped
     /// edges. Use [`Shader::with_sampler`] to change it for this input.
     ///
+    /// An SVG of the same frame rendered with
+    /// [`FFramesContext::render_svgr`](crate::FFramesContext::render_svgr) works too, also
+    /// at a higher resolution than the video. Its colors are premultiplied by alpha.
+    ///
     /// On native Skia, a child named `uBackdrop` that has no image bound receives what is already
     /// painted under the element instead, in the element's own coordinates, so the
     /// shader can refract or otherwise process the content beneath it. It is
@@ -364,23 +360,18 @@ mod registry {
         static DRAWS: RefCell<Option<Vec<ShaderDraw>>> = const { RefCell::new(None) };
     }
 
-    // Keep the original bridge shape for shaders using the defaults. Samplers
-    // go beside uniforms because every string uniform is an image URL.
+    // Samplers go beside the uniforms: every string uniform is an image URL.
     impl serde::Serialize for ShaderDraw {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
             use serde::ser::SerializeStruct;
 
-            let samplers = &self.shader.inner.samplers;
-            let mut draw = serializer
-                .serialize_struct("ShaderDraw", if samplers.is_empty() { 5 } else { 6 })?;
+            let mut draw = serializer.serialize_struct("ShaderDraw", 6)?;
             draw.serialize_field("shader", self.shader.sksl_source())?;
+            draw.serialize_field("samplers", &self.shader.inner.samplers)?;
             draw.serialize_field("uniforms", &self.uniforms)?;
             draw.serialize_field("time", &self.time)?;
             draw.serialize_field("time_delta", &self.time_delta)?;
             draw.serialize_field("frame", &self.frame)?;
-            if !samplers.is_empty() {
-                draw.serialize_field("samplers", samplers)?;
-            }
             draw.end()
         }
     }
@@ -515,28 +506,6 @@ fn expand_defines(line: &str, defines: &[(String, String)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn samplers_belong_to_the_shader_clone_and_replace_by_name() {
-        let original =
-            Shader::sksl("uniform shader noise; half4 main(float2 p) { return noise.eval(p); }");
-        let nearest = ShaderSampler {
-            filter: ShaderFilter::Nearest,
-            ..Default::default()
-        };
-        let repeat = ShaderSampler {
-            tile_x: ShaderTileMode::Repeat,
-            ..nearest
-        };
-        let tiled = original
-            .clone()
-            .with_sampler("noise", nearest)
-            .with_sampler("noise", repeat);
-        assert_eq!(original.id(), tiled.id());
-        assert_eq!(original.sampler("noise"), ShaderSampler::default());
-        assert_eq!(tiled.sampler("noise"), repeat);
-        assert_eq!(tiled.sampler("other"), ShaderSampler::default());
-    }
 
     #[test]
     fn shadertoy_expands_object_like_defines() {

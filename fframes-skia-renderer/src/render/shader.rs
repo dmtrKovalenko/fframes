@@ -154,15 +154,6 @@ fn pack_uniforms(
     data
 }
 
-fn tile_mode(mode: ShaderTileMode) -> TileMode {
-    match mode {
-        ShaderTileMode::Clamp => TileMode::Clamp,
-        ShaderTileMode::Repeat => TileMode::Repeat,
-        ShaderTileMode::Mirror => TileMode::Mirror,
-        ShaderTileMode::Decal => TileMode::Decal,
-    }
-}
-
 fn f32_bytes(values: &[f32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_ne_bytes()).collect()
 }
@@ -186,6 +177,27 @@ fn backdrop_shader(canvas: &Canvas) -> Option<skia_safe::Shader> {
         (skia_safe::TileMode::Clamp, skia_safe::TileMode::Clamp),
         skia_safe::SamplingOptions::new(skia_safe::FilterMode::Linear, skia_safe::MipmapMode::None),
         Some(&device_to_local),
+    )
+}
+
+fn sample_image(
+    image: &skia_safe::Image,
+    sampler: fframes::ShaderSampler,
+) -> Option<skia_safe::Shader> {
+    let tile_mode = |mode| match mode {
+        ShaderTileMode::Clamp => TileMode::Clamp,
+        ShaderTileMode::Repeat => TileMode::Repeat,
+        ShaderTileMode::Mirror => TileMode::Mirror,
+        ShaderTileMode::Decal => TileMode::Decal,
+    };
+    let filter = match sampler.filter {
+        ShaderFilter::Linear => FilterMode::Linear,
+        ShaderFilter::Nearest => FilterMode::Nearest,
+    };
+    image.to_shader(
+        (tile_mode(sampler.tile_x), tile_mode(sampler.tile_y)),
+        skia_safe::SamplingOptions::from(filter),
+        None,
     )
 }
 
@@ -228,17 +240,16 @@ fn bind_children(
         };
         let image_shader = downloaded.as_ref().or(pixels).and_then(|pixels| {
             let sampler = draw.shader.sampler(child.name());
-            let filter = match sampler.filter {
-                ShaderFilter::Linear => FilterMode::Linear,
-                ShaderFilter::Nearest => FilterMode::Nearest,
-            };
-            cache.image(pixels).and_then(|image| {
-                image.image().to_shader(
-                    (tile_mode(sampler.tile_x), tile_mode(sampler.tile_y)),
-                    skia_safe::SamplingOptions::from(filter),
-                    None,
-                )
-            })
+            #[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
+            if let Some(layer) = fframes::resolve_wgpu_layer(pixels) {
+                let texture = super::wgpu_layer::image(&layer, canvas, cache.shared_gpu);
+                return if let Some(texture) = texture {
+                    sample_image(&texture, sampler)
+                } else {
+                    sample_image(cache.image(&layer.pixels()?)?.image(), sampler)
+                };
+            }
+            sample_image(cache.image(pixels)?.image(), sampler)
         });
 
         let image_shader = image_shader.or_else(|| {
