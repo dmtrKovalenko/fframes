@@ -237,17 +237,3 @@ impl fmt::Display for Svgr<'_> {
         write!(f, "{}", self.value)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::Escaped;
-
-    #[test]
-    fn escapes_markup_in_values() {
-        assert_eq!(
-            Escaped(r#"/a.png?x=1&y="2"<ß>"#).to_string(),
-            "/a.png?x=1&amp;y=&quot;2&quot;&lt;ß&gt;"
-        );
-        assert_eq!(Escaped(1.5_f32).to_string(), "1.5");
-    }
-}

@@ -2,14 +2,14 @@ import type {
   AudioMixer,
   AudioRange,
   VideoMeta,
-  WasmController,
+  VideoController,
 } from "../renderer";
 
 // Metadata for a render can belong to a parameter snapshot instead of the
 // live player. Keep the WASM resource out of the serializable timeline.
-const sources = new WeakMap<VideoMeta, WasmController>();
+const sources = new WeakMap<VideoMeta, VideoController>();
 
-export function registerMixer(meta: VideoMeta, bridge: WasmController) {
+export function registerMixer(meta: VideoMeta, bridge: VideoController) {
   // A missing duration dependency can leave an empty timeline. Rust still
   // needs to validate the mix before an export can commit a silent file.
   if (meta.audioMap && bridge.create_audio_mixer) sources.set(meta, bridge);

@@ -2,12 +2,13 @@ import * as React from "react";
 import type {
   RenderOptions,
   MediaOptions,
+  ParameterDraft,
   ParameterOverrides,
   RendererOptions,
   VideoMeta,
   VideoParameter,
   VideoWrite,
-  WasmController,
+  VideoController,
 } from "./renderer.js";
 
 /** Commands available after the player is ready. They never change the rendered file. */
@@ -125,19 +126,27 @@ export interface PlayerOptions<T extends object> {
   theme?: "dark" | "light" | "system";
 }
 
+// Name the known parameters even if the caller accepts a dictionary of inputs.
+type KnownInputs<T, Inputs> = Inputs & Pick<Inputs, keyof T & keyof Inputs>;
+
 /** A player with Rust defaults accepts just the fields that should change. */
-export type ParameterizedPlayerOptions<T extends object> = Omit<
+export type ParameterizedPlayerOptions<
+  T extends object,
+  Inputs extends object = T,
+> = Omit<
   PlayerOptions<T>,
   "initialValues" | "presets" | "Controls" | "onChange"
 > & {
   /** Overrides applied to the Rust defaults on mount and reset. */
-  initialValues?: ParameterOverrides<T>;
+  initialValues?: ParameterOverrides<Inputs>;
   /** Each preset starts from the Rust defaults, independent of previous edits. */
-  presets?: readonly Preset<ParameterOverrides<T>>[];
+  presets?: readonly Preset<ParameterOverrides<Inputs>>[];
   /** Only accepted overrides. Omitted fields keep following conditional defaults on reload. */
-  onChange?: (overrides: ParameterOverrides<T>) => void;
+  onChange?: (overrides: ParameterOverrides<KnownInputs<T, Inputs>>) => void;
   /** Custom controls can reset individual fields to their Rust defaults with undefined. */
-  Controls?: React.ComponentType<ControlsProps<T, ParameterOverrides<T>>>;
+  Controls?: React.ComponentType<
+    ControlsProps<ParameterDraft<T, Inputs>, ParameterOverrides<Inputs>>
+  >;
 };
 
 /** Combined settings for the convenience form renderEditor(bridge, options). */
@@ -173,7 +182,7 @@ interface Studio {
   refreshFilmstrip: React.MutableRefObject<(() => void) | null>;
   playback: React.MutableRefObject<Playback | null>;
   video: VideoMeta;
-  controller: WasmController;
+  controller: VideoController;
   onError: (error: unknown) => void;
   thumbnail: (frame: number) => string | SVGSVGElement;
   controls: (transport: Playback) => React.ReactNode;

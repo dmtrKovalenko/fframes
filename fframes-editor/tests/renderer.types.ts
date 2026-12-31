@@ -4,6 +4,7 @@ import {
   loadRenderer,
   type ParameterizedController,
   type ParameterizedRenderer,
+  type ParameterValues,
   type RenderOptions,
   type VideoRenderer,
   type VideoModule,
@@ -163,6 +164,10 @@ renderEditor(renderer, completeOnly);
 renderEditor<Data>(rust, completeOnly);
 // @ts-expect-error A parameterized bridge can pass a partial set of overrides too.
 renderEditor<Data>(typedBridge, completeOnly);
+// @ts-expect-error A helper taking a plain renderer may assume full onChange data.
+const plainRenderer: VideoRenderer<Data> = rust;
+// @ts-expect-error A plain bridge must not erase Rust's override semantics.
+const plainBridge: WasmController = typedBridge;
 // @ts-expect-error Preset fields must belong to the Rust data model.
 renderEditor(rust, {
   presets: [{ label: "Unknown", values: { color: "orange" } }],
@@ -186,5 +191,71 @@ renderEditor(rust, {
   },
 });
 renderEditor<Data>(typedBridge, { logo: false }).update({ size: 12 });
+renderEditor(typedBridge, {
+  initialValues: { title: "Intro" },
+  editFrame(_svg, _values: Readonly<Data>) {},
+}).update({ size: 12 });
+// @ts-expect-error Partial initial values must match the typed hook's model.
+renderEditor(typedBridge, {
+  initialValues: { title: "Intro", size: false },
+  editFrame(_svg, _values: Readonly<Data>) {},
+});
 // @ts-expect-error Project values are scalars unless a different type is declared.
 createRenderer(typedBridge).render({ title: { invalid: true } });
+
+type Seconds = { delay: number };
+type DurationInput = { delay: string };
+declare const flexible: ParameterizedRenderer<
+  Seconds,
+  { delay: string | number }
+>;
+// @ts-expect-error Player callbacks can receive textual edits from this renderer.
+const onlyNumbers: ParameterizedRenderer<Seconds> = flexible;
+declare const dynamic: ParameterizedRenderer<Seconds, ParameterValues>;
+// @ts-expect-error A dictionary can carry strings even for optional properties.
+const numeric: ParameterizedRenderer<Seconds, Partial<Seconds>> = dynamic;
+type NumericInput = ParameterValues & Partial<Seconds>;
+// @ts-expect-error Adding an optional property cannot narrow a dictionary.
+const narrowed: ParameterizedRenderer<Seconds, NumericInput> = dynamic;
+const showSeconds = (values: Partial<Seconds>) => values.delay?.toFixed();
+// @ts-expect-error A dictionary can supply a textual delay to onChange.
+renderEditor(dynamic, { onChange: showSeconds });
+declare const sized: ParameterizedRenderer<
+  Data,
+  { title: string; size: string }
+>;
+// @ts-expect-error Dropping size would hide textual drafts from getValues().
+const titleOnly: ParameterizedRenderer<Data, { title: string }> = sized;
+const timer = createRenderer<Seconds, DurationInput>(typedBridge, {
+  transformFrame(svg, values) {
+    values.delay.toFixed();
+    // @ts-expect-error The hook receives the parsed number.
+    values.delay.toUpperCase();
+    return svg;
+  },
+});
+timer.defaults.delay.toFixed();
+timer.render({ delay: "2s" });
+// @ts-expect-error This parser expects text.
+timer.render({ delay: 2 });
+const timerPlayer = renderEditor(timer, {
+  initialValues: { delay: "1s" },
+  onChange: inputs => inputs.delay?.toUpperCase(),
+});
+timerPlayer.update({ delay: "3s" });
+const draft: number | string = timerPlayer.getValues().delay;
+const either = createRenderer<
+  { delay?: number; frames?: number },
+  DurationInput | { frames: number }
+>(typedBridge);
+const duration = renderEditor(either, { initialValues: { delay: "2s" } });
+// @ts-expect-error The draft can contain the original text from a union member.
+duration.getValues().delay?.toFixed();
+const dictionary = createRenderer<Record<string, number>, DurationInput>(
+  typedBridge
+);
+// @ts-expect-error A named parser input can be text inside a numeric dictionary.
+showSeconds(renderEditor(dictionary).getValues());
+const loadedTimer: typeof timer = await loadRenderer<Seconds, DurationInput>(
+  videoModule
+);

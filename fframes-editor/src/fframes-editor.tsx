@@ -17,6 +17,7 @@ import {
 import type {
   ParameterizedController,
   ParameterizedRenderer,
+  ParameterDraft,
   ParameterOverrides,
   ParameterValues,
   AudioRange,
@@ -25,12 +26,14 @@ import type {
   RendererOptions,
   VideoWrite,
   VideoRenderer,
+  VideoController,
   WasmController,
   MediaOptions,
 } from "./renderer.js";
 import { assets } from "./services/FrameRenderer";
 import { legacyAudioDuration } from "./services/MediaResolvers";
 import { BrowserRenderer } from "./services/Renderer";
+import { registry } from "./services/ProjectRegistry";
 import { VideoFrameBufferManager } from "./services/VideoFrameBufferManager";
 
 export * from "./renderer.js";
@@ -46,8 +49,7 @@ export type {
   StudioOptions,
 } from "./Studio.js";
 
-const mountedHosts = new WeakSet<HTMLElement | ShadowRoot>();
-const mountedBridges = new WeakSet<WasmController>();
+const { mountedHosts, mountedBridges } = registry;
 
 /** @deprecated Only needed by bridges that request durations from JavaScript. */
 export async function load_audio_wasm_callback(name: string): Promise<number> {
@@ -92,16 +94,11 @@ type MountOptions<T extends object> = (
 ) &
   RendererOptions<T>;
 
-// Parameterized players emit partial overrides even with a complete preset.
-// Keep those sources out of the overloads that promise complete onChange data.
-type PlainRenderer<T extends object> = VideoRenderer<T> & { defaults?: never };
-type PlainController = WasmController & { parameter_schema?: never };
-
 /** Mount a parameterized renderer with Rust defaults and automatic controls. */
-export function renderEditor<T extends object>(
-  renderer: ParameterizedRenderer<T>,
-  options?: ParameterizedPlayerOptions<T>
-): EditorHandle<T, ParameterOverrides<T>>;
+export function renderEditor<T extends object, Inputs extends object = T>(
+  renderer: ParameterizedRenderer<T, Inputs>,
+  options?: ParameterizedPlayerOptions<T, Inputs>
+): EditorHandle<ParameterDraft<T, Inputs>, ParameterOverrides<Inputs>>;
 /** Mount directly from a parameterized WASM project. */
 export function renderEditor<T extends object = ParameterValues>(
   bridge: ParameterizedController,
@@ -109,12 +106,12 @@ export function renderEditor<T extends object = ParameterValues>(
 ): EditorHandle<T, ParameterOverrides<T>>;
 /** Mount a player for an existing renderer. The caller owns the renderer. */
 export function renderEditor<T extends object>(
-  renderer: PlainRenderer<T>,
+  renderer: VideoRenderer<T>,
   options: PlayerOptions<T>
 ): EditorHandle<T>;
 /** Projects with no inputs do not need an empty initialValues object. */
 export function renderEditor(
-  renderer: PlainRenderer<Record<string, never>>,
+  renderer: VideoRenderer<Record<string, never>>,
   options?: Omit<
     PlayerOptions<Record<string, never>>,
     "initialValues" | "Controls" | "presets"
@@ -122,12 +119,12 @@ export function renderEditor(
 ): EditorHandle<Record<string, never>>;
 /** Prepare a renderer and mount a player in one step. The player owns this renderer. */
 export function renderEditor<T extends object>(
-  bridge: PlainController,
+  bridge: WasmController,
   options: StudioOptions<T>
 ): EditorHandle<T>;
 /** Preview an unmodified project without defining a data model. */
 export function renderEditor(
-  bridge: PlainController,
+  bridge: WasmController,
   options?: Omit<
     PlayerOptions<Record<string, never>>,
     "initialValues" | "Controls" | "presets"
@@ -136,7 +133,7 @@ export function renderEditor(
     Pick<RendererOptions<Record<string, never>>, "shaders">
 ): EditorHandle<Record<string, never>>;
 export function renderEditor<T extends object>(
-  source: WasmController | VideoRenderer<T>,
+  source: VideoController | VideoRenderer<T, T>,
   settings: MountOptions<T> = {}
 ): EditorHandle<T> {
   const owned = "render_frame" in source;
@@ -290,24 +287,26 @@ function mountEditor<T extends object>(
     };
   }
 
-  function renderFailure(error: unknown): never {
-    report(error);
+  function renderFailure(error: unknown, signal?: AbortSignal): never {
+    if (!signal?.aborted || !Object.is(error, signal.reason)) report(error);
     throw error;
   }
 
   function render(config?: RenderOptions) {
+    const signal = config?.signal;
     return renderer
       .render(inputs, withProgress(config), lifetime.signal)
-      .catch(renderFailure);
+      .catch(error => renderFailure(error, signal));
   }
 
   function renderTo(
     stream: WritableStream<VideoWrite>,
     config?: RenderOptions
   ) {
+    const signal = config?.signal;
     return renderer
       .renderTo(inputs, stream, withProgress(config), lifetime.signal)
-      .catch(renderFailure);
+      .catch(error => renderFailure(error, signal));
   }
 
   function redraw() {

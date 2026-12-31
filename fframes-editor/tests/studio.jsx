@@ -115,13 +115,17 @@ async function mount() {
   });
 }
 const mounted = mount();
+// Load a separately bundled SDK, as another widget on the same page would.
+const otherSdk = () => import(new URL("renderer.js", location.href).href);
 window.testReady = mounted.then(async editor => {
   await editor.ready;
   window.editor = editor;
   // Both standalone bridges and the mounted editor use the same filename.
+  const other = await otherSdk();
   await Promise.all(
-    [2, 3].map(async seconds => {
-      const renderer = createRenderer({
+    [createRenderer, other.createRenderer].map(async (create, index) => {
+      const seconds = index + 2;
+      const renderer = create({
         ...bridge,
         get_static_audio_data_by_index: i =>
           i
@@ -331,6 +335,7 @@ window.testPlayers = async () => {
   };
 };
 
+const streamErrors = [];
 window.testEmbed = async () => {
   const host = document.createElement("main");
   host.style.cssText = "width:800px;height:640px";
@@ -360,6 +365,7 @@ window.testEmbed = async () => {
       theme: "dark",
       logo: <span>Custom mark</span>,
       initialValues: { blank: false },
+      onError: error => streamErrors.push(error),
       transformFrame: (svg, data) => (data.blank ? "" : svg),
     }
   );
@@ -412,7 +418,8 @@ window.testStream = async cancel => {
     createRenderer({
       ...bridge,
       render_frame() {
-        throw failure;
+        // Rust errors cross wasm-bindgen as strings.
+        throw failure.message;
       },
     });
   try {
@@ -423,15 +430,21 @@ window.testStream = async cancel => {
         if (fraction <= (progress.at(-1) ?? 0))
           throw Error("Progress went backwards");
         progress.push(fraction);
-        if (cancel === true) controller.abort();
+        if (cancel === true) {
+          controller.abort("superseded");
+          options.signal = new AbortController().signal;
+        }
       },
     };
     if (broken) await broken.renderTo({}, stream, options);
     else await window.embedded.renderTo(stream, options);
   } catch (error) {
     if (stream.locked || (blocked && !interrupted)) throw error;
-    if (error === failure) return "failed";
-    if (error === controller.signal.reason && cancel) return state;
+    if (broken && error instanceof Error && error.message === failure.message)
+      return "failed";
+    if (error === failure && streamErrors.pop() === failure) return "failed";
+    if (error === controller.signal.reason && cancel && !streamErrors.length)
+      return state;
     throw error;
   } finally {
     if (broken) await broken.dispose();
@@ -594,8 +607,14 @@ window.testParallelLoad = async () => {
     },
     create_wasm_bridge: () => ({ ...bridge, free() {} }),
   };
-  const load = () => loadRenderer(Promise.resolve(project));
-  const renderers = await Promise.all([load(), load()]);
+  const other = await otherSdk();
+  if (other.loadRenderer === loadRenderer) throw Error("Expected two bundles");
+  const module = Promise.resolve(project);
+  const renderers = await Promise.all([
+    loadRenderer(module),
+    loadRenderer(module),
+    other.loadRenderer(module),
+  ]);
   renderers.forEach(renderer => renderer.dispose());
   if (instances !== 1) throw Error("Started " + instances + " WASM instances");
 };
@@ -817,10 +836,12 @@ window.testCanvasText = async () => {
     if (!text || !getComputedStyle(text).fontFamily.startsWith("fframes-"))
       throw Error("The preview lost its font or the original SVG selector");
     // A second video can ship a different file with exactly the same family name.
-    const second = createRenderer({
+    const second = (await otherSdk()).createRenderer({
       ...bridge,
       get_static_font_data_by_index: i =>
-        i ? undefined : { data: other, info, name: "other.ttf" },
+        i
+          ? undefined
+          : { data: other, info: { ...info, weight: 700 }, name: "other.ttf" },
     });
     await second.ready;
     if (!before || width() !== before)
@@ -1112,13 +1133,7 @@ window.testParameters = async () => {
   };
   const parameters = [
     { name: "title", type: "string", control: "text" },
-    {
-      name: "frames",
-      type: "integer",
-      control: "slider",
-      range: [1, 12],
-      step: 1,
-    },
+    { name: "frames", type: "integer", control: "number" },
     { name: "color", type: "string", control: "color" },
     { name: "greeting", type: "string", control: "text" },
     {
@@ -1177,7 +1192,8 @@ window.testParameters = async () => {
     render_preview_frame: () => frame(active),
     async update_params(json) {
       const data = resolve(json);
-      if (data.frames < 1) throw Error("Invalid frame count");
+      if (!Number.isInteger(data.frames) || data.frames < 1)
+        throw Error("Invalid frame count");
       await new Promise(resolve => setTimeout(resolve, 8));
       active = data;
       return metadata(data);

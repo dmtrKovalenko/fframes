@@ -1,4 +1,4 @@
-import type { ShaderDraw, ShaderRenderer, WasmController } from "../renderer";
+import type { ShaderDraw, ShaderRenderer, VideoController } from "../renderer";
 import { abortable } from "./abortable";
 
 const marker = "fframes:shader-";
@@ -110,7 +110,7 @@ export class ShaderFrames {
   private visible = new Map<string, HTMLImageElement>();
   private held: PlaybackLayer[] = [];
 
-  capture(root: SVGSVGElement, bridge: WasmController) {
+  capture(root: SVGSVGElement, bridge: VideoController) {
     const draws = bridge.take_shader_draws?.();
     const layers: Layer[] = [];
     for (const element of Array.from(root.querySelectorAll("image"))) {

@@ -19,6 +19,14 @@ interface FieldProps {
   change: (value?: ParameterValue) => void;
 }
 
+function isLargeInteger(value: FieldProps["value"]) {
+  return (
+    typeof value === "string" &&
+    /^-?\d+$/.test(value) &&
+    !Number.isSafeInteger(Number(value))
+  );
+}
+
 // Keep partial text such as "-" or "1e" while typing. Only a complete number
 // changes the parameter, and only leaving an empty field unsets it.
 function NumberField({
@@ -36,25 +44,26 @@ function NumberField({
   if (draft && draft.value !== value) setDraft(null);
   // The initial schema may have a plain number while a conditional default
   // or an override for the same parser uses units such as "2s".
-  const literal = !exact && typeof value === "string";
+  const integer = parameter.type === "integer";
+  const decimal = exact || (integer && isLargeInteger(value));
+  const literal = !decimal && typeof value === "string";
   return (
     <input
       id={id}
       title={parameter.help}
-      type={exact || literal ? "text" : "number"}
-      inputMode={exact ? "numeric" : undefined}
-      step={parameter.type === "integer" ? 1 : "any"}
+      type={decimal || literal ? "text" : "number"}
+      inputMode={decimal ? "numeric" : undefined}
+      step={integer ? 1 : "any"}
       value={draft?.text ?? String(value ?? "")}
       onChange={({ currentTarget: input }) => {
-        if (exact && !/^-?\d+$/.test(input.value)) {
+        if (decimal && !/^-?\d+$/.test(input.value)) {
           if (input.value === "" || input.value === "-")
             setDraft({ text: input.value, value });
           return;
         }
-        const number = exact ? Number(input.value) : input.valueAsNumber;
+        const number = decimal ? Number(input.value) : input.valueAsNumber;
         const next =
-          literal ||
-          (parameter.type === "integer" && !Number.isSafeInteger(number))
+          literal || (integer && isLargeInteger(input.value))
             ? input.value
             : number;
         setDraft({

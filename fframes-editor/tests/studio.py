@@ -13,6 +13,8 @@ bundle = check_output(
         "node_modules/.bin/esbuild",
         "tests/studio.jsx",
         "--bundle",
+        "--format=esm",
+        "--external:mediabunny",
         '--define:process.env.NODE_ENV="production"',
     ],
     cwd=root,
@@ -60,7 +62,10 @@ with sync_playwright() as playwright:
         "http://localhost/",
         lambda route: route.fulfill(
             content_type="text/html",
-            body='<form id="root"></form><h1 class="hidden">Host</h1>',
+            body=(
+                '<script type="importmap">{"imports":{"mediabunny":"/mediabunny.js"}}</script>'
+                '<form id="root"></form><h1 class="hidden">Host</h1>'
+            ),
         ),
     )
     page.route(
@@ -83,6 +88,20 @@ with sync_playwright() as playwright:
     )
     pending_images = []
     page.route("http://localhost/pending.png", lambda route: pending_images.append(route))
+    page.route(
+        "http://localhost/mediabunny.js",
+        lambda route: route.fulfill(
+            path=root / "node_modules/mediabunny/dist/bundles/mediabunny.mjs",
+            content_type="text/javascript",
+        ),
+    )
+    page.route(
+        re.compile(r"http://localhost/(renderer|fframes-runtime)\.js$"),
+        lambda route: route.fulfill(
+            path=root / "dist" / Path(route.request.url).name,
+            content_type="text/javascript",
+        ),
+    )
     page.goto("http://localhost/")
     heading = page.get_by_role("heading", name="Host")
     host_font = heading.evaluate("node => getComputedStyle(node).fontSize")
@@ -92,7 +111,8 @@ with sync_playwright() as playwright:
     assert not re.search(r"@layer [^{;]*\b(?<!-)(base|components|utilities)\b", css)
     assert heading.evaluate("node => getComputedStyle(node).fontSize") == host_font
     assert heading.is_visible()
-    page.add_script_tag(content=bundle.decode())
+    page.add_script_tag(content=bundle.decode(), type="module")
+    page.wait_for_function("window.testReady !== undefined")
     page.evaluate("testReady")
     # A multiline transform still gets the project's fallback viewBox.
     assert page.locator("#editor-preview svg").get_attribute("viewBox") == "0 0 640 360"
@@ -337,7 +357,14 @@ with sync_playwright() as playwright:
     assert page.evaluate("parameterPlayer.getValues().align") == "left"
     align.select_option("")
     page.wait_for_function("!('align' in parameterPlayer.getValues()) && !('align' in savedInputs)")
-    page.get_by_role("slider", name="frames").fill("5")
+    frames = page.get_by_role("spinbutton", name="frames")
+    frames.fill("1.5")
+    page.get_by_role("alert").filter(has_text="Invalid frame count").wait_for()
+    frames.fill("1e20")
+    page.get_by_role("alert").filter(has_text="large integer").wait_for()
+    frames.fill("5")
+    page.wait_for_function("savedInputs.frames === 5")
+    assert page.evaluate("parameterPlayer.getValues().frames") == 5
     page.wait_for_function("document.querySelector('.ff-scrub').ariaValueNow === '4'")
     page.wait_for_function("savedInputs.title === 'Clamped'")
     assert page.locator(".ff-scenes").count() == 0

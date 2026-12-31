@@ -1,4 +1,4 @@
-import type { FontInfo, VideoMeta, WasmController } from "../renderer";
+import type { FontInfo, VideoMeta, VideoController } from "../renderer";
 import type { processedMedia } from "./mediaLoader.gen";
 import {
   applyViewBox,
@@ -13,9 +13,9 @@ import { ShaderFrames } from "./ShaderFrames";
 
 export type FrameSource = (index: number) => string | SVGSVGElement;
 
-const projects = new WeakMap<WasmController, Assets>();
+const projects = new WeakMap<VideoController, Assets>();
 export class Assets {
-  constructor(private readonly controller: WasmController) {}
+  constructor(private readonly controller: VideoController) {}
 
   images = new Map<string, string>();
   shaders = new ShaderFrames(url => this.imageUrl(url));
@@ -43,7 +43,7 @@ export class Assets {
   }
 }
 
-export function assets(controller: WasmController) {
+export function assets(controller: VideoController) {
   let project = projects.get(controller);
   if (!project) {
     project = new Assets(controller);
@@ -52,7 +52,7 @@ export function assets(controller: WasmController) {
   return project;
 }
 
-export function disposeAssets(controller: WasmController) {
+export function disposeAssets(controller: VideoController) {
   const project = projects.get(controller);
   if (!project) return;
   project.lifetime.abort();
@@ -118,7 +118,7 @@ const inseparable =
   "style, use, textPath, feImage, animate, animateMotion, animateTransform, set, [mix-blend-mode], [style*=blend]";
 
 export function createRasterizer(
-  controller: WasmController,
+  controller: VideoController,
   video: VideoMeta,
   ctx: CanvasRenderingContext2D,
   render: FrameSource,

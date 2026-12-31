@@ -271,3 +271,14 @@ fn seconds_are_the_same_frames_everywhere() {
     };
     assert_eq!(frames(clip_seconds, 30), 165);
 }
+
+#[test]
+fn escapes_markup_in_values() {
+    use crate::Escaped;
+
+    assert_eq!(
+        Escaped(r#"/a.png?x=1&y="2"<ß>"#).to_string(),
+        "/a.png?x=1&amp;y=&quot;2&quot;&lt;ß&gt;"
+    );
+    assert_eq!(Escaped(1.5_f32).to_string(), "1.5");
+}

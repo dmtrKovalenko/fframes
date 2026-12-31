@@ -1,19 +1,20 @@
 import { ALL_FORMATS, BufferSource, Input } from "mediabunny";
 import { abortable } from "./abortable";
 import { assets, dataUrl, type Assets } from "./FrameRenderer";
+import { registry } from "./ProjectRegistry";
 import type {
   FontInfo,
   MediaOptions,
   VideoMeta,
-  WasmController,
+  VideoController,
 } from "../renderer";
 import { videoInput } from "./VideoFrameDecoder";
 
 type StaticMediaResolver = (options: {
-  wasmController: WasmController;
+  wasmController: VideoController;
 }) => Promise<void>;
 type MediaResolver = (options: {
-  wasmController: WasmController;
+  wasmController: VideoController;
   name: string;
   url: string;
   imageLimit: number;
@@ -27,19 +28,14 @@ interface VideoMetadata {
   hasAudio?: boolean;
 }
 
-// The old WASM import passes only a filename. Serialize just the legacy
-// prepare calls so each asynchronous callback sees its own project's audio.
-let legacyQueue = Promise.resolve();
-let legacyAudio: Assets["audio"] | undefined;
-
 export function legacyAudioDuration(name: string) {
-  const buffer = legacyAudio?.get(name);
+  const buffer = registry.legacyAudio?.get(name);
   if (!buffer) throw new Error("Missing audio: " + name);
   return buffer.duration;
 }
 
 export function prepareProject(
-  bridge: WasmController,
+  bridge: VideoController,
   fps?: number,
   owner = bridge,
   signal = assets(owner).lifetime.signal
@@ -47,17 +43,22 @@ export function prepareProject(
   signal.throwIfAborted();
   if (bridge.create_audio_mixer) return bridge.prepare(fps);
   const project = assets(owner);
+  // Legacy WASM calls back with just a filename, even when loaded by a
+  // different bundle. Only one such prepare can own the callback at a time.
+  const { legacyQueue } = registry;
   const ready = abortable(legacyQueue, signal).then(async () => {
     signal.throwIfAborted();
-    legacyAudio = project.audio;
+    registry.legacyAudio = project.audio;
     try {
       return await bridge.prepare(fps);
     } finally {
-      legacyAudio = undefined;
+      registry.legacyAudio = undefined;
     }
   });
   // Cancelling a queued project must leave its predecessors in the queue.
-  legacyQueue = Promise.allSettled([legacyQueue, ready]).then(() => {});
+  registry.legacyQueue = Promise.allSettled([legacyQueue, ready]).then(
+    () => {}
+  );
   return ready;
 }
 
@@ -178,8 +179,6 @@ const resolveStaticAudios: StaticMediaResolver = async ({ wasmController }) => {
   }
 };
 
-let nextFamily = 0;
-
 async function prepareFontMediaData(
   fontInfo: FontInfo,
   arrayBuffer: ArrayBuffer,
@@ -190,12 +189,11 @@ async function prepareFontMediaData(
     throw new Error("Failed to process font file: " + name);
   }
 
-  // Both the player and canvas use document.fonts. Only weights and styles
-  // from this project should compete for the same family.
+  // Weights and styles compete only within this project's family.
   const family = fontInfo.name.toLowerCase();
   let alias = project.fontFamilies.get(family);
   if (!alias) {
-    alias = "fframes-" + nextFamily++;
+    alias = "fframes-" + registry.nextFamily++;
     project.fontFamilies.set(family, alias);
   }
   const fontFace = new FontFace(alias, arrayBuffer, {
@@ -449,7 +447,7 @@ const resolvers: Record<string, MediaResolver> = {
 
 /** Load each asset once before the bridge resolves durations. Dynamic files override embedded ones. */
 export async function loadProjectMedia(
-  wasmController: WasmController,
+  wasmController: VideoController,
   options: MediaOptions
 ) {
   const project = assets(wasmController);

@@ -4,7 +4,7 @@ import type {
   VideoParameter,
   VideoRenderer,
   VideoMeta,
-  WasmController,
+  VideoController,
   RenderOptions,
   VideoWrite,
 } from "../renderer";
@@ -13,9 +13,16 @@ import { abortable } from "./abortable";
 import { assets, disposeAssets, parseSvg } from "./FrameRenderer";
 import { loadProjectMedia, prepareProject } from "./MediaResolvers";
 import { registerMixer } from "./AudioMixer";
+import { registry } from "./ProjectRegistry";
 
-const inUse = new WeakSet<WasmController>();
+const { inUse } = registry;
 const emptySvg = '<svg xmlns="http://www.w3.org/2000/svg"/>';
+
+// wasm-bindgen can reject with a Rust message. Normalize it before a stream
+// sees the failure, while leaving the caller's cancellation reason intact.
+function renderError(error: unknown) {
+  return typeof error === "string" ? new Error(error) : error;
+}
 
 // A WASM trap does not unwind wasm-bindgen's borrow guard. A second error
 // during cleanup must not replace the frame error or break player disposal.
@@ -43,7 +50,7 @@ function panicError(error: unknown) {
 }
 
 function hasParameters(
-  bridge: WasmController
+  bridge: VideoController
 ): bridge is ParameterizedController {
   return (
     "parameter_schema" in bridge &&
@@ -69,7 +76,7 @@ function readParameters(
   return Object.freeze(params);
 }
 
-export class BrowserRenderer<T extends object> implements VideoRenderer<T> {
+export class BrowserRenderer<T extends object> implements VideoRenderer<T, T> {
   readonly loaded: Promise<VideoMeta | undefined>;
   readonly signal: AbortSignal;
   readonly parameters: readonly VideoParameter[];
@@ -79,7 +86,7 @@ export class BrowserRenderer<T extends object> implements VideoRenderer<T> {
   private pending?: Promise<void>;
 
   constructor(
-    readonly bridge: WasmController,
+    readonly bridge: VideoController,
     private readonly options: RendererOptions<T>,
     private readonly releaseBridge?: () => void
   ) {
@@ -169,9 +176,17 @@ export class BrowserRenderer<T extends object> implements VideoRenderer<T> {
   }
 
   /** Controls and frame hooks see the values of the accepted video, including omitted fields. */
-  snapshot(data: Partial<T>, bridge?: WasmController): T {
+  snapshot(data: Partial<T>, bridge?: VideoController): T {
     if (!this.defaults) return data as T;
     const json = bridge?.parameter_values?.();
+    if (
+      bridge &&
+      !json &&
+      (this.options.transformFrame || this.options.editFrame)
+    )
+      throw new Error(
+        "Rebuild the WASM bridge to use parsed parameters in frame hooks."
+      );
     return json ? JSON.parse(json) : { ...this.defaults, ...data };
   }
 
@@ -376,7 +391,7 @@ export class BrowserRenderer<T extends object> implements VideoRenderer<T> {
       const options = {
         ...config,
         signal: job.signal,
-        abort: job.abort.bind(job),
+        abort: (reason: unknown) => job.abort(renderError(reason)),
       };
       let video = await abortable(this.loaded, job.signal);
       job.signal.throwIfAborted();
@@ -413,10 +428,7 @@ export class BrowserRenderer<T extends object> implements VideoRenderer<T> {
       options.onProgress?.(1);
       return result;
     } catch (error) {
-      // wasm-bindgen can reject with Rust's validation message as a string.
-      if (typeof error === "string" && !job.signal.aborted)
-        throw new Error(error);
-      throw error;
+      throw job.signal.aborted ? error : renderError(error);
     } finally {
       for (const signal of signals)
         signal?.removeEventListener("abort", cancel);

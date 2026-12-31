@@ -14,7 +14,7 @@ import type {
   RenderOptions,
   VideoMeta,
   VideoWrite,
-  WasmController,
+  VideoController,
 } from "../renderer";
 import {
   assets,
@@ -47,7 +47,7 @@ async function mixLegacy(meta: VideoMeta, project: Assets, frame: number) {
 }
 
 export async function encode(
-  controller: WasmController,
+  controller: VideoController,
   meta: VideoMeta,
   render: FrameSource,
   options: JobOptions
@@ -61,7 +61,7 @@ export async function encode(
 }
 
 export async function encodeToStream(
-  controller: WasmController,
+  controller: VideoController,
   meta: VideoMeta,
   render: FrameSource,
   options: JobOptions,
@@ -90,7 +90,7 @@ export async function encodeToStream(
 }
 
 async function encodeInto(
-  controller: WasmController,
+  controller: VideoController,
   meta: VideoMeta,
   render: FrameSource,
   target: BufferTarget | StreamTarget,

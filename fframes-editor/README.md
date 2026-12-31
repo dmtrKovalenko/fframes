@@ -58,7 +58,7 @@ async function renderGreeting(slug: string) {
 
 `loadRenderer` initializes the module, owns its bridge and waits for media registration. Parameterized projects resolve the timeline with each job's data, so you can register just the uploaded file and call `renderer.render({ file: "upload.mp4" })` even when the default file is absent. Await `player.ready` for the timeline with `initialValues`. Reading `renderer.ready` before mounting requests the default timeline.
 
-To supply a bridge you already initialized, call `createRenderer(bridge, options)`. Before calling `bridge.free()`, use `await renderer.dispose()` to let any pending WASM update finish.
+To supply a bridge you already initialized, call `createRenderer(bridge, options)`. Before calling `bridge.free()`, use `await renderer.dispose()` to let any pending WASM update finish. A helper that accepts both plain (`WasmController`) and parameterized (`ParameterizedController`) bridges can use `VideoController`.
 
 ### Define the inputs in Rust
 
@@ -72,7 +72,22 @@ Install `react@19` and `react-dom@19`. Call `renderEditor(renderer)` for a form 
 
 Clearing a text field sends an empty string. Use the field's **Unset** action to omit an optional input without changing other fields. In custom controls, call `update({ greeting: undefined })` to restore the Rust default.
 
-If an optional numeric parameter needs a unit such as `2s`, import `fframes::params::ArgExt` and use `#[arg(long, value_parser = seconds, text())]`. The editor sends the text to the parser and frame hooks receive the parsed number.
+The first type argument describes the **resolved Rust values** in `defaults`, `editFrame` and `transformFrame`. Most projects only need this type. If a parser accepts different inputs, give `createRenderer` or `loadRenderer` a second type for render calls, presets, updates and `onChange`. For example, a Rust argument with `#[arg(long, value_parser = seconds, text())]` can accept `"2s"` and resolve to `2`. Import `fframes::params::ArgExt` to use `text()`.
+
+```ts
+type Values = { delay: number };
+type Inputs = { delay: string };
+const timer = createRenderer<Values, Inputs>(bridge, {
+  editFrame(svg, values) {
+    svg.setAttribute("data-seconds", values.delay.toFixed(2));
+  },
+});
+const clip = await timer.render({ delay: "2s" });
+```
+
+Parameterized frame hooks require a current WASM bridge with `parameter_values()` on both the live video and render snapshots. Rebuild older bridges before using these hooks.
+
+Keep the concrete renderer type when passing a project to a helper. `ParameterizedRenderer<Values, Inputs>` accepts partial overrides, while `VideoRenderer<Values>` expects complete data from the host. Drafts returned by `getValues()` and shown in controls can contain either the parsed default or the spelling being edited.
 
 ```tsx
 import { renderEditor, type ControlsProps } from "@fframes/editor";
