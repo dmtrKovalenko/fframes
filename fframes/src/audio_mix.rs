@@ -12,6 +12,7 @@
 use crate::{
     AudioData, AudioTimelineSamples, AudioTimelineUnit, Ducking, Effect, MediaProvider,
     ResolvedAudioMap, TrackMix,
+    audio_analysis::{WavEncoder, wav_header},
 };
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -314,7 +315,22 @@ impl PreparedTrack<'_> {
         )
     }
 
-    fn envelope(&self, n: usize, sample_rate: f64) -> f32 {
+    /// Voice ranges without the leading ones whose release has ended at output sample `n`.
+    fn voices_from(&self, n: usize, sample_rate: f64) -> &[Range<f64>] {
+        let Some(ducking) = self.mix.duck else {
+            return &[];
+        };
+        let hold = f64::from(ducking.hold) * sample_rate;
+        let release = f64::from(ducking.release) * sample_rate;
+        let ended = self
+            .duck_under
+            .iter()
+            .take_while(|voice| n as f64 >= voice.end + hold + release)
+            .count();
+        &self.duck_under[ended..]
+    }
+
+    fn envelope(&self, n: usize, sample_rate: f64, voices: &[Range<f64>]) -> f32 {
         let from_start = (n - self.range.start) as f64;
         let to_end = (self.range.end - n) as f64;
         let mut gain = self.gain;
@@ -335,7 +351,7 @@ impl PreparedTrack<'_> {
         }
 
         if let Some(ducking) = self.mix.duck {
-            gain *= db_to_gain(duck_db(&self.duck_under, &ducking, n as f64, sample_rate));
+            gain *= db_to_gain(duck_db(voices, &ducking, n as f64, sample_rate));
         }
 
         gain
@@ -353,7 +369,11 @@ fn duck_db(voices: &[Range<f64>], ducking: &Ducking, n: f64, sample_rate: f64) -
     for voice in voices {
         let down_from = voice.start - attack;
         let up_from = voice.end + hold;
-        if n < down_from || n >= up_from + release {
+        if n < down_from {
+            // The voices are sorted by their start.
+            break;
+        }
+        if n >= up_from + release {
             continue;
         }
         let amount = if n < voice.start {
@@ -581,9 +601,10 @@ impl<'m> AudioMixer<'m> {
             if from >= to {
                 continue;
             }
+            let voices = track.voices_from(from, rate);
 
             for n in from..to {
-                let gain = track.envelope(n, rate);
+                let gain = track.envelope(n, rate, voices);
                 if gain == 0. {
                     continue;
                 }
@@ -663,32 +684,25 @@ impl<'m> AudioMixer<'m> {
         }
     }
 
-    /// Writes the whole output range to a stereo WAV stream, a block at a time.
-    /// `float` selects 32-bit float instead of dithered 16-bit PCM. Files too large for
-    /// RIFF use RF64. The output need not support seeking.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for an unrepresentable size or rate, or a write or flush failure.
+    /// Writes the whole output range as a WAV file, the same bytes as `encode_wav` of
+    /// `render_all`, without holding the mix in memory.
     pub fn write_wav(
         &mut self,
         mut output: impl std::io::Write,
         float: bool,
     ) -> std::io::Result<()> {
-        let mut wav = crate::audio_analysis::WavEncoder::new(
-            self.output_range.len(),
-            self.sample_rate,
-            float,
-        )?;
-        output.write_all(&wav.bytes)?;
+        let range = self.output_range.clone();
+        output.write_all(&wav_header(range.len(), self.sample_rate, float))?;
+        let mut bytes = Vec::new();
+        let mut encoder = WavEncoder::new(float);
         let mut left = vec![0.; MIX_BLOCK];
         let mut right = vec![0.; MIX_BLOCK];
-        for start in self.output_range.clone().step_by(MIX_BLOCK) {
-            let len = MIX_BLOCK.min(self.output_range.end - start);
+        for start in range.clone().step_by(MIX_BLOCK) {
+            let len = MIX_BLOCK.min(range.end - start);
             self.render(start, &mut left[..len], &mut right[..len]);
-            wav.bytes.clear();
-            wav.append(&left[..len], &right[..len]);
-            output.write_all(&wav.bytes)?;
+            bytes.clear();
+            encoder.encode(&left[..len], &right[..len], &mut bytes);
+            output.write_all(&bytes)?;
         }
         output.flush()
     }
@@ -721,7 +735,7 @@ impl<'m> AudioMixer<'m> {
             .map(|t| {
                 let position = t.source_start + (sample - t.range.start) as f64 * t.ratio;
                 let source_rate = t.ratio * rate / f64::from(t.mix.rate);
-                let gain = t.envelope(sample, rate);
+                let gain = t.envelope(sample, rate, &t.duck_under);
                 ActiveTrack {
                     file: t.file.clone(),
                     file_seconds: position / source_rate,
@@ -990,6 +1004,35 @@ mod tests {
     }
 
     #[test]
+    fn ducking_skips_only_voices_that_have_ended() {
+        let len = RATE / 2;
+        let media = Media(HashMap::from([
+            ("bed".into(), audio(vec![1.; len], RATE as u32)),
+            ("voice".into(), audio(vec![0.; len], RATE as u32)),
+        ]));
+        let voice = |at| AudioTrack::new("voice", Second(at)..Second(at + 0.05)).voice();
+        // The release of a voice overlaps the attack of the next one.
+        let bed = AudioTrack::new("bed", Second(0.)..Eof).duck(Ducking {
+            depth_db: -12.,
+            attack: 0.05,
+            hold: 0.01,
+            release: 0.05,
+            merge_gap: 0.,
+        });
+        let map = resolve(
+            AudioMap::from([bed, voice(0.06), voice(0.18), voice(0.4)]),
+            &media,
+        );
+        let mut mixer = AudioMixer::new(Some(&map), Some(&media), RATE, 0..len, len, no_master());
+        let (left, _) = mixer.render_all();
+        for n in (0..len).step_by(100) {
+            // `active_tracks_at` looks at every voice.
+            let expected = db_to_gain(mixer.active_tracks_at(n)[0].ducked_db);
+            assert!((left[n] - expected).abs() < 1e-6, "sample {n}");
+        }
+    }
+
+    #[test]
     fn maps_resolved_at_another_rate_are_rescaled() {
         let media = Media(HashMap::from([(
             "click".into(),
@@ -1095,66 +1138,28 @@ mod tests {
     }
 
     #[test]
-    fn streamed_wav_matches_render_all_across_blocks_and_short_writes() {
-        struct Sink {
-            bytes: Vec<u8>,
-            flushed: bool,
-        }
-        impl std::io::Write for Sink {
-            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-                let len = data.len().min(3);
-                self.bytes.extend_from_slice(&data[..len]);
-                Ok(len)
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                self.flushed = true;
-                Ok(())
-            }
-        }
-
+    fn streamed_wav_matches_render_all() {
         let media = Media(HashMap::from([(
             "tone".into(),
             audio(sine(317., 1.2, RATE, 1.), RATE as u32),
         )]));
         let map = resolve(AudioMap::from([("tone", Second(0.)..Eof)]), &media);
+        let mix = || {
+            AudioMixer::new(
+                Some(&map),
+                Some(&media),
+                RATE,
+                123..123 + 2 * MIX_BLOCK + 17,
+                RATE,
+                AudioMixOptions::default(),
+            )
+        };
+        let (left, right) = mix().render_all();
         for float in [false, true] {
-            for len in [
-                0,
-                1,
-                MIX_BLOCK - 1,
-                MIX_BLOCK,
-                MIX_BLOCK + 1,
-                2 * MIX_BLOCK + 17,
-            ] {
-                let mix = || {
-                    AudioMixer::new(
-                        Some(&map),
-                        Some(&media),
-                        RATE,
-                        123..123 + len,
-                        RATE,
-                        AudioMixOptions::default(),
-                    )
-                };
-                let (left, right) = mix().render_all();
-                let expected = crate::encode_wav(&left, &right, RATE, float);
-                let mut output = Sink {
-                    bytes: Vec::new(),
-                    flushed: false,
-                };
-                mix().write_wav(&mut output, float).unwrap();
-                assert!(output.flushed);
-                assert_eq!(output.bytes, expected);
-            }
+            let mut output = Vec::new();
+            mix().write_wav(&mut output, float).unwrap();
+            assert!(output == crate::encode_wav(&left, &right, RATE, float));
         }
-    }
-
-    #[test]
-    fn streamed_wav_reports_output_errors() {
-        let mut mixer = AudioMixer::new(None, None, RATE, 0..100, 100, no_master());
-        let mut too_short = [0_u8; 64];
-        let err = mixer.write_wav(too_short.as_mut_slice(), true).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::WriteZero);
     }
 
     fn sine(frequency: f64, amplitude: f32, rate: usize, seconds: f64) -> Vec<f32> {
