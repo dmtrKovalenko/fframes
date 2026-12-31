@@ -221,12 +221,22 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
     // video frames when only a range is rendered.
     let frame_range = render_options.output_frame_range(ctx.duration_in_frames);
     let frame_offset = frame_range.start;
-    let scheduler = FrameScheduler::new(
+    // Each VideoToolbox session holds a pool of full-size IOSurfaces. Keep
+    // a few runs in flight while all generators build trees in parallel.
+    let max_runs = if encoder_input.pixel_format
+        == fframes::ffmpeg_sys_fframes::AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX
+    {
+        4
+    } else {
+        generators
+    };
+    let scheduler = FrameScheduler::with_max_runs(
         frame_range.len(),
         generators,
         render_options
             .video_encoder_options
             .min_segment_frames(ctx.time_base.fps),
+        max_runs,
     );
     // Each generator has its own decoders. Stealing a single frame can require
     // decoding a whole source GOP again. The GPU contexts still draw in parallel.
@@ -374,6 +384,42 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
     #[cfg(feature = "debug")]
     metrics.print_stats();
 
+    // Retry only the short segments, one at a time after the parallel
+    // sessions have closed. No frames have to be retained for a possible
+    // retry. If the encoder drops another frame, finish() reports the error.
+    let incomplete = writer.incomplete_segments();
+    if !incomplete.is_empty() {
+        use fframes::EncoderFrameRenderer;
+        let mut renderer = SkiaEncoderFrameRenderer::new(
+            skia,
+            frame_export,
+            writer.encoder_input(),
+            ctx.current_video_size.width as u32,
+            ctx.current_video_size.height as u32,
+        )?
+        .with_cache_config(pipeline_config.cache);
+        let mut generator = FrameGenerator::new(pipeline_config.cache.text_capacity, None);
+        for range in incomplete {
+            for frame in range.clone() {
+                let claim = FrameClaim {
+                    segment: range.start,
+                    frame,
+                    last_in_segment: frame + 1 == range.end,
+                };
+                writer
+                    .ensure_encoder(claim, &failed)
+                    .map_err(|err| FFramesRendererError::from_chunk(range.start, err))?;
+                let tree = svgr_images.enter(usvg_options, font_db, || {
+                    generator.tree(video, ctx, frame + frame_offset, usvg_options, font_db)
+                })?;
+                let rendered = renderer.render_tree(&tree, TVideo::BACKGROUND_COLOR)?;
+                writer
+                    .submit_frame(claim, rendered)
+                    .map_err(|err| FFramesRendererError::from_chunk(range.start, err))?;
+            }
+        }
+    }
+
     let files = writer
         .finish()
         .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
@@ -394,6 +440,58 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
     Ok(())
 }
 
+struct FrameGenerator {
+    text: Option<TextCache>,
+    cache: usvgr::Cache,
+    decoders: VideoDecodersWorker,
+}
+
+impl FrameGenerator {
+    fn new(text_capacity: usize, gpu_frame_limit: Option<usize>) -> Self {
+        // Trees in flight own their pixels. Only shared GPU video frames
+        // need a larger decode pool.
+        let mut decoders = VideoDecodersWorker::default();
+        if let Some(limit) = gpu_frame_limit {
+            decoders = decoders.with_gpu_frames(limit);
+        }
+        Self {
+            text: TextCache::new(10),
+            cache: usvgr::Cache::new_with_text_cache(text_capacity),
+            decoders,
+        }
+    }
+
+    fn tree<'a, 'media: 'a, TVideo: Video>(
+        &mut self,
+        video: &'a TVideo,
+        ctx: &'a FFramesContext<'a, 'media>,
+        index: usize,
+        options: &'a usvgr::Options<'a>,
+        fonts: &'a usvgr::fontdb::Database,
+    ) -> FFramesRendererResult<usvgr::Tree> {
+        if ctx
+            .abort_signal
+            .is_some_and(fframes::AbortSignal::is_aborted)
+        {
+            return Err(FFramesRendererError::Aborted);
+        }
+        let frame = fframes::Frame::__internal_make_for_renderer(
+            index,
+            index,
+            ctx.time_base.fps,
+            self.text.clone(),
+            self.decoders.clone(),
+        );
+        Ok(
+            fframes::render_frame_guarded(video, frame, ctx)?.into_svg_tree(
+                options,
+                &mut self.cache,
+                fonts,
+            )?,
+        )
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn generate_frames<'a, 'media: 'a, TVideo: Video + Sync + Send>(
     worker: usize,
@@ -410,15 +508,7 @@ fn generate_frames<'a, 'media: 'a, TVideo: Video + Sync + Send>(
     failed: &AtomicBool,
     #[cfg(feature = "debug")] metrics: Arc<crate::metrics::ThreadMetrics>,
 ) -> FFramesRendererResult<()> {
-    let break_lines_cache = TextCache::new(10);
-    let mut converter_cache = usvgr::Cache::new_with_text_cache(text_cache_capacity);
-    // Trees in flight own their image pixels. Each decoder only needs its latest frame.
-    let video_decoders_worker = VideoDecodersWorker::default();
-    let video_decoders_worker = if let Some(limit) = gpu_frame_limit {
-        video_decoders_worker.with_gpu_frames(limit)
-    } else {
-        video_decoders_worker
-    };
+    let mut generator = FrameGenerator::new(text_cache_capacity, gpu_frame_limit);
 
     while let Some(claim) = scheduler.claim(worker) {
         // blocks while the device has no session for the encoder of the segment
@@ -432,26 +522,11 @@ fn generate_frames<'a, 'media: 'a, TVideo: Video + Sync + Send>(
         if failed.load(Ordering::Relaxed) {
             return Ok(());
         }
-        if ctx
-            .abort_signal
-            .is_some_and(fframes::AbortSignal::is_aborted)
-        {
-            return Err(FFramesRendererError::Aborted);
-        }
-
-        let video_frame = claim.frame + frame_offset;
-        let frame = fframes::Frame::__internal_make_for_renderer(
-            video_frame,
-            video_frame,
-            ctx.time_base.fps,
-            break_lines_cache.clone(),
-            video_decoders_worker.clone(),
-        );
-
-        // Direct path: Svgr -> usvgr::Tree (no string serialization, no Dom parsing)
-        let tree = fframes::render_frame_guarded(video, frame, ctx)?.into_svg_tree(
+        let tree = generator.tree(
+            video,
+            ctx,
+            claim.frame + frame_offset,
             usvg_options,
-            &mut converter_cache,
             font_db,
         )?;
 
