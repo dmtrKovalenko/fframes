@@ -12,6 +12,10 @@ build = "build.rs"
 name = "yuv420_conversion"
 harness = false
 
+[[example]]
+name = "connectors"
+required-features = ["cli"]
+
 [lib]
 doctest = false
 
