@@ -110,6 +110,8 @@ impl Frame {
 
     /// Samples a precomputed easing with a dynamic start time or endpoints.
     /// Holds the value at progress 1 once the easing finishes.
+    /// Runtime cuts use the same endpoint rounding as `timeline!` with `duration`.
+    /// Unclipped springs keep their full settling time.
     ///
     /// ```rust
     /// use fframes::{animation::{AnimationRuntime, Easing}, AnimateRuntimeInput, Frame};
@@ -130,7 +132,7 @@ impl Frame {
             animation_runtime,
         }: AnimateRuntimeInput<TValue>,
     ) -> TValue {
-        animation_runtime.sample(from, to, on_second, self.seconds())
+        animation_runtime.sample(from, to, on_second, self.seconds(), None)
     }
 
     fn animate_impl<T: animation::Animatable + Default>(
@@ -153,6 +155,7 @@ impl Frame {
             keyframe.to,
             keyframe.seconds_range.start,
             second,
+            Some(keyframe.seconds_range.end),
         )
     }
 

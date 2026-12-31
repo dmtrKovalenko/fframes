@@ -1,4 +1,4 @@
-use std::{ops::Range, sync::OnceLock};
+use std::{cell::Cell, ops::Range, sync::OnceLock};
 
 use num::rational::Ratio;
 
@@ -89,12 +89,57 @@ impl AnimationRuntime {
         }
     }
 
-    pub(crate) fn sample<T: Animatable>(&self, from: T, to: T, start: f32, second: f32) -> T {
+    fn before_end(&self, start: f32, second: f32, keyframe_end: Option<f32>) -> bool {
+        let duration = self.get_duration();
+        if let Some(end) = keyframe_end {
+            // Only a spring settling inside its keyframe needs an earlier end.
+            return if duration < end - start {
+                second < end_after(start, duration)
+            } else {
+                second < end
+            };
+        }
+
+        // A runtime has only a start and duration. Their original values lie
+        // between the adjacent floats. Outside this interval, recovering the
+        // source rates cannot change which side of the end we are on.
+        if start == 0.0
+            || duration <= 0.0
+            || second <= start
+            || second < start.next_down() + duration.next_down()
+            || second >= start.next_up() + duration.next_up()
+        {
+            return second < end_after(start, duration);
+        }
+        if let Self::SpringRuntime(spring, _) = self
+            && duration == spring.get_duration()
+        {
+            // Natural rest requires the full elapsed time, even at large offsets.
+            return second - start < duration;
+        }
+        second < runtime_cut(start, duration)
+    }
+
+    pub(crate) fn sample<T: Animatable>(
+        &self,
+        from: T,
+        to: T,
+        start: f32,
+        second: f32,
+        keyframe_end: Option<f32>,
+    ) -> T {
         if second < start {
             return from;
         }
-        let progress = if second < end_after(start, self.get_duration()) {
-            self.solve(&(second - start))
+        let progress = if self.before_end(start, second, keyframe_end) {
+            let elapsed = second - start;
+            // Subtraction can round the last active sample up to the duration.
+            // Keep normalized inputs below one without retiming earlier samples.
+            let elapsed = match self {
+                Self::Linear(d) | Self::CubicBezier(_, d) => elapsed.min(d.next_down()),
+                _ => elapsed,
+            };
+            self.solve(&elapsed)
         } else {
             1.0
         };
@@ -102,6 +147,23 @@ impl AnimationRuntime {
         // a spring settles before the keyframe ends.
         from.apply_progress(&to, progress)
     }
+}
+
+// Many objects in one frame can share a cutoff. Two entries let x and y
+// alternate without evicting each other. Only store the numeric timing.
+fn runtime_cut(start: f32, duration: f32) -> f32 {
+    thread_local! {
+        static CUTS: Cell<[(f32, f32, f32); 2]> = const { Cell::new([(0.0, 0.0, 0.0); 2]) };
+    }
+    let recent = CUTS.get();
+    for (s, d, end) in recent {
+        if (start, duration) == (s, d) {
+            return end;
+        }
+    }
+    let end = duration_end(start, duration);
+    CUTS.set([(start, duration, end), recent[0]]);
+    end
 }
 
 /// animation easing. Different variants of how value changes over time.
@@ -402,11 +464,11 @@ fn source_period(duration: f32) -> Option<Ratio<u32>> {
 }
 
 fn authored_seconds(value: f32) -> f64 {
-    let Some(period) = source_period(value) else {
+    let Some(period) = source_period(value.abs()) else {
         return f64::from(value);
     };
     let (ticks, rate) = period.into_raw();
-    f64::from(ticks) / f64::from(rate)
+    (f64::from(ticks) / f64::from(rate)).copysign(f64::from(value))
 }
 
 /// Resolve both timeline inputs before rounding the exclusive end. An explicit

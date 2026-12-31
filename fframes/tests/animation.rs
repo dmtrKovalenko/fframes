@@ -277,6 +277,124 @@ fn a_spring_at_rest_returns_the_exact_target_before_its_scheduled_end() {
     }
 }
 
+fn runtime_position(frame: &Frame, start: f32, runtime: &AnimationRuntime) -> f32 {
+    frame.animate_runtime(AnimateRuntimeInput {
+        on_second: start,
+        from: 0.0_f32,
+        to: 100.0,
+        animation_runtime: runtime,
+    })
+}
+
+#[test]
+fn a_delayed_runtime_ends_on_the_authored_frame() {
+    // 0.1 + 0.6 rounds above 0.7. A clipped spring would still be at 58 instead of 100.
+    let runtime = AnimationRuntime::new(0.6, &SLOW);
+    let timed = timeline!(at 0.1, duration 0.6, animate 0.0_f32 => 100.0, SLOW);
+    for i in [20, 21, 22] {
+        let frame = Frame::new(i, i, 30);
+        assert_eq!(
+            runtime_position(&frame, 0.1, &runtime),
+            frame.animate(&timed),
+            "frame {i}"
+        );
+    }
+    let at_end = Frame::new(21, 21, 30);
+    let linear = AnimationRuntime::new(0.6, &Easing::Linear);
+    assert_eq!(runtime_position(&at_end, 0.1, &linear), 100.0);
+
+    // A longer duration and an explicit later timestamp must still be in motion.
+    let longer = AnimationRuntime::new(0.6_f32.next_up(), &SLOW);
+    let explicit = timeline!(at 0.1 => 0.7_f32.next_up(), animate 0.0_f32 => 100.0, SLOW);
+    assert_ne!(at_end.animate(&explicit), 100.0);
+    assert_eq!(
+        runtime_position(&at_end, 0.1, &longer),
+        at_end.animate(&explicit)
+    );
+}
+
+#[test]
+fn rounding_the_runtime_end_down_does_not_cut_motion_short() {
+    // At this binary frame rate, the frame just below 2.2 is representable.
+    let before = Frame::new(2_306_867, 2_306_867, 1_048_576);
+    assert_eq!(before.seconds(), 2.2_f32.next_down());
+    assert_eq!(before.seconds(), 0.1 + 2.1);
+    for easing in [
+        SLOW,
+        Easing::Linear,
+        Easing::CubicBezier(1.0, 0.0, 1.0, 0.0),
+    ] {
+        let runtime = AnimationRuntime::new(2.1, &easing);
+        let timed = timeline!(at 0.1, duration 2.1, animate 0.0_f32 => 100.0, easing);
+        assert_ne!(before.animate(&timed), 100.0);
+        assert_eq!(
+            runtime_position(&before, 0.1, &runtime),
+            before.animate(&timed)
+        );
+    }
+}
+
+#[test]
+fn a_negative_start_cancels_an_equal_duration() {
+    let frame = Frame::new(0, 0, 30);
+    let runtime = AnimationRuntime::new(0.7, &SLOW);
+    let timed = timeline!(at -0.7, duration 0.7, animate 0.0_f32 => 100.0, SLOW);
+    assert_eq!(runtime_position(&frame, -0.7, &runtime), 100.0);
+    assert_eq!(frame.animate(&timed), 100.0);
+}
+
+#[test]
+fn a_negative_start_does_not_reverse_motion_near_the_end() {
+    let runtime = AnimationRuntime::new(8.004, &Easing::CubicBezier(1.0, 0.0, 1.0, 0.0));
+    let mut previous = 0.0;
+    for i in 497_020..=497_028 {
+        let sample = runtime_position(&Frame::new(i, i, 1_048_576), -7.53, &runtime);
+        assert!(sample >= previous, "{previous} -> {sample} at frame {i}");
+        previous = sample;
+    }
+    assert_eq!(previous, 100.0);
+}
+
+#[test]
+fn the_last_active_sample_respects_an_explicit_end() {
+    let frame = Frame::new(27, 27, 30);
+    let end = frame.seconds().next_up();
+    let start = 0.4;
+    assert_eq!(start + (end - start), frame.seconds());
+    let explicit = timeline!(at start => end, animate 0.0_f32 => 100.0, SLOW);
+    let runtime = AnimationRuntime::new(2.0, &SLOW);
+    let expected = runtime_position(&frame, start, &runtime);
+    assert_ne!(expected, 100.0);
+    assert_eq!(frame.animate(&explicit), expected);
+    assert_eq!(Frame::new(28, 28, 30).animate(&explicit), 100.0);
+}
+
+#[test]
+fn runtime_springs_get_their_full_settling_time_at_large_offsets() {
+    let spring = Easing::Spring {
+        mass: 1.0,
+        stiffness: 64.0,
+        damping: 16.0,
+    };
+    let runtime = AnimationRuntime::new(10.0, &spring);
+    let cut = AnimationRuntime::new(2.0, &spring);
+    let capped = AnimationRuntime::new(runtime.get_duration(), &SLOW);
+    let start = 16_777_216.0_f32;
+    let open = timeline!(at start, animate 0.0_f32 => 100.0, spring);
+    assert_eq!(runtime.get_duration(), 2.5625);
+    let before = Frame::new(16_777_218, 16_777_218, 1);
+    let after = Frame::new(16_777_220, 16_777_220, 1);
+    assert_ne!(before.animate(&open), 100.0);
+    // The same numeric duration can be a cut on one spring and natural rest on another.
+    assert_eq!(runtime_position(&before, start, &capped), 100.0);
+    assert_eq!(
+        runtime_position(&before, start, &runtime),
+        before.animate(&open)
+    );
+    assert_eq!(runtime_position(&before, start, &cut), 100.0);
+    assert_eq!(runtime_position(&after, start, &runtime), 100.0);
+}
+
 #[test]
 fn delayed_loops_with_a_duration_restart_on_their_frame() {
     // The start, the duration and their sum are all rounded: 0.1 + 0.6 is above 0.7 in f32.
