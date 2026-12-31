@@ -1,18 +1,21 @@
 use super::{
     encoder::{Encoder, write_header},
-    encoder_frame::EncoderFrame,
     renderer_error::{RenderEncodingError, RenderEncodingResult},
     stream::Stream,
     stream::StreamVariant,
 };
 pub use crate::ffmpeg_action;
-use crate::{AudioTimelineSamples, AudioTimelineUnit, FFramesContext, ResolvedAudioMap};
+use crate::{AudioTimelineSamples, FFramesContext, ResolvedAudioMap};
 use crate::{RenderOptions, ffmpeg_sys_fframes::*};
 use std::{
     ffi::CString,
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+mod audio;
+#[cfg(feature = "cpu_renderer")]
+pub(super) use audio::PreparedAudio;
 
 pub struct AvPacketAutoFree {
     av_packet: *mut AVPacket,
@@ -131,13 +134,12 @@ unsafe fn can_copy_segment_from_header(
     }
 }
 
-unsafe fn create_encoder_copy_from_file(
-    file: &Path,
+/// Sets up both streams without opening or truncating the output file.
+unsafe fn allocate_output(
     output: &Path,
     render_options: &RenderOptions,
-) -> Result<Encoder, RenderEncodingError> {
+) -> RenderEncodingResult<Encoder> {
     unsafe {
-        let mut input_format_ctx: *mut AVFormatContext = std::ptr::null_mut();
         let mut output_format_ctx: *mut AVFormatContext = std::ptr::null_mut();
 
         let output_file = CString::new(output.to_string_lossy().as_ref())
@@ -169,6 +171,28 @@ unsafe fn create_encoder_copy_from_file(
             ));
         }
 
+        encoder.audio_stream = Some(Stream::make_audio(
+            output_format_ctx,
+            &render_options.audio_encoder_options,
+        )?);
+        Ok(encoder)
+    }
+}
+
+unsafe fn copy_segments(
+    encoder: &mut Encoder,
+    files: &[PathBuf],
+    output: &Path,
+    _fps: i32,
+) -> RenderEncodingResult<()> {
+    let file = files
+        .first()
+        .ok_or_else(|| RenderEncodingError::InvalidArgument("no video segments".to_owned()))?;
+    unsafe {
+        let output_file = CString::new(output.to_string_lossy().as_ref())
+            .map_err(RenderEncodingError::CStringError)?;
+        let output_video_stream = encoder.video_stream.st;
+        let mut input_format_ctx = std::ptr::null_mut();
         let input_video_stream =
             open_file_stream(file, &mut input_format_ctx, AVMediaType::AVMEDIA_TYPE_VIDEO)
                 .inspect_err(|_| avformat_close_input(&raw mut input_format_ctx))?;
@@ -182,20 +206,16 @@ unsafe fn create_encoder_copy_from_file(
         if status < 0 {
             return Err(super::encoder::ffmpeg_error_with_cause(status));
         }
-        encoder.audio_stream = Some(Stream::make_audio(
-            output_format_ctx,
-            &render_options.audio_encoder_options,
-        )?);
         ffmpeg_action!(
             avio_open(
-                &raw mut (*output_format_ctx).pb,
+                &raw mut (*encoder.oc).pb,
                 output_file.as_ptr(),
                 AVIO_FLAG_WRITE,
             ),
             RenderEncodingError::CantOpenFile(output.to_owned())
         );
-        write_header(&mut encoder, true)?;
-        Ok(encoder)
+        write_header(encoder, true)?;
+        encoder.fill_streams_from_files(files)
     }
 }
 
@@ -224,104 +244,6 @@ unsafe fn validate_non_monotous_dts(
 }
 
 impl Encoder {
-    pub unsafe fn fill_audio_stream(
-        &self,
-        audio_map: Option<&ResolvedAudioMap<AudioTimelineSamples>>,
-        ctx: &FFramesContext,
-        frame_range: std::ops::Range<usize>,
-        mix_options: crate::AudioMixOptions,
-        logger: &Arc<dyn super::fframes_logger::FFramesLogger>,
-    ) -> Result<(), RenderEncodingError> {
-        unsafe {
-            if let (Some(audio_map), Some(audio_stream)) = (audio_map, self.audio_stream.as_ref()) {
-                // The encoder may run at another rate than requested (Opus is 48 kHz only);
-                // mix at the rate it actually encodes.
-                let output_time_base = crate::TimeBase {
-                    fps: ctx.time_base.fps,
-                    sample_rate: (*audio_stream.enc).sample_rate as usize,
-                };
-                let first_sample =
-                    AudioTimelineSamples::from_frames(frame_range.start, &output_time_base)
-                        .as_usize();
-                let end_sample =
-                    AudioTimelineSamples::from_frames(frame_range.end, &output_time_base)
-                        .as_usize();
-                let total_samples =
-                    AudioTimelineSamples::from_frames(ctx.duration_in_frames, &output_time_base)
-                        .as_usize();
-                let stream_samples = end_sample - first_sample;
-
-                let mut mixer = crate::AudioMixer::new_rescaled(
-                    Some(audio_map),
-                    ctx.time_base.sample_rate,
-                    ctx.media_source,
-                    output_time_base.sample_rate,
-                    first_sample..end_sample,
-                    total_samples,
-                    mix_options,
-                );
-                for file in mixer.missing_files() {
-                    logger.warn(&format!(
-                        "audio \"{file}\" is in the audio map but not in the media provider"
-                    ));
-                }
-
-                let mut audio_frame = EncoderFrame::new(audio_stream)?;
-                let capabilities = (*(*audio_stream.enc).codec).capabilities;
-                let variable_frame_size =
-                    capabilities & AV_CODEC_CAP_VARIABLE_FRAME_SIZE as i32 != 0;
-                let small_last_frame =
-                    variable_frame_size || capabilities & AV_CODEC_CAP_SMALL_LAST_FRAME as i32 != 0;
-                // Variable frame size encoders (pcm) report 0, the frame buffer holds 10000.
-                let frame_size = match (*audio_stream.enc).frame_size as usize {
-                    0 => 4096,
-                    size => size,
-                };
-
-                // Progress reporting must never abort the encoding itself.
-                let _ = logger.init_audio_encoding(stream_samples.div_ceil(frame_size));
-
-                let mut left = vec![0.; frame_size];
-                let mut right = vec![0.; frame_size];
-                let mut audio_frame_pts = 0usize;
-                while audio_frame_pts < stream_samples {
-                    let remaining = stream_samples - audio_frame_pts;
-                    let samples = if small_last_frame {
-                        remaining.min(frame_size)
-                    } else {
-                        frame_size
-                    };
-
-                    left.fill(0.);
-                    right.fill(0.);
-                    let mixed = remaining.min(samples);
-                    mixer.render(
-                        first_sample + audio_frame_pts,
-                        &mut left[..mixed],
-                        &mut right[..mixed],
-                    );
-
-                    audio_frame.fill_from_stereo(
-                        audio_frame_pts as i64,
-                        &left[..samples],
-                        &right[..samples],
-                    )?;
-                    self.send_frame(audio_stream, &audio_frame)?;
-
-                    logger.log_audio_frame();
-                    audio_frame_pts += samples;
-                }
-                self.flush_stream(audio_stream)?;
-
-                // The encoder holds back its last frames (AAC has a 1024 sample delay).
-                self.flush_stream(audio_stream)?;
-                logger.finish_audio_encoding();
-            }
-
-            Ok(())
-        }
-    }
-
     unsafe fn fill_streams_from_files(&self, files: &[PathBuf]) -> Result<(), RenderEncodingError> {
         unsafe {
             let mut last_video_mux_dts: Option<i64> = None;
@@ -495,28 +417,22 @@ pub unsafe fn concat_video_files_with_audio(
     logger: &Arc<dyn super::fframes_logger::FFramesLogger>,
 ) -> Result<(), RenderEncodingError> {
     unsafe {
-        let encoder = create_encoder_copy_from_file(&files[0], output, render_options)?;
-
-        encoder.fill_streams_from_files(files)?;
-
-        if encoder.audio_stream.is_some() {
-            encoder.fill_audio_stream(
-                audio_map,
-                ctx,
-                render_options.output_frame_range(ctx.duration_in_frames),
-                render_options.audio_mix,
-                logger,
-            )?;
-        }
-
-        Ok(())
+        let mut encoder = allocate_output(output, render_options)?;
+        copy_segments(&mut encoder, files, output, ctx.time_base.fps as i32)?;
+        encoder.fill_audio_stream(
+            audio_map,
+            ctx,
+            render_options.output_frame_range(ctx.duration_in_frames),
+            render_options.audio_mix,
+            logger,
+        )
     }
 }
 
 #[cfg(all(test, feature = "h264"))]
 mod tests {
     use super::*;
-    use crate::renderer::encoder::EncoderOutput;
+    use crate::renderer::encoder::{EncoderFrame, EncoderOutput};
     use crate::renderer::fframes_logger::make_logger;
     use crate::{EncoderOptions, FFramesLoggerVariant};
 
@@ -604,7 +520,8 @@ mod tests {
 
             let output = directory.join(format!("out-{codec_name}.mp4"));
             unsafe {
-                let encoder = create_encoder_copy_from_file(&files[0], &output, &options).unwrap();
+                let mut encoder = allocate_output(&output, &options).unwrap();
+                copy_segments(&mut encoder, &files, &output, FPS).unwrap();
                 let filename = CString::new(files[0].to_str().unwrap()).unwrap();
                 let mut input = std::ptr::null_mut();
                 assert_eq!(
@@ -621,7 +538,6 @@ mod tests {
                     header_copy
                 );
                 avformat_close_input(&raw mut input);
-                encoder.fill_streams_from_files(&files).unwrap();
             }
 
             let packets = read_packets(&output);
