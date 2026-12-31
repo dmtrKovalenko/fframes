@@ -426,6 +426,31 @@ fn frames_can_be_requested_at_a_larger_size_than_before() {
 }
 
 #[test]
+fn stream_fps_of_a_variable_rate_video_is_its_average() {
+    let source = VideoFixture::with_rate(0, 100, 100);
+    let path = source.0.join("variable.mp4");
+    // Eight of the 100 frames of one second.
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(source.path())
+        .args([
+            "-vf",
+            "select='eq(n,0)+eq(n,12)+eq(n,16)+eq(n,20)+eq(n,80)+eq(n,84)+eq(n,90)+eq(n,99)'",
+        ])
+        .args(["-fps_mode", "passthrough", "-c:v", "libx264", "-bf", "0"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let decoder = unsafe { FFmpegDecoder::new(&path, FPS, 1) }.unwrap();
+    assert_eq!(decoder.get_raw_frame().get_stream_fps(), 8.0);
+}
+
+#[test]
 fn frames_can_be_converted_at_widths_that_are_not_a_multiple_of_16() {
     // At their own size, swscale's x86 YUV to RGB converter writes these rows in whole blocks
     // of 16 pixels, from 56 bytes (2 px wide) to 8 bytes (46 px) past the last one
