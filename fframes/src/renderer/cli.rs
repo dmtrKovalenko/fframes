@@ -354,6 +354,8 @@ pub enum AudioCommand {
         waveform: Option<PathBuf>,
     },
     /// Which tracks play at the given times, where in the file and how loud.
+    /// Timestamps such as `515ms` and `Intro@1.25s` inspect the nearest audio sample.
+    /// Frame numbers, percentages and scene names select the start of a video frame.
     At {
         #[arg(required = true, value_delimiter = ',', num_args = 1..)]
         at: Vec<String>,
@@ -1652,15 +1654,18 @@ fn audio<'a, 'm: 'a, V: Video>(
             );
         }
         AudioCommand::At { at } => {
-            let (mixer, _) = mixer_for(previewer, timeline.full_range());
+            let (mixer, samples) = mixer_for(previewer, timeline.full_range());
             let mut results = Vec::new();
-            for (spec, frame) in resolve_frames(previewer, &at)? {
-                let sample =
-                    (frame as f64 / timeline.fps as f64 * sample_rate as f64).round() as usize;
+            for spec in at.iter().flat_map(|spec| spec.split_whitespace()) {
+                let (frame, seconds) = timeline
+                    .resolve_audio_time(spec, sample_rate)
+                    .map_err(err)?;
+                let sample = ((seconds * sample_rate as f64).round() as usize)
+                    .min(samples.end.saturating_sub(1));
                 results.push(AudioAt {
-                    spec,
+                    spec: spec.to_owned(),
                     frame,
-                    seconds: frame as f64 / timeline.fps as f64,
+                    seconds,
                     tracks: mixer.active_tracks_at(sample),
                 });
             }

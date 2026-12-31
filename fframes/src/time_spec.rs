@@ -210,6 +210,52 @@ impl TimelineIndex {
         Ok(frame)
     }
 
+    /// The frame for display and the precise time to inspect in the audio mix.
+    #[cfg(all(feature = "cli", not(target_arch = "wasm32")))]
+    pub(crate) fn resolve_audio_time(
+        &self,
+        spec: &str,
+        sample_rate: usize,
+    ) -> Result<(usize, f64), TimeSpecError> {
+        use crate::{AudioTimelineSamples, AudioTimelineUnit, TimeBase};
+
+        let spec = spec.trim();
+        let (scene, offset) = spec
+            .split_once('@')
+            .map_or((None, spec), |(scene, offset)| {
+                (Some(scene.trim()), offset.trim())
+            });
+        let Some(seconds) = parse_seconds(offset) else {
+            let frame = self.resolve_frame(spec)?;
+            return Ok((frame, frame as f64 / self.fps as f64));
+        };
+        if !seconds.is_finite() || seconds < 0. {
+            return Err(TimeSpecError::Invalid(spec.to_owned()));
+        }
+
+        let first = match scene {
+            Some(scene) => self.find_scene(scene)?.frames.start,
+            None => 0,
+        };
+        let frame = first.saturating_add(crate::time_base::seconds_to_frames(seconds, self.fps));
+        let remaining = self.duration_in_frames.saturating_sub(first);
+        if seconds >= remaining as f64 / self.fps as f64 {
+            return Err(TimeSpecError::OutOfRange {
+                frame,
+                duration: self.duration_in_frames,
+            });
+        }
+
+        // Scene audio starts at a whole sample, even when frames span fractional samples.
+        let tb = TimeBase {
+            fps: self.fps,
+            sample_rate,
+        };
+        let base = AudioTimelineSamples::from_frames(first, &tb).to_seconds(&tb);
+        // Frame snapping can put the last sample just past the last frame.
+        Ok((frame.min(self.duration_in_frames - 1), base + seconds))
+    }
+
     /// Resolves a range (`10s..20s`, `Intro`, `Intro..Outro`, `5s..`) to frames, end exclusive,
     /// clamped to the video.
     pub fn resolve_range(&self, spec: &str) -> Result<Range<usize>, TimeSpecError> {
@@ -308,24 +354,27 @@ impl TimelineIndex {
             });
         }
 
-        if let Some(seconds) = spec.strip_suffix("ms") {
-            return Some(to_frames(seconds.trim().parse::<f64>().ok()? / 1000.));
-        }
-
-        if let Some(seconds) = spec.strip_suffix('s') {
-            return Some(to_frames(seconds.trim().parse().ok()?));
-        }
-
-        if spec.contains(':') {
-            let mut seconds = 0.;
-            for part in spec.split(':') {
-                seconds = seconds * 60. + part.trim().parse::<f64>().ok()?;
-            }
-            return Some(to_frames(seconds));
-        }
-
-        spec.strip_suffix('f').unwrap_or(spec).parse().ok()
+        parse_seconds(spec)
+            .map(to_frames)
+            .or_else(|| spec.strip_suffix('f').unwrap_or(spec).parse().ok())
     }
+}
+
+fn parse_seconds(spec: &str) -> Option<f64> {
+    if let Some(ms) = spec.strip_suffix("ms") {
+        return Some(ms.trim().parse::<f64>().ok()? / 1000.);
+    }
+    if let Some(seconds) = spec.strip_suffix('s') {
+        return seconds.trim().parse().ok();
+    }
+    if spec.contains(':') {
+        let mut seconds = 0.;
+        for part in spec.split(':') {
+            seconds = seconds * 60. + part.trim().parse::<f64>().ok()?;
+        }
+        return Some(seconds);
+    }
+    None
 }
 
 #[derive(Clone, Copy)]
@@ -411,6 +460,35 @@ mod tests {
             t.resolve_frame("11s"),
             Err(TimeSpecError::OutOfRange { .. })
         ));
+    }
+
+    #[test]
+    #[cfg(all(feature = "cli", not(target_arch = "wasm32")))]
+    fn audio_time_preserves_timestamps_between_frames() {
+        let t = index();
+        for spec in ["515ms", "0.515s", "0:00.515", "Intro@515ms"] {
+            assert_eq!(t.resolve_audio_time(spec, 48000), Ok((15, 0.515)));
+        }
+        for spec in ["15", "15f", "5%", "Intro@15", "Intro@15%"] {
+            assert_eq!(t.resolve_audio_time(spec, 48000), Ok((15, 0.5)));
+        }
+        assert_eq!(t.resolve_audio_time("#1@15ms", 48000), Ok((90, 3.015)));
+        assert_eq!(t.resolve_audio_time("end", 48000), Ok((299, 299. / 30.)));
+        assert!(matches!(
+            t.resolve_audio_time("Speaker@15ms", 48000),
+            Err(TimeSpecError::AmbiguousScene { .. })
+        ));
+        assert_eq!(t.resolve_audio_time("9.99998s", 48000), Ok((299, 9.99998)));
+        for invalid in ["10s", "#1@7s", "NaNs", "-1ms", "Intro@1e300s"] {
+            assert!(t.resolve_audio_time(invalid, 48000).is_err());
+        }
+
+        let mut t = index();
+        t.fps = 24;
+        t.scenes[1].frames.start = 1;
+        let (frame, seconds) = t.resolve_audio_time("#1@10ms", 44100).unwrap();
+        assert_eq!(frame, 1);
+        assert_eq!((seconds * 44100.).round() as usize, 1837 + 441);
     }
 
     #[test]
