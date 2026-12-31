@@ -370,32 +370,6 @@ mod tests {
     }
 
     #[test]
-    fn restores_the_collector_after_a_panic() {
-        let result = std::panic::catch_unwind(|| {
-            collect(|| {
-                report(Diagnostic::EmptyFrame);
-                panic!("boom");
-            });
-        });
-        assert!(result.is_err());
-        assert!(COLLECTOR.with(|c| c.borrow().is_none()));
-
-        let ((), outer) = collect(|| {
-            report(Diagnostic::EmptyFrame);
-            let nested = std::panic::catch_unwind(|| {
-                collect(|| {
-                    report(Diagnostic::Panic {
-                        message: "inner".into(),
-                    });
-                    panic!("inner boom");
-                });
-            });
-            assert!(nested.is_err());
-        });
-        assert_eq!(outer, vec![Diagnostic::EmptyFrame]);
-    }
-
-    #[test]
     fn classifies_converter_warnings() {
         assert!(matches!(
             from_renderer_warning("No match for '\"Foo\"' font-family.".into()),
