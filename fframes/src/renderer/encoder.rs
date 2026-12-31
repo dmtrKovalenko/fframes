@@ -505,17 +505,17 @@ impl Encoder {
                 oc,
                 header_written: false,
             };
-            ffmpeg_action!(
-                avio_open(&raw mut (*oc).pb, c_filename.as_ptr(), AVIO_FLAG_WRITE),
-                RenderEncodingError::CantOpenFile(filename.to_owned())
-            );
-
+            // `avio_open` truncates the file: open both encoders first.
             if matches!(output, EncoderOutput::Final { with_audio: true }) {
                 encoder.audio_stream = Some(Stream::make_audio(
                     oc,
                     &render_options.audio_encoder_options,
                 )?);
             }
+            ffmpeg_action!(
+                avio_open(&raw mut (*oc).pb, c_filename.as_ptr(), AVIO_FLAG_WRITE),
+                RenderEncodingError::CantOpenFile(filename.to_owned())
+            );
             write_header(&mut encoder, matches!(output, EncoderOutput::Final { .. }))?;
             Ok(encoder)
         }
@@ -709,6 +709,36 @@ unsafe impl Sync for Encoder {}
 mod tests {
     use super::*;
     use crate::{FFramesLoggerVariant, renderer::fframes_logger::make_logger};
+
+    #[test]
+    fn an_audio_encoder_that_does_not_open_preserves_the_existing_output() {
+        let path = std::env::temp_dir().join(format!("fframes-audio-{}.mkv", uuid::Uuid::new_v4()));
+        std::fs::write(&path, b"existing output").unwrap();
+        let options = RenderOptions {
+            audio_encoder_options: EncoderOptions {
+                codec: Some(AVCodecID::AV_CODEC_ID_NONE),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let encoder = unsafe {
+            Encoder::new(
+                EncoderOutput::Final { with_audio: true },
+                64,
+                64,
+                30,
+                &path,
+                &options,
+                &make_logger(FFramesLoggerVariant::Silent),
+            )
+        };
+        assert!(matches!(
+            encoder,
+            Err(RenderEncodingError::CannotLocateCodec)
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), b"existing output");
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn mp4_preserves_final_frame_duration() {
