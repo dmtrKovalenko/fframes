@@ -474,8 +474,7 @@ impl Encoder {
             logger.get_libav_log_level(),
         ));
         unsafe {
-            let c_filename = CString::new(filename.to_string_lossy().as_ref())
-                .map_err(RenderEncodingError::CStringError)?;
+            let c_filename = super::ffmpeg_helper::c_path(filename)?;
             let mut oc: *mut AVFormatContext = std::ptr::null_mut();
 
             ffmpeg_action!(

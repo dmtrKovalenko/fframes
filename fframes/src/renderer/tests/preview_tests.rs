@@ -410,3 +410,32 @@ fn audio_device_rate_is_only_requested_for_playable_tracks() {
         48000
     );
 }
+
+#[cfg(all(feature = "cpu_renderer", target_os = "linux"))]
+#[test]
+fn non_utf8_paths_do_not_replace_another_file() {
+    use std::{ffi::OsStr, fs, os::unix::ffi::OsStrExt};
+
+    let root = std::env::temp_dir().join(format!("fframes-output-{}", uuid::Uuid::new_v4()));
+    let segments = root.join(OsStr::from_bytes(b"segments-\xff"));
+    fs::create_dir_all(&segments).unwrap();
+    let output = root.join(OsStr::from_bytes(b"clip-\x80.mkv"));
+    let other = root.join("clip-\u{fffd}.mkv");
+    fs::write(&other, b"existing output").unwrap();
+
+    let options = RenderOptions {
+        tmp_files_directory: Some(&segments),
+        frame_range: Some(0..4),
+        video_encoder_options: crate::EncoderOptions {
+            preferred_encoder: Some("ffv1"),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let backend = crate::cpu::CpuRenderingBackend::default();
+    crate::render(&output, &TwoScenes, backend, &options).unwrap();
+
+    assert_eq!(fs::read(other).unwrap(), b"existing output");
+    assert!(output.exists());
+    fs::remove_dir_all(root).unwrap();
+}
