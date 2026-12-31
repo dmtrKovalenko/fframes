@@ -127,20 +127,38 @@ const TRUE_PEAK_PHASES: [[f64; 12]; 4] = [
     ],
 ];
 
+/// Samples `true_peak` skips at once when they are too quiet to raise the peak.
+const TRUE_PEAK_BLOCK: usize = 64;
+
 fn true_peak(channel: &[f32]) -> f64 {
     let mut peak: f64 = channel.iter().fold(0., |m, s| m.max(f64::from(s.abs())));
     // The filter lags its input: its tail has the peaks between the last samples.
     let tail = TRUE_PEAK_PHASES[0].len() - 1;
-    for n in 0..channel.len() + tail {
-        for phase in &TRUE_PEAK_PHASES {
-            let mut acc = 0.;
-            for (k, coefficient) in phase.iter().enumerate() {
-                // Silence before the first (the index wraps) and after the last sample.
-                if let Some(&sample) = channel.get(n.wrapping_sub(k)) {
-                    acc += coefficient * f64::from(sample);
-                }
+    // No interpolated value is above the largest sample under the filter times this gain.
+    let max_gain = TRUE_PEAK_PHASES
+        .iter()
+        .map(|phase| phase.iter().map(|c| c.abs()).sum::<f64>())
+        .fold(0., f64::max)
+        * (1. + 1e-9); // the rounding of the sums below
+
+    let outputs = channel.len() + tail;
+    for start in (0..outputs).step_by(TRUE_PEAK_BLOCK) {
+        let block = start..(start + TRUE_PEAK_BLOCK).min(outputs);
+        let inputs = &channel[start.saturating_sub(tail)..block.end.min(channel.len())];
+        let loudest = inputs.iter().fold(0f32, |m, s| m.max(s.abs()));
+        if f64::from(loudest) * max_gain <= peak {
+            continue;
+        }
+        for n in block {
+            // The newest sample first. Silence before the first (the index wraps) and after
+            // the last sample.
+            let window: [f64; 12] = std::array::from_fn(|k| {
+                channel.get(n.wrapping_sub(k)).map_or(0., |s| f64::from(*s))
+            });
+            for phase in &TRUE_PEAK_PHASES {
+                let acc: f64 = phase.iter().zip(&window).map(|(c, s)| c * s).sum();
+                peak = peak.max(acc.abs());
             }
-            peak = peak.max(acc.abs());
         }
     }
     peak
@@ -515,6 +533,42 @@ mod tests {
         let mut channel = [0.; 16];
         channel[14..].fill(0.85);
         assert!((to_db(true_peak(&channel)) - 0.49).abs() < 0.01);
+    }
+
+    #[test]
+    fn true_peak_skips_only_blocks_that_cannot_raise_it() {
+        fn every_sample(channel: &[f32]) -> f64 {
+            let mut peak: f64 = channel.iter().fold(0., |m, s| m.max(f64::from(s.abs())));
+            for n in 0..channel.len() + 11 {
+                for phase in &TRUE_PEAK_PHASES {
+                    let sum: f64 = (0..12)
+                        .filter_map(|k| Some((phase[k], *channel.get(n.checked_sub(k)?)?)))
+                        .map(|(c, s)| c * f64::from(s))
+                        .sum();
+                    peak = peak.max(sum.abs());
+                }
+            }
+            peak
+        }
+
+        // The loudest part lies at the start, across two blocks, inside one and at the end.
+        for (loud, len) in [(0, 200), (60, 200), (100, 200), (195, 200), (0, 5), (0, 0)] {
+            let channel: Vec<f32> = (0..len)
+                .map(|i| {
+                    let level = if (loud..loud + 8).contains(&i) {
+                        0.9
+                    } else {
+                        0.5
+                    };
+                    level * (i as f32 * 2.3).sin()
+                })
+                .collect();
+            assert_eq!(true_peak(&channel), every_sample(&channel), "{loud} {len}");
+        }
+
+        let mut broken = sine(997., 0.5, 0.01, 48000);
+        broken[100] = f32::NAN;
+        assert_eq!(true_peak(&broken), every_sample(&broken));
     }
 
     #[test]
