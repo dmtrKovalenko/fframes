@@ -307,6 +307,19 @@ fn seconds_are_the_same_frames_everywhere() {
 }
 
 #[test]
+fn a_duration_must_fit_the_frame_counter() {
+    let no_media = |_, _: &str| -> crate::error::Result<f64> { Ok(0.) };
+    for seconds in [f32::MAX, f32::INFINITY] {
+        let duration = crate::Duration::Seconds(seconds);
+        let frames = duration.to_frames_async(30, &AudioMap::none(), &no_media);
+        assert!(matches!(
+            frames,
+            Err(crate::error::FFramesError::UserError(_))
+        ));
+    }
+}
+
+#[test]
 fn escapes_markup_in_values() {
     use crate::Escaped;
 
