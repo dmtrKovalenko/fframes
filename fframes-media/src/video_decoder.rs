@@ -122,9 +122,9 @@ struct VideoStreamInfo {
     stream_index: i32,
     width: i32,
     height: i32,
+    orientation: Orientation,
     display_width: i32,
     display_height: i32,
-    orientation: Orientation,
     color_space: AVColorSpace,
     color_range: AVColorRange,
     time_base: AVRational,
@@ -308,13 +308,13 @@ impl SwsScaler {
         let new_height = options.map_or(self.video_stream_info.display_height, |o| {
             o.resize.height as i32
         });
-
         // The caller requests display dimensions. Scale in the stored orientation
         // so even a rotated thumbnail only needs a thumbnail-sized conversion.
         let (scale_width, scale_height) = self
             .video_stream_info
             .orientation
             .dimensions(new_width, new_height);
+
         let ctx = Self::init_sws_context(
             &self.video_stream_info,
             pix_fmt,
@@ -1037,9 +1037,9 @@ impl FFmpegDecoder {
                     stream_index: video_stream_idx,
                     width,
                     height,
+                    orientation,
                     display_width,
                     display_height,
-                    orientation,
                     color_space: (*video_dec_ctx).colorspace,
                     color_range: (*video_dec_ctx).color_range,
                     time_base: (*stream).time_base,
@@ -1891,9 +1891,9 @@ mod color_tests {
             stream_index: 0,
             width,
             height,
+            orientation: Orientation::default(),
             display_width: width,
             display_height: height,
-            orientation: Orientation::default(),
             color_space: space,
             color_range: range,
             time_base: AVRational { num: 1, den: 30 },
