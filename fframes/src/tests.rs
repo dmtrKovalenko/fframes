@@ -115,6 +115,38 @@ fn test_audio_map_resolve() {
 }
 
 #[test]
+fn auto_duration_prefers_scenes_and_falls_back_to_audio() {
+    use crate::Duration::{Auto, Frames};
+    use crate::{Scenes, ScenesWithAudio, TimeBase};
+
+    let video = FakeVideo {};
+    let time_base = TimeBase {
+        fps: FakeVideo::FPS,
+        sample_rate: 48_000,
+    };
+    let resolve = |duration: crate::Duration<'_>, scenes: &Scenes<'_>| {
+        resolve_timeline::<AudioTimelineSamples, _>(
+            &duration,
+            &ScenesWithAudio::new(scenes),
+            &time_base,
+            &AudioMap::from([("track.wav", AudioTimestamp::Second(0.)..AudioTimestamp::Eof)]),
+            |_| Ok(1.),
+        )
+        .unwrap()
+        .duration_in_frames
+    };
+
+    // Two 30-second scenes and a 1-second track.
+    let scenes = video.define_scenes();
+    assert_eq!(resolve(Auto, &scenes), 60 * FakeVideo::FPS);
+    assert_eq!(
+        resolve(Frames(3) + (Auto - Frames(1)), &scenes),
+        60 * FakeVideo::FPS + 2
+    );
+    assert_eq!(resolve(Auto, &Scenes::from(vec![])), FakeVideo::FPS);
+}
+
+#[test]
 fn timeline_reads_each_stream_duration_from_the_same_file() {
     use crate::media::{GeneralVideoFileMetadata, PreloadedAudioData, VideoMedia};
     use crate::{AudioData, Duration, DynamicMediaProvider, Scenes, ScenesWithAudio, TimeBase};
@@ -264,12 +296,27 @@ fn seconds_are_the_same_frames_everywhere() {
         );
     }
 
-    let clip = crate::Clip::new("clip.mp4", 19.2..24.7);
-    assert_eq!(clip.frames(30), 165);
-    let crate::Duration::Seconds(clip_seconds) = clip.duration() else {
-        panic!("a clip with an end has a duration in seconds");
-    };
-    assert_eq!(frames(clip_seconds, 30), 165);
+    for (source, expected) in [(19.2..24.7, 165), (0.0..2.0333, 60)] {
+        let clip = crate::Clip::new("clip.mp4", source);
+        assert_eq!(clip.frames(30), expected);
+        let crate::Duration::Seconds(clip_seconds) = clip.duration() else {
+            panic!("a clip with an end has a duration in seconds");
+        };
+        assert_eq!(frames(clip_seconds, 30), expected);
+    }
+}
+
+#[test]
+fn a_duration_must_fit_the_frame_counter() {
+    let no_media = |_, _: &str| -> crate::error::Result<f64> { Ok(0.) };
+    for seconds in [f32::MAX, f32::INFINITY] {
+        let duration = crate::Duration::Seconds(seconds);
+        let frames = duration.to_frames_async(30, &AudioMap::none(), &no_media);
+        assert!(matches!(
+            frames,
+            Err(crate::error::FFramesError::UserError(_))
+        ));
+    }
 }
 
 #[test]

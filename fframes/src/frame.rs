@@ -29,7 +29,7 @@ pub struct AnimateRuntimeInput<'a, TValue: animation::Animatable> {
     /// The second when animation should start.
     /// If you want to animate based on frames then use `frame.animate_runtime(AnimateRuntimeInput { on_second: frame.frame_to_second(10), .. })`
     ///
-    /// If current frame is before this second then `from` value will be returned.
+    /// Before this second the value is `from`. A rotation already has the pivot of `to`.
     pub on_second: f32,
     /// The value to animate from.
     pub from: TValue,
@@ -110,8 +110,6 @@ impl Frame {
 
     /// Samples a precomputed easing with a dynamic start time or endpoints.
     /// Holds the value at progress 1 once the easing finishes.
-    /// Runtime cuts use the same endpoint rounding as `timeline!` with `duration`.
-    /// Unclipped springs keep their full settling time.
     ///
     /// ```rust
     /// use fframes::{animation::{AnimationRuntime, Easing}, AnimateRuntimeInput, Frame};
@@ -132,7 +130,9 @@ impl Frame {
             animation_runtime,
         }: AnimateRuntimeInput<TValue>,
     ) -> TValue {
-        animation_runtime.sample(from, to, on_second, self.seconds(), None)
+        let second = self.seconds();
+        let end = animation_runtime.end_near(on_second, second);
+        animation_runtime.sample(from, to, on_second, end, second)
     }
 
     fn animate_impl<T: animation::Animatable + Default>(
@@ -150,13 +150,7 @@ impl Frame {
             return animation.final_value;
         };
 
-        keyframe.animation_runtime.sample(
-            keyframe.from,
-            keyframe.to,
-            keyframe.seconds_range.start,
-            second,
-            Some(keyframe.seconds_range.end),
-        )
+        keyframe.sample(second)
     }
 
     /// Samples a timeline at the current scene time. Holds the first `from`

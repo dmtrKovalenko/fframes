@@ -1,4 +1,4 @@
-use std::{cell::Cell, ops::Range, sync::OnceLock};
+use std::{ops::Range, sync::OnceLock};
 
 use num::rational::Ratio;
 
@@ -89,35 +89,17 @@ impl AnimationRuntime {
         }
     }
 
-    fn before_end(&self, start: f32, second: f32, keyframe_end: Option<f32>) -> bool {
-        let duration = self.get_duration();
-        if let Some(end) = keyframe_end {
-            // Only a spring settling inside its keyframe needs an earlier end.
-            return if duration < end - start {
-                second < end_after(start, duration)
-            } else {
-                second < end
-            };
+    /// The exclusive end of this easing when it starts at `start`, for a sample at `second`.
+    pub(crate) fn end_near(&self, start: f32, second: f32) -> f32 {
+        let end = end_after(start, self.get_duration());
+        // Recovering the authored seconds is slow. It moves the end by less than this, so it
+        // only matters for the frame at the end.
+        let noise = 4.0 * f32::EPSILON * end.abs().max(start.abs());
+        if (second - end).abs() < noise {
+            duration_end(start, self.get_duration())
+        } else {
+            end
         }
-
-        // A runtime has only a start and duration. Their original values lie
-        // between the adjacent floats. Outside this interval, recovering the
-        // source rates cannot change which side of the end we are on.
-        if start == 0.0
-            || duration <= 0.0
-            || second <= start
-            || second < start.next_down() + duration.next_down()
-            || second >= start.next_up() + duration.next_up()
-        {
-            return second < end_after(start, duration);
-        }
-        if let Self::SpringRuntime(spring, _) = self
-            && duration == spring.get_duration()
-        {
-            // Natural rest requires the full elapsed time, even at large offsets.
-            return second - start < duration;
-        }
-        second < runtime_cut(start, duration)
     }
 
     pub(crate) fn sample<T: Animatable>(
@@ -125,21 +107,20 @@ impl AnimationRuntime {
         from: T,
         to: T,
         start: f32,
+        end: f32,
         second: f32,
-        keyframe_end: Option<f32>,
     ) -> T {
         if second < start {
-            return from;
-        }
-        let progress = if self.before_end(start, second, keyframe_end) {
-            let elapsed = second - start;
-            // Subtraction can round the last active sample up to the duration.
-            // Keep normalized inputs below one without retiming earlier samples.
-            let elapsed = match self {
-                Self::Linear(d) | Self::CubicBezier(_, d) => elapsed.min(d.next_down()),
-                _ => elapsed,
+            // The delay shows the tween at progress zero: a rotation can take its
+            // pivot from `to`. A cut shows `from` until it happens.
+            return if self.get_duration() > 0.0 {
+                from.apply_progress(&to, 0.0)
+            } else {
+                from
             };
-            self.solve(&elapsed)
+        }
+        let progress = if second < end {
+            self.solve(&(second - start))
         } else {
             1.0
         };
@@ -147,23 +128,6 @@ impl AnimationRuntime {
         // a spring settles before the keyframe ends.
         from.apply_progress(&to, progress)
     }
-}
-
-// Many objects in one frame can share a cutoff. Two entries let x and y
-// alternate without evicting each other. Only store the numeric timing.
-fn runtime_cut(start: f32, duration: f32) -> f32 {
-    thread_local! {
-        static CUTS: Cell<[(f32, f32, f32); 2]> = const { Cell::new([(0.0, 0.0, 0.0); 2]) };
-    }
-    let recent = CUTS.get();
-    for (s, d, end) in recent {
-        if (start, duration) == (s, d) {
-            return end;
-        }
-    }
-    let end = duration_end(start, duration);
-    CUTS.set([(start, duration, end), recent[0]]);
-    end
 }
 
 /// animation easing. Different variants of how value changes over time.
@@ -319,6 +283,21 @@ pub(crate) struct Tween<T: Animatable + Copy> {
     pub(crate) animation_runtime: AnimationRuntime,
 }
 
+impl<T: Animatable> Tween<T> {
+    pub(crate) fn sample(&self, second: f32) -> T {
+        let Range { start, end } = self.seconds_range;
+        let duration = self.animation_runtime.get_duration();
+        // Only a spring that settles inside its keyframe ends before it.
+        let end = if duration < end - start {
+            end_after(start, duration)
+        } else {
+            end
+        };
+        self.animation_runtime
+            .sample(self.from, self.to, start, end, second)
+    }
+}
+
 #[derive(Debug)]
 pub struct KeyFramesAnimation<T: Animatable + Copy + Default> {
     /// Time from zero to the latest end, including initial delays and holds.
@@ -354,7 +333,13 @@ impl<T: Animatable + Copy + Default> KeyFramesAnimation<T> {
         });
         let mut keyframes = Vec::with_capacity(tweens.len());
         let mut total_duration = tweens[0].start.min(0.0);
-        let mut final_value = tweens[0].from;
+        // The value of an initial delay, see `AnimationRuntime::sample`.
+        let first = &tweens[0];
+        let mut final_value = if first.end.is_some_and(|end| end <= first.start) {
+            first.from
+        } else {
+            first.from.apply_progress(&first.to, 0.0)
+        };
 
         for (i, tween) in tweens.iter().enumerate() {
             // Only a gap in the union of all previous ranges needs a hold.
@@ -483,34 +468,42 @@ pub fn duration_end(start: f32, duration: f32) -> f32 {
     }
 }
 
+/// Build a timeline. Each keyframe can specify an exclusive end with `=> end`,
+/// a length with `, duration seconds`, or neither. An omitted end uses the next
+/// start or, for a final spring, its natural settling time.
 #[macro_export]
 macro_rules! timeline {
-    ($(at $start:expr $(=> $end:expr)?, animate $from:expr => $to:expr, $easing:expr),+ $(,)?) => {
-        fframes::animation::KeyFramesAnimation::new(vec![
+    ($(
+        at $start:expr $(=> $end:expr)? $(, duration $duration:expr)?,
+        animate $from:expr => $to:expr, $easing:expr
+    ),+ $(,)?) => {
+        $crate::animation::KeyFramesAnimation::new(vec![
             $(
-                fframes::animation::KeyFrame {
-                    start: $start,
-                    end: $crate::option_literal!($($end)?),
-                    from: $from,
-                    to: $to,
-                    easing: &$easing,
-                },
-            )+
+                // Keep temporary easing values alive through the call to new.
+                match (
+                    $crate::timeline!(@timing $start $(=> $end)? $(, duration $duration)?),
+                    $from, $to, &$easing,
+                ) {
+                    (__fframes_time, __fframes_from, __fframes_to, __fframes_easing) => $crate::animation::KeyFrame {
+                        start: __fframes_time.0,
+                        end: __fframes_time.1,
+                        from: __fframes_from,
+                        to: __fframes_to,
+                        easing: __fframes_easing,
+                    },
+                }
+            ),+
         ])
     };
-
-    ($(at $start:expr $(, duration $duration:expr)?, animate $from:expr => $to:expr, $easing:expr),+ $(,)?) => {
-        fframes::animation::KeyFramesAnimation::new(vec![
-            $(
-                fframes::animation::KeyFrame {
-                    start: $start,
-                    end: $crate::option_duration!($start, $($duration)?),
-                    from: $from,
-                    to: $to,
-                    easing: &$easing,
-                },
-            )+
-        ])
+    (@timing $start:expr, duration $duration:expr) => {{
+        let __fframes_start = $start;
+        (__fframes_start, $crate::option_duration!(__fframes_start, $duration))
+    }};
+    (@timing $start:expr $(=> $end:expr)?) => {
+        ($start, $crate::option_literal!($($end)?))
+    };
+    (@timing $start:expr => $end:expr, duration $duration:expr) => {
+        compile_error!("choose either an end time or a duration for each keyframe")
     };
 }
 
