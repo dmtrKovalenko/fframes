@@ -123,6 +123,7 @@ mod duration;
 mod fframes_context;
 mod font_data;
 mod frame;
+mod frame_sequence;
 mod line_break;
 #[cfg(feature = "lottie")]
 mod lottie;
@@ -170,6 +171,7 @@ pub use duration::*;
 pub use fframes_context::*;
 pub use font_data::*;
 pub use frame::*;
+pub use frame_sequence::*;
 #[cfg(feature = "lottie")]
 pub use lottie::*;
 #[cfg(all(feature = "wgpu", not(target_arch = "wasm32")))]

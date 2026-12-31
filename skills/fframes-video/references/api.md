@@ -81,6 +81,22 @@ impl Scene for Intro<'_> {
 
 ## Animation
 
+To repeat a whole visual group, give all its drawing functions the same local
+`Frame`. Here a title plays at twice the speed in frames 30 through 119 of
+the current scene.
+
+```rust
+let title = fframes::FrameSequence::new(30..120, 10..40).rate(2, 1).looping();
+let overlay = title.frame(&frame).map(|local| self.title.render_frame(local, ctx));
+// Insert {overlay} in the parent svgr! tree.
+```
+
+Both ranges include their start and exclude their end. The title samples
+frames 10, 12, …, 38, then 10 again. Omit `.looping()` to stop at the end
+of the source. The local frame keeps `global_index` and `fps`. Its `index`
+can exceed `global_index`. Inside a scene, use `local.scene_info(ctx)`
+for the start of the current occurrence. Schedule any audio separately.
+
 For motion with fixed values, put `frame.animate(fframes::timeline!(...))` directly in the
 `svgr!` attribute. The SVG macro lifts the timeline into a `lazy_static` animation, resolving
 its easing runtimes once. It is fine to define the easing directly in the `timeline!` block;
