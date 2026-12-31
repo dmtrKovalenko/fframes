@@ -204,6 +204,70 @@ fn backdrop_child_samples_what_is_painted_underneath() {
 }
 
 #[test]
+fn recorded_clip_has_no_surface_backdrop() {
+    let shader = Shader::sksl(
+        "uniform shader uBackdrop;
+         half4 main(float2 p) { return uBackdrop.eval(p); }",
+    );
+    let layer = shader.draw(&Frame::new(0, 0, 30), ShaderUniforms::new());
+    let svg = fframes::svgr!(
+        <svg width="100" height="100">
+            <defs><clipPath id="edge"><circle cx="50" cy="50" r="34.5"/></clipPath></defs>
+            <rect width="100" height="100" fill="red"/>
+            <g clip-path="url(#edge)">
+                <g style="mix-blend-mode:multiply">
+                    <rect width="100" height="100" fill="blue"/>
+                </g>
+                <image width="100" height="100" href={layer.href()}/>
+            </g>
+        </svg>
+    );
+    let tree = svg
+        .into_svg_tree(
+            &usvgr::Options::default(),
+            &mut usvgr::Cache::default(),
+            &usvgr::fontdb::Database::new(),
+        )
+        .unwrap();
+    let mut canvas = Canvas::new();
+    let mut recorder = skia_safe::PictureRecorder::new();
+    let recording = recorder.begin_recording(skia_safe::Rect::from_wh(100.0, 100.0), false);
+    render_tree(&tree, recording, &mut canvas.cache);
+    let picture = recorder.finish_recording_as_picture(None).unwrap();
+    canvas.surface.canvas().draw_picture(&picture, None, None);
+    assert_near(canvas.pixel(50, 50), [0, 0, 255, 255]);
+    assert_near(canvas.pixel(10, 50), [255, 0, 0, 255]);
+}
+
+#[test]
+fn clipped_backdrop_inside_an_opacity_layer_keeps_blends_isolated() {
+    // Only the right edge samples the backdrop. In the center, the clipped
+    // multiply must start on transparent black even with the shader present.
+    let shader = Shader::sksl(
+        "uniform shader uBackdrop;
+         half4 main(float2 p) { return p.x > 75 ? uBackdrop.eval(p) : half4(0); }",
+    );
+    let layer = shader.draw(&Frame::new(0, 0, 30), ShaderUniforms::new());
+    let mut canvas = Canvas::new();
+    canvas.render(fframes::svgr!(
+        <svg width="100" height="100">
+            <defs><clipPath id="edge"><circle cx="50" cy="50" r="34.5"/></clipPath></defs>
+            <g opacity="0.5">
+                <rect width="100" height="100" fill="red"/>
+                <g clip-path="url(#edge)">
+                    <g style="mix-blend-mode:multiply">
+                        <rect width="100" height="100" fill="blue"/>
+                    </g>
+                    <image width="100" height="100" href={layer.href()}/>
+                </g>
+            </g>
+        </svg>
+    ));
+    assert_near(canvas.pixel(50, 50), [127, 127, 255, 255]);
+    assert_near(canvas.pixel(10, 50), [255, 127, 127, 255]);
+}
+
+#[test]
 fn clipped_backdrop_shader_sees_a_preceding_sibling() {
     let shader = Shader::sksl(
         "uniform shader uBackdrop;

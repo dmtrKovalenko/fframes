@@ -157,6 +157,8 @@ pub struct RenderCache {
     images: Generational<SkiaImage>,
     /// Compiled `fframes::Shader` programs, see [`shader`].
     shaders: shader::ShaderCache,
+    /// A saved layer draws offscreen, but Skia still exposes the parent surface.
+    in_saved_layer: bool,
     /// Groups with filters rendered into GPU images, see [`render_cached_filtered_layer`].
     filtered_layers: Generational<FilteredLayer>,
     /// `static_hash` → whether the static subtree contains filters, such subtrees are
@@ -246,6 +248,7 @@ impl RenderCache {
     }
 
     fn begin_frame(&mut self) {
+        self.in_saved_layer = false;
         self.paths.begin_frame();
         self.geometry.begin_frame();
         self.fills.begin_frame();
@@ -338,6 +341,14 @@ fn render_nodes(parent: &usvgr::Group, canvas: &Canvas, cache: &mut RenderCache)
             render_node(node, canvas, cache);
         }
     }
+}
+
+/// The surface snapshot used by `uBackdrop` cannot see the current saved layer.
+/// Restore the enclosing scope after a nested layer, including inside masks.
+fn render_layer_nodes(group: &usvgr::Group, canvas: &Canvas, cache: &mut RenderCache) {
+    let previous = std::mem::replace(&mut cache.in_saved_layer, true);
+    render_nodes(group, canvas, cache);
+    cache.in_saved_layer = previous;
 }
 
 fn render_node(node: &usvgr::Node, canvas: &Canvas, cache: &mut RenderCache) {
@@ -452,8 +463,17 @@ fn render_isolated_group(group: &usvgr::Group, canvas: &Canvas, cache: &mut Rend
     // A clip applies to the finished group. Blending children start on a
     // transparent backdrop and overlapping draws share one antialiased edge.
     // A clip-only group with a live backdrop shader must keep drawing on the
-    // surface itself so the shader can sample its preceding siblings.
-    if !has_clip || !cache.shaders.needs_surface_backdrop(group) {
+    // surface itself so the shader can sample its preceding siblings. Inside
+    // a saved layer the parent surface cannot provide that backdrop.
+    let live_backdrop = has_clip
+        && !cache.in_saved_layer
+        && cache.shaders.needs_surface_backdrop(group)
+        // SAFETY: only test for an owning surface. Drop the temporary handle
+        // before drawing. A picture recorder, for example, has no surface.
+        && unsafe { canvas.surface() }.is_some();
+    if live_backdrop {
+        render_nodes(group, canvas, cache);
+    } else {
         let mut layer_paint = skia_safe::Paint::default();
         layer_paint.set_alpha_f(group.opacity().get());
         layer_paint.set_blend_mode(convert_blend_mode(group.blend_mode()));
@@ -496,10 +516,10 @@ fn render_isolated_group(group: &usvgr::Group, canvas: &Canvas, cache: &mut Rend
                     .paint(&filter_paint)
                     .bounds(&layer_bounds),
             );
-            render_nodes(group, canvas, cache);
+            render_layer_nodes(group, canvas, cache);
             canvas.restore();
         } else {
-            render_nodes(group, canvas, cache);
+            render_layer_nodes(group, canvas, cache);
         }
 
         if let Some(mask) = group.mask() {
@@ -507,8 +527,6 @@ fn render_isolated_group(group: &usvgr::Group, canvas: &Canvas, cache: &mut Rend
         }
 
         canvas.restore();
-    } else {
-        render_nodes(group, canvas, cache);
     }
 
     if has_clip {
@@ -674,7 +692,7 @@ fn rasterize_filtered_layer(
             .paint(&filter_paint)
             .bounds(&local_bounds),
     );
-    render_nodes(group, layer_canvas, cache);
+    render_layer_nodes(group, layer_canvas, cache);
     layer_canvas.restore();
 
     if let Some(mask) = group.mask() {
@@ -909,10 +927,10 @@ fn apply_mask(mask: &usvgr::Mask, canvas: &Canvas, cache: &mut RenderCache) {
                 .paint(&luma_paint)
                 .bounds(&bounds),
         );
-        render_nodes(mask.root(), canvas, cache);
+        render_layer_nodes(mask.root(), canvas, cache);
         canvas.restore();
     } else {
-        render_nodes(mask.root(), canvas, cache);
+        render_layer_nodes(mask.root(), canvas, cache);
     }
 
     canvas.restore();
