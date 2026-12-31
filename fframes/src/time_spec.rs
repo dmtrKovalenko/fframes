@@ -77,6 +77,9 @@ pub struct TimelineScene {
 }
 
 /// Everything needed to resolve time specs of one video.
+///
+/// Scene percentages and `@end` use the part of the scene inside the video.
+/// Offsets in frames or seconds still count from the scene's start.
 #[derive(Debug, Clone)]
 pub struct TimelineIndex {
     pub fps: usize,
@@ -210,6 +213,40 @@ impl TimelineIndex {
         Ok(frame)
     }
 
+    /// First sample in a frame, using the same boundaries as rendered audio slices.
+    #[cfg(all(feature = "cli", not(target_arch = "wasm32")))]
+    pub(crate) fn frame_start_sample(&self, frame: usize, sample_rate: usize) -> usize {
+        use crate::{AudioTimelineSamples, AudioTimelineUnit, TimeBase};
+
+        let tb = TimeBase {
+            fps: self.fps,
+            sample_rate,
+        };
+        AudioTimelineSamples::from_frames(frame, &tb).as_usize()
+    }
+
+    /// Like `resolve_frame`, with the exact time in seconds: a timestamp is not rounded to a
+    /// frame, everything else is the first sample of its frame.
+    #[cfg(all(feature = "cli", not(target_arch = "wasm32")))]
+    pub(crate) fn resolve_audio_time(
+        &self,
+        spec: &str,
+        sample_rate: usize,
+    ) -> Result<(usize, f64), TimeSpecError> {
+        let frame = self.resolve_frame(spec)?;
+        let frame_time =
+            |frame| self.frame_start_sample(frame, sample_rate) as f64 / sample_rate as f64;
+        let (first, offset) = match spec.split_once('@') {
+            Some((scene, offset)) => (self.find_scene(scene.trim())?.frames.start, offset),
+            None => (0, spec),
+        };
+        let seconds = parse_seconds(offset.trim()).map_or_else(
+            || frame_time(frame),
+            |seconds| frame_time(first) + seconds.max(0.),
+        );
+        Ok((frame, seconds))
+    }
+
     /// Resolves a range (`10s..20s`, `Intro`, `Intro..Outro`, `5s..`) to frames, end exclusive,
     /// clamped to the video.
     pub fn resolve_range(&self, spec: &str) -> Result<Range<usize>, TimeSpecError> {
@@ -258,7 +295,11 @@ impl TimelineIndex {
 
         if let Some((scene, offset)) = spec.split_once('@') {
             let scene = self.find_scene(scene.trim())?;
-            let length = scene.frames.len();
+            let length = scene
+                .frames
+                .end
+                .min(self.duration_in_frames)
+                .saturating_sub(scene.frames.start);
             let offset = match offset.trim() {
                 "start" => 0,
                 "end" => match side {
@@ -308,24 +349,28 @@ impl TimelineIndex {
             });
         }
 
-        if let Some(seconds) = spec.strip_suffix("ms") {
-            return Some(to_frames(seconds.trim().parse::<f64>().ok()? / 1000.));
-        }
-
-        if let Some(seconds) = spec.strip_suffix('s') {
-            return Some(to_frames(seconds.trim().parse().ok()?));
-        }
-
-        if spec.contains(':') {
-            let mut seconds = 0.;
-            for part in spec.split(':') {
-                seconds = seconds * 60. + part.trim().parse::<f64>().ok()?;
-            }
-            return Some(to_frames(seconds));
-        }
-
-        spec.strip_suffix('f').unwrap_or(spec).parse().ok()
+        parse_seconds(spec)
+            .map(to_frames)
+            .or_else(|| spec.strip_suffix('f').unwrap_or(spec).parse().ok())
     }
+}
+
+/// Seconds (`3.2s`, `500ms`) or clock time.
+fn parse_seconds(spec: &str) -> Option<f64> {
+    if let Some(ms) = spec.strip_suffix("ms") {
+        return Some(ms.trim().parse::<f64>().ok()? / 1000.);
+    }
+    if let Some(seconds) = spec.strip_suffix('s') {
+        return seconds.trim().parse().ok();
+    }
+    if spec.contains(':') {
+        let mut seconds = 0.;
+        for part in spec.split(':') {
+            seconds = seconds * 60. + part.trim().parse::<f64>().ok()?;
+        }
+        return Some(seconds);
+    }
+    None
 }
 
 #[derive(Clone, Copy)]
@@ -414,6 +459,20 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(feature = "cli", not(target_arch = "wasm32")))]
+    fn audio_time_preserves_timestamps_between_frames() {
+        let mut t = index();
+        assert_eq!(t.resolve_audio_time("515ms", 48000), Ok((15, 0.515)));
+        assert_eq!(t.resolve_audio_time("#1@15ms", 48000), Ok((90, 3.015)));
+        assert_eq!(t.resolve_audio_time("Intro@15", 48000), Ok((15, 0.5)));
+        assert!(t.resolve_audio_time("10s", 48000).is_err());
+
+        // A frame is 1837.5 samples, the audio of frame 1 starts at sample 1837.
+        t.fps = 24;
+        assert_eq!(t.resolve_audio_time("1", 44100), Ok((1, 1837. / 44100.)));
+    }
+
+    #[test]
     fn ranges() {
         let t = index();
         assert_eq!(t.resolve_range("1s..2s"), Ok(30..60));
@@ -436,6 +495,21 @@ mod tests {
             t.resolve_range("2s..1s"),
             Err(TimeSpecError::EmptyRange(_))
         ));
+    }
+
+    #[test]
+    fn scene_end_and_percentages_use_the_part_inside_the_video() {
+        let mut t = index();
+        t.duration_in_frames = 250;
+        assert_eq!(t.resolve_frame("Speaker[1]@end"), Ok(249));
+        assert_eq!(t.resolve_frame("#2@50%"), Ok(225));
+        assert_eq!(t.resolve_range("#2@50%..#2@end"), Ok(225..250));
+        // An offset in seconds still counts from the start of the scene.
+        assert_eq!(t.resolve_frame("#2@1s"), Ok(230));
+
+        // Nothing of the scene is inside the video.
+        t.duration_in_frames = 180;
+        assert!(t.resolve_frame("#2@end").is_err());
     }
 
     #[test]

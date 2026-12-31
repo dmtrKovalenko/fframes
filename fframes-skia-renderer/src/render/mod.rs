@@ -452,9 +452,16 @@ fn render_isolated_group(group: &usvgr::Group, canvas: &Canvas, cache: &mut Rend
 
     // Step 2: Create an isolation layer for opacity, blend, filters, or an
     // explicit `isolation: isolate` (which confines children's
-    // mix-blend-mode to the group's own backdrop).  Clip-only groups skip
-    // the layer — it would not change their output.
-    if has_filters || has_opacity || has_blend || has_mask || group.isolate() {
+    // mix-blend-mode to the group's own backdrop).  Clip-only groups need
+    // the layer only when their content blends. A `uBackdrop` shader can not
+    // see its siblings in a layer, so such a group is drawn without one.
+    if has_filters
+        || has_opacity
+        || has_blend
+        || has_mask
+        || group.isolate()
+        || (has_clip && has_exposed_blend(group) && !has_backdrop_shader(group))
+    {
         let mut layer_paint = skia_safe::Paint::default();
         layer_paint.set_alpha_f(group.opacity().get());
         layer_paint.set_blend_mode(convert_blend_mode(group.blend_mode()));
@@ -515,6 +522,30 @@ fn render_isolated_group(group: &usvgr::Group, canvas: &Canvas, cache: &mut Rend
     if has_clip {
         canvas.restore();
     }
+}
+
+/// Whether content of the group blends with what is under the group when it is drawn
+/// without a layer.
+fn has_exposed_blend(group: &usvgr::Group) -> bool {
+    group.children().iter().any(|node| match node {
+        usvgr::Node::Group(child) => {
+            child.blend_mode() != usvgr::BlendMode::Normal
+                || (!child.should_isolate() && has_exposed_blend(child))
+        }
+        _ => false,
+    })
+}
+
+fn has_backdrop_shader(group: &usvgr::Group) -> bool {
+    group.children().iter().any(|node| match node {
+        usvgr::Node::Group(child) => has_backdrop_shader(child),
+        usvgr::Node::Image(image) => match image.kind() {
+            usvgr::ImageKind::DATA(pixels) => fframes::resolve_shader_draw(pixels)
+                .is_some_and(|draw| draw.shader.sksl_source().contains(shader::BACKDROP_CHILD)),
+            usvgr::ImageKind::SVG { .. } => false,
+        },
+        _ => false,
+    })
 }
 
 fn subtree_has_filters(group: &usvgr::Group) -> bool {

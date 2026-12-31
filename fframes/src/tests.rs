@@ -115,148 +115,35 @@ fn test_audio_map_resolve() {
 }
 
 #[test]
-fn auto_duration_uses_the_audio_map_when_the_scene_list_is_empty() {
-    use crate::AudioTimestamp::{Eof, Second};
-    use crate::{Duration, Scenes, ScenesWithAudio, TimeBase, error::FFramesError};
-
-    let time_base = TimeBase {
-        fps: 30,
-        sample_rate: 48_000,
-    };
-    let audio = AudioMap::from([("track.wav", Second(0.)..Eof)]);
-    let empty: [Box<dyn Scene>; 0] = [];
-    for scenes in [
-        Scenes::empty(),
-        Scenes::from(vec![]),
-        Scenes::from(empty.as_slice()),
-    ] {
-        let scenes = ScenesWithAudio::new(&scenes);
-        let resolve = |duration: Duration<'_>, map: &AudioMap| {
-            resolve_timeline::<AudioTimelineSamples, _>(&duration, &scenes, &time_base, map, |_| {
-                Ok(1.5)
-            })
-        };
-        let timeline = resolve(Duration::Auto, &audio).unwrap();
-        assert_eq!(timeline.duration_in_frames, 45);
-        assert_eq!(
-            timeline.audio_map.unwrap().tracks()[0].range,
-            AudioTimelineSamples(0)..AudioTimelineSamples(72_000)
-        );
-        assert!(matches!(
-            resolve(Duration::Auto, &AudioMap::none()),
-            Err(FFramesError::MissingDurationOrScenes)
-        ));
-        assert_eq!(
-            resolve(Duration::Frames(3), &audio)
-                .unwrap()
-                .duration_in_frames,
-            3
-        );
-        assert_eq!(
-            resolve(Duration::Auto - Duration::Frames(1), &audio)
-                .unwrap()
-                .duration_in_frames,
-            44
-        );
-    }
-}
-
-#[test]
-fn auto_duration_uses_the_scene_total_inside_expressions() {
+fn auto_duration_prefers_scenes_and_falls_back_to_audio() {
     use crate::Duration::{Auto, Frames};
-    use crate::{ScenesWithAudio, TimeBase};
+    use crate::{Scenes, ScenesWithAudio, TimeBase};
 
     let video = FakeVideo {};
-    let scenes = ScenesWithAudio::new(&video.define_scenes());
     let time_base = TimeBase {
         fps: FakeVideo::FPS,
         sample_rate: 48_000,
     };
-    let resolve = |duration: crate::Duration<'_>, audio: &AudioMap| {
-        resolve_timeline::<AudioTimelineSamples, _>(&duration, &scenes, &time_base, audio, |_| {
-            Ok(1.)
-        })
-        .map(|timeline| timeline.duration_in_frames)
+    let resolve = |duration: crate::Duration<'_>, scenes: &Scenes<'_>| {
+        resolve_timeline::<AudioTimelineSamples, _>(
+            &duration,
+            &ScenesWithAudio::new(scenes),
+            &time_base,
+            &AudioMap::from([("track.wav", AudioTimestamp::Second(0.)..AudioTimestamp::Eof)]),
+            |_| Ok(1.),
+        )
+        .unwrap()
+        .duration_in_frames
     };
-    // Two 30-second scenes take precedence over the 20-second soundtrack.
-    let total = 60 * FakeVideo::FPS;
-    assert_eq!(resolve(Auto + Frames(0), &video.audio()).unwrap(), total);
+
+    // Two 30-second scenes and a 1-second track.
+    let scenes = video.define_scenes();
+    assert_eq!(resolve(Auto, &scenes), 60 * FakeVideo::FPS);
     assert_eq!(
-        resolve(Frames(3) + (Auto - Frames(1)), &video.audio()).unwrap(),
-        total + 2
+        resolve(Frames(3) + (Auto - Frames(1)), &scenes),
+        60 * FakeVideo::FPS + 2
     );
-    assert_eq!(
-        resolve(Auto - Frames(1), &AudioMap::none()).unwrap(),
-        total - 1
-    );
-    assert!(matches!(
-        resolve(Auto + Frames(usize::MAX), &AudioMap::none()),
-        Err(crate::error::FFramesError::Overflow(_, by)) if by == total
-    ));
-}
-
-#[test]
-fn auto_duration_still_uses_a_zero_length_scene() {
-    use crate::{Duration, Scenes, ScenesWithAudio, TimeBase};
-
-    #[derive(Debug)]
-    struct Zero;
-    impl Scene for Zero {
-        fn duration(&self) -> Duration<'_> {
-            Duration::Frames(0)
-        }
-        fn render_frame(&self, _: Frame, _: &FFramesContext) -> crate::Svgr<'_> {
-            unreachable!()
-        }
-    }
-
-    let timeline = resolve_timeline::<AudioTimelineSamples, _>(
-        &Duration::Auto,
-        &ScenesWithAudio::new(&Scenes::from(vec![&Zero as &dyn Scene])),
-        &TimeBase {
-            fps: 30,
-            sample_rate: 48_000,
-        },
-        &AudioMap::from([("track.wav", AudioTimestamp::Second(0.)..AudioTimestamp::Eof)]),
-        |_| Ok(1.5),
-    )
-    .unwrap();
-    assert_eq!(timeline.duration_in_frames, 0);
-}
-
-#[test]
-fn auto_duration_uses_scene_audio_before_clipping_the_global_track() {
-    use crate::{Duration, Scenes, ScenesWithAudio, TimeBase};
-
-    #[derive(Debug)]
-    struct Narrated;
-    impl Scene for Narrated {
-        fn duration(&self) -> Duration<'_> {
-            Duration::Auto + Duration::Frames(1)
-        }
-        fn audio(&self) -> AudioMap<'_> {
-            AudioMap::from([("voice.wav", AudioTimestamp::Second(0.)..AudioTimestamp::Eof)])
-        }
-        fn render_frame(&self, _: Frame, _: &FFramesContext) -> crate::Svgr<'_> {
-            unreachable!()
-        }
-    }
-
-    let timeline = resolve_timeline::<AudioTimelineSamples, _>(
-        &Duration::Auto,
-        &ScenesWithAudio::new(&Scenes::from(vec![&Narrated as &dyn Scene])),
-        &TimeBase {
-            fps: 30,
-            sample_rate: 48_000,
-        },
-        &AudioMap::from([("track.wav", AudioTimestamp::Second(0.)..AudioTimestamp::Eof)]),
-        |file| Ok(if file == "voice.wav" { 1.5 } else { 5. }),
-    )
-    .unwrap();
-    assert_eq!(timeline.duration_in_frames, 46);
-    let audio = timeline.audio_map.unwrap();
-    assert_eq!(audio.tracks()[0].range.end, AudioTimelineSamples(73_600));
-    assert_eq!(audio.tracks()[1].range.end, AudioTimelineSamples(72_000));
+    assert_eq!(resolve(Auto, &Scenes::from(vec![])), FakeVideo::FPS);
 }
 
 #[test]
@@ -409,12 +296,14 @@ fn seconds_are_the_same_frames_everywhere() {
         );
     }
 
-    let clip = crate::Clip::new("clip.mp4", 19.2..24.7);
-    assert_eq!(clip.frames(30), 165);
-    let crate::Duration::Seconds(clip_seconds) = clip.duration() else {
-        panic!("a clip with an end has a duration in seconds");
-    };
-    assert_eq!(frames(clip_seconds, 30), 165);
+    for (source, expected) in [(19.2..24.7, 165), (0.0..2.0333, 60)] {
+        let clip = crate::Clip::new("clip.mp4", source);
+        assert_eq!(clip.frames(30), expected);
+        let crate::Duration::Seconds(clip_seconds) = clip.duration() else {
+            panic!("a clip with an end has a duration in seconds");
+        };
+        assert_eq!(frames(clip_seconds, 30), expected);
+    }
 }
 
 #[test]

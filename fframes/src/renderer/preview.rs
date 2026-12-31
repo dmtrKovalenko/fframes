@@ -766,20 +766,21 @@ impl<'p, 'media: 'p, TVideo: Video> Conversion<'p, 'media, TVideo> {
                 self.ctx.duration_in_frames
             )));
         }
-        let svgr = self.svgr_images.enter(&self.options, self.font_db, || {
-            super::render_frame_guarded(
-                self.video,
-                Frame::__internal_make_for_renderer(
-                    frame,
-                    frame,
-                    self.ctx.time_base.fps,
-                    worker.text_cache.clone(),
-                    worker.decoders.clone(),
-                ),
-                &self.ctx,
-            )
-        })?;
-        Ok(svgr.into_svg_tree(&self.options, &mut worker.converter_cache, self.font_db)?)
+        self.svgr_images
+            .enter_frame(&self.options, self.font_db, || {
+                let svgr = super::render_frame_guarded(
+                    self.video,
+                    Frame::__internal_make_for_renderer(
+                        frame,
+                        frame,
+                        self.ctx.time_base.fps,
+                        worker.text_cache.clone(),
+                        worker.decoders.clone(),
+                    ),
+                    &self.ctx,
+                )?;
+                Ok(svgr.into_svg_tree(&self.options, &mut worker.converter_cache, self.font_db)?)
+            })
     }
 }
 

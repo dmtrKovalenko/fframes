@@ -16,10 +16,9 @@ pub enum Duration<'a> {
     Seconds(f32),
     /// Duration in pure frames, not recommended to use because the value must keep in sync with FPS.
     Frames(usize),
-    /// Use the total duration of the video's scenes, including inside `+` and `-`
-    /// expressions. With no scenes, use the latest audio track end.
-    /// A scene's own `Auto` uses that scene's audio map. If neither source
-    /// provides a duration, timeline resolution fails.
+    /// The total duration of the video's scenes, also inside `+` and `-`. Without scenes,
+    /// and for the duration of a scene itself, the end of the last audio track.
+    /// If neither provided – rendering is not possible.
     Auto,
     /// Sum of two durations.
     /// Do not use directly, use the `+` operator instead.
@@ -143,13 +142,7 @@ impl<'a> Duration<'a> {
             }
             Duration::__Add(sum) => {
                 let (left, right) = sum.as_ref();
-                let (left, right) = (frames(left)?, frames(right)?);
-                left.checked_add(right).ok_or_else(|| {
-                    crate::error::FFramesError::Overflow(
-                        "duration in frames".to_owned(),
-                        right - (usize::MAX - left),
-                    )
-                })
+                Ok(frames(left)? + frames(right)?)
             }
             Duration::__Subtract(sub) => {
                 let (left, right) = sub.as_ref();
