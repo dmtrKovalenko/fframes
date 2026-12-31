@@ -29,6 +29,10 @@ cargo run --release -p fframes-intro -- preview --paused 24s
 
 Drag the playhead to scrub. Right-click the picture to leave a note on a frame.
 
+Hover over the studio time display to see the exact frame number. Scroll up to go back or down
+to go forward. Scrolling pauses playback and steps one frame per scroll line.
+On X11, a simulated wheel click can send two lines.
+
 ```sh
 cargo run --release -p made-of-motion -- preview --paused 10.75s
 ```

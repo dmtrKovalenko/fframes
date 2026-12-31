@@ -25,7 +25,8 @@
 //!   alone with a floating dock while paused or on pointer activity; `b` hides the dock.
 //! - hover the ruler to inspect a frame, click a scene to jump to its start, or drag to scrub
 //! - drag the top edge of the bottom timeline to resize it, double-click to restore automatic sizing
-//! - the buttons beside play step by one frame in wide windows. The curved arrows seek one second
+//! - scroll over the studio time display to pause and step one frame per scroll line.
+//!   Scroll up to go back or down to go forward. The curved arrows beside play seek one second.
 //! - `[` / `]`: previous/next scene start, `t`: restore the timeline
 //! - Right-click to comment or right-drag to draw. Shift-drag selects a rectangle.
 //!   Left-drag to draw. Cmd/Ctrl+Z undoes text and marks, Cmd/Ctrl+Shift+Z redoes them.

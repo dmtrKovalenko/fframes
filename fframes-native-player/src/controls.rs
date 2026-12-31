@@ -28,6 +28,8 @@ pub(crate) enum Control {
     Scene(usize),
     Review(usize),
     CopyAll,
+    /// Scroll the studio time display to step by frames.
+    Clock,
     /// Restore the timeline from focus view.
     Focus,
     Loop,

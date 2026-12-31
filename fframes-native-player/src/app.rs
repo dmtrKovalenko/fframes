@@ -3,7 +3,9 @@ use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
-use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{
+    DeviceId, ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
+};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Fullscreen, Window, WindowId};
@@ -156,6 +158,8 @@ pub(crate) struct App<'s> {
     scrub_target: Option<usize>,
     studio_open: bool,
     scroll: StudioScroll,
+    /// Device, pixel vs line units, and fraction of a step over the time display.
+    clock_scroll: Option<(DeviceId, bool, f64)>,
     review: Review,
     modifiers: ModifiersState,
 
@@ -222,6 +226,7 @@ impl<'s> App<'s> {
             scrub_target: None,
             studio_open: true,
             scroll: StudioScroll::default(),
+            clock_scroll: None,
             review: Review::new(now).with_output(config.review_output),
             modifiers: ModifiersState::default(),
             stats_since: now,
@@ -514,6 +519,57 @@ impl<'s> App<'s> {
         self.seek_paused(frame.clamp(0, self.last_frame() as i64) as usize);
     }
 
+    fn scroll_clock(
+        &mut self,
+        device: DeviceId,
+        delta: MouseScrollDelta,
+        phase: TouchPhase,
+        scale: f64,
+    ) {
+        if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled)
+            || self.drag.is_some()
+            || self.pressed.is_some()
+            || !self.modifiers.is_empty()
+        {
+            self.clock_scroll = None;
+            return;
+        }
+        // A trackpad can send many small movements for one step. Measure
+        // distance in logical pixels so the gesture works the same at any DPI.
+        let (x, mut y, pixels) = match delta {
+            MouseScrollDelta::LineDelta(x, y) => (f64::from(x), f64::from(y), false),
+            MouseScrollDelta::PixelDelta(p) => {
+                let pixels_per_step = 32. * scale;
+                (p.x / pixels_per_step, p.y / pixels_per_step, true)
+            }
+        };
+        if phase == TouchPhase::Started {
+            self.clock_scroll = None;
+        }
+        if !x.is_finite() || !y.is_finite() || y.abs() <= x.abs() {
+            return;
+        }
+        if let Some((source, was_pixels, fraction)) = self.clock_scroll
+            && source == device
+            && was_pixels == pixels
+            && y.signum() == fraction.signum()
+        {
+            y += fraction;
+            // LineDelta supplies f32 values: 0.9 and 0.1 added in f64 fall
+            // just short of a full line. Snap only at a whole-step boundary.
+            let nearest = y.round();
+            if !pixels && nearest != 0. && (y - nearest).abs() < f64::from(f32::EPSILON) {
+                y = nearest;
+            }
+        }
+        let fraction = y.fract();
+        self.clock_scroll = (fraction != 0.).then_some((device, pixels, fraction));
+        let steps = y as i64;
+        if steps != 0 {
+            self.step((self.playhead() as i64).saturating_sub(steps));
+        }
+    }
+
     fn studio_layout(&self) -> Option<&StudioLayout> {
         self.presenter.as_ref()?.studio_layout.as_ref()
     }
@@ -531,6 +587,7 @@ impl<'s> App<'s> {
     /// A drag along the timeline or the seek slider turns lookahead off: the workers
     /// prepare only the frame under the pointer until the button is released.
     fn set_drag(&mut self, drag: Option<Control>) {
+        self.clock_scroll = None;
         self.drag = drag;
         self.scheduler
             .set_scrubbing(matches!(drag, Some(Control::Seek | Control::Timeline)));
@@ -748,12 +805,13 @@ impl<'s> App<'s> {
             self.needs_redraw = true;
         }
         if hovered != self.hovered {
+            self.clock_scroll = None;
             self.hovered = hovered;
             self.needs_redraw = true;
 
             if let Some(window) = &self.window {
                 window.set_cursor(match hovered {
-                    None | Some(Control::Bar) => CursorIcon::Default,
+                    None | Some(Control::Bar | Control::Clock) => CursorIcon::Default,
                     Some(Control::ResizeTimeline) => CursorIcon::NsResize,
                     Some(Control::Timeline)
                         if self.studio_layout().is_some_and(|ui| ui.portrait) =>
@@ -818,6 +876,7 @@ impl<'s> App<'s> {
             matches!(
                 control,
                 Control::Back
+                    | Control::Clock
                     | Control::PlayPause
                     | Control::Forward
                     | Control::Loop
@@ -858,7 +917,7 @@ impl<'s> App<'s> {
             Some(Control::Loop) => self.toggle_looping(),
             Some(Control::Fullscreen) => self.toggle_fullscreen(),
             Some(Control::CopyAll) => self.review.act(Action::CopyAll),
-            Some(Control::Bar) => {}
+            Some(Control::Bar | Control::Clock) => {}
             Some(Control::PlayPause) => self.toggle_play(),
             // Clicking the video itself toggles playback too
             None => self.toggle_play_with_flash(),
@@ -1046,9 +1105,11 @@ impl ApplicationHandler<FrameReady> for App<'_> {
             }
             WindowEvent::KeyboardInput { event, .. } => self.handle_key(event_loop, event),
             WindowEvent::CursorMoved { position, .. } => self.on_pointer_moved(position),
-            WindowEvent::MouseWheel { delta, .. }
-                if self.cursor_inside && (self.studio_open || self.review.is_open()) =>
-            {
+            WindowEvent::MouseWheel {
+                device_id,
+                delta,
+                phase,
+            } if self.cursor_inside && (self.studio_open || self.review.is_open()) => {
                 let point = self.pointer();
                 let dy = match delta {
                     MouseScrollDelta::LineDelta(_, dy) => f64::from(dy),
@@ -1069,12 +1130,17 @@ impl ApplicationHandler<FrameReady> for App<'_> {
                         isize::from(dy < 0.) - isize::from(dy > 0.),
                     );
                     self.hovered = self.control_under_cursor();
+                    if self.hovered == Some(Control::Clock) {
+                        let scale = self.window.as_ref().map_or(1., |w| w.scale_factor());
+                        self.scroll_clock(device_id, delta, phase, scale);
+                    }
                     self.needs_redraw = true;
                 }
             }
             WindowEvent::Focused(false) => {
                 self.divider.last_press = None;
                 self.set_drag(None);
+                self.pressed = None;
                 if let Some(action) = self.review.focus_lost() {
                     self.review_action(action);
                 }
@@ -1082,6 +1148,7 @@ impl ApplicationHandler<FrameReady> for App<'_> {
                 self.modifiers = ModifiersState::default();
             }
             WindowEvent::CursorLeft { .. } => {
+                self.clock_scroll = None;
                 self.review.move_to(None);
                 self.cursor_inside = false;
                 if self.hovered.take().is_some() {
@@ -1267,6 +1334,93 @@ mod tests {
         load_frame(&mut app, 32);
         assert_eq!(app.scrub_target, None);
         assert!(!app.clock.is_playing());
+    }
+
+    #[test]
+    fn clock_scroll_pauses_and_accumulates_steps_while_the_picture_is_pending() {
+        let id = DeviceId::dummy();
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        load_frame(&mut app, 0);
+        app.toggle_play();
+        let lines = |y| MouseScrollDelta::LineDelta(0., y);
+        app.scroll_clock(id, lines(-0.75), TouchPhase::Started, 1.);
+        assert!(app.clock.is_playing());
+        app.scroll_clock(id, lines(-0.25), TouchPhase::Moved, 1.);
+        assert!(!app.clock.is_playing());
+        assert_eq!(app.playhead(), 1);
+        for _ in 0..3 {
+            app.scroll_clock(id, lines(-1.), TouchPhase::Moved, 1.);
+        }
+        app.scroll_clock(id, lines(2.), TouchPhase::Moved, 1.);
+        assert_eq!(app.current_frame(), 0);
+        assert_eq!(app.playhead(), 2);
+        load_frame(&mut app, 1);
+        load_frame(&mut app, 2);
+        for (direction, expected) in [(-1., 3), (1., 2)] {
+            let before = app.playhead();
+            app.scroll_clock(id, lines(direction * 0.9), TouchPhase::Moved, 1.);
+            assert_eq!(app.playhead(), before);
+            app.scroll_clock(id, lines(direction * 0.1), TouchPhase::Moved, 1.);
+            assert_eq!(app.playhead(), expected);
+        }
+        app.scroll_clock(id, lines(f32::MAX), TouchPhase::Moved, 1.);
+        assert_eq!(app.playhead(), 0);
+        app.scroll_clock(id, lines(-f32::MAX), TouchPhase::Moved, 1.);
+        assert_eq!(app.playhead(), 99);
+    }
+
+    #[test]
+    fn clock_scroll_counts_logical_pixels_and_discards_partial_gestures() {
+        let id = DeviceId::dummy();
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        let pixels = |y| MouseScrollDelta::PixelDelta(PhysicalPosition::new(0., y));
+        for _ in 0..7 {
+            app.scroll_clock(id, pixels(-8.), TouchPhase::Moved, 2.);
+        }
+        assert_eq!(app.playhead(), 0);
+        app.scroll_clock(id, pixels(-8.), TouchPhase::Moved, 2.);
+        assert_eq!(app.playhead(), 1);
+        let half_line = MouseScrollDelta::LineDelta(0., -0.5);
+        app.scroll_clock(id, half_line, TouchPhase::Moved, 1.);
+        app.scroll_clock(id, pixels(-16.), TouchPhase::Moved, 1.);
+        assert_eq!(app.playhead(), 1);
+        app.scroll_clock(id, pixels(24.), TouchPhase::Moved, 1.);
+        app.scroll_clock(id, pixels(-32.), TouchPhase::Moved, 1.);
+        assert_eq!(app.playhead(), 2);
+        for phase in [
+            TouchPhase::Started,
+            TouchPhase::Ended,
+            TouchPhase::Cancelled,
+        ] {
+            app.scroll_clock(id, pixels(-16.), TouchPhase::Moved, 1.);
+            app.scroll_clock(id, pixels(0.), phase, 1.);
+            app.scroll_clock(id, pixels(-16.), TouchPhase::Moved, 1.);
+            app.hovered = Some(Control::Clock);
+            app.on_pointer_moved(PhysicalPosition::new(20., 40.));
+            assert_eq!(app.playhead(), 2);
+        }
+    }
+
+    #[test]
+    fn clock_scroll_ignores_horizontal_invalid_modified_and_held_input() {
+        let id = DeviceId::dummy();
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        let lines = |x, y| MouseScrollDelta::LineDelta(x, y);
+        app.scroll_clock(id, lines(3., -1.), TouchPhase::Moved, 1.);
+        app.scroll_clock(id, lines(f32::NAN, -1.), TouchPhase::Moved, 1.);
+        app.scroll_clock(id, lines(0., f32::NEG_INFINITY), TouchPhase::Moved, 1.);
+        app.modifiers = ModifiersState::CONTROL;
+        app.scroll_clock(id, lines(0., -1.), TouchPhase::Moved, 1.);
+        app.modifiers = ModifiersState::empty();
+        app.pressed = Some(Control::Clock);
+        app.scroll_clock(id, lines(0., -1.), TouchPhase::Moved, 1.);
+        app.pressed = None;
+        app.set_drag(Some(Control::Timeline));
+        app.scroll_clock(id, lines(0., -1.), TouchPhase::Moved, 1.);
+        assert_eq!(app.playhead(), 0);
     }
 
     #[test]

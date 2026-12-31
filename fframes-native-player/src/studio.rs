@@ -286,6 +286,8 @@ pub(crate) struct StudioLayout {
     /// The pill of the focus view that brings the studio back.
     restore: Rect,
     transport: Rect,
+    /// The time label, measured when drawing the transport.
+    clock: Rect,
     pub portrait: bool,
     audio_slots: usize,
     scene_height: f32,
@@ -332,6 +334,7 @@ impl StudioLayout {
                 stage: Rect::from_ltrb(panel, 0., width, bottom),
                 timeline: Rect::from_ltrb(0., 0., panel, bottom),
                 transport,
+                clock: Rect::default(),
                 restore,
                 portrait: true,
                 scene_height: tracks.scene_height(),
@@ -367,6 +370,7 @@ impl StudioLayout {
             timeline: Rect::from_ltrb(0., timeline_y, width, height),
             restore,
             transport: Rect::from_xywh(0., timeline_y, width, TRANSPORT),
+            clock: Rect::default(),
             portrait: false,
             audio_slots,
             scene_height: tracks.scene_height(),
@@ -654,6 +658,9 @@ impl StudioLayout {
         if self.on_divider(point) {
             return Some(Control::ResizeTimeline);
         }
+        if self.clock.contains(point) {
+            return Some(Control::Clock);
+        }
         if let Some((control, _)) = self.buttons().find(|(_, r)| r.contains(point)) {
             return Some(control);
         }
@@ -720,6 +727,9 @@ impl StudioLayout {
             self.draw_thumbnails(&ui, model, Some(state));
         }
         self.draw_scene_hover(&ui, state, model);
+        if self.clock.is_empty() {
+            self.clock = self.clock_bounds(&ui, state);
+        }
         self.draw_transport(&ui, controls, state, review);
         self.draw_playhead(&ui, state);
         for (_, frame) in review.frames() {
@@ -862,7 +872,7 @@ impl StudioLayout {
             return None;
         }
         let center = self.transport.center_y();
-        if self.transport.width() < 820. {
+        if self.compact_clock() {
             Some(Rect::from_xywh(6., center + 1., 101., 23.))
         } else {
             let left = self.buttons().find(|(c, _)| *c == Control::Loop)?.1.left;
@@ -894,6 +904,35 @@ impl StudioLayout {
             &font,
             &Ink::paint(TEXT),
         );
+    }
+
+    // Keep the time display in place when pausing adds the comment tip.
+    fn compact_clock(&self) -> bool {
+        self.transport.width() < 820.
+    }
+
+    fn clock_slot(&self) -> (f32, f32, f32) {
+        let (left, size) = if self.compact_clock() {
+            (10., 14.)
+        } else {
+            (MARGIN, 17.)
+        };
+        let room = self.buttons().next().unwrap().1.left - left - 6.;
+        (left, size, room)
+    }
+
+    // Size the target for the longest time label, clear of the lower row.
+    fn clock_bounds(&self, ui: &Ink<'_>, state: &ControlsState) -> Rect {
+        let (left, size, room) = self.clock_slot();
+        let font = ui.medium.with_size(size).unwrap();
+        let total = format_time(state.duration_in_frames, state.fps);
+        let right = left + (tabular_width(&font, &format!("{total} / {total}")) + 4.).min(room);
+        let center = self.transport.center_y();
+        if self.compact_clock() {
+            Rect::from_ltrb(6., center - 21., right, center + 1.)
+        } else {
+            Rect::from_ltrb(left - 4., center - 14., right, center + 14.)
+        }
     }
 
     fn draw_transport(
@@ -928,14 +967,12 @@ impl StudioLayout {
         let width = self.transport.width();
         let copy = self.copy_button(review);
         let show_tip = copy.is_none() && !review.is_open() && state.shown_fps.is_none();
-        let tip_under_clock = show_tip && width < 820.;
-        let copy_under_clock = copy.is_some() && width < 820.;
-        let compact = width < 580. || tip_under_clock || copy_under_clock;
-        let left = if compact { 10. } else { MARGIN };
+        let compact = self.compact_clock();
+        let tip_under_clock = show_tip && compact;
+        let copy_under_clock = copy.is_some() && compact;
+        let (left, size, room) = self.clock_slot();
         let total = format_time(state.duration_in_frames, state.fps);
         let time = format_time(state.frame, state.fps);
-        let room = self.buttons().next().unwrap().1.left - left - 6.;
-        let size = if compact { 14. } else { 17. };
         let mut font = ui.medium.with_size(size).unwrap();
         let clock_width = tabular_width(&font, &format!("{total} / {total}"));
         if clock_width > room {
@@ -1326,6 +1363,20 @@ impl StudioLayout {
             }
             return;
         }
+        let y = if self.transport.top > 32. {
+            self.transport.top - 30.
+        } else {
+            self.transport.bottom + 2.
+        };
+        if self.clock.contains(pointer) {
+            ui.hint(
+                &format!("Frame {}   Scroll up -1 / down +1", state.frame),
+                self.clock.center_x(),
+                y,
+                self.transport,
+            );
+            return;
+        }
         let Some((control, rect)) = self.buttons().find(|(_, r)| r.contains(pointer)) else {
             return;
         };
@@ -1336,11 +1387,6 @@ impl StudioLayout {
             Control::Loop => "Loop   R",
             Control::Fullscreen => "Full screen   F",
             _ => return,
-        };
-        let y = if self.transport.top > 32. {
-            self.transport.top - 30.
-        } else {
-            self.transport.bottom + 2.
         };
         ui.hint(label, rect.center_x(), y, self.transport);
     }
@@ -2000,8 +2046,94 @@ mod tests {
     }
 
     #[test]
+    fn clock_target_stays_clear_of_the_divider_tip_and_playback_buttons() {
+        let controls = Controls::new();
+        let model = studio();
+        let mut surface = surfaces::raster_n32_premul((1800, 1440)).unwrap();
+        let canvas = surface.canvas();
+        canvas.scale((2., 2.));
+        for aspect in [16. / 9., 9. / 16.] {
+            for width in [320., 580., 819., 900.] {
+                let mut layout =
+                    StudioLayout::new(width, 720., model.tracks(), aspect, None).unwrap();
+                let mut state = controls_state(None);
+                let center = layout.transport.center_y();
+                let mut playing = None;
+                for fps in [Some(30.), None] {
+                    state.shown_fps = fps;
+                    layout.draw(
+                        canvas,
+                        &controls,
+                        &state,
+                        &model,
+                        &StudioScroll::default(),
+                        &Review::new(Instant::now()),
+                    );
+                    let hit = |dy| layout.hit(Point::new(40., center + dy), &model);
+                    assert_eq!(hit(0.), Some(Control::Clock));
+                    assert_eq!(hit(-9.), Some(Control::Clock));
+                    if layout.transport.width() < 820. {
+                        assert_eq!(hit(10.), Some(Control::Bar));
+                        // At 2x, compare the top row before and after pausing.
+                        let info = ImageInfo::new_n32_premul((200, 40), None);
+                        let mut pixels = vec![0; info.compute_min_byte_size()];
+                        let y = (2. * (center - 20.)) as i32;
+                        assert!(canvas.read_pixels(
+                            &info,
+                            &mut pixels,
+                            info.min_row_bytes(),
+                            (0, y)
+                        ));
+                        if let Some(before) = &playing {
+                            assert!(before == &pixels);
+                        }
+                        playing = Some(pixels);
+                    }
+                    if !layout.portrait {
+                        assert_eq!(hit(-22.), Some(Control::ResizeTimeline));
+                    }
+                    assert!(layout.buttons().all(|(_, r)| !layout.clock.intersects(r)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clock_hint_changes_with_the_frame_even_within_one_second() {
+        let model = studio();
+        let controls = Controls::new();
+        let mut layout =
+            StudioLayout::new(320., 480., model.tracks(), model.video_aspect, None).unwrap();
+        let mut surface = surfaces::raster_n32_premul((320, 480)).unwrap();
+        let mut state = controls_state(None);
+        let mut hint = |frame, x| {
+            surface.canvas().clear(Color::BLACK);
+            state.frame = frame;
+            state.pointer = Some(Point::new(x, layout.transport.center_y() - 9.));
+            layout.draw(
+                surface.canvas(),
+                &controls,
+                &state,
+                &model,
+                &StudioScroll::default(),
+                &Review::new(Instant::now()),
+            );
+            let info = ImageInfo::new_n32_premul((320, 25), None);
+            let mut pixels = vec![0; info.compute_min_byte_size()];
+            let y = layout.transport.top as i32 - 30;
+            assert!(surface.read_pixels(&info, &mut pixels, info.min_row_bytes(), (0, y)));
+            pixels
+        };
+        assert!(hint(90, 40.) != hint(91, 40.));
+        assert!(hint(90, 40.) != hint(90, 2.));
+    }
+
+    #[test]
     fn copy_all_appears_after_submission_and_fits_beside_playback_controls() {
         let model = studio();
+        let controls = Controls::new();
+        let mut surface = surfaces::raster_n32_premul((1, 1)).unwrap();
+        let ink = Ink::new(surface.canvas(), &controls);
         for aspect in [16. / 9., 9. / 16.] {
             for width in [320., 479., 480., 819., 820., 1280.] {
                 let layout = StudioLayout::new(width, 700., tracks(2), aspect, None).unwrap();
@@ -2019,6 +2151,11 @@ mod tests {
                 review.send(std::io::sink());
                 let button = layout.copy_button(&review).unwrap();
                 assert!(layout.transport.contains(button));
+                assert!(
+                    !layout
+                        .clock_bounds(&ink, &controls_state(None))
+                        .intersects(button)
+                );
                 assert!(layout.buttons().all(|(_, rect)| !rect.intersects(button)));
                 review.view(0);
                 assert_eq!(layout.copy_button(&review), Some(button));
