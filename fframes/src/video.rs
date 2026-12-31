@@ -1,6 +1,6 @@
 use crate::audio_map::AudioMap;
 use crate::diagnostics::MediaKind;
-use crate::error::Result;
+use crate::error::{FFramesError, Result};
 use crate::{
     AudioTimelineUnit, Color, Duration, FFramesContext, Frame, ResolvedAudioMap, SceneInfo, Svgr,
     TimeBase, scenes::*,
@@ -99,38 +99,37 @@ impl<'a> ResolvedScenesTimeline<'a> {
         media_duration: &impl Fn(MediaKind, &str) -> Result<f64>,
     ) -> Result<Self> {
         let scenes_count = scenes.len();
-        let mut final_duration = 0;
+        let mut final_duration = 0_usize;
         let mut resolved_scenes = Vec::new();
-        let mut elapsed_seconds = 0.;
-        let mut previous_cut = 0;
+        // The current run of scenes with `use_cumulative_seconds`.
+        let mut run_seconds = 0.;
+        let mut run_frames = 0;
 
         for (index, SceneWithAudio { scene, audio_map }) in scenes.iter().enumerate() {
             let duration = match scene.duration() {
-                Duration::Seconds(seconds) if scene.use_cumulative_seconds() && seconds >= 0. => {
-                    // Round each shared boundary once, before applying any overlaps.
-                    elapsed_seconds += f64::from(seconds);
-                    // Two individually valid durations can exceed the frame counter
-                    // together. Check the sum before the timestamp conversion saturates.
-                    if elapsed_seconds * time_base.fps as f64 >= (1_u128 << usize::BITS) as f64 {
-                        return Err(crate::error::FFramesError::UserError(format!(
-                            "Cumulative duration through scene #{index} exceeds the frame count limit at {} fps.",
-                            time_base.fps
-                        )));
-                    }
-                    let cut = time_base.seconds_to_frames(elapsed_seconds);
-                    let frames = cut - previous_cut;
-                    previous_cut = cut;
-                    frames
+                Duration::Seconds(seconds)
+                    if scene.use_cumulative_seconds() && seconds.is_finite() && seconds >= 0. =>
+                {
+                    run_seconds += f64::from(seconds);
+                    let start = run_frames;
+                    run_frames = time_base.seconds_to_frames(run_seconds);
+                    run_frames - start
                 }
                 duration => {
-                    elapsed_seconds = 0.;
-                    previous_cut = 0;
+                    run_seconds = 0.;
+                    run_frames = 0;
                     duration.to_frames_async(time_base.fps, audio_map, media_duration)?
                 }
             };
 
             let (overlap_prev, overlap_next) = scene.overlap().to_frames(time_base.fps);
-            let start_frame = final_duration - overlap_prev;
+            let start_frame = final_duration.checked_sub(overlap_prev).ok_or_else(|| {
+                FFramesError::UserError(format!(
+                    "Scene #{index} ({}) would start before frame 0. Its previous overlap is \
+                     {overlap_prev} frames, but only {final_duration} frames precede it.",
+                    crate::short_scene_name(scene.name())
+                ))
+            })?;
             let end_frame = final_duration + duration + overlap_next;
             resolved_scenes.push((
                 start_frame..end_frame,
@@ -195,8 +194,6 @@ pub fn resolve_media_timeline<'a, 'm, TAudioUnit: AudioTimelineUnit + std::fmt::
     media: Option<&'m dyn crate::MediaProvider<'m>>,
     missing_track: impl Fn(&str) -> Result<f64>,
 ) -> Result<ResolvedRenderingTimeline<'a, TAudioUnit>> {
-    use crate::error::FFramesError;
-
     let audio_duration = |file: &str| match media?.resolve_audio(file)? {
         crate::AudioData::Preloaded(data) if data.sample_rate > 0 => {
             Some(data.samples.len() as f64 / f64::from(data.sample_rate))
@@ -245,10 +242,16 @@ fn resolve_timeline_with_tracks<'a, TAudioUnit: AudioTimelineUnit + std::fmt::De
         .as_deref()
         .map(|scenes| ResolvedScenesTimeline::from_scenes(time_base, scenes, &media_duration))
         .transpose()?;
-    let duration = match (&resolved_scenes, duration) {
-        (Some(scenes), Duration::Auto) => scenes.total_scenes_duration,
-        _ => duration.to_frames_async(time_base.fps, top_level_audio_map, &media_duration)?,
-    };
+    let scene_frames = resolved_scenes
+        .as_ref()
+        .filter(|scenes| !scenes.timeline.is_empty())
+        .map(|scenes| scenes.total_scenes_duration);
+    let duration = duration.to_frames_with_scenes(
+        time_base.fps,
+        top_level_audio_map,
+        &media_duration,
+        scene_frames,
+    )?;
 
     let audio_map = top_level_audio_map.resolve_until::<TAudioUnit>(
         resolved_scenes.as_ref(),

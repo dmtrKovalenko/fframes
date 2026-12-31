@@ -1,6 +1,8 @@
 use crate::{AudioMap, Svgr};
 use std::fmt::Debug;
 
+/// Extend a scene into its neighbours by the given seconds. An overlap that starts
+/// before the video, e.g. `Previous` on the first scene, is an error.
 pub enum Overlap {
     Previous(f32),
     Next(f32),
@@ -30,7 +32,8 @@ impl Overlap {
 #[derive(Debug, Clone, Copy)]
 /// Represents current scene position and duration within a video.
 pub struct SceneInfo {
-    /// Resolved duration of scene in frames. The `frame.index` is always < `frame.scene_info.duration_in_frames`
+    /// The declared length in frames, excluding overlaps. The scene is active
+    /// in `start_frame..end_frame`, which includes the overlaps.
     pub duration_in_frames: usize,
     /// The index of the scene in a video
     pub index: usize,
@@ -48,31 +51,14 @@ pub struct SceneInfo {
 pub trait Scene: Debug + Sync + Send {
     fn duration(&self) -> crate::Duration<'_>;
 
-    /// Share fractional frames with adjacent scenes that also return `true`.
+    /// Return `true` to share fractional frames with the adjacent scenes that also do.
     ///
-    /// For a run of scenes with finite, nonnegative [`crate::Duration::Seconds`],
-    /// the timeline adds their seconds before converting each cut to a frame.
-    /// For example, two 0.25 s cards at 30 fps last 7 and 8 frames instead of
-    /// 7 each. A positive infinite duration or a total that cannot fit the
-    /// frame counter returns an error. Other duration variants, negative or
-    /// NaN seconds and scenes that return `false` end the run.
-    /// A short scene can still receive zero frames. Overlap lengths and audio
-    /// clips keep their own timing.
+    /// Each `Duration::Seconds` is a whole number of frames, so a long sequence of scenes can
+    /// drift from its soundtrack. In a run of these scenes the seconds are added up first and
+    /// each cut is converted to a frame once: two 0.25 s cards at 30 fps last 7 and 8 frames
+    /// instead of 7 each. Any other duration variant ends the run.
     ///
-    /// Use this for visuals timed to a continuous soundtrack. Keep the default
-    /// for a finite [`crate::Clip`] that has no image for an extra frame.
-    ///
-    /// ```
-    /// use fframes::{Duration, Scene};
-    /// # #[derive(Debug)]
-    /// # struct Card;
-    /// impl Scene for Card {
-    ///     fn duration(&self) -> Duration<'_> { Duration::Seconds(0.25) }
-    ///     fn use_cumulative_seconds(&self) -> bool { true }
-    /// #   fn render_frame(&self, _: fframes::Frame, _: &fframes::FFramesContext)
-    /// #       -> fframes::Svgr<'_> { unimplemented!() }
-    /// }
-    /// ```
+    /// A finite [`crate::Clip`] has no image for the extra frame.
     fn use_cumulative_seconds(&self) -> bool {
         false
     }

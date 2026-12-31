@@ -59,8 +59,6 @@ impl Video for Nested {
     }
 }
 
-// The images of `<image href>` resolve in trees made at compile time.
-#[cfg(feature = "compile-time-svgtree")]
 #[test]
 fn svgr_images_nest_and_render_with_the_backend() {
     let video = Nested::default();
@@ -76,8 +74,14 @@ fn svgr_images_nest_and_render_with_the_backend() {
     let images = video.images.lock().unwrap();
     assert_eq!(images.len(), 2);
     // a tree without `{}` renders once
+    #[cfg(feature = "compile-time-svgtree")]
     assert!(std::sync::Arc::ptr_eq(&images[0].href(), &images[1].href()));
     assert_eq!(&images[0].image.data[..4], &[255, 0, 0, 255]);
+    drop(images);
+
+    let backend = crate::cpu::CpuRenderingBackend::default();
+    let exported = crate::render_frame(0, &video, backend, &RenderOptions::default()).unwrap();
+    assert_eq!(exported[(10 * 40 + 10) * 4..][..4], [255, 0, 0, 255]);
 }
 
 #[test]
