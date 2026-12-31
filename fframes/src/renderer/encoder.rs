@@ -54,6 +54,21 @@ pub(crate) unsafe fn write_header(
             av_dict_set(&raw mut opts, key.as_ptr(), value.as_ptr(), 0);
         }
 
+        // MPEG-4 Visual relies on the container for the matrix. Write it in
+        // both the segment and the final file, where the first segment is
+        // the source of the stream parameters.
+        let stream = &encoder.video_stream;
+        let par = &*(*stream.st).codecpar;
+        let muxer = (*oc).priv_data;
+        if !muxer.is_null() && needs_mpeg4_colr(&format_name, par, stream.enc.is_null()) {
+            // The flag is experimental in FFmpeg. Check the linked muxer.
+            let key = c"movflags".as_ptr();
+            let flag = av_opt_find(muxer, c"write_colr".as_ptr(), key, 0, 0);
+            if !flag.is_null() {
+                av_dict_set(&raw mut opts, key, c"+write_colr".as_ptr(), AV_DICT_APPEND);
+            }
+        }
+
         crate::media::libav_log::clear_last_error();
         let status = avformat_write_header(oc, &raw mut opts);
         av_dict_free(&raw mut opts);
@@ -65,6 +80,19 @@ pub(crate) unsafe fn write_header(
         encoder.header_written = true;
         Ok(())
     }
+}
+
+// FFmpeg writes colr automatically only with all three color fields set.
+// Preserve the BT.601 matrix without inventing primaries or a transfer curve.
+fn needs_mpeg4_colr(format: &str, par: &AVCodecParameters, remux: bool) -> bool {
+    matches!(format, "mp4" | "mov")
+        && par.codec_id == AVCodecID::AV_CODEC_ID_MPEG4
+        && par.color_space == AVColorSpace::AVCOL_SPC_SMPTE170M
+        && par.color_primaries == AVColorPrimaries::AVCOL_PRI_UNSPECIFIED
+        && par.color_trc == AVColorTransferCharacteristic::AVCOL_TRC_UNSPECIFIED
+        && (par.color_range == AVColorRange::AVCOL_RANGE_MPEG
+            // MOV's nclc omits the range when the segment is read back.
+            || (remux && format == "mov" && par.color_range == AVColorRange::AVCOL_RANGE_UNSPECIFIED))
 }
 
 /// The error of a failed libav call: what the code means and the last error line libav
@@ -135,6 +163,8 @@ pub struct EncoderOptions<'a> {
     pub pixel_format: AVPixelFormat,
     /// The matrix the rendered RGB is converted to YUV with, and the colors the stream is
     /// tagged with. `YuvMatrix::Bt709` is the usual choice for HD video.
+    /// For MPEG-4 Visual, MP4 and MOV store the BT.601 matrix in the container
+    /// when the muxer supports `write_colr`.
     ///
     /// Ignored for audio streams and for pixel formats that are not YUV.
     /// @default `YuvMatrix::Bt601`
