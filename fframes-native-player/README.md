@@ -9,6 +9,18 @@ cargo run --release -- preview
 Click the picture or press Space to play or pause. Use the left and right arrows to seek by a second,
 or `,` and `.` to step by a frame.
 
+## Save a review
+
+Keep submitted comments and annotated frames together in a new folder outside
+your project. Use a fresh path each time.
+
+```sh
+FFRAMES_REVIEW_DIR="$HOME/take-1" cargo run --release -- preview --paused
+```
+
+After closing the preview, move the whole folder to keep the relative image
+paths in `review.jsonl` working. Unsent drafts stay out of the file.
+
 ## Inside the player
 
 These windows were captured on macOS with fframes 1.5.0. From the repository root, open each example at the frame shown.

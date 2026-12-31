@@ -1,6 +1,7 @@
 //! Frame-local feedback. A draft lives only in the player until explicitly submitted.
 
 mod anchor;
+mod archive;
 mod attachment;
 mod editor;
 mod output;
@@ -145,6 +146,7 @@ enum Mode {
 
 pub(crate) struct Review {
     output: OutputFormat,
+    archive: Option<archive::Archive>,
     mode: Mode,
     comments: Vec<Comment>,
     cards: Vec<playback::Card>,
@@ -167,6 +169,7 @@ impl Review {
     pub fn new(now: Instant) -> Self {
         Self {
             output: OutputFormat::Json,
+            archive: None,
             mode: Mode::Closed,
             comments: vec![],
             cards: vec![],
@@ -362,6 +365,20 @@ impl Review {
         let Mode::Draft(note) = &mut self.mode else {
             return;
         };
+        if let Some(archive) = &self.archive
+            && let Err(error) = archive.check()
+        {
+            eprintln!(
+                "fframes review: cannot save in {}: {error}",
+                archive.directory.to_string_lossy().escape_debug()
+            );
+            self.status(Feedback::Input(if archive.incomplete {
+                archive::STOPPED
+            } else {
+                "Not sent. Restore the folder."
+            }));
+            return;
+        }
         if !note.annotations.is_empty() {
             let (Some(tree), Some(presenter)) = (tree.filter(|_| frame == note.frame), presenter)
             else {
@@ -369,9 +386,11 @@ impl Review {
                 return;
             };
             let image = presenter.review_frame(tree, (note.width, note.height));
-            if let Err(error) =
-                image.and_then(|surface| note.attach(surface, &attachment::directory()))
-            {
+            let directory = self
+                .archive
+                .as_ref()
+                .map_or_else(attachment::directory, |a| a.directory.clone());
+            if let Err(error) = image.and_then(|surface| note.attach(surface, &directory)) {
                 eprintln!("fframes review: {error}");
                 self.status(Feedback::Input("Couldn’t save image. Try again."));
                 return;
@@ -388,11 +407,31 @@ impl Review {
             self.status(Feedback::Input("Add a note or mark"));
             return;
         }
-        if let Err(error) = writeln!(out, "{}", self.output.format(note)).and_then(|()| out.flush())
-        {
+        let mut emit = |note: &Comment| {
+            writeln!(out, "{}", self.output.format(note))?;
+            out.flush()
+        };
+        let result = match &mut self.archive {
+            Some(archive) => archive.send(note, emit),
+            None => emit(note),
+        };
+        if let Err(error) = result {
             eprintln!("fframes review: {error}");
-            if let Some(path) = note.image_path.take() {
-                let _ = std::fs::remove_file(path);
+            if matches!(&self.archive, Some(archive) if archive.incomplete) {
+                // The last row might still reference this PNG. Preserve both for recovery.
+                self.status(Feedback::Input(archive::STOPPED));
+                return;
+            }
+            if let Some(path) = note.image_path.take()
+                && let Err(error) = std::fs::remove_file(&path)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                eprintln!(
+                    "fframes review: cannot remove unsent image {}: {error}",
+                    path.to_string_lossy().escape_debug()
+                );
+                self.status(Feedback::Input("Check review folder"));
+                return;
             }
             self.status(Feedback::Input("Send failed"));
             return;

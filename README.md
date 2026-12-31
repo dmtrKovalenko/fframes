@@ -396,6 +396,30 @@ temporary directory. The image stays local after the preview closes. An agent on
 different machine needs a copy of the file. Text-only comments omit `image_path`.
 Freehand points stay in memory for playback. The rendered video is unchanged.
 
+To save a review for another machine or a later session, set `FFRAMES_REVIEW_DIR` to
+a **new directory** under an existing folder. Choose a location outside your source
+tree to avoid committing private notes or frames.
+
+```sh
+FFRAMES_REVIEW_DIR="$HOME/take-1" cargo run --release -- preview --paused
+```
+
+The player creates `take-1/review.jsonl` and saves annotated PNGs beside it. Each
+submitted note gets one JSON line, even when the terminal shows formatted text.
+In the file, resolve `image_path` relative to the folder. The live stdout stream
+and **Copy all** keep using absolute paths. Close the player before moving the
+folder. Check its contents before sharing, as a PNG includes the entire frame.
+
+Each run needs a fresh path. The player never overwrites a session or reloads its
+notes. Discarded drafts stay out of the file. If you pipe stdout, keep the reader
+open. A send requires both the local file and stdout to succeed. If a send fails,
+the draft stays open for retry. Restore a moved folder before trying again.
+
+If the player cannot roll back the last write, it stops accepting sends. Select
+the draft text with `Cmd/Ctrl+A`, copy it with `Cmd/Ctrl+C` and paste it somewhere
+safe before closing the window. Check the last line of `review.jsonl` and its
+image, then start a new session with a fresh path.
+
 On macOS the studio tries VideoToolbox for supported source videos and falls back to software
 for unsupported formats. `preview --software-decode` uses the CPU for decoding while keeping
 the selected drawing backend. Playback and filmstrip workers release idle source decoders.
