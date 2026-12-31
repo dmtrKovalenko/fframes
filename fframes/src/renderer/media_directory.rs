@@ -58,6 +58,45 @@ impl Default for MediaProcessingOptions {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl MediaDirectory {
+    /// Read one directory, logging skipped files.
+    ///
+    /// # Numbered image sequences
+    ///
+    /// A folder import decodes all its images during preparation. For a sequence of
+    /// developed PNGs or JPEGs, put the files in a separate subdirectory and use
+    /// [`ImageSequence`](crate::media::ImageSequence). It holds the encoded files
+    /// in memory and decodes requested frames on demand. This leaves ordinary
+    /// numbered stills independent. No camera RAW development is performed.
+    ///
+    /// With `compile-time-svgtree` enabled, store the sequence on your video and
+    /// pass the local `frame.index` to the layer.
+    ///
+    /// ```no_run,standalone_crate
+    /// # pub use fframes::*;
+    /// # fn main() -> std::io::Result<()> {
+    /// use fframes::{Duration, Svgr, diagnostics::{self, Diagnostic}, media::ImageSequence};
+    ///
+    /// let plates = ImageSequence::read(
+    ///     (1001..=1007).step_by(2).map(|n| format!("plates/take_{n:04}.png"))
+    /// )?;
+    /// let duration = Duration::Frames(plates.len()); // four project frames
+    ///
+    /// fn layer(plates: &ImageSequence, index: usize) -> Svgr<'_> {
+    ///     match plates.frame(index) {
+    ///         Ok(Some(image)) => fframes::svgr!(
+    ///             <image href={image.href()} width="1920" height="1080" />
+    ///         ),
+    ///         Ok(None) => Svgr::empty(),
+    ///         Err(error) => {
+    ///             fframes::log::warn!("{error}");
+    ///             diagnostics::report(Diagnostic::RendererWarning { message: error.to_string() });
+    ///             fframes::svgr!(<rect width="1920" height="1080" fill="#ff00ff" />)
+    ///         }
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn read_folder(folder_path: impl AsRef<Path>) -> FFramesRendererResult<MediaDirectory> {
         let (directory, report) = Self::read_folder_with_report(folder_path)?;
         for skipped in report.skipped {
