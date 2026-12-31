@@ -249,7 +249,9 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
         scheduler
     };
     let gpu_video_frames = gpu_video_frames && skia.shares_device_with_decoders(&encoder_input);
-    let writer = writer.with_encoder_input(encoder_input);
+    let writer = writer
+        .with_encoder_input(encoder_input)
+        .with_scheduler(&scheduler);
 
     #[cfg(feature = "debug")]
     let metrics = crate::metrics::PipelineMetrics::new(
@@ -425,7 +427,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
         .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
 
     unsafe {
-        concatenator::concat_video_files_with_audio(
+        concatenator::concat_rendered_segments(
             files.as_slice(),
             output,
             timeline.audio_map.as_ref(),

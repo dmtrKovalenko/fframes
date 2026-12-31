@@ -406,6 +406,18 @@ pub enum DecodeMode {
     },
 }
 
+/// The decoder that reads the alpha of a transparent VP8 or VP9 `WebM`. The decoders of
+/// `FFmpeg` itself and hardware decoders skip it.
+unsafe fn webm_alpha_decoder(stream: *const AVStream) -> Option<&'static CStr> {
+    let name = match unsafe { (*(*stream).codecpar).codec_id } {
+        AVCodecID::AV_CODEC_ID_VP8 => c"libvpx",
+        AVCodecID::AV_CODEC_ID_VP9 => c"libvpx-vp9",
+        _ => return None,
+    };
+    let tag = unsafe { av_dict_get((*stream).metadata, c"alpha_mode".as_ptr(), ptr::null(), 0) };
+    (!tag.is_null() && unsafe { CStr::from_ptr((*tag).value) } == c"1").then_some(name)
+}
+
 #[derive(Debug)]
 pub struct FFmpegDecoder {
     pub current_loop: i64,
@@ -428,6 +440,8 @@ pub struct FFmpegDecoder {
     draining: bool,
     /// The target frame holds a frame decoded since the last seek.
     has_decoded_frame: bool,
+    /// No packet of the stream was read since the last seek.
+    awaiting_seek_packet: bool,
     /// Frames received since the last seek, oldest first, at most `recent_capacity`.
     /// Workers that request frames out of order take one of these instead of seeking back.
     recent: VecDeque<*mut AVFrame>,
@@ -696,10 +710,40 @@ impl FFmpegFrameBuf {
         }
     }
 
-    /// Returns the fps value of the stream
-    /// Remember that the fps value is always a guess based on the stream timestamps
+    /// The average frames per second of the stream, 0 if it is unknown. The frames of a
+    /// variable-rate stream are not evenly spaced, see [`Self::timestamp_seconds`].
     pub fn get_stream_fps(&self) -> f32 {
         self.video_stream_info.frame_rate.num as f32 / self.video_stream_info.frame_rate.den as f32
+    }
+}
+
+/// The video stream to show, or a negative libav error. `av_find_best_stream` can pick the
+/// chapter thumbnails of a `QuickTime` file: like cover art, libav marks them as attached
+/// pictures, but they can be the default track. Another video wins over them.
+///
+/// # Safety
+/// `ctx` must be an open input after `avformat_find_stream_info`.
+pub(crate) unsafe fn best_video_stream(ctx: *mut AVFormatContext) -> i32 {
+    unsafe {
+        let video = AVMediaType::AVMEDIA_TYPE_VIDEO;
+        let best = av_find_best_stream(ctx, video, -1, -1, ptr::null_mut(), 0);
+        if best < 0 {
+            return best;
+        }
+        let streams = std::slice::from_raw_parts((*ctx).streams, (*ctx).nb_streams as usize);
+        if (*streams[best as usize]).disposition & AV_DISPOSITION_ATTACHED_PIC == 0 {
+            return best;
+        }
+        streams
+            .iter()
+            .map(|&stream| &*stream)
+            .filter(|stream| {
+                stream.disposition & AV_DISPOSITION_ATTACHED_PIC == 0
+                    && (*stream.codecpar).codec_type == video
+                    && !avcodec_find_decoder((*stream.codecpar).codec_id).is_null()
+            })
+            .min_by_key(|stream| stream.disposition & AV_DISPOSITION_DEFAULT == 0)
+            .map_or(best, |stream| stream.index)
     }
 }
 
@@ -812,14 +856,7 @@ impl FFmpegDecoder {
                 )));
             }
 
-            let ret = av_find_best_stream(
-                fmt_ctx,
-                AVMediaType::AVMEDIA_TYPE_VIDEO,
-                -1,
-                -1,
-                ptr::null_mut(),
-                0,
-            );
+            let ret = best_video_stream(fmt_ctx);
             if ret < 0 {
                 avformat_close_input(&raw mut fmt_ctx);
                 return Err(FFramesMediaError::LibAVVideoDecodingError((
@@ -899,6 +936,7 @@ impl FFmpegDecoder {
                 last_pts: None,
                 draining: false,
                 has_decoded_frame: false,
+                awaiting_seek_packet: false,
                 recent: VecDeque::new(),
                 // Export workers own their decoders and read in order.
                 recent_capacity: if matches!(
@@ -934,17 +972,27 @@ impl FFmpegDecoder {
     unsafe fn open_codec_context(
         fmt_ctx: *mut AVFormatContext,
         video_stream_idx: i32,
-        mode: DecodeMode,
+        mut mode: DecodeMode,
     ) -> Result<(*mut AVCodecContext, VideoStreamInfo, Option<GpuFrames>)> {
         unsafe {
             let stream = *(*fmt_ctx).streams.offset(video_stream_idx as isize);
-            let dec = avcodec_find_decoder((*(*stream).codecpar).codec_id);
+            let mut dec = avcodec_find_decoder((*(*stream).codecpar).codec_id);
+            if let Some(name) = webm_alpha_decoder(stream) {
+                let libvpx = avcodec_find_decoder_by_name(name.as_ptr());
+                if libvpx.is_null() {
+                    let file = CStr::from_ptr((*fmt_ctx).url).to_string_lossy();
+                    crate::log::warn!(
+                        "{file} is shown without its transparency: this FFmpeg has no libvpx \
+                         (feature `vpx`)"
+                    );
+                } else {
+                    dec = libvpx;
+                    mode = DecodeMode::Software;
+                }
+            }
 
             if dec.is_null() {
-                return Err(FFramesMediaError::LibAVAudioDecodingError((
-                    AVERROR_DECODER_NOT_FOUND,
-                    "Could not find decoder".to_string(),
-                )));
+                return Err(missing_video_decoder(fmt_ctx, stream));
             }
 
             let mut video_dec_ctx = avcodec_alloc_context3(dec);
@@ -955,7 +1003,7 @@ impl FFmpegDecoder {
             let ret = avcodec_parameters_to_context(video_dec_ctx, (*stream).codecpar);
             if ret < 0 {
                 avcodec_free_context(&raw mut video_dec_ctx);
-                return Err(FFramesMediaError::LibAVAudioDecodingError((
+                return Err(FFramesMediaError::LibAVVideoDecodingError((
                     ret,
                     "Failed to copy video codec parameters to decoder context".to_string(),
                 )));
@@ -992,7 +1040,7 @@ impl FFmpegDecoder {
             let ret = avcodec_open2(video_dec_ctx, dec, ptr::null_mut());
             if ret < 0 {
                 avcodec_free_context(&raw mut video_dec_ctx);
-                return Err(FFramesMediaError::LibAVAudioDecodingError((
+                return Err(FFramesMediaError::LibAVVideoDecodingError((
                     ret,
                     "Failed to open video codec".to_string(),
                 )));
@@ -1025,7 +1073,11 @@ impl FFmpegDecoder {
                     color_range: (*video_dec_ctx).color_range,
                     time_base: (*stream).time_base,
                     duration: stream_duration(fmt_ctx, stream),
-                    frame_rate: (*stream).r_frame_rate,
+                    // The base rate of a variable-rate stream can be far above its average.
+                    frame_rate: [(*stream).avg_frame_rate, (*stream).r_frame_rate]
+                        .into_iter()
+                        .find(|rate| rate.num > 0 && rate.den > 0)
+                        .unwrap_or(AVRational { num: 0, den: 1 }),
                 },
                 gpu_frames,
             ))
@@ -1060,12 +1112,30 @@ impl FFmpegDecoder {
             self.last_pts = Some(timestamp);
             self.draining = false;
             self.has_decoded_frame = false;
+            self.awaiting_seek_packet = true;
             self.seeks += 1;
             self.forget_recent();
             av_packet_unref(self.pkt);
 
             Ok(())
         }
+    }
+
+    /// Where to seek instead when the packet a seek landed on is a keyframe shown after
+    /// the target. MOV indexes packets by decode time, and the B-frames of an open GOP
+    /// that are shown before its keyframe need references from the previous GOP.
+    unsafe fn open_gop_preroll(&self, target_pts: i64) -> Option<i64> {
+        let packet = unsafe { &*self.pkt };
+        let open_gop = packet.pts > target_pts
+            && packet.dts != AV_NOPTS_VALUE
+            && packet.dts <= target_pts
+            && packet.flags & (AV_PKT_FLAG_KEY | AV_PKT_FLAG_DISCARD) == AV_PKT_FLAG_KEY
+            && matches!(
+                unsafe { (*self.codec_ctx).codec_id },
+                AVCodecID::AV_CODEC_ID_H264 | AVCodecID::AV_CODEC_ID_HEVC
+            )
+            && unsafe { (*self.fmt_ctx).iformat == av_find_input_format(c"mov".as_ptr()) };
+        open_gop.then(|| (packet.dts - 1).max(0))
     }
 
     /// How many times the decoder repositioned the stream.
@@ -1080,8 +1150,6 @@ impl FFmpegDecoder {
         }
         let clone = unsafe { av_frame_clone(frame) };
         if clone.is_null() {
-            // A gap would leave an older frame at the back of the cache at EOF.
-            self.forget_recent();
             return;
         }
         if self.recent.len() == self.recent_capacity
@@ -1114,7 +1182,7 @@ impl FFmpegDecoder {
             .find(|&frame| unsafe { (*frame).pts } >= target_pts)
     }
 
-    /// Present a frame from `recent` without changing the decoder's position.
+    /// Shows a frame of `recent`. The position in the stream stays.
     unsafe fn show_recent(&mut self, frame: *mut AVFrame) -> Result<()> {
         unsafe {
             av_frame_unref(self.frame_buf.latest_av_frame);
@@ -1285,23 +1353,15 @@ impl FFmpegDecoder {
     }
 
     /// Decodes the frame at `seconds` of the stream, independent of the target fps and
-    /// the playback speed. The time is rounded to a microsecond first, so a time like
-    /// `19.2` shows the frame at 19.2 s and not the frame after it.
+    /// the playback speed. The time is rounded to the nearest tick of the stream's clock
+    /// first, so a time like `19.2` shows the frame at 19.2 s and not the frame after it.
     /// # Safety
     /// Generally safe but uses libav functions
     pub unsafe fn decode_at_seconds(&mut self, seconds: f64) -> Result<bool> {
-        unsafe {
-            let micros = (seconds.max(0.0) * 1_000_000.0).round() as i64;
-            let pts = av_rescale_q(
-                micros,
-                AVRational {
-                    num: 1,
-                    den: 1_000_000,
-                },
-                self.video_stream_info.time_base,
-            );
-            self.decode_up_to_pts(pts)
-        }
+        let time_base = self.video_stream_info.time_base;
+        let ticks_per_second = f64::from(time_base.den) / f64::from(time_base.num);
+        let pts = crate::video_types::video_frame_tick(seconds.max(0.0), ticks_per_second) as i64;
+        unsafe { self.decode_up_to_pts(pts) }
     }
 
     /// [`Self::decode_at_seconds`] for a part of the stream from `loop_start` to its end
@@ -1374,6 +1434,11 @@ impl FFmpegDecoder {
                 // Consume them before sending another packet (which could return EAGAIN).
                 let ret = avcodec_receive_frame(self.codec_ctx, self.recv_frame);
                 match ret {
+                    // The HEVC decoder of FFmpeg 9.0 keeps queued frames across a flush.
+                    0 if self.awaiting_seek_packet => {
+                        av_frame_unref(self.recv_frame);
+                        continue;
+                    }
                     0 => {
                         // AVI stores no presentation times, so use libav's estimate.
                         if (*self.recv_frame).pts == AV_NOPTS_VALUE {
@@ -1403,8 +1468,7 @@ impl FFmpegDecoder {
                                 .stream_duration()
                                 .is_some_and(|duration| target_pts < duration);
                         if shows_last_frame {
-                            // A preview worker may have replaced the cursor with an earlier
-                            // cached frame. The newest one is already ready for display.
+                            // An earlier frame of `recent` may be shown now.
                             if let Some(&last) = self.recent.back() {
                                 self.show_recent(last)?;
                             } else {
@@ -1427,9 +1491,22 @@ impl FFmpegDecoder {
                 let read_result = loop {
                     av_packet_unref(self.pkt);
                     let ret = av_read_frame(self.fmt_ctx, self.pkt);
-                    if ret < 0 || (*self.pkt).stream_index == self.video_stream_info.stream_index {
+                    if ret < 0 {
                         break ret;
                     }
+                    if (*self.pkt).stream_index != self.video_stream_info.stream_index {
+                        continue;
+                    }
+                    if std::mem::take(&mut self.awaiting_seek_packet)
+                        && let Some(start) = self.open_gop_preroll(target_pts)
+                    {
+                        self.seek_to_pts(start)?;
+                        // Retry once, the target stays the same.
+                        self.awaiting_seek_packet = false;
+                        self.last_pts = Some(target_pts);
+                        continue;
+                    }
+                    break ret;
                 };
                 if read_result < 0 && read_result != AVERROR_EOF {
                     av_packet_unref(self.pkt);
@@ -1469,6 +1546,31 @@ impl Drop for FFmpegDecoder {
         }
         self.forget_recent();
     }
+}
+
+/// Names the file, the codec and its container tag. `FFmpeg` knows the names of codecs it
+/// was built without.
+unsafe fn missing_video_decoder(
+    fmt_ctx: *mut AVFormatContext,
+    stream: *mut AVStream,
+) -> FFramesMediaError {
+    let (url, codec, tag) = unsafe {
+        let params = &*(*stream).codecpar;
+        (
+            CStr::from_ptr((*fmt_ctx).url).to_string_lossy(),
+            CStr::from_ptr(avcodec_get_name(params.codec_id)).to_string_lossy(),
+            params.codec_tag.to_le_bytes(),
+        )
+    };
+    let file = Path::new(url.as_ref()).file_name().unwrap_or_default();
+    FFramesMediaError::LibAVVideoDecodingError((
+        AVERROR_DECODER_NOT_FOUND,
+        format!(
+            "This FFmpeg has no decoder for the video of {} (codec {codec}, tag {})",
+            file.to_string_lossy(),
+            tag.escape_ascii()
+        ),
+    ))
 }
 
 fn sample_aspect_ratio(stream: AVRational, codec: AVRational) -> Option<AVRational> {
