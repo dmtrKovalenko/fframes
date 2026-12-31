@@ -224,10 +224,16 @@ fn resolve_timeline_with_tracks<'a, TAudioUnit: AudioTimelineUnit + std::fmt::De
         .as_deref()
         .map(|scenes| ResolvedScenesTimeline::from_scenes(time_base, scenes, &media_duration))
         .transpose()?;
-    let duration = match (&resolved_scenes, duration) {
-        (Some(scenes), Duration::Auto) => scenes.total_scenes_duration,
-        _ => duration.to_frames_async(time_base.fps, top_level_audio_map, &media_duration)?,
-    };
+    let scene_frames = resolved_scenes
+        .as_ref()
+        .filter(|scenes| !scenes.timeline.is_empty())
+        .map(|scenes| scenes.total_scenes_duration);
+    let duration = duration.to_frames_with_scenes(
+        time_base.fps,
+        top_level_audio_map,
+        &media_duration,
+        scene_frames,
+    )?;
 
     let audio_map = top_level_audio_map.resolve_until::<TAudioUnit>(
         resolved_scenes.as_ref(),
