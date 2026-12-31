@@ -1164,7 +1164,6 @@ impl FFmpegDecoder {
             let size = ((*frame).width, (*frame).height);
             gpu_frame_size_matches(&self.video_stream_info, size)
                 && gpu_frames.has_room()
-                && gpu_pool_is_drawable(frame)
                 && gpu_frame_is_drawable(frame)
         }
     }
@@ -1664,15 +1663,12 @@ unsafe fn gpu_pool_is_drawable(frame: *mut AVFrame) -> bool {
             return false;
         }
         let frames = (*(*frame).hw_frames_ctx).data.cast::<AVHWFramesContext>();
-        let frames_hwctx = &*(*frames).hwctx.cast::<AVVulkanFramesContext>();
-        (*frames).sw_format == AVPixelFormat::AV_PIX_FMT_NV12
-            && frames_hwctx.usage & TRANSFER_SRC != 0
+        if frames.is_null() || (*frames).sw_format != AVPixelFormat::AV_PIX_FMT_NV12 {
+            return false;
+        }
+        let hw = (*frames).hwctx.cast::<AVVulkanFramesContext>();
+        !hw.is_null() && (*hw).usage & TRANSFER_SRC != 0
     }
-}
-
-#[cfg(not(feature = "vulkan"))]
-unsafe fn gpu_pool_is_drawable(_frame: *mut AVFrame) -> bool {
-    false
 }
 
 /// Read or update an AVVkFrame under libav's frame lock. Without both
@@ -1734,6 +1730,9 @@ pub unsafe fn with_locked_vulkan_frame<T>(
 #[cfg(feature = "vulkan")]
 unsafe fn gpu_frame_is_drawable(frame: *mut AVFrame) -> bool {
     unsafe {
+        if !gpu_pool_is_drawable(frame) {
+            return false;
+        }
         with_locked_vulkan_frame(frame, |image, _| {
             (image.img[0] != 0 && image.img[1] == 0 && image.queue_family[0] == u32::MAX)
                 .then_some(())
@@ -2232,23 +2231,50 @@ mod gpu_frame_tests {
         }
     }
 
+    const TRANSFER_SRC: i32 = 1;
+    const TRANSFER_DST: i32 = 2;
+
     fn drawable(mut image: AVVkFrame, paired: bool) -> bool {
+        drawable_in_pool(
+            &mut image,
+            paired,
+            AVPixelFormat::AV_PIX_FMT_NV12,
+            TRANSFER_SRC,
+            u64::from(paired),
+        )
+    }
+
+    fn drawable_in_pool(
+        image: &mut AVVkFrame,
+        paired: bool,
+        format: AVPixelFormat,
+        usage: i32,
+        locks: u64,
+    ) -> bool {
         unsafe {
             // AVVkFrameFlags has no zero discriminant in the Rust bindings.
             let mut hw = std::mem::MaybeUninit::<AVVulkanFramesContext>::zeroed();
             let hw_ptr = hw.as_mut_ptr();
             (*hw_ptr).flags = AVVkFrameFlags::AV_VK_FRAME_FLAG_NONE;
+            (*hw_ptr).usage = usage;
             (*hw_ptr).lock_frame = Some(lock);
             (*hw_ptr).unlock_frame = paired.then_some(unlock);
             let frame = HostFrame(av_frame_alloc());
+            assert!(!frame.0.is_null());
             let ctx = av_buffer_allocz(std::mem::size_of::<AVHWFramesContext>());
-            (*(*ctx).data.cast::<AVHWFramesContext>()).hwctx = hw_ptr.cast();
+            assert!(!ctx.is_null());
             (*frame.0).hw_frames_ctx = ctx;
-            (*frame.0).data[0] = ptr::from_mut(&mut image).cast();
+            // av_buffer_allocz returns the start of an aligned av_malloc allocation.
+            #[allow(clippy::cast_ptr_alignment)]
+            let frames = (*ctx).data.cast::<AVHWFramesContext>();
+            assert!(frames.is_aligned());
+            (*frames).hwctx = hw_ptr.cast();
+            (*frames).sw_format = format;
             image.img[2] = image.img[0];
             image.img[0] = 0;
+            (*frame.0).data[0] = ptr::from_mut(image).cast();
             let result = gpu_frame_is_drawable(frame.0);
-            assert_eq!(image.sem_value[..2], [u64::from(paired); 2]);
+            assert_eq!(image.sem_value[..2], [locks; 2]);
             assert_eq!(image.img[0], 0);
             result
         }
@@ -2259,6 +2285,23 @@ mod gpu_frame_tests {
         vk_frame.img[0] = 1;
         vk_frame.queue_family[0] = u32::MAX;
         vk_frame
+    }
+
+    #[test]
+    fn a_replacement_pool_must_allow_a_copy_from_an_nv12_image() {
+        use AVPixelFormat::{AV_PIX_FMT_NV12, AV_PIX_FMT_P010LE};
+        for (format, usage, eligible) in [
+            (AV_PIX_FMT_NV12, TRANSFER_SRC, true),
+            (AV_PIX_FMT_P010LE, TRANSFER_SRC, false),
+            (AV_PIX_FMT_NV12, TRANSFER_DST, false),
+            (AV_PIX_FMT_NV12, TRANSFER_SRC | TRANSFER_DST, true),
+        ] {
+            // Unsupported pools must be rejected before locking their images.
+            assert_eq!(
+                drawable_in_pool(&mut decoded(), true, format, usage, u64::from(eligible)),
+                eligible
+            );
+        }
     }
 
     #[test]
