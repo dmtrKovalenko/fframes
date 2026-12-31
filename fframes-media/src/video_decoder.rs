@@ -13,22 +13,27 @@ use std::ptr;
 use std::sync::{Arc, Mutex};
 use usvgr::PreloadedImageData;
 
-/// The video stream's duration in its own time base, from `start` ([`stream_start`]).
-/// Matroska and `WebM` leave the stream duration unset (`AV_NOPTS_VALUE`) and carry a
-/// `DURATION` tag instead, so use that ([`duration_tag_is_length`] tells which kind it is).
-/// Only when the tag is
-/// missing too fall back to the container's duration, which also covers any longer audio
-/// track. Any of these can be missing or 0; the caller treats a non-positive duration as
-/// unknown.
+/// The time from `start` ([`stream_start`]) to the end of the video stream, in the stream's
+/// time base. Matroska and `WebM` leave the stream duration unset (`AV_NOPTS_VALUE`) and carry
+/// a `DURATION` tag instead, so use that ([`duration_tag_is_length`] tells which kind it is).
+/// Only when the tag is missing too fall back to the container's duration, which also covers
+/// any longer audio track. Any of these can be missing or 0; the caller treats a non-positive
+/// duration as unknown.
 unsafe fn stream_duration(fmt_ctx: *mut AVFormatContext, stream: *mut AVStream, start: i64) -> i64 {
     unsafe {
+        // A length counts from the video's own start, which is later when the audio starts first.
+        let delay = if (*stream).start_time == AV_NOPTS_VALUE {
+            0
+        } else {
+            (*stream).start_time - start
+        };
         if (*stream).duration > 0 {
-            return (*stream).duration;
+            return (*stream).duration + delay;
         }
         if let Some(micros) = duration_tag(stream) {
             let tagged = av_rescale_q(micros, AV_TIME_BASE_Q, (*stream).time_base);
             return if duration_tag_is_length(fmt_ctx, stream) {
-                tagged
+                tagged + delay
             } else {
                 tagged - start
             };
@@ -40,20 +45,42 @@ unsafe fn stream_duration(fmt_ctx: *mut AVFormatContext, stream: *mut AVStream, 
     }
 }
 
-/// The time the file starts at, in the stream's time base. Offset 0 shows the frame at this
-/// time. MPEG-TS starts at 1.4 s, a file cut with `-copyts` at the cut. The container's start
-/// is the earliest of its streams, so the video keeps its place next to the embedded audio,
-/// which plays from its first sample. `ffmpeg -ss` counts from the same time. The stream's
-/// own start is used when the container has none.
+/// The time playback starts at, in the stream's time base. Offset 0 shows the frame at this
+/// time. MPEG-TS starts at 1.4 s, a file cut with `-copyts` at the cut. It is the start of the
+/// video or of the audio that plays with it, whichever is earlier: the audio decoder plays
+/// that audio from its first sample, after silence when the video starts first. Other streams
+/// don't count. The container's start is used when the video has none.
 unsafe fn stream_start(fmt_ctx: *mut AVFormatContext, stream: *mut AVStream) -> i64 {
     unsafe {
-        if (*fmt_ctx).start_time != AV_NOPTS_VALUE {
-            return av_rescale_q((*fmt_ctx).start_time, AV_TIME_BASE_Q, (*stream).time_base);
+        let video_start = (*stream).start_time;
+        if video_start == AV_NOPTS_VALUE {
+            return if (*fmt_ctx).start_time == AV_NOPTS_VALUE {
+                0
+            } else {
+                av_rescale_q((*fmt_ctx).start_time, AV_TIME_BASE_Q, (*stream).time_base)
+            };
         }
-        if (*stream).start_time != AV_NOPTS_VALUE {
-            return (*stream).start_time;
+        // Selected like in the audio decoder.
+        let audio_idx = av_find_best_stream(
+            fmt_ctx,
+            AVMediaType::AVMEDIA_TYPE_AUDIO,
+            -1,
+            -1,
+            ptr::null_mut(),
+            0,
+        );
+        if audio_idx < 0 {
+            return video_start;
         }
-        0
+        let audio = *(*fmt_ctx).streams.add(audio_idx as usize);
+        if (*audio).start_time == AV_NOPTS_VALUE {
+            return video_start;
+        }
+        video_start.min(av_rescale_q(
+            (*audio).start_time,
+            (*audio).time_base,
+            (*stream).time_base,
+        ))
     }
 }
 

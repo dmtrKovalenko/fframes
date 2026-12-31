@@ -6,7 +6,9 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use fframes_media::{FFmpegDecoder, FrameConvertOptions, PlaybackSpeed, ResizeVideoFrame};
+use fframes_media::{
+    FFmpegDecoder, FrameConvertOptions, PlaybackSpeed, PreloadedAudioData, ResizeVideoFrame,
+};
 
 const FPS: usize = 30;
 const FRAME_COUNT: i64 = 300;
@@ -716,4 +718,71 @@ fn a_duration_tag_is_an_end_time_from_ffmpeg_and_a_length_from_mkvmerge() {
             "probed {probed}s, mkvmerge: {mkvmerge}"
         );
     }
+}
+
+/// Three seconds of video that start at 0.5 s of the file, with a tone from each of `tones`
+/// (seconds). The first tone is the default audio track.
+fn video_starting_late(fixture: &VideoFixture, name: &str, tones: &[&str]) -> PathBuf {
+    let file = fixture.path().with_file_name(name);
+    let mut command = Command::new("ffmpeg");
+    command.args(["-v", "error", "-y", "-itsoffset", "0.5", "-f", "lavfi"]);
+    command.args(["-i", "testsrc2=size=32x32:rate=30:duration=3"]);
+    for start in tones {
+        command.args(["-itsoffset", start, "-f", "lavfi"]);
+        command.args(["-i", "sine=sample_rate=48000:duration=3"]);
+    }
+    command.args(["-map", "0:v"]);
+    for index in 0..tones.len() {
+        command.args(["-map", &format!("{}:a", index + 1)]);
+        command.args([
+            format!("-disposition:a:{index}"),
+            if index == 0 { "default" } else { "0" }.to_string(),
+        ]);
+    }
+    command.args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"]);
+    let output = command.arg(&file).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    file
+}
+
+/// The source frame at the offset, for a video whose first frame is at 0.5 s.
+fn late_video_frame(decoder: &FFmpegDecoder) -> i64 {
+    let seconds = unsafe { decoder.get_raw_frame().timestamp_seconds() } - 0.5;
+    (seconds * FPS as f32).round() as i64
+}
+
+#[test]
+fn a_video_that_starts_after_its_audio_plays_to_its_last_frame() {
+    // MP4 stores the length of the track, Matroska the time it ends at.
+    for name in ["late.mp4", "late.mkv"] {
+        let fixture = VideoFixture::with_rate(0, FPS, 8);
+        let file = video_starting_late(&fixture, name, &["0"]);
+        let probed = FFmpegDecoder::probe_duration(&file).unwrap();
+        assert!((probed - 3.5).abs() < 0.001, "{name}: probed {probed}s");
+
+        let mut decoder = unsafe { FFmpegDecoder::new(&file, FPS, 1) }.unwrap();
+        for (offset, frame) in [(0, 0), (15, 0), (45, 30), (104, 89), (105, 0), (150, 30)] {
+            assert!(unsafe { decoder.decode_looping(offset) }.unwrap());
+            assert_eq!(late_video_frame(&decoder), frame, "{name}: offset {offset}");
+        }
+    }
+}
+
+#[test]
+fn a_track_that_is_not_played_does_not_delay_the_video() {
+    // The tone that plays starts at 1 s, half a second after the video. Another starts at 0.
+    let fixture = VideoFixture::with_rate(0, FPS, 8);
+    let file = video_starting_late(&fixture, "extra.mkv", &["1", "0"]);
+    let audio = PreloadedAudioData::decode_raw_file(None, &file).unwrap();
+    let tone = audio.samples.iter().position(|s| s.abs() > 0.01).unwrap();
+    let tone = tone as f32 / audio.sample_rate as f32;
+    assert!((tone - 0.5).abs() < 0.03, "the tone starts at {tone}s");
+
+    let mut decoder = unsafe { FFmpegDecoder::new(&file, FPS, 1) }.unwrap();
+    assert!(unsafe { decoder.decode_up_to(15) }.unwrap());
+    assert_eq!(late_video_frame(&decoder), 15);
 }
