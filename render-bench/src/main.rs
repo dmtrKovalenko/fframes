@@ -1,4 +1,4 @@
-//! Rendering benchmark over every example in the repository.
+//! Rendering benchmark over ten example projects.
 //!
 //! Two kinds of measurements per example:
 //!
@@ -6,9 +6,9 @@
 //!   (`Video::render_frame` + `into_svg_tree`), CPU rasterization (svgr / tiny-skia),
 //!   GPU rasterization (Skia, including flush and pixel readback) and the
 //!   RGBA -> YUV420 conversion the encoder runs on every frame.
-//! * **e2e**: the real `fframes::render` pipeline (all threads, encoding with
-//!   libx264 ultrafast, no audio) over the first `--e2e-frames` frames, for the CPU
-//!   backend and Skia (Metal on macOS, Vulkan elsewhere).
+//! * **e2e** runs the full `fframes::render` pipeline with libx264 ultrafast over
+//!   the first `--e2e-frames` frames. It omits video-level audio and keeps
+//!   scene audio. The engines are CPU and optionally Skia (Metal or Vulkan).
 //!
 //! ```sh
 //! DYLD_LIBRARY_PATH=/opt/homebrew/lib cargo run --release -p render-bench -- --json before.json
@@ -30,16 +30,23 @@ use fframes::{
     StaticMediaProvider, Svgr, TextCache, TimeBase, Video, VideoDecodersWorker, VideoSize,
     fframes_logger, usvgr,
 };
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "skia", target_os = "macos"))]
 use fframes_skia_renderer::metal::SkiaMetalCtx as GpuContext;
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(feature = "skia", not(target_os = "macos")))]
 use fframes_skia_renderer::vulkan::SkiaVulkanCtx as GpuContext;
+#[cfg(feature = "skia")]
 use fframes_skia_renderer::{
     SkiaBackend, SkiaFFramesRenderer, SkiaPipelineConcurrencyPolicy, SkiaPipelineConfig,
 };
 use serde::{Deserialize, Serialize};
 
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+
+const DEFAULT_ENGINES: &str = if cfg!(feature = "skia") {
+    "cpu,gpu"
+} else {
+    "cpu"
+};
 
 #[derive(Debug, Parser)]
 struct Args {
@@ -59,10 +66,12 @@ struct Args {
     #[clap(long)]
     no_stages: bool,
     /// Stage engines to run: cpu, gpu.
-    #[clap(long, value_delimiter = ',', default_value = "cpu,gpu")]
+    #[clap(long, value_delimiter = ',', default_value = DEFAULT_ENGINES)]
+    #[cfg_attr(not(feature = "skia"), clap(value_parser = ["cpu"]))]
     stage_engines: Vec<String>,
     /// End-to-end backends to run: cpu, gpu, gpu-max, or none.
-    #[clap(long, value_delimiter = ',', default_value = "cpu,gpu")]
+    #[clap(long, value_delimiter = ',', default_value = DEFAULT_ENGINES)]
+    #[cfg_attr(not(feature = "skia"), clap(value_parser = ["cpu", "none"]))]
     e2e: Vec<String>,
     /// Frames rendered per example in the end-to-end benchmark.
     #[clap(long, default_value_t = 480)]
@@ -115,7 +124,7 @@ impl Spec {
     }
 }
 
-/// Wraps a video to render only its first `frames` frames without audio.
+/// Limits the video to its first `frames` frames and omits video-level audio.
 struct Truncated<'v, V> {
     inner: &'v V,
     frames: usize,
@@ -314,6 +323,7 @@ impl Bench<'_> {
                     },
                     &options,
                 ),
+                #[cfg(feature = "skia")]
                 "gpu" | "gpu-max" => {
                     let gpu = GpuContext::new(V::WIDTH, V::HEIGHT).expect("GPU context");
                     fframes::render(
@@ -397,6 +407,7 @@ impl Bench<'_> {
         let (w, h) = (V::WIDTH, V::HEIGHT);
         let bg = V::BACKGROUND_COLOR;
         let run_cpu = self.args.stage_engines.iter().any(|e| e == "cpu");
+        #[cfg(feature = "skia")]
         let run_gpu = self.args.stage_engines.iter().any(|e| e == "gpu");
 
         // CPU engine state (mirrors CpuRenderingBackend)
@@ -407,7 +418,9 @@ impl Bench<'_> {
         let cpu_bg = svgr::tiny_skia::Color::from_rgba8(bg.r, bg.g, bg.b, bg.a);
 
         // GPU engine state (mirrors the skia pipeline renderer thread)
+        #[cfg(feature = "skia")]
         let gpu_context = run_gpu.then(|| GpuContext::new(w, h).expect("GPU context"));
+        #[cfg(feature = "skia")]
         let mut gpu = gpu_context.as_ref().map(|context| {
             let (surface, direct) = context.create_skia_surface().expect("surface");
             (
@@ -416,7 +429,9 @@ impl Bench<'_> {
                 fframes_skia_renderer::render::RenderCache::new(),
             )
         });
+        #[cfg(feature = "skia")]
         let gpu_bg = skia_safe::Color::from_argb(bg.a, bg.r, bg.g, bg.b);
+        #[cfg(feature = "skia")]
         let mut readback = vec![0u8; w * h * 4];
 
         // YUV planes
@@ -432,7 +447,9 @@ impl Bench<'_> {
         let mut t_cpu = 0.0;
         let mut t_gpu = 0.0;
         let mut t_yuv = 0.0;
+        #[cfg(feature = "skia")]
         let mut t_gpu_draw = 0.0;
+        #[cfg(feature = "skia")]
         let mut t_gpu_sync = 0.0;
         let mut timed = 0usize;
 
@@ -497,8 +514,10 @@ impl Bench<'_> {
                     std::hint::black_box(&y_plane);
                 }
 
-                let mut gpu_t = 0.0;
-                if let Some((surface, direct, cache)) = gpu.as_mut() {
+                #[cfg(not(feature = "skia"))]
+                let gpu_t = 0.0;
+                #[cfg(feature = "skia")]
+                let gpu_t = if let Some((surface, direct, cache)) = gpu.as_mut() {
                     let t = Instant::now();
                     surface.canvas().clear(gpu_bg);
                     fframes_skia_renderer::render::render_tree(&tree, surface.canvas(), cache);
@@ -520,14 +539,17 @@ impl Bench<'_> {
                         (0, 0),
                         skia_safe::image::CachingHint::Allow,
                     ));
-                    gpu_t = t.elapsed().as_secs_f64();
-                }
+                    t.elapsed().as_secs_f64()
+                } else {
+                    0.0
+                };
                 drop(tree);
 
                 if first_in_window {
                     if run_cpu {
                         self.snapshot(spec.name, fr, "cpu", w, h, pixmap.data());
                     }
+                    #[cfg(feature = "skia")]
                     if run_gpu {
                         self.snapshot(spec.name, fr, "gpu", w, h, &readback);
                     }
@@ -553,6 +575,7 @@ impl Bench<'_> {
             report.stages.insert("cpu".into(), ms(t_cpu));
             report.stages.insert("yuv".into(), ms(t_yuv));
         }
+        #[cfg(feature = "skia")]
         if run_gpu {
             report.stages.insert("gpu".into(), ms(t_gpu));
             report.stages.insert("gpu_draw".into(), ms(t_gpu_draw));

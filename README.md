@@ -119,6 +119,16 @@ Select a poster to watch the video or a project name to browse the source.
 
 From the repository root, use `just preview podcast` for the native player or `just render podcast` to export. For projects with an `editor/editor-bridge` directory, `just run podcast` opens the web editor. Replace `podcast` with a project name below.
 
+To export with the built-in CPU renderer, run `just render-cpu podcast`. The command skips
+optional Skia and preview dependencies and runs on a headless machine. To speed up encoding,
+use `just render-cpu audio-announce --fast`. The flag selects ultrafast x264 or x265, or
+realtime VP9. Resolution, frame rate, audio and CRF stay as requested. File size and
+compression quality can change. Omit `--fast` to keep the project's preset.
+When a project uses libx265 and encodes at least eight segments in parallel, the CPU
+renderer limits each segment to four row workers. Explicit thread or x265 settings
+take precedence.
+See [CPU benchmarks](render-bench/README.md) to measure drawing and export separately.
+
 <!-- Keep previews stacked so the gallery fits narrow screens on GitHub. -->
 
 ### Motion and launch videos

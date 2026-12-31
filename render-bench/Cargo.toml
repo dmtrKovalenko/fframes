@@ -5,32 +5,36 @@ version = "1.5.0"
 edition = "2024"
 publish = false
 
+[features]
+default = ["skia"]
+skia = ["dep:skia-safe", "dep:fframes_skia_renderer"]
+
 [dependencies]
 clap = { version = "4.3.4", features = ["derive"] }
 fframes = { workspace = true, features = ["compile-time-svgtree", "h264", "libav-agree-gpl"] }
-skia-safe = "0.153.3"
+skia-safe = { version = "0.153.3", optional = true }
 svgr.workspace = true
 rand = "0.8.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 png = "0.17"
 
-audio-announce-example = { path = "../examples/audio-announce" }
-beta-example = { path = "../examples/beta" }
-conference-splash-screen-example = { path = "../examples/conference-splash-screen" }
-hello-world-example = { path = "../examples/hello-world" }
-low-poly-art-example = { path = "../examples/low-poly-art" }
-marketing-example = { path = "../examples/marketing" }
-pixel-example = { path = "../examples/pixel-memory" }
-podcast-example = { path = "../examples/podcast" }
-teej_podcast_example = { path = "../examples/teej-podcast" }
-tiktok-example = { path = "../examples/tiktok" }
+audio-announce-example = { path = "../examples/audio-announce", default-features = false, features = ["renderer"] }
+beta-example = { path = "../examples/beta", default-features = false, features = ["renderer"] }
+conference-splash-screen-example = { path = "../examples/conference-splash-screen", default-features = false, features = ["renderer"] }
+hello-world-example = { path = "../examples/hello-world", default-features = false, features = ["renderer"] }
+low-poly-art-example = { path = "../examples/low-poly-art", default-features = false, features = ["renderer"] }
+marketing-example = { path = "../examples/marketing", default-features = false, features = ["renderer"] }
+pixel-example = { path = "../examples/pixel-memory", default-features = false, features = ["renderer"] }
+podcast-example = { path = "../examples/podcast", default-features = false, features = ["renderer"] }
+teej_podcast_example = { path = "../examples/teej-podcast", default-features = false, features = ["renderer"] }
+tiktok-example = { path = "../examples/tiktok", default-features = false, features = ["renderer"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-fframes_skia_renderer = { workspace = true, features = ["metal"] }
+fframes_skia_renderer = { workspace = true, optional = true, features = ["metal"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
-fframes_skia_renderer = { workspace = true, features = ["vulkan"] }
+fframes_skia_renderer = { workspace = true, optional = true, features = ["vulkan"] }
 
 [lints]
 workspace = true
