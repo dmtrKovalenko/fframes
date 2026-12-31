@@ -204,6 +204,38 @@ fn backdrop_child_samples_what_is_painted_underneath() {
 }
 
 #[test]
+fn clipped_backdrop_shader_sees_a_preceding_sibling() {
+    let shader = Shader::sksl(
+        "uniform shader uBackdrop;
+         half4 main(float2 coord) { return uBackdrop.eval(coord - float2(50.0, 0.0)); }",
+    );
+    let layer = shader.draw(&Frame::new(0, 0, 30), ShaderUniforms::new());
+    let mut canvas = Canvas::new();
+    canvas.render(fframes::svgr!(
+        <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+            <defs><clipPath id="c"><rect x="10" width="80" height="100" /></clipPath></defs>
+            <rect width="100" height="100" fill="blue" />
+            <g clip-path="url(#c)">
+                <rect width="50" height="50" fill="red" />
+                <g transform="translate(50 0)">
+                    <image href={layer.href()} width="50" height="50" />
+                </g>
+            </g>
+            <g clip-path="url(#c)">
+                <rect y="50" width="100" height="50" fill="red" style="mix-blend-mode:multiply" />
+                <g opacity="0"><image href={layer.href()} width="100" height="100" /></g>
+                <g opacity="0.5"><image href={layer.href()} x="10" y="50" width="20" height="20" /></g>
+            </g>
+        </svg>
+    ));
+
+    assert_eq!(canvas.pixel(75, 25), [255, 0, 0, 255]);
+    // Hidden or separately isolated shaders must not disable isolation for the second group.
+    assert_eq!(canvas.pixel(75, 75), [255, 0, 0, 255]);
+    assert_eq!(canvas.pixel(95, 25), [0, 0, 255, 255]);
+}
+
+#[test]
 fn invalid_shaders_report_errors_and_are_skipped() {
     let shader = Shader::sksl("half4 main(float2 coord) { return nope; }");
     let error = compile_shader(&shader).expect_err("invalid sksl");

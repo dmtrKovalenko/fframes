@@ -179,3 +179,47 @@ fn unchanged_static_content_is_served_from_the_cache() {
 
     assert!(pixels.iter().all(|px| *px == RED));
 }
+
+#[test]
+fn clipped_groups_isolate_blending_on_cached_and_dynamic_draws() {
+    let mut frame = Frame::new();
+
+    for (color, expected) in [("red", RED), ("lime", [0, 255, 0, 255])] {
+        let tree = frame.render(fframes::svgr!(
+            <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                <defs>
+                    <clipPath id="window"><rect x="10" y="10" width="80" height="80" /></clipPath>
+                </defs>
+                <rect width="100" height="100" fill="blue" />
+                <g clip-path="url(#window)">
+                    <g transform="translate(5 0)">
+                        <rect width="30" height="100" fill="red" style="mix-blend-mode:multiply" />
+                    </g>
+                </g>
+                <g clip-path="url(#window)">
+                    <rect x="35" width="30" height="100" fill={color} style="mix-blend-mode:multiply" />
+                </g>
+                <rect x="65" width="35" height="100" fill="red"
+                    clip-path="url(#window)" style="mix-blend-mode:multiply" />
+            </svg>
+        ));
+
+        let [
+            _,
+            usvgr::Node::Group(cached),
+            usvgr::Node::Group(dynamic),
+            _,
+        ] = tree.root().children()
+        else {
+            panic!("expected background, two clipped groups and clipped shape");
+        };
+        assert!(cached.static_hash().is_some());
+        assert!(dynamic.static_hash().is_none());
+        // Inside a clipped group the first child blends against transparent black.
+        // A blend on the clipped element itself still sees the blue backdrop.
+        assert_eq!(frame.pixel(20, 50), RED);
+        assert_eq!(frame.pixel(50, 50), expected);
+        assert_eq!(frame.pixel(80, 50), [0, 0, 0, 255]);
+        assert_eq!(frame.pixel(95, 50), BLUE);
+    }
+}

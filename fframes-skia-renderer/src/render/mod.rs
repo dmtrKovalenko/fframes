@@ -427,10 +427,9 @@ fn render_isolated_group(group: &usvgr::Group, canvas: &Canvas, cache: &mut Rend
         apply_clip_path(clip_path, canvas, cache);
     }
 
-    // An opacity group around a single shape or image that can not overlap itself looks
-    // the same when the shape is drawn with the opacity applied to its paint. That skips
-    // an offscreen layer, which on the GPU is a separate render pass.
-    if has_opacity
+    // A single draw can use the clip directly and fold opacity into its paint,
+    // avoiding a separate render pass on the GPU.
+    if (has_opacity || has_clip)
         && !has_filters
         && !has_mask
         && !has_blend
@@ -450,11 +449,11 @@ fn render_isolated_group(group: &usvgr::Group, canvas: &Canvas, cache: &mut Rend
         return;
     }
 
-    // Step 2: Create an isolation layer for opacity, blend, filters, or an
-    // explicit `isolation: isolate` (which confines children's
-    // mix-blend-mode to the group's own backdrop).  Clip-only groups skip
-    // the layer — it would not change their output.
-    if has_filters || has_opacity || has_blend || has_mask || group.isolate() {
+    // A clip applies to the finished group. Blending children start on a
+    // transparent backdrop and overlapping draws share one antialiased edge.
+    // A clip-only group with a live backdrop shader must keep drawing on the
+    // surface itself so the shader can sample its preceding siblings.
+    if !has_clip || !cache.shaders.needs_surface_backdrop(group) {
         let mut layer_paint = skia_safe::Paint::default();
         layer_paint.set_alpha_f(group.opacity().get());
         layer_paint.set_blend_mode(convert_blend_mode(group.blend_mode()));
@@ -719,6 +718,11 @@ fn render_folded_opacity(
             true
         }
         usvgr::Node::Image(image) => match image.kind() {
+            // With only a clip, a shader also draws directly and can sample its backdrop.
+            usvgr::ImageKind::DATA(_) if alpha >= 1.0 => {
+                render_image(image, canvas, cache);
+                true
+            }
             // shader images are drawn by the shader path
             usvgr::ImageKind::DATA(img) if fframes::resolve_shader_draw(img).is_some() => false,
             usvgr::ImageKind::DATA(img) => {
