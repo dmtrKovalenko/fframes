@@ -198,6 +198,9 @@ export function createRasterizer(
     if (!root.hasAttribute("viewBox"))
       root.setAttribute("viewBox", "0 0 " + video.width + " " + video.height);
     await project.shaders.rasterize(root, frames, width / video.width, signal);
+    // One decoded frame may occur in several isolated SVG layers. Reuse its
+    // PNG only for this draw. Frame URLs and decoder canvases are reused.
+    const pngs = new Map<string, string>();
     clearFrame(ctx, video.backgroundColor);
     const { width: boxWidth, height: boxHeight } = root.viewBox.baseVal;
     const connected = mode === "auto" && root.querySelector(inseparable);
@@ -208,12 +211,12 @@ export function createRasterizer(
       !painter.supported(root)
     ) {
       reason = connected ? `<${connected.localName}>` : painter.reason;
-      await drawSvg(root, signal);
+      await drawSvg(root, signal, pngs);
     } else {
       ctx.save();
       try {
         applyViewBox(ctx, root.viewBox.baseVal);
-        await compose(root, root, signal);
+        await compose(root, root, signal, pngs);
       } finally {
         ctx.restore();
       }
@@ -231,15 +234,16 @@ export function createRasterizer(
   async function compose(
     parent: Element,
     root: SVGSVGElement,
-    signal: AbortSignal
+    signal: AbortSignal,
+    pngs: Map<string, string>
   ) {
     const children = Array.from(parent.children);
     async function drawLayer(nodes: Element[]) {
       if (nodes.every(node => painter.check(ctx, node)))
         for (const node of nodes) painter.paint(ctx, node);
       else if (parent === root && nodes.length === children.length)
-        await drawSvg(root, signal);
-      else await drawSvg(isolate(root, parent, nodes), signal);
+        await drawSvg(root, signal, pngs);
+      else await drawSvg(isolate(root, parent, nodes), signal, pngs);
     }
     // Without video or shader layers the whole SVG can be reused directly.
     if (!frames.size) return drawLayer(children);
@@ -265,13 +269,13 @@ export function createRasterizer(
         ctx.save();
         try {
           painter.transform(ctx, node);
-          await compose(node, root, signal);
+          await compose(node, root, signal, pngs);
         } finally {
           ctx.restore();
         }
       } else {
         reason = painter.reason;
-        await drawSvg(isolate(root, parent, [node]), signal);
+        await drawSvg(isolate(root, parent, [node]), signal, pngs);
       }
     }
     await drawLayer(run);
@@ -304,7 +308,11 @@ export function createRasterizer(
     return svg;
   }
 
-  async function drawSvg(root: SVGSVGElement, signal: AbortSignal) {
+  async function drawSvg(
+    root: SVGSVGElement,
+    signal: AbortSignal,
+    pngs: Map<string, string>
+  ) {
     let moving = false;
     for (const image of Array.from(root.querySelectorAll("image, feImage"))) {
       const attr =
@@ -312,9 +320,13 @@ export function createRasterizer(
       if (!attr || /^(data:|#)/.test(attr.value)) continue;
       const url = attr.value;
       const frame = frames.get(url);
-      let data = frame ? frame.toDataURL() : images.get(url);
+      let data = frame ? pngs.get(url) : images.get(url);
       if (frame) {
         moving = true;
+        if (!data) {
+          data = frame.toDataURL();
+          pngs.set(url, data);
+        }
         if (!warned && mode === "auto") {
           warned = true;
           console.warn(
