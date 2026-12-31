@@ -1,12 +1,3 @@
-use super::{
-    EncoderFrameRenderer, EncoderInput, FrameRenderer, FrameScheduler, RgbaFrameConverter,
-    SegmentWriter, VideoEncoderInfo, VideoFrame, get_thread_count,
-    render_backend::FFramesRenderBackend, renderer_error::RenderEncodingError,
-};
-use crate::{
-    AbortSignal, AudioTimelineSamples, Frame, RenderOptions, ResolvedRenderingTimeline, SvgrImages,
-    TextCache, Video, VideoDecodersWorker, usvgr,
-};
 use std::{
     path::Path,
     sync::{
@@ -14,37 +5,38 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+
 use svgr::{PixmapPool, SvgrCache, tiny_skia::Color};
 use usvgr::fontdb;
 use uuid::Uuid;
 
 use super::{
-    concatenator,
+    EncoderFrameRenderer, EncoderInput, FrameRenderer, FrameScheduler, RgbaFrameConverter,
+    SegmentWriter, VideoEncoderInfo, VideoFrame, concatenator,
     fframes_logger::FFramesLogger,
-    renderer_error::{FFramesRendererError, FFramesRendererResult},
+    get_thread_count,
+    render_backend::FFramesRenderBackend,
+    renderer_error::{FFramesRendererError, FFramesRendererResult, RenderEncodingError},
+};
+use crate::{
+    AbortSignal, AudioTimelineSamples, Frame, RenderOptions, ResolvedRenderingTimeline, Svgr,
+    SvgrImages, TextCache, Video, VideoDecodersWorker, usvgr,
 };
 
-/// Default rendering backend for fframes that uses pure rust SVG rendering engine and extremely
-/// portable. It does not use GPU acceleration at all but still very competitive because of
-/// layer caching and SIMD optimizations.
+/// Built-in CPU renderer. Each worker draws SVG with tiny-skia and converts
+/// the result to the encoder's pixel format.
 #[derive(Debug, Clone, Copy)]
 pub struct CpuRenderingBackend {
-    /// The number of **individual svg elements or groups** to cache. Pure CPU rendering is very slow
-    /// for mostly any filter, shadows, or gradients so it is important to cache unchanged elements.
-    /// At the same time do not set this to the unreasonably large values as it will consume a lot
-    /// of memory and will decrease cache efficiently.
+    /// Number of rendered SVG layers per worker in the LRU cache. Defaults to 20.
     ///
-    /// The optimal size = general number of static (not animating) elements in your video.
-    ///
-    /// @default `20`
+    /// When nonzero, each worker keeps its last SVG and can reuse the
+    /// converted pixels during a run of identical pictures. The video's
+    /// `render_frame` callback still runs for every frame.
     pub cache_capacity: usize,
-    /// The number of threads to use for rendering. By default it will use the number of logical cores on your machine.
-    /// There is no reason to set this to a value greater than the number of logical cores because each thread will render its own video which after will be concatenated.
-    ///
-    /// @default `rayon::current_num_threads()`
+    /// Maximum number of rendering workers. Defaults to `FFRAMES_NUM_THREADS`
+    /// when set, or `rayon::current_num_threads()`.
     pub concurrency: usize,
-    /// The number of `frame.text_break_lines` results to be cached.
-    /// Text rendering and wrapping is very expensive especially on CPU as it involves a lot of text shaping and layout along with font resolution.
+    /// Number of text layout results to cache per worker. Defaults to 10.
     pub text_cache_capacity: usize,
 }
 
@@ -82,6 +74,80 @@ fn parallel_x265<'a>(
         None => params.push(("x265-params", "pools=4")),
     }
     Some(params)
+}
+
+/// The media and fonts are fixed for a render. Compare each worker's most
+/// recent SVG before converting it again. In particular, video frames may
+/// reuse an image ID with different pixels: compare the immutable allocations,
+/// without scanning the bytes or relying on the ID or a subtree hash.
+#[cfg(feature = "compile-time-svgtree")]
+fn same_picture(a: &Svgr<'_>, b: &Svgr<'_>) -> bool {
+    use usvgr::svgtree::{NestedNodeData, SvgAttributeValue};
+
+    fn same_nodes(a: &[Option<NestedNodeData<'_>>], b: &[Option<NestedNodeData<'_>>]) -> bool {
+        a.len() == b.len()
+            && a.iter().zip(b).all(|(a, b)| match (a, b) {
+                (None, None) => true,
+                (Some(a), Some(b)) => {
+                    a.static_hash == b.static_hash
+                        && a.kind == b.kind
+                        && a.attrs.len() == b.attrs.len()
+                        && a.attrs.iter().zip(&b.attrs).all(|(a, b)| {
+                            a.name == b.name
+                                && match (&a.value, &b.value) {
+                                    (
+                                        SvgAttributeValue::ImageData(a),
+                                        SvgAttributeValue::ImageData(b),
+                                    ) => Arc::ptr_eq(a, b),
+                                    (a, b) => a == b,
+                                }
+                        })
+                        && same_nodes(&a.children, &b.children)
+                }
+                _ => false,
+            })
+    }
+
+    same_nodes(&a.svg_tree.nodes, &b.svg_tree.nodes)
+}
+
+#[cfg(not(feature = "compile-time-svgtree"))]
+fn same_picture(a: &Svgr<'_>, b: &Svgr<'_>) -> bool {
+    a.value == b.value
+}
+
+#[derive(Default)]
+struct PictureCache<'a> {
+    previous: Option<Svgr<'a>>,
+    pixels: Option<VideoFrame>,
+}
+
+impl<'a> PictureCache<'a> {
+    fn render(
+        &mut self,
+        svg: Svgr<'a>,
+        draw: impl FnOnce(&Svgr<'a>) -> FFramesRendererResult<VideoFrame>,
+    ) -> FFramesRendererResult<VideoFrame> {
+        let unchanged = self
+            .previous
+            .as_ref()
+            .is_some_and(|last| same_picture(last, &svg));
+        if unchanged && let Some(frame) = self.pixels.as_ref().and_then(VideoFrame::share_pixels) {
+            return Ok(frame);
+        }
+
+        // Give the old buffer back to the pool before drawing. A translucent
+        // layer can round differently the first time svgr puts it in its
+        // cache. Save the second rendering, when those layers are warm.
+        // This also avoids cloning an AVFrame for every changing picture.
+        self.pixels = None;
+        let frame = draw(&svg)?;
+        if unchanged {
+            self.pixels = frame.share_pixels();
+        }
+        self.previous = Some(svg);
+        Ok(frame)
+    }
 }
 
 /// The CPU rasterizer as an [`EncoderFrameRenderer`]: tiny-skia draws premultiplied RGBA
@@ -284,6 +350,7 @@ impl FFramesRenderBackend for CpuRenderingBackend {
                 video_size.height as u32,
             )?;
 
+            let mut pictures = PictureCache::default();
             let mut rendered_frames = 0;
             loop {
                 // Claim under the same lock as generation so a helper cannot advance
@@ -318,9 +385,15 @@ impl FFramesRenderBackend for CpuRenderingBackend {
 
                 // The SVG owns its images. Drawing and encoding can run in parallel.
                 drop(shared);
-                let rtree = svg.into_svg_tree(usvg_options, &mut converter_cache, font_db)?;
-
-                let frame = renderer.render_tree(&rtree, TVideo::BACKGROUND_COLOR)?;
+                let mut draw = |svg: &Svgr<'_>| {
+                    let tree = svg.to_svg_tree(usvg_options, &mut converter_cache, font_db)?;
+                    renderer.render_tree(&tree, TVideo::BACKGROUND_COLOR)
+                };
+                let frame = if self.cache_capacity != 0 {
+                    pictures.render(svg, draw)?
+                } else {
+                    draw(&svg)?
+                };
 
                 writer
                     .submit_frame(claim, frame)
@@ -407,6 +480,7 @@ impl FFramesRenderBackend for CpuRenderingBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media::ffmpeg_sys_fframes::AVPixelFormat;
 
     #[test]
     fn parallel_x265_respects_the_preset_and_explicit_thread_settings() {
@@ -436,5 +510,65 @@ mod tests {
         assert_eq!(selected.cache_capacity, 0);
         assert_eq!(selected.concurrency, 3);
         assert_eq!(selected.text_cache_capacity, 7);
+    }
+
+    #[test]
+    fn a_hold_reuses_the_warmed_picture_even_when_the_scene_changes() {
+        let mut cache = PictureCache::default();
+        let mut converter =
+            RgbaFrameConverter::new(AVPixelFormat::AV_PIX_FMT_YUV420P, 64, 2).unwrap();
+        for x in [0, 1] {
+            let mut draws = 0;
+            for expected in [16, 235, 235, 235] {
+                let svg = crate::svgr!(<svg width="64" height="2"><rect x={x} /></svg>);
+                let frame = cache
+                    .render(svg, |_| {
+                        draws += 1;
+                        let value = if draws == 1 { 0 } else { 255 };
+                        Ok(converter.convert(&[value; 64 * 2 * 4]).unwrap())
+                    })
+                    .unwrap();
+                assert_eq!(frame.copy_plane(0, 64, 2), [expected; 64 * 2]);
+            }
+            assert_eq!(draws, 2);
+        }
+    }
+
+    #[test]
+    fn held_frames_share_pixels_but_not_timestamps() {
+        let mut converter =
+            RgbaFrameConverter::new(AVPixelFormat::AV_PIX_FMT_YUV420P, 64, 2).unwrap();
+        let white = converter.convert(&[255; 64 * 2 * 4]).unwrap();
+        let held = white.share_pixels().unwrap();
+        assert_ne!(held.as_ptr(), white.as_ptr());
+        assert_eq!(held.plane(0), white.plane(0));
+        unsafe {
+            (*white.as_ptr()).pts = 1;
+            (*held.as_ptr()).pts = 2;
+            assert_eq!((*white.as_ptr()).pts, 1);
+        }
+        drop(white);
+        let black = converter.convert(&[0; 64 * 2 * 4]).unwrap();
+        assert_eq!(held.copy_plane(0, 64, 2), [235; 64 * 2]);
+        assert_eq!(black.copy_plane(0, 64, 2), [16; 64 * 2]);
+    }
+
+    #[cfg(feature = "compile-time-svgtree")]
+    #[test]
+    fn a_new_image_with_the_same_id_invalidates_a_hold() {
+        let image = |red| {
+            Arc::new(usvgr::PreloadedImageData::new(
+                "frame".into(),
+                1,
+                1,
+                &[red, 0, 0, 255],
+            ))
+        };
+        let picture = |pixels: Arc<usvgr::PreloadedImageData>, x: i32| crate::svgr!(<svg width="20" height="20"><g><image x={x} href={pixels} /></g></svg>);
+        let a = image(25);
+        let first = picture(a.clone(), 3);
+        assert!(same_picture(&first, &picture(a.clone(), 3)));
+        assert!(!same_picture(&first, &picture(a, 4)));
+        assert!(!same_picture(&first, &picture(image(255), 3)));
     }
 }
