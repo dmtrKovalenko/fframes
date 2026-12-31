@@ -126,9 +126,10 @@ pub struct EncoderOptions<'a> {
     /// specify the ffmpeg-compatible name of the encoder that should be used. If nothing provided
     /// fallback toe the first available encoder for the specified output format.
     pub preferred_encoder: Option<&'a str>,
-    /// Pixel format used to store encoded frame. By default equals to `AVPixelFormat::AV_PIX_FMT_YUV420P`
-    /// If not supported by the encoder the first supported pixel format will be used (which may
-    /// lead to quality of alpha channel loss)
+    /// Requested video pixel format. The CPU renderer rejects formats the encoder cannot accept.
+    ///
+    /// By default, `libx264` and `libx265` choose a profile that fits the chroma subsampling
+    /// and bit depth. An explicit `profile` in [`Self::codec_params`] must support this format.
     ///
     /// Ignored for audio streams.
     /// @default `AV_PIX_FMT_YUV420P`
