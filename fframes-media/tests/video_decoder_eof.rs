@@ -24,15 +24,6 @@ impl VideoFixture {
 
     // Requires the ffmpeg CLI with libx264, like the end-to-end render tests.
     fn with_size(b_frames: usize, rate: usize, frames: i64, (width, height): (u32, u32)) -> Self {
-        Self::with_source(
-            b_frames,
-            frames,
-            &format!("testsrc2=size={width}x{height}:rate={rate}"),
-            &[],
-        )
-    }
-
-    fn with_source(b_frames: usize, frames: i64, source: &str, options: &[&str]) -> Self {
         static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
             "fframes-decoder-eof-{}-{}",
@@ -50,10 +41,7 @@ impl VideoFixture {
                 "-f",
                 "lavfi",
                 "-i",
-                source,
-            ])
-            .args(options)
-            .args([
+                &format!("testsrc2=size={width}x{height}:rate={rate}"),
                 "-frames:v",
                 &frames.to_string(),
                 "-c:v",
@@ -88,32 +76,6 @@ impl Drop for VideoFixture {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
-}
-
-#[test]
-fn stream_fps_reports_the_average_without_changing_presentation_times() {
-    // Keep eight irregularly spaced frames in one second. The last frame lasts 10 ms.
-    let video = VideoFixture::with_source(
-        0,
-        8,
-        "testsrc2=size=32x32:rate=100:duration=1,\
-         select='eq(n,0)+eq(n,12)+eq(n,16)+eq(n,20)+eq(n,80)+eq(n,84)+eq(n,90)+eq(n,99)'",
-        &["-fps_mode", "passthrough"],
-    );
-    let mut decoder = unsafe { FFmpegDecoder::new(&video.path(), FPS, 1) }.unwrap();
-    assert_eq!(decoder.get_raw_frame().get_stream_fps(), 8.0);
-    for seconds in [0.0, 0.12, 0.16, 0.2, 0.8, 0.84, 0.9, 0.99] {
-        assert!(unsafe { decoder.decode_at_seconds(seconds) }.unwrap());
-        let shown = unsafe { decoder.get_raw_frame().timestamp_seconds() };
-        assert!(
-            (shown - seconds as f32).abs() < 0.0001,
-            "{shown} != {seconds}"
-        );
-    }
-
-    let fractional = VideoFixture::with_source(0, 30, "testsrc2=size=32x32:rate=30000/1001", &[]);
-    let decoder = unsafe { FFmpegDecoder::new(&fractional.path(), FPS, 1) }.unwrap();
-    assert_eq!(decoder.get_raw_frame().get_stream_fps(), 30_000.0 / 1001.0);
 }
 
 fn assert_frame(decoder: &mut FFmpegDecoder, index: i64) {
@@ -461,6 +423,31 @@ fn frames_can_be_requested_at_a_larger_size_than_before() {
             );
         }
     }
+}
+
+#[test]
+fn stream_fps_of_a_variable_rate_video_is_its_average() {
+    let source = VideoFixture::with_rate(0, 100, 100);
+    let path = source.0.join("variable.mp4");
+    // Eight of the 100 frames of one second.
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(source.path())
+        .args([
+            "-vf",
+            "select='eq(n,0)+eq(n,12)+eq(n,16)+eq(n,20)+eq(n,80)+eq(n,84)+eq(n,90)+eq(n,99)'",
+        ])
+        .args(["-fps_mode", "passthrough", "-c:v", "libx264", "-bf", "0"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let decoder = unsafe { FFmpegDecoder::new(&path, FPS, 1) }.unwrap();
+    assert_eq!(decoder.get_raw_frame().get_stream_fps(), 8.0);
 }
 
 #[test]

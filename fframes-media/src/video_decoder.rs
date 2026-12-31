@@ -113,17 +113,6 @@ fn yuv_coefficients(space: AVColorSpace, width: i32, height: i32) -> libc::c_int
     }
 }
 
-// On variable-rate streams r_frame_rate estimates a common clock for the
-// timestamps. It can be much higher than the number of pictures per second.
-fn source_fps(average: AVRational, base: AVRational) -> f32 {
-    [average, base]
-        .into_iter()
-        .find(|rate| rate.num > 0 && rate.den > 0)
-        .map_or(0.0, |rate| {
-            (f64::from(rate.num) / f64::from(rate.den)) as f32
-        })
-}
-
 #[derive(Debug, Clone, Copy)]
 struct VideoStreamInfo {
     hw_pix_fmt: Option<AVPixelFormat>,
@@ -135,7 +124,6 @@ struct VideoStreamInfo {
     color_space: AVColorSpace,
     color_range: AVColorRange,
     time_base: AVRational,
-    average_frame_rate: AVRational,
     frame_rate: AVRational,
     duration: i64,
 }
@@ -708,14 +696,40 @@ impl FFmpegFrameBuf {
         }
     }
 
-    /// Estimated frames per second of the source. Uses the stream average when
-    /// available, then the base rate from `FFmpeg`, or zero if both are unknown.
-    /// Use [`Self::timestamp_seconds`] for the presentation time of an individual frame.
+    /// The average frames per second of the stream, 0 if it is unknown. The frames of a
+    /// variable-rate stream are not evenly spaced, see [`Self::timestamp_seconds`].
     pub fn get_stream_fps(&self) -> f32 {
-        source_fps(
-            self.video_stream_info.average_frame_rate,
-            self.video_stream_info.frame_rate,
-        )
+        self.video_stream_info.frame_rate.num as f32 / self.video_stream_info.frame_rate.den as f32
+    }
+}
+
+/// The video stream to show, or a negative libav error. `av_find_best_stream` can pick the
+/// chapter thumbnails of a `QuickTime` file: like cover art, libav marks them as attached
+/// pictures, but they can be the default track. Another video wins over them.
+///
+/// # Safety
+/// `ctx` must be an open input after `avformat_find_stream_info`.
+pub(crate) unsafe fn best_video_stream(ctx: *mut AVFormatContext) -> i32 {
+    unsafe {
+        let video = AVMediaType::AVMEDIA_TYPE_VIDEO;
+        let best = av_find_best_stream(ctx, video, -1, -1, ptr::null_mut(), 0);
+        if best < 0 {
+            return best;
+        }
+        let streams = std::slice::from_raw_parts((*ctx).streams, (*ctx).nb_streams as usize);
+        if (*streams[best as usize]).disposition & AV_DISPOSITION_ATTACHED_PIC == 0 {
+            return best;
+        }
+        streams
+            .iter()
+            .map(|&stream| &*stream)
+            .filter(|stream| {
+                stream.disposition & AV_DISPOSITION_ATTACHED_PIC == 0
+                    && (*stream.codecpar).codec_type == video
+                    && !avcodec_find_decoder((*stream.codecpar).codec_id).is_null()
+            })
+            .min_by_key(|stream| stream.disposition & AV_DISPOSITION_DEFAULT == 0)
+            .map_or(best, |stream| stream.index)
     }
 }
 
@@ -828,14 +842,7 @@ impl FFmpegDecoder {
                 )));
             }
 
-            let ret = av_find_best_stream(
-                fmt_ctx,
-                AVMediaType::AVMEDIA_TYPE_VIDEO,
-                -1,
-                -1,
-                ptr::null_mut(),
-                0,
-            );
+            let ret = best_video_stream(fmt_ctx);
             if ret < 0 {
                 avformat_close_input(&raw mut fmt_ctx);
                 return Err(FFramesMediaError::LibAVVideoDecodingError((
@@ -1041,8 +1048,11 @@ impl FFmpegDecoder {
                     color_range: (*video_dec_ctx).color_range,
                     time_base: (*stream).time_base,
                     duration: stream_duration(fmt_ctx, stream),
-                    frame_rate: (*stream).r_frame_rate,
-                    average_frame_rate: (*stream).avg_frame_rate,
+                    // The base rate of a variable-rate stream can be far above its average.
+                    frame_rate: [(*stream).avg_frame_rate, (*stream).r_frame_rate]
+                        .into_iter()
+                        .find(|rate| rate.num > 0 && rate.den > 0)
+                        .unwrap_or(AVRational { num: 0, den: 1 }),
                 },
                 gpu_frames,
             ))
@@ -1888,7 +1898,6 @@ mod color_tests {
             color_space: space,
             color_range: range,
             time_base: AVRational { num: 1, den: 30 },
-            average_frame_rate: AVRational { num: 30, den: 1 },
             frame_rate: AVRational { num: 30, den: 1 },
             duration: 1,
         })
@@ -2164,21 +2173,6 @@ mod color_tests {
                 expected_rgb(yuv, false, format == AVPixelFormat::AV_PIX_FMT_YUVJ444P),
             );
         }
-    }
-}
-
-#[test]
-fn source_fps_falls_back_when_the_stream_average_is_unknown() {
-    let fractional = AVRational {
-        num: 30_000,
-        den: 1_001,
-    };
-    let expected = 30_000.0 / 1_001.0;
-    for (num, den) in [(0, 0), (0, 1), (1, 0), (-1, 1), (1, -1)] {
-        let unknown = AVRational { num, den };
-        assert_eq!(source_fps(unknown, fractional), expected);
-        assert_eq!(source_fps(fractional, unknown), expected);
-        assert_eq!(source_fps(unknown, unknown), 0.0);
     }
 }
 

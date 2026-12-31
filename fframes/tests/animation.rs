@@ -175,6 +175,38 @@ fn spring_rotation_keeps_its_origin_through_the_crossing_and_hold() {
 }
 
 #[test]
+fn a_delayed_rotation_has_its_pivot_before_it_starts() {
+    let from = Transform::rotate(90.0);
+    let origin = Some((12.0, 12.0));
+    let to = Transform::rotate(Rotate {
+        angle: 180.0,
+        origin,
+    });
+    let held = Transform::rotate(Rotate {
+        angle: 90.0,
+        origin,
+    });
+    let animation = timeline!(at 1.0 => 2.0, animate from => to, Easing::Linear);
+    for index in [0, 29, 30] {
+        let frame = Frame::new(index, index, 30);
+        assert_eq!(frame.animate(&animation), held);
+        assert_eq!(
+            frame.animate_runtime(AnimateRuntimeInput {
+                on_second: 1.0,
+                from,
+                to,
+                animation_runtime: &AnimationRuntime::new(1.0, &Easing::Linear),
+            }),
+            held
+        );
+    }
+
+    let cut = timeline!(at 1.0, duration 0.0, animate from => to, Easing::Linear);
+    assert_eq!(Frame::new(29, 29, 30).animate(&cut), from);
+    assert_eq!(Frame::new(30, 30, 30).animate(&cut), to);
+}
+
+#[test]
 fn a_delayed_spring_starts_at_zero_elapsed_time() {
     let spring = Easing::Spring {
         mass: 1.0,
@@ -275,6 +307,54 @@ fn a_spring_at_rest_returns_the_exact_target_before_its_scheduled_end() {
             1.0
         );
     }
+}
+
+fn runtime_position(frame: &Frame, start: f32, runtime: &AnimationRuntime) -> f32 {
+    frame.animate_runtime(AnimateRuntimeInput {
+        on_second: start,
+        from: 0.0_f32,
+        to: 100.0,
+        animation_runtime: runtime,
+    })
+}
+
+#[test]
+fn a_delayed_runtime_ends_on_the_authored_frame() {
+    // 0.1 + 0.6 is above 0.7 in f32. The cut spring would still be at 58.
+    let runtime = AnimationRuntime::new(0.6, &SLOW);
+    let timed = timeline!(at 0.1, duration 0.6, animate 0.0_f32 => 100.0, SLOW);
+    for index in [20, 21, 22] {
+        let frame = Frame::new(index, index, 30);
+        assert_eq!(
+            runtime_position(&frame, 0.1, &runtime),
+            frame.animate(&timed),
+            "frame {index}"
+        );
+    }
+    assert_eq!(Frame::new(21, 21, 30).animate(&timed), 100.0);
+
+    // A negative start is authored in decimals too.
+    let runtime = AnimationRuntime::new(0.7, &SLOW);
+    assert_eq!(
+        runtime_position(&Frame::new(0, 0, 30), -0.7, &runtime),
+        100.0
+    );
+}
+
+#[test]
+fn a_keyframe_plays_until_its_explicit_end() {
+    let frame = Frame::new(27, 27, 30);
+    let start = 0.4;
+    let end = frame.seconds().next_up();
+    // Reconstructing the end from the duration would finish one frame early.
+    assert_eq!(start + (end - start), frame.seconds());
+    let explicit = timeline!(at start => end, animate 0.0_f32 => 100.0, SLOW);
+    let runtime = AnimationRuntime::new(2.0, &SLOW);
+    assert_eq!(
+        frame.animate(&explicit),
+        runtime_position(&frame, start, &runtime)
+    );
+    assert_ne!(frame.animate(&explicit), 100.0);
 }
 
 #[test]

@@ -85,10 +85,7 @@ pub trait FFramesSyncedVideoFrame<'media> {
     /// Source timestamp in track ticks. Browser frames use the requested
     /// source time, in microseconds if the track clock is unknown.
     fn timestamp(&self) -> i64;
-    /// Estimated frames per second of the source. Native decoders prefer the
-    /// stream average and fall back to the base rate or zero if unknown.
-    /// The browser uses the rate supplied by the media provider.
-    /// For variable-rate footage, use [`Self::timestamp_seconds`] to time each frame.
+    /// The average frames per second of the source, 0 if it is unknown.
     fn stream_fps(&self) -> f32;
     /// Get the duration of the origin video in frames
     fn stream_duration_in_seconds(&self) -> f32;
