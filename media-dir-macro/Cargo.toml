@@ -13,6 +13,7 @@ proc-macro = true
 proc-macro-crate = "3.2.0"
 proc-macro2 = "1"
 quote = "1.0.38"
+unicode-ident = "1"
 syn = { version = "2.0.98", features = [
   "full",
   "parsing",

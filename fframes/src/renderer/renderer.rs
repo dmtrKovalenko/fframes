@@ -24,6 +24,7 @@ use super::renderer_font_source::RendererFontSource;
 pub struct RenderOptions<'a, 'media> {
     pub media: Option<&'media dyn MediaProvider<'media>>,
     pub logger: FFramesLoggerVariant,
+    /// Not used by a video without audio and scenes: its output has no audio stream.
     pub audio_encoder_options: EncoderOptions<'a>,
     pub video_encoder_options: EncoderOptions<'a>,
     /// Renders and encodes at this frame rate instead of `Video::FPS`. `Frame::seconds`
@@ -207,11 +208,11 @@ impl<'a, 'media: 'a> FFramesRendererRuntime<'a> {
     }
 }
 
-/// Renders a video to `output` with the supplied backend and encoder options.
+/// Renders fframes video to the output destination path. Uses the provided video and media
+/// implementations as long as the reneder backend implementation.
 ///
-/// On Unix, the built-in encoders preserve the bytes of output and temporary segment
-/// paths. Relative non-UTF-8 paths are treated as local filenames. On other platforms
-/// these paths must be valid Unicode. Embedded NULs are always rejected.
+/// The `RenderOptions::encoder_options` field might be used to configure all the final
+/// video file properties like bitrate, quality, video and audio codecs options, etc.
 pub fn render<
     'a,
     'media: 'a,
