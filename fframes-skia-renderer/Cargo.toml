@@ -8,6 +8,12 @@ authors = ["Dmitriy Kovalenko <dmtr.kovalenko@outlook.com>"]
 
 [lib]
 doctest = false
+
+[[example]]
+name = "selective_color"
+required-features = ["cli"]
+test = true
+
 [dependencies]
 # Upstream rust-skia publishes prebuilt Skia binaries (downloaded by its build script) for a
 # fixed set of feature combinations. The features below are chosen to match one of them for

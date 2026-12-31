@@ -1,0 +1,69 @@
+// Select in HSL on the sampled SDR image. Work in straight RGB for the
+// correction, then return a premultiplied color with the original alpha.
+uniform shader source;
+uniform float3 iResolution;
+uniform float2 sourceSize;
+uniform float3 hueBand;      // Center, radius and outer feather, in degrees.
+uniform float4 ranges;       // Min/max saturation, min/max lightness.
+uniform float softness;      // Outer feather for saturation and lightness.
+uniform float4 window;       // Center XY in UV, radius and feather in short sides.
+uniform float3 correction;   // Hue rotation, saturation multiplier, RGB mix.
+uniform int showMatte;
+
+float falloff(float outside, float edge) {
+    if (outside <= 0.0) return 1.0;
+    if (edge <= 0.0) return 0.0;
+    return 1.0 - smoothstep(0.0, edge, outside);
+}
+
+float rangeWeight(float value, float2 bounds) {
+    return falloff(max(bounds.x - value, value - bounds.y), softness);
+}
+
+float3 hueColor(float degrees) {
+    float3 phase = degrees / 360.0 + float3(0.0, 2.0 / 3.0, 1.0 / 3.0);
+    return clamp(abs(fract(phase) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
+}
+
+half4 main(float2 coord) {
+    float2 uv = coord / iResolution.xy;
+    half4 pixel = source.eval(uv * sourceSize);
+    if (pixel.a <= 0.0 || (showMatte == 0 && correction.z <= 0.0)) return pixel;
+    float3 rgb = clamp(float3(pixel.rgb) / float(pixel.a), 0.0, 1.0);
+    float high = max(max(rgb.r, rgb.g), rgb.b);
+    float low = min(min(rgb.r, rgb.g), rgb.b);
+    float chroma = high - low;
+    // Neutrals have no hue, even when the minimum saturation is zero.
+    if (chroma <= 0.0) {
+        return showMatte == 0 ? pixel : half4(0.0, 0.0, 0.0, pixel.a);
+    }
+    float lightness = (high + low) * 0.5;
+    // This form gives exactly 100% saturation when low == 0 or high == 1.
+    float maxChroma = min(high + low, (1.0 - high) + (1.0 - low));
+    float saturation = min(1.0, chroma / max(maxChroma, 0.000001));
+    float hue;
+    if (high == rgb.r) hue = (rgb.g - rgb.b) / chroma;
+    else if (high == rgb.g) hue = (rgb.b - rgb.r) / chroma + 2.0;
+    else hue = (rgb.r - rgb.g) / chroma + 4.0;
+    hue *= 60.0;
+
+    // Use the shorter arc across the 0/360-degree seam.
+    // Stay in degrees to keep inclusive hard edges at e.g. 60 and 120.
+    if (hue < 0.0) hue += 360.0;
+    float center = hueBand.x == 360.0 ? 0.0 : hueBand.x;
+    float delta = abs(hue - center);
+    float key = falloff(min(delta, 360.0 - delta) - hueBand.y, hueBand.z)
+              * rangeWeight(saturation, ranges.xy)
+              * rangeWeight(lightness, ranges.zw);
+    if (window.z > 0.0) {
+        float radius = length((uv - window.xy) * sourceSize) / min(sourceSize.x, sourceSize.y);
+        key *= falloff(radius - window.z, window.w);
+    }
+    if (showMatte != 0) return half4(half3(key) * pixel.a, pixel.a);
+    if (key <= 0.0) return pixel;
+
+    float newChroma = maxChroma * min(saturation * correction.y, 1.0);
+    float3 adjusted = lightness + (hueColor(hue + correction.x) - 0.5) * newChroma;
+    float3 result = mix(float3(pixel.rgb), adjusted * float(pixel.a), key * correction.z);
+    return half4(result, pixel.a);
+}
