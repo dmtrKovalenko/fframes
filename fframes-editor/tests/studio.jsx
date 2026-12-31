@@ -271,6 +271,49 @@ function gradient() {
   return '<svg xmlns="http://www.w3.org/2000/svg" width="180" height="320" viewBox="0 0 180 320"><defs><linearGradient id="ramp"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs><rect width="180" height="320" fill="url(#ramp)"/></svg>';
 }
 
+// A custom snapshot can use the legacy audio renderer even when its parent
+// has a mixer. Its export must use the original PCM and never the waveform.
+window.testStaticAudio = async () => {
+  let reads = 0;
+  const renderer = createRenderer({
+    ...bridge,
+    parameter_schema: () => '{"params":[]}',
+    update_params: bridge.prepare,
+    snapshot_params: () => ({ ...bridge, render_frame: gradient, free() {} }),
+    create_audio_mixer() {
+      throw Error("Used the live mixer for a snapshot");
+    },
+    get_static_audio_data_by_index(i) {
+      if (!i) reads++;
+      return bridge.get_static_audio_data_by_index(i);
+    },
+    get_static_audio_waveform_by_index(i) {
+      const audio = bridge.get_static_audio_data_by_index(i);
+      audio?.fltp_data.fill(0);
+      return audio;
+    },
+  });
+  try {
+    await renderer.ready;
+    if (reads) throw Error("Loaded playback samples before they were needed");
+    const blob = await renderer.render({}, { format: "webm" });
+    const input = new Input({
+      source: new BlobSource(blob),
+      formats: ALL_FORMATS,
+    });
+    try {
+      const track = await input.getPrimaryAudioTrack();
+      const sound = await new AudioBufferSink(track).getBuffer(0.2);
+      if (reads !== 1 || !sound?.buffer.getChannelData(0).some(v => v < -0.05))
+        throw Error("Export lost the original signed audio");
+    } finally {
+      input.dispose();
+    }
+  } finally {
+    await renderer.dispose();
+  }
+};
+
 window.testPlayers = async () => {
   const host = document.createElement("main");
   host.style.cssText = "width:700px;height:520px";
@@ -506,6 +549,56 @@ async function checkColor(blob, channel, expected = meta.durationInFrames) {
     input.dispose();
   }
 }
+
+window.testWaveform = async () => {
+  const host = document.createElement("main");
+  host.style.cssText = "width:900px;height:600px";
+  document.body.append(host);
+  // At this scale, sampling every nth value misses the impulse at index 1.
+  const samples = new Float32Array(32 * 48000);
+  samples[1] = 0.9;
+  samples[samples.length - 1] = -0.9;
+  const end = 32 * meta.fps;
+  const frame = () => '<svg xmlns="http://www.w3.org/2000/svg"/>';
+  const player = renderEditor(
+    {
+      ...bridge,
+      prepare: async () => ({
+        ...meta,
+        durationInFrames: end,
+        scenesTimeline: [],
+        audioMap: [{ name: "peaks.wav", start: 0, end }],
+      }),
+      render_frame: frame,
+      render_preview_frame: frame,
+      get_static_audio_data_by_index: i =>
+        i
+          ? null
+          : { name: "peaks.wav", sample_rate: 48000, fltp_data: samples },
+    },
+    { container: host }
+  );
+  try {
+    await player.ready;
+    for (let i = 0; i < 120; i++) {
+      await new Promise(requestAnimationFrame);
+      const canvas = host.querySelector(".ff-clip canvas");
+      if (!canvas?.width || !canvas.height) continue;
+      const { width, height } = canvas;
+      const pixels = canvas
+        .getContext("2d")
+        .getImageData(0, Math.floor(height / 4), width, 1).data;
+      if (pixels[3] && pixels.at(-1) && !pixels[4 * Math.floor(width / 2) + 3])
+        return;
+    }
+    throw Error(
+      "Timeline lost a peak at the start or end of a zoomed-out clip"
+    );
+  } finally {
+    player.dispose();
+    host.remove();
+  }
+};
 
 // A mixer that makes sound, whose level is a parameter, in a bridge that can panic.
 window.testMix = async () => {

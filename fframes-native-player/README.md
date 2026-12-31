@@ -7,7 +7,8 @@ cargo run --release -- preview
 ```
 
 Click the picture or press Space to play or pause. Use the left and right arrows to seek by a second,
-or `,` and `.` to step by a frame.
+or `,` and `.` to step by a frame. While paused, repeated steps count from the last requested frame
+even if the picture is still catching up.
 
 ## Inside the player
 

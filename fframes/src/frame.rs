@@ -103,8 +103,7 @@ impl Frame {
     }
 
     /// Converts a second value to a frame index within current scene: the frame that
-    /// shows this second. `frame.second_to_frame(frame.frame_to_second(i))` is `i`
-    /// while `f32` seconds can distinguish consecutive frame timestamps.
+    /// shows this second. `frame.second_to_frame(frame.frame_to_second(i))` is `i`.
     pub fn second_to_frame(&self, second: f32) -> usize {
         crate::time_base::seconds_to_frames(f64::from(second), self.fps)
     }
