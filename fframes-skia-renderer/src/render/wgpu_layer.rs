@@ -7,7 +7,7 @@
 #[cfg(feature = "wgpu")]
 use ash::vk::{self, Handle};
 use skia_safe::gpu::{self, SurfaceOrigin};
-use skia_safe::{AlphaType, Canvas, ColorType, Image};
+use skia_safe::{AlphaType, Canvas, ColorType, Data, Image, ImageInfo, images};
 
 /// The layer's texture as an image of the canvas's GPU context. `None` when the canvas
 /// records a picture, or does not draw on the layer's device (`shared_gpu` is the device
@@ -30,6 +30,27 @@ pub(super) fn image(
         AlphaType::Premul,
         None,
     )
+}
+
+/// The draw's image uniform keeps the layer marker alive through submission.
+/// Borrow the texture on its device. A recorded picture can outlive the marker,
+/// so give Skia its own copy on fallback instead of caching transient readbacks.
+pub(super) fn shader_input(
+    layer: &fframes::WgpuLayer,
+    canvas: &Canvas,
+    shared_gpu: Option<u64>,
+) -> Option<Image> {
+    if let Some(image) = image(layer, canvas, shared_gpu) {
+        return Some(image);
+    }
+    let pixels = layer.pixels()?;
+    let info = ImageInfo::new(
+        (pixels.width as i32, pixels.height as i32),
+        ColorType::RGBA8888,
+        AlphaType::Premul,
+        None,
+    );
+    images::raster_from_data(&info, Data::new_copy(&pixels.data), info.min_row_bytes())
 }
 
 /// Average 2x2 texels into the first reduced level. Skia owns this smaller

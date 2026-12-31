@@ -218,8 +218,8 @@ fn bind_children(
             None => None,
         };
         let image_shader = downloaded.as_ref().or(pixels).and_then(|pixels| {
-            cache.image(pixels).and_then(|image| {
-                image.image().to_shader(
+            let as_shader = |image: &skia_safe::Image| {
+                image.to_shader(
                     (skia_safe::TileMode::Clamp, skia_safe::TileMode::Clamp),
                     skia_safe::SamplingOptions::new(
                         skia_safe::FilterMode::Linear,
@@ -227,7 +227,13 @@ fn bind_children(
                     ),
                     None,
                 )
-            })
+            };
+            #[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
+            if let Some(layer) = fframes::resolve_wgpu_layer(pixels) {
+                let image = super::wgpu_layer::shader_input(&layer, canvas, cache.shared_gpu)?;
+                return as_shader(&image);
+            }
+            as_shader(cache.image(pixels)?.image())
         });
 
         let image_shader = image_shader.or_else(|| {

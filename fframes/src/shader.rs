@@ -211,6 +211,20 @@ impl ShaderUniforms {
     /// synced video frame. Sample it with `name.eval(coord)` where `coord` is
     /// in the image's pixels.
     ///
+    /// On native Skia, render a complete SVG in the same frame with
+    /// [`FFramesContext::render_svgr`](crate::FFramesContext::render_svgr).
+    /// A shader covering 1920×1080 samples this 2× input with
+    /// `iChannel0.eval(coord * 2.0)`. The input uses premultiplied alpha.
+    ///
+    /// ```rust,ignore
+    /// let Some(screen) = ctx.render_svgr(
+    ///     fframes::svgr!(<svg width="1920" height="1080">{panel}</svg>),
+    ///     3840, 2160,
+    /// ) else { return Svgr::empty() };
+    /// let layer = self.lens.draw(&frame, ShaderUniforms::new().image("iChannel0", &screen));
+    /// fframes::svgr!(<image href={layer.href()} width="1920" height="1080" />)
+    /// ```
+    ///
     /// On native Skia, a child named `uBackdrop` that has no image bound receives what is already
     /// painted under the element instead, in the element's own coordinates, so the
     /// shader can refract or otherwise process the content beneath it. It is
