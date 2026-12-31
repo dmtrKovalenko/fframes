@@ -104,33 +104,42 @@ unsafe fn open_file_stream(
     }
 }
 
-/// Subsequent H.264/HEVC MP4 segments can be copied using their sample tables.
+/// MP4 has sample tables. For VP9 in `WebM` we have the project's frame clock.
 /// The first segment is still probed to obtain the complete output codec parameters.
 unsafe fn can_copy_segment_from_header(
     input: *const AVFormatContext,
     output_video: *const AVStream,
 ) -> bool {
     unsafe {
-        if (*input).iformat != av_find_input_format(c"mov".as_ptr()) || (*input).nb_streams != 1 {
+        if (*input).nb_streams != 1 {
             return false;
         }
 
         let stream = &**(*input).streams;
         let codec = &*stream.codecpar;
         let output_codec = &*(*output_video).codecpar;
-        codec.codec_type == AVMediaType::AVMEDIA_TYPE_VIDEO
-            && matches!(
-                codec.codec_id,
-                AVCodecID::AV_CODEC_ID_H264 | AVCodecID::AV_CODEC_ID_HEVC
-            )
-            && codec.codec_id == output_codec.codec_id
-            && codec.width == output_codec.width
-            && codec.height == output_codec.height
-            && codec.extradata_size > 0
-            && stream.time_base.num > 0
-            && stream.time_base.den > 0
-            && stream.start_time != AV_NOPTS_VALUE
-            && stream.nb_frames > 0
+        if codec.codec_type != AVMediaType::AVMEDIA_TYPE_VIDEO
+            || codec.codec_id != output_codec.codec_id
+            || codec.width != output_codec.width
+            || codec.height != output_codec.height
+            || stream.time_base.num <= 0
+            || stream.time_base.den <= 0
+        {
+            return false;
+        }
+        match codec.codec_id {
+            AVCodecID::AV_CODEC_ID_H264 | AVCodecID::AV_CODEC_ID_HEVC => {
+                (*input).iformat == av_find_input_format(c"mov".as_ptr())
+                    && codec.extradata_size > 0
+                    && stream.start_time != AV_NOPTS_VALUE
+                    && stream.nb_frames > 0
+            }
+            AVCodecID::AV_CODEC_ID_VP9 => {
+                (*input).iformat == av_find_input_format(c"matroska".as_ptr())
+                    && (*output_video).avg_frame_rate.num > 0
+            }
+            _ => false,
+        }
     }
 }
 
@@ -183,7 +192,7 @@ unsafe fn copy_segments(
     encoder: &mut Encoder,
     files: &[PathBuf],
     output: &Path,
-    _fps: i32,
+    fps: i32,
 ) -> RenderEncodingResult<()> {
     let file = files
         .first()
@@ -198,10 +207,34 @@ unsafe fn copy_segments(
                 .inspect_err(|_| avformat_close_input(&raw mut input_format_ctx))?;
         (*output_video_stream).time_base = (*input_video_stream).time_base;
         crate::media::libav_log::clear_last_error();
-        let status = avcodec_parameters_copy(
+        let mut status = avcodec_parameters_copy(
             (*output_video_stream).codecpar,
             (*input_video_stream).codecpar,
         );
+        if (*(*input_video_stream).codecpar).codec_id == AVCodecID::AV_CODEC_ID_VP9
+            && (*input_format_ctx).iformat == av_find_input_format(c"matroska".as_ptr())
+        {
+            (*output_video_stream).avg_frame_rate = AVRational { num: fps, den: 1 };
+        }
+        // WebM stores VP8/VP9 alpha in packet side data. The decoder reports
+        // YUV420P for the color stream, so codec parameters alone lose the
+        // track flag that tells players to read the alpha plane.
+        if status >= 0 {
+            let alpha = av_dict_get(
+                (*input_video_stream).metadata,
+                c"alpha_mode".as_ptr(),
+                std::ptr::null(),
+                0,
+            );
+            if !alpha.is_null() {
+                status = av_dict_set(
+                    &raw mut (*output_video_stream).metadata,
+                    c"alpha_mode".as_ptr(),
+                    (*alpha).value,
+                    0,
+                );
+            }
+        }
         avformat_close_input(&raw mut input_format_ctx);
         if status < 0 {
             return Err(super::encoder::ffmpeg_error_with_cause(status));
@@ -250,6 +283,7 @@ impl Encoder {
             let mut next_video_start = 0i64;
             let mut last_audio_mux_dts: Option<i64> = None;
             let mut packet = AvPacketAutoFree::new();
+            let mut frame_index = 0;
 
             for file in files {
                 let mut input_format_ctx = std::ptr::null_mut();
@@ -269,7 +303,7 @@ impl Encoder {
                 );
 
                 // Probing decodes frames even though these segments are only remuxed.
-                // MP4 already provides packet timing; other inputs retain full probing.
+                // Only skip it when we can recover the timing without decoding.
                 if !can_copy_segment_from_header(input_format_ctx, self.video_stream.st) {
                     ffmpeg_action!(
                         avformat_find_stream_info(input_format_ctx, std::ptr::null_mut()),
@@ -304,6 +338,11 @@ impl Encoder {
 
                 let mut video_shift: Option<i64> = None;
                 let mut file_video_end = next_video_start;
+                let rate = (*self.video_stream.st).avg_frame_rate;
+                let webm_vp9 = (*(*input_video_stream).codecpar).codec_id
+                    == AVCodecID::AV_CODEC_ID_VP9
+                    && rate.num > 0
+                    && (*input_format_ctx).iformat == av_find_input_format(c"matroska".as_ptr());
 
                 loop {
                     let res = av_read_frame(input_format_ctx, packet.get());
@@ -324,29 +363,41 @@ impl Encoder {
                             // Handle video packet (preserve original keyframe flags)
                             packet.get_mut().stream_index = (*self.video_stream.st).index;
 
-                            av_packet_rescale_ts(
-                                packet.get(),
-                                (*input_video_stream).time_base,
-                                (*self.video_stream.st).time_base,
-                            );
+                            let output_base = (*self.video_stream.st).time_base;
+                            if webm_vp9 {
+                                // Our VP9 segments emit one packet per displayed frame.
+                                // WebM often gives it no duration. Round the absolute
+                                // endpoint so segment boundaries cannot lose a frame
+                                // or accumulate millisecond rounding at e.g. 60 fps.
+                                frame_index += 1;
+                                let end = av_rescale_q(
+                                    frame_index,
+                                    AVRational {
+                                        num: rate.den,
+                                        den: rate.num,
+                                    },
+                                    output_base,
+                                );
+                                let raw = packet.get_mut();
+                                raw.pts = file_video_end;
+                                raw.dts = file_video_end;
+                                raw.duration = end - file_video_end;
+                            } else {
+                                let input_base = (*input_video_stream).time_base;
+                                av_packet_rescale_ts(packet.get(), input_base, output_base);
 
-                            // Every file continues exactly where the previous one ended.
-                            // Its own start is not reliable: mp4 stores a non zero start
-                            // in an edit list with millisecond precision.
-                            let shift = *video_shift.get_or_insert_with(|| {
-                                let start = if (*input_video_stream).start_time == AV_NOPTS_VALUE {
-                                    (*packet.get()).pts
-                                } else {
-                                    av_rescale_q(
-                                        (*input_video_stream).start_time,
-                                        (*input_video_stream).time_base,
-                                        (*self.video_stream.st).time_base,
-                                    )
-                                };
-                                next_video_start - start
-                            });
-                            packet.get_mut().pts += shift;
-                            packet.get_mut().dts += shift;
+                                // MP4 stores a nonzero start in an edit list with
+                                // millisecond precision. Preserve B-frame reordering.
+                                let shift = *video_shift.get_or_insert_with(|| {
+                                    let start = match (*input_video_stream).start_time {
+                                        AV_NOPTS_VALUE => (*packet.get()).pts,
+                                        t => av_rescale_q(t, input_base, output_base),
+                                    };
+                                    next_video_start - start
+                                });
+                                packet.get_mut().pts += shift;
+                                packet.get_mut().dts += shift;
+                            }
                             file_video_end =
                                 file_video_end.max((*packet.get()).pts + (*packet.get()).duration);
 
