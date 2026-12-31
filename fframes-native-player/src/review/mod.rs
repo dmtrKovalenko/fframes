@@ -576,7 +576,11 @@ impl Review {
 
     pub fn focus_lost(&mut self) -> Option<Action> {
         self.gesture = None;
-        self.dismiss_empty()
+        // Keep marks the user already finished.
+        match &self.mode {
+            Mode::Draft(note) if !note.annotations.is_empty() => None,
+            _ => self.dismiss_empty(),
+        }
     }
 
     pub fn release(&mut self, button: MouseButton) -> Option<Action> {
@@ -834,6 +838,21 @@ mod tests {
         assert_eq!(review.release(MouseButton::Left), None);
         assert_eq!(review.active().unwrap().annotations, [] as [Mark; 0]);
         assert_eq!(review.focus_lost(), None);
+    }
+
+    #[test]
+    fn focus_loss_keeps_completed_marks_and_cancels_the_current_drag() {
+        let mut review = draft();
+        review.right_press(Point::new(800., 400.), false);
+        review.move_to(Some(Point::new(750., 410.)));
+        review.release(MouseButton::Right);
+        let original = review.active().unwrap().json();
+
+        review.press(Point::new(300., 200.), true);
+        review.move_to(Some(Point::new(360., 220.)));
+        assert_eq!(review.focus_lost(), None);
+        assert_eq!(review.release(MouseButton::Left), None);
+        assert_eq!(review.active().unwrap().json(), original);
     }
 
     #[test]
