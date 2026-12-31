@@ -567,7 +567,9 @@ impl Stream {
         unsafe {
             let (codec, st, mut context) = Self::prepare_stream_codec(
                 encoder_options.preferred_encoder,
-                (*(*oc).oformat).audio_codec,
+                encoder_options
+                    .codec
+                    .unwrap_or((*(*oc).oformat).audio_codec),
                 oc,
             )?;
             let c = context.0;
@@ -660,6 +662,23 @@ mod tests {
             let mut stream = Stream::make_audio(oc, &options).expect("audio stream opens");
             assert_eq!((*(*stream.st).codecpar).codec_tag, 0x6134_706d);
 
+            stream.free();
+            avformat_free_context(oc);
+        }
+    }
+
+    #[test]
+    fn a_requested_audio_codec_replaces_the_one_of_the_container() {
+        let options = EncoderOptions {
+            codec: Some(AVCodecID::AV_CODEC_ID_PCM_F32LE),
+            ..Default::default()
+        };
+        unsafe {
+            let mut oc = std::ptr::null_mut();
+            let format = c"matroska".as_ptr();
+            avformat_alloc_output_context2(&raw mut oc, std::ptr::null(), format, std::ptr::null());
+            let mut stream = Stream::make_audio(oc, &options).unwrap();
+            assert_eq!((*stream.enc).codec_id, AVCodecID::AV_CODEC_ID_PCM_F32LE);
             stream.free();
             avformat_free_context(oc);
         }
