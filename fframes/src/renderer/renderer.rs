@@ -22,6 +22,13 @@ use super::renderer_font_source::RendererFontSource;
 /// All the final render-specific options applies to the final video rendering pipeline
 /// including media resolution, logging, rendering backend, and encoding.
 pub struct RenderOptions<'a, 'media> {
+    /// Native rendering rejects an existing destination that aliases any
+    /// video listed by [`MediaProvider::get_all_video_data`], even if unused
+    /// in this range. A previous export imported as media also counts. Keep
+    /// exports and temporary segments outside imported media directories.
+    /// Non-Unicode names also protect the UTF-8 replacement spelling used
+    /// by `FFmpeg`. Only the final destination is checked. Unlisted sources
+    /// and concurrent changes to the paths cannot be protected.
     pub media: Option<&'media dyn MediaProvider<'media>>,
     pub logger: FFramesLoggerVariant,
     pub audio_encoder_options: EncoderOptions<'a>,
@@ -228,6 +235,9 @@ pub fn render<
     let logger = fframes_logger::make_logger(options.logger.clone());
 
     let output = PathBuf::from(output.as_ref());
+    if let Some(media) = options.media {
+        check_video_sources(&output, media)?;
+    }
     let scenes = video.define_scenes();
 
     let FFramesRendererRuntime {
@@ -402,4 +412,103 @@ pub fn get_thread_count() -> usize {
     }
 
     rayon::current_num_threads()
+}
+
+fn check_video_sources(output: &Path, media: &dyn MediaProvider) -> FFramesRendererResult<()> {
+    let videos = media.get_all_video_data();
+    if videos.is_empty() {
+        return Ok(());
+    }
+    let destination = local_file_ids(output)?.collect::<Vec<_>>();
+    if destination.is_empty() {
+        return Ok(());
+    }
+    for (source, name) in videos {
+        if local_file_ids(&source.path)?.any(|id| destination.contains(&id)) {
+            return Err(super::FFramesRendererError::Custom(format!(
+                "Cannot render to {} because it would overwrite registered source video '{name}' ({}). Choose an output outside your imported media folder.",
+                output.display(),
+                source.path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+// Check the native filesystem spelling as well as the UTF-8 spelling passed
+// to libavformat. Lossy conversion can name a different existing file.
+fn local_file_ids(path: &Path) -> FFramesRendererResult<impl Iterator<Item = LocalFileId>> {
+    let native = if path.to_str().is_none() {
+        local_file_id(path)?
+    } else {
+        None
+    };
+    let name = path.to_string_lossy();
+    // FFmpeg removes a leading file: when opening local files. Skip other
+    // protocols but keep Windows drive letters.
+    let ffmpeg = match name.split_once(':') {
+        Some(("file", filename)) => local_file_id(Path::new(filename))?,
+        Some((scheme, _))
+            if scheme.len() > 1
+                && scheme
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b)) =>
+        {
+            None
+        }
+        _ => local_file_id(Path::new(name.as_ref()))?,
+    };
+    Ok([native, ffmpeg].into_iter().flatten())
+}
+
+#[cfg(unix)]
+type LocalFileId = (u64, u64);
+#[cfg(windows)]
+type LocalFileId = same_file::Handle;
+#[cfg(not(any(unix, windows)))]
+type LocalFileId = PathBuf;
+
+fn local_file_id(path: &Path) -> FFramesRendererResult<Option<LocalFileId>> {
+    let failed = |error| {
+        super::FFramesRendererError::Custom(format!(
+            "Cannot check {} for a source video overwrite: {error}",
+            path.display()
+        ))
+    };
+    let metadata = match path.metadata() {
+        Ok(metadata) => metadata,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(failed(error)),
+    };
+    if !metadata.is_file() {
+        return Ok(None);
+    }
+
+    // Canonical paths alone cannot identify hard links. On Unix use stat
+    // without opening the file (an existing output can be write-only).
+    #[cfg(unix)]
+    let id = {
+        use std::os::unix::fs::MetadataExt;
+        (metadata.dev(), metadata.ino())
+    };
+    #[cfg(windows)]
+    let id = {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Request only metadata, even for a write-only destination.
+        let file = std::fs::OpenOptions::new()
+            .access_mode(0)
+            .open(path)
+            .map_err(failed)?;
+        same_file::Handle::from_file(file).map_err(failed)?
+    };
+    #[cfg(not(any(unix, windows)))]
+    let id = path.canonicalize().map_err(failed)?;
+    Ok(Some(id))
 }

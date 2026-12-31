@@ -158,3 +158,114 @@ fn renders_and_decodes_video() {
 fn override_fps_sets_the_rendered_frame_rate() {
     render_and_check("override-fps", Some(FPS / 2));
 }
+
+#[test]
+fn a_render_cannot_replace_its_source_video() {
+    use fframes::{CombinedMediaProvider, MediaProvider};
+    use std::{fs, path::Path};
+
+    fn render<'a>(
+        output: &Path,
+        chunks: &std::path::PathBuf,
+        media: Option<&'a dyn MediaProvider<'a>>,
+    ) -> fframes::FFramesRendererResult<()> {
+        fframes::render(
+            output,
+            &SmokeVideo {
+                source: media.map(|_| "input"),
+            },
+            fframes::cpu::CpuRenderingBackend {
+                concurrency: 1,
+                ..Default::default()
+            },
+            &RenderOptions {
+                media,
+                logger: fframes::fframes_logger::FFramesLoggerVariant::Silent,
+                tmp_files_directory: Some(chunks),
+                ..Default::default()
+            },
+        )
+    }
+
+    let dir = std::env::temp_dir().join(format!("fframes-protect-source-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let source = dir.join("source.mp4");
+    let chunks = dir.join("chunks");
+    render(&source, &chunks, None).unwrap();
+    let original = fs::read(&source).unwrap();
+    let clips = DynamicMediaProvider::default().with_video(
+        "input",
+        VideoMedia {
+            path: source.clone(),
+            metadata: None,
+        },
+    );
+    let providers: [&dyn MediaProvider; 2] = [&(), &clips];
+    let combined = CombinedMediaProvider::from(providers);
+    let nested = CombinedMediaProvider::from(&combined);
+
+    let blocked = dir.join("blocked");
+    let check = |output: &Path| {
+        let message = render(output, &blocked, Some(&nested))
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("source video"), "{message}");
+        assert!(message.contains("input"), "{message}");
+        assert!(message.contains(&output.display().to_string()), "{message}");
+        assert!(!blocked.exists());
+        assert!(fs::read(&source).unwrap() == original);
+    };
+    check(&source);
+    check(&dir.join(".").join("source.mp4"));
+    let hard_link = dir.join("hard-link.mp4");
+    fs::hard_link(&source, &hard_link).unwrap();
+    check(&hard_link);
+    #[cfg(unix)]
+    {
+        let symlink = dir.join("symbolic-link.mp4");
+        std::os::unix::fs::symlink(&source, &symlink).unwrap();
+        check(&symlink);
+        let url = format!("file:{}", source.display());
+        check(Path::new(&url));
+        let check_source = |path| {
+            let alias = DynamicMediaProvider::default().with_video(
+                "input",
+                VideoMedia {
+                    path,
+                    metadata: None,
+                },
+            );
+            let message = render(&source, &blocked, Some(&alias))
+                .unwrap_err()
+                .to_string();
+            assert!(message.contains("source video"), "{message}");
+            assert!(!blocked.exists());
+            assert!(fs::read(&source).unwrap() == original);
+        };
+        check_source(url.into());
+        #[cfg(target_os = "linux")]
+        {
+            use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+            // A native name and the UTF-8 spelling passed to FFmpeg may
+            // identify different files. Protect both paths in both directions.
+            let raw = dir.join(OsStr::from_bytes(b"alias-\xff.mp4"));
+            let lossy = dir.join(OsStr::from_bytes(b"other-\xff.mp4"));
+            fs::hard_link(&source, &raw).unwrap();
+            fs::hard_link(&source, lossy.to_string_lossy().as_ref()).unwrap();
+            check(&raw);
+            check(&lossy);
+            check_source(raw);
+            check_source(lossy);
+        }
+    }
+
+    // Re-rendering to a different, existing file with the same name is safe.
+    let separate = dir.join("exports");
+    fs::create_dir(&separate).unwrap();
+    let output = separate.join("source.mp4");
+    fs::write(&output, b"previous export").unwrap();
+    render(&output, &chunks, Some(&nested)).unwrap();
+    assert!(fs::metadata(&output).unwrap().len() > 100);
+    assert!(fs::read(&source).unwrap() == original);
+    fs::remove_dir_all(dir).unwrap();
+}
