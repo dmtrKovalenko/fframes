@@ -205,12 +205,18 @@ pub struct EncoderOptions<'a> {
     /// ### So it is very important to validate the function parameters before usage
     /// ### because segfaults **won't be caught** by fframes.
     pub codec_params: Option<&'a [(&'a str, &'a str)]>,
-    /// Tag used to identify video stream in the output file.
-    /// to create a tag use the `MKTAG!` macro:
+    /// Container tag for the selected codec. For example, to request HEVC with the
+    /// `hvc1` sample entry in an MP4 or MOV, set both the codec and the tag. The tag
+    /// alone does not select an encoder.
     ///
     /// ```rust
-    /// use fframes_renderer::MKTAG;
-    /// let video_tag = MKTAG!('h', 'v', 'c', '1');
+    /// use fframes::{EncoderOptions, MKTAG, ffmpeg_sys_fframes::AVCodecID};
+    ///
+    /// let video_encoder_options = EncoderOptions {
+    ///     codec: Some(AVCodecID::AV_CODEC_ID_HEVC),
+    ///     tag: Some(MKTAG!('h', 'v', 'c', '1')),
+    ///     ..Default::default()
+    /// };
     /// ```
     pub tag: Option<isize>,
 }

@@ -23,6 +23,7 @@ use super::{
     sheet,
 };
 use crate::diagnostics::Severity;
+use crate::ffmpeg_sys_fframes::AVCodecID::{AV_CODEC_ID_H264, AV_CODEC_ID_HEVC};
 use crate::{
     AudioMixer, AudioTimelineSamples, AudioTimelineUnit, FFramesRendererRuntime, RenderOptions,
     Video,
@@ -791,20 +792,18 @@ fn render<'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend>(
     options.frame_range = Some(range.clone());
 
     if args.draft {
-        use crate::ffmpeg_sys_fframes::AVCodecID::{AV_CODEC_ID_H264, AV_CODEC_ID_HEVC};
-
         if scale.is_none() {
             options.scale_resolution = 0.5;
         }
-        let encoder = &mut options.video_encoder_options;
-        if matches!(
-            encoder.preferred_encoder,
-            None | Some("libx264" | "libx265")
-        ) && matches!(
-            encoder.codec,
-            None | Some(AV_CODEC_ID_H264 | AV_CODEC_ID_HEVC)
-        ) {
-            encoder.codec_params = Some(&[("preset", "ultrafast"), ("crf", "30")]);
+        let encoder = options.video_encoder_options.preferred_encoder;
+        if matches!(encoder, None | Some("libx264" | "libx265"))
+            && matches!(
+                options.video_encoder_options.codec,
+                None | Some(AV_CODEC_ID_H264 | AV_CODEC_ID_HEVC)
+            )
+        {
+            options.video_encoder_options.codec_params =
+                Some(&[("preset", "ultrafast"), ("crf", "30")]);
         }
     }
 
