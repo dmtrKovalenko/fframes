@@ -1014,43 +1014,35 @@ impl Geometry {
 
     /// Applies the matrix `m` to the positions, the normals and the morph targets. When `m`
     /// mirrors the geometry, this function also reverses the winding, so the triangles
-    /// still face out. A singular matrix has no inverse normal transform, so
-    /// the normals and their morph offsets become zero.
+    /// still face out.
     pub fn transform(mut self, m: Mat4) -> Self {
         let linear = Mat3::from_mat4(m);
-        let (normal_matrix, mirrored) = normal_transform(linear);
+        let normal_matrix = linear.inverse().transpose();
         for p in &mut self.positions {
             *p = m.transform_point3(*p);
         }
         for (i, n) in self.normals.iter_mut().enumerate() {
-            let mapped = normal_matrix * *n;
-            // A finite normal can still lose its length when squared, for
-            // example when only one axis scales by 1e30.
-            let (unit, length) = if mapped.length_squared().is_normal() {
-                mapped.normalize_and_length()
-            } else {
-                let (unit, length) = mapped.as_dvec3().normalize_and_length();
-                (unit.as_vec3(), length as f32)
-            };
-            *n = if length > 0.0 { unit } else { Vec3::ZERO };
-            // A morph adds its offsets to the base normal before normalization.
-            // Divide every offset by the same length as the base so their
-            // relative contributions survive a scale baked into the geometry.
+            let transformed = normal_matrix * *n;
+            let length = transformed.length();
+            *n = transformed.normalize_or_zero();
+            // A morph adds its offsets to the base normal, so both need the same scale.
             for target in &mut self.morph_targets {
                 if let Some(d) = target.normals.get_mut(i) {
-                    *d = normal_matrix * *d;
-                    if length > 0.0 {
-                        *d /= length;
-                    }
+                    *d = if length.is_normal() {
+                        normal_matrix * *d / length
+                    } else {
+                        Vec3::ZERO
+                    };
                 }
             }
         }
+        // the targets hold offsets: no translation
         for target in &mut self.morph_targets {
             for d in &mut target.positions {
                 *d = linear * *d;
             }
         }
-        if mirrored {
+        if m.determinant() < 0.0 {
             for tri in self.indices.as_chunks_mut::<3>().0 {
                 tri.swap(1, 2);
             }
@@ -1141,37 +1133,6 @@ impl Geometry {
         }
         b.build()
     }
-}
-
-/// Inverse transpose and whether the winding reverses.
-fn normal_transform(linear: Mat3) -> (Mat3, bool) {
-    let det = linear.determinant();
-    if det.is_finite() && det != 0.0 {
-        let matrix = linear.inverse().transpose();
-        // A finite inverse near the f32 limit can still overflow when
-        // transforming an offset between two opposing unit normals.
-        let squared = matrix.x_axis.length_squared()
-            + matrix.y_axis.length_squared()
-            + matrix.z_axis.length_squared();
-        if squared.is_finite() {
-            return (matrix, det < 0.0);
-        }
-    }
-
-    // Even an invertible uniform scale can overflow or underflow the f32
-    // determinant. Recover the sign and remove the common scale in f64.
-    let wide = linear.as_dmat3();
-    let det = wide.determinant();
-    if !det.is_finite() || det == 0.0 {
-        return (Mat3::ZERO, false);
-    }
-    let matrix = wide.inverse().transpose();
-    let largest = matrix
-        .to_cols_array()
-        .into_iter()
-        .map(f64::abs)
-        .fold(0.0, f64::max);
-    ((matrix / largest).as_mat3(), det < 0.0)
 }
 
 /// Collects vertices and triangles for a new [`Geometry`].
