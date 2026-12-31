@@ -70,6 +70,33 @@ window.checkUniforms = () => {
     other.dispose();
     if (shared !== result)
       throw Error("Projects created separate WebGL contexts");
+    const bars = backend.draw(
+      {
+        ...draw,
+        shader: `uniform float left, bands[3], right;
+          half4 main(float2 p) {
+            if (p.x < 1) return half4(bands[0], bands[1], bands[2], 1);
+            return half4(left, right, 0, 1);
+          }`,
+        uniforms: [
+          ["left", 1],
+          ["right", 0],
+          ["bands", 1],
+          ["bands[2]", 1],
+          ["bands[3]", 1], // out of bounds
+        ],
+      },
+      2,
+      1,
+      1,
+      images
+    );
+    const swatches = document.createElement("canvas").getContext("2d");
+    swatches.drawImage(bars, 0, 0);
+    const colors = swatches.getImageData(0, 0, 2, 1).data;
+    if (colors.join() !== "255,0,255,255,255,0,0,255")
+      throw Error("Incorrect float uniform array: " + colors);
+
     const loss = result.getContext("webgl2").getExtension("WEBGL_lose_context");
     if (loss) {
       loss.loseContext();
