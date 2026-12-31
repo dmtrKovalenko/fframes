@@ -26,14 +26,15 @@ pub struct Lottie {
 }
 
 impl Lottie {
-    /// Parses a Lottie JSON file.
+    /// Parses a Lottie JSON file. Each precomposition is clipped to the width and
+    /// height of its layer, including when the same asset is used at different sizes.
     pub fn parse(json: impl AsRef<[u8]>) -> Result<Self, LottieError> {
         let mut json: serde_json::Value =
             serde_json::from_slice(json.as_ref()).map_err(LottieError::from)?;
         upgrade_old_format(&mut json);
-        Ok(Self {
-            composition: velato::Composition::from_json(json)?,
-        })
+        let mut composition = velato::Composition::from_json(json)?;
+        clip_precompositions(&mut composition);
+        Ok(Self { composition })
     }
 
     /// Width of the animation in its own units.
@@ -75,6 +76,30 @@ impl Lottie {
             &mut sink,
         );
         sink.finish()
+    }
+}
+
+/// Velato clips the root animation but draws precomposition assets without
+/// their layer bounds. Its mask path already applies the instance transform,
+/// including animated and parent transforms, and intersects existing masks.
+fn clip_precompositions(composition: &mut velato::Composition) {
+    use velato::model::{Content, Geometry, Mask, Value};
+
+    let nested = composition.assets.values_mut().flatten();
+    for layer in composition.layers.iter_mut().chain(nested) {
+        if !matches!(layer.content, Content::Instance { .. }) {
+            continue;
+        }
+        if layer.width <= 0.0 || layer.height <= 0.0 {
+            layer.content = Content::None;
+            continue;
+        }
+        let bounds = kurbo::Rect::new(0.0, 0.0, layer.width, layer.height);
+        layer.masks.push(Mask {
+            mode: BlendMode::default(),
+            geometry: Geometry::Fixed(bounds.path_elements(0.1).collect()),
+            opacity: Value::Fixed(100.0),
+        });
     }
 }
 
@@ -541,5 +566,63 @@ fn gradient_definition(id: String, gradient: &Gradient) -> Svgr<'static> {
         ),
         // Lottie has no sweep gradients. velato makes only linear and radial ones.
         GradientKind::Sweep(_) => svgr!(<linearGradient id={id}>{stops}</linearGradient>),
+    }
+}
+
+#[cfg(all(test, feature = "cpu_renderer", not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use crate::{SvgrRasterizer, cpu::CpuSvgrRasterizer};
+
+    #[test]
+    fn precomp_bounds_clip_each_instance_in_its_local_coordinates() {
+        // The same oversized solid is scaled, nested, masked past its right
+        // edge and finally placed in a zero-width precomposition.
+        let animation = Lottie::parse(
+            r##"{
+            "fr":30,"ip":0,"op":30,"w":64,"h":32,
+            "assets":[
+                {"id":"ink","layers":[
+                    {"ty":1,"ind":1,"ip":0,"op":30,"ks":{"r":{"a":0,"k":0},"p":{"a":0,"k":[0,0]}},
+                     "sw":32,"sh":32,"sc":"#ff0000"}
+                ]},
+                {"id":"nested","layers":[
+                    {"ty":0,"ind":1,"ip":0,"op":30,"st":0,"refId":"ink","w":16,"h":4,
+                     "ks":{"r":{"a":0,"k":0},"p":{"a":0,"k":[4,4]}}}
+                ]}
+            ],
+            "layers":[
+                {"ty":0,"ind":1,"ip":0,"op":30,"st":0,"refId":"ink","w":6,"h":5,
+                 "ks":{"r":{"a":0,"k":0},"p":{"a":0,"k":[4,4]},"s":{"a":0,"k":[200,200]}}},
+                {"ty":0,"ind":2,"ip":0,"op":30,"st":0,"refId":"nested","w":12,"h":24,
+                 "ks":{"r":{"a":0,"k":0},"p":{"a":0,"k":[28,4]}}},
+                {"ty":0,"ind":3,"ip":0,"op":30,"st":0,"refId":"ink","w":8,"h":8,
+                 "ks":{"r":{"a":0,"k":0},"p":{"a":0,"k":[48,16]}},
+                 "masksProperties":[{"mode":"a","pt":{"a":0,"k":{
+                     "i":[[0,0],[0,0],[0,0],[0,0]],"o":[[0,0],[0,0],[0,0],[0,0]],
+                     "v":[[4,0],[12,0],[12,8],[4,8]],"c":true}}}]},
+                {"ty":0,"ind":4,"ip":0,"op":30,"st":0,"refId":"ink","w":0,"h":8,
+                 "ks":{"r":{"a":0,"k":0},"p":{"a":0,"k":[4,20]}}}
+            ]
+        }"##,
+        )
+        .unwrap();
+        let svg = svgr!(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">
+            {animation.render_at(0.0)}
+        </svg>);
+        let tree = svg
+            .into_svg_tree(
+                &usvgr::Options::default(),
+                &mut usvgr::Cache::default(),
+                &usvgr::fontdb::Database::new(),
+            )
+            .unwrap();
+        let image = CpuSvgrRasterizer.rasterize(&tree, 64, 32).unwrap();
+        for (i, pixel) in image.image.data.as_chunks::<4>().0.iter().enumerate() {
+            let (x, y) = (i % 64, i / 64);
+            let inside = matches!((x, y), (4..16, 4..14) | (32..40, 8..12) | (52..56, 16..24));
+            let expected = if inside { [255, 0, 0, 255] } else { [0; 4] };
+            assert_eq!(*pixel, expected, "at ({x}, {y})");
+        }
     }
 }
