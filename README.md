@@ -561,6 +561,10 @@ troubleshooting please refer the [ffmpeg compilation guide](https://trac.ffmpeg.
   on macOS Xcode's: `export LIBCLANG_PATH=$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib`.
 - **Text renders in the wrong font:** `inspect` reports `No match for ... font-family`; put the font file in the
   project's `media/` folder and use its exact family name.
+- **Check the embedded media cache.** Run `FFRAMES_MEDIA_CACHE=0 cargo run --release -- frame 1s`
+  to compare a frame, or replace `frame 1s` with `audio analyze` to check the mix.
+  This decodes images and audio from source at compile time and can use more compiler memory.
+  Existing entries stay intact and may be reused when the variable is unset.
 
 </details>
 

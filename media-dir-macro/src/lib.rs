@@ -31,6 +31,11 @@ use syn::{Ident, parse_macro_input};
 /// Audio is mixed down to mono unless the
 /// `stereo` option is given; mono files stay mono either way.
 /// Subtitles can be `WebVTT` or JSON cues; both use the same owned subtitle type.
+///
+/// Set `FFRAMES_MEDIA_CACHE=0` when running Cargo to diagnose a suspected cache problem.
+/// The macro decodes images and audio from source and embeds the bytes inline. This can
+/// use more compiler memory. Existing cache entries stay untouched and may be reused
+/// when the variable is unset.
 #[proc_macro]
 pub fn include_media_dir(input: TokenStream) -> TokenStream {
     let fframes_crate_ident = resolve_fframes_crate_ident();
@@ -151,8 +156,12 @@ pub fn include_media_dir(input: TokenStream) -> TokenStream {
         .filter_map(|file| Some(file.path.canonicalize().ok()?.to_str()?.to_owned()))
         .collect::<Vec<_>>();
     let dependency_count = dependency_paths.len();
+    // Reading the environment in a proc macro alone is invisible to Cargo. Track the
+    // switch in both modes so toggling it rebuilds even crates without a build script.
+    let cache_env = cache::CACHE_ENV;
     let rebuild_triggers = quote! {
         const _: () = {
+            let _ = ::core::option_env!(#cache_env);
             #[allow(dead_code)]
             fn media_dependencies() -> [usize; #dependency_count] {
                 [#(include_bytes!(#dependency_paths).len()),*]

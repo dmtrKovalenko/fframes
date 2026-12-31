@@ -28,6 +28,9 @@ use std::{
 /// decoder gives other bytes for the same file.
 const FORMAT: &str = concat!("2:", env!("CARGO_PKG_VERSION"));
 
+/// Read by the macro and tracked in the consuming crate's generated code.
+pub const CACHE_ENV: &str = "FFRAMES_MEDIA_CACHE";
+
 const TEMPORARY_PREFIX: &str = ".tmp-";
 /// A temporary file younger than this can belong to a compiler that still runs.
 const MAYBE_IN_USE: Duration = Duration::from_hours(1);
@@ -52,8 +55,8 @@ pub enum IncludePath {
 }
 
 impl MediaCache {
-    /// The cache of one macro invocation, or `None` when there is no build directory to
-    /// write to. `scope` tells the invocations of a crate apart.
+    /// The cache of one macro invocation, or `None` when disabled or unavailable.
+    /// `scope` tells the invocations of a crate apart.
     ///
     /// The directory is `OUT_DIR` if the crate has a build script. Otherwise it is the
     /// directory rustc writes this crate to (`--out-dir`), which Cargo keeps for a
@@ -72,10 +75,15 @@ impl MediaCache {
             _ => (rustc_out_dir()?, None),
         };
         let dir = base.join(scope_dir);
-        Self::open(dir, out_dir_suffix)
+        let setting = std::env::var(CACHE_ENV).ok();
+        Self::open(dir, out_dir_suffix, setting.as_deref())
     }
 
-    fn open(dir: PathBuf, out_dir_suffix: Option<String>) -> Option<Self> {
+    fn open(dir: PathBuf, out_dir_suffix: Option<String>, setting: Option<&str>) -> Option<Self> {
+        // A diagnostic build must leave even a suspect cache intact, including during pruning.
+        if setting == Some("0") {
+            return None;
+        }
         fs::create_dir_all(&dir).ok()?;
         // `include_bytes!` gets the path as a string.
         dir.to_str()?;
@@ -275,7 +283,7 @@ mod audio_cache_tests {
         ));
         fs::create_dir(&dir).unwrap();
         let build = || {
-            let cache = MediaCache::open(dir.clone(), None).unwrap();
+            let cache = MediaCache::open(dir.clone(), None, None).unwrap();
             let Prepared::Audio {
                 samples: Embedded::File(IncludePath::Absolute(path)),
                 stereo,
@@ -332,5 +340,43 @@ mod audio_cache_tests {
     #[test]
     fn mono_stays_mono_with_stereo_requested() {
         check("../examples/marketing/media/end.mp3", false);
+    }
+
+    #[test]
+    fn bypass_decodes_the_source_without_creating_or_replacing_entries() {
+        let root = std::env::temp_dir().join(format!("fframes-bypass-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let dir = root.join("cache");
+        let decode = |setting| {
+            let cache = MediaCache::open(dir.clone(), None, setting);
+            let source = Path::new("../fframes/test-media/stereo/tone.wav");
+            let Prepared::Audio { samples, .. } =
+                prepare_audio(source, true, cache.as_ref()).unwrap()
+            else {
+                panic!("expected audio");
+            };
+            samples
+        };
+
+        let Embedded::Inline(original) = decode(Some("0")) else {
+            panic!("expected inline audio");
+        };
+        assert!(!dir.exists());
+        let Embedded::File(IncludePath::Absolute(path)) = decode(None) else {
+            panic!("expected cached audio");
+        };
+        assert_eq!(fs::read(&path).unwrap(), original);
+
+        // An entry with the right length passes the usual layout checks.
+        let altered = vec![0; original.len()];
+        assert_ne!(altered, original);
+        fs::write(&path, &altered).unwrap();
+        let Embedded::Inline(fresh) = decode(Some("0")) else {
+            panic!("expected inline audio");
+        };
+        assert_eq!(fresh, original);
+        assert_eq!(fs::read(&path).unwrap(), altered);
+        assert!(matches!(decode(Some("1")), Embedded::File(_)));
+        fs::remove_dir_all(root).unwrap();
     }
 }
