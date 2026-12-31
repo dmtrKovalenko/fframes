@@ -1,8 +1,7 @@
 use super::{
     EncoderFrameRenderer, EncoderInput, FrameRenderer, FrameScheduler, RgbaFrameConverter,
     SegmentWriter, VideoEncoderInfo, VideoFrame, get_thread_count,
-    render_backend::FFramesRenderBackend,
-    renderer_error::RenderEncodingError,
+    render_backend::FFramesRenderBackend, renderer_error::RenderEncodingError,
 };
 use crate::{
     AbortSignal, AudioTimelineSamples, Frame, RenderOptions, ResolvedRenderingTimeline, SvgrImages,
