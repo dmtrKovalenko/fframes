@@ -113,6 +113,17 @@ fn yuv_coefficients(space: AVColorSpace, width: i32, height: i32) -> libc::c_int
     }
 }
 
+// On variable-rate streams r_frame_rate estimates a common clock for the
+// timestamps. It can be much higher than the number of pictures per second.
+fn source_fps(average: AVRational, base: AVRational) -> f32 {
+    [average, base]
+        .into_iter()
+        .find(|rate| rate.num > 0 && rate.den > 0)
+        .map_or(0.0, |rate| {
+            (f64::from(rate.num) / f64::from(rate.den)) as f32
+        })
+}
+
 #[derive(Debug, Clone, Copy)]
 struct VideoStreamInfo {
     hw_pix_fmt: Option<AVPixelFormat>,
@@ -123,6 +134,7 @@ struct VideoStreamInfo {
     display_height: i32,
     color_space: AVColorSpace,
     color_range: AVColorRange,
+    average_frame_rate: AVRational,
     time_base: AVRational,
     frame_rate: AVRational,
     duration: i64,
@@ -696,10 +708,14 @@ impl FFmpegFrameBuf {
         }
     }
 
-    /// Returns the fps value of the stream
-    /// Remember that the fps value is always a guess based on the stream timestamps
+    /// Estimated frames per second of the source. Uses the stream average when
+    /// available, then the base rate from `FFmpeg`, or zero if both are unknown.
+    /// Use [`Self::timestamp_seconds`] for the presentation time of an individual frame.
     pub fn get_stream_fps(&self) -> f32 {
-        self.video_stream_info.frame_rate.num as f32 / self.video_stream_info.frame_rate.den as f32
+        source_fps(
+            self.video_stream_info.average_frame_rate,
+            self.video_stream_info.frame_rate,
+        )
     }
 }
 
@@ -1023,6 +1039,7 @@ impl FFmpegDecoder {
                     display_height,
                     color_space: (*video_dec_ctx).colorspace,
                     color_range: (*video_dec_ctx).color_range,
+                    average_frame_rate: (*stream).avg_frame_rate,
                     time_base: (*stream).time_base,
                     duration: stream_duration(fmt_ctx, stream),
                     frame_rate: (*stream).r_frame_rate,
@@ -1870,6 +1887,7 @@ mod color_tests {
             display_height: height,
             color_space: space,
             color_range: range,
+            average_frame_rate: AVRational { num: 30, den: 1 },
             time_base: AVRational { num: 1, den: 30 },
             frame_rate: AVRational { num: 30, den: 1 },
             duration: 1,
@@ -2146,6 +2164,16 @@ mod color_tests {
                 expected_rgb(yuv, false, format == AVPixelFormat::AV_PIX_FMT_YUVJ444P),
             );
         }
+    }
+}
+
+#[test]
+fn source_fps_falls_back_when_the_stream_average_is_unknown() {
+    let base = AVRational { num: 25, den: 1 };
+    for (num, den) in [(0, 0), (0, 1), (1, 0), (-1, 1), (1, -1)] {
+        let unknown = AVRational { num, den };
+        assert_eq!(source_fps(unknown, base), 25.0);
+        assert_eq!(source_fps(unknown, unknown), 0.0);
     }
 }
 
