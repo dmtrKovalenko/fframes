@@ -336,6 +336,37 @@ fn a_frame_requested_again_at_another_size_is_converted_to_that_size() {
 }
 
 #[test]
+fn preview_holds_the_last_frame_after_an_out_of_order_cache_hit() {
+    use fframes_media::DecodeMode;
+
+    let size = (64, 64);
+    let video = VideoFixture::with_size(3, 24, 48, size);
+    for mode in [DecodeMode::Software, DecodeMode::Preview] {
+        let mut decoder =
+            unsafe { FFmpegDecoder::new_with_mode(&video.path(), FPS, 1, mode) }.unwrap();
+        // At 30 fps, offset 58 decodes the last frame (47/24 s). A slower
+        // worker then requests an earlier frame from the preview cache.
+        let expected = convert_frame(&mut decoder, 58, Some(size));
+        let last = decoder.retained_frame().unwrap();
+        assert!((unsafe { last.timestamp_seconds() } - 47. / 24.).abs() < 0.0001);
+        let cursor = decoder.get_raw_frame();
+        for _ in 0..2 {
+            assert!(convert_frame(&mut decoder, 55, Some(size)) != expected);
+            // Offset 59 is after the final timestamp but still inside the movie.
+            let actual = convert_frame(&mut decoder, 59, Some(size));
+            assert_eq!(
+                unsafe { cursor.get_pts() },
+                unsafe { last.get_pts() },
+                "{mode:?}"
+            );
+            assert!(actual == expected);
+        }
+        assert!(!unsafe { decoder.decode_up_to(60) }.unwrap());
+        assert_eq!(decoder.seeks(), 0);
+    }
+}
+
+#[test]
 fn last_frame_is_shown_until_the_stream_ends_at_a_higher_fps() {
     // 48 frames at 24 fps last 2 s, i.e. 60 frames at 30 fps. Offset 59 (1.967 s) falls after the
     // last frame's timestamp (1.958 s) but before the end, so it must still show that frame.
