@@ -282,19 +282,6 @@ impl ToTokens for MaybeAttribute {
     }
 }
 
-struct TokenizeableVec<T: ToTokens>(Vec<T>);
-
-impl<T: ToTokens> ToTokens for TokenizeableVec<T> {
-    fn to_tokens(&self, tokens: &mut TokenStream) {
-        let TokenizeableVec(vec) = self;
-
-        quote! {
-            vec![#(#vec),*]
-        }
-        .to_tokens(tokens);
-    }
-}
-
 struct MaybeNodeData {
     pub kind: NestedNodeKind<'static>,
     pub attrs: Vec<MaybeAttribute>,
@@ -395,11 +382,7 @@ impl ToTokens for MaybeNodeData {
         } = self;
 
         let children_tokens = tokenize_nodes(children);
-        let static_hash_token = if let Some(hash) = static_hash {
-            quote! { Some(#hash) }
-        } else {
-            quote! { None }
-        };
+        let static_hash_token = hash_tokens(*static_hash);
 
         quote::quote! {
             Some(NestedNodeData {
@@ -848,45 +831,83 @@ fn assign_static_hashes(
     }
 }
 
-/// Inline literal children and splice dynamic subtrees in document order.
+fn hash_tokens(hash: Option<u64>) -> TokenStream {
+    if let Some(hash) = hash {
+        quote! { Some(#hash) }
+    } else {
+        quote! { None }
+    }
+}
+
+/// Literal leaves can be emitted as data, even under a moving parent where
+/// their static hashes are absent. No Rust expression may enter this table.
+fn literal_leaf(node: &MaybeParsedValue<MaybeNodeData>) -> bool {
+    matches!(node, MaybeParsedValue::Value(node) if node.children.is_empty()
+        && node.attrs.iter().all(|a| matches!(a.value, MaybeParsedValue::Value(_))))
+}
+
+fn leaf_table(nodes: &[MaybeParsedValue<MaybeNodeData>]) -> TokenStream {
+    let leaves = nodes.iter().map(|node| {
+        let MaybeParsedValue::Value(node) = node else {
+            unreachable!()
+        };
+        let kind = &node.kind;
+        let attrs = &node.attrs;
+        let hash = hash_tokens(node.static_hash);
+        quote! { (#kind, &[#(#attrs),*], #hash) }
+    });
+    quote! {{
+        static LEAVES: &[(NestedNodeKind<'static>, &[Attribute<'static>], Option<u64>)] =
+            &[#(#leaves),*];
+        LEAVES.iter().map(|(kind, attrs, hash)| Some(NestedNodeData {
+            kind: kind.clone(),
+            attrs: (*attrs).into(),
+            children: Vec::new(),
+            static_hash: *hash,
+        }))
+    }}
+}
+
 fn tokenize_nodes(nodes: &[MaybeParsedValue<MaybeNodeData>]) -> TokenStream {
-    // A lone expression already owns the entire child vector.
+    const TABLE_THRESHOLD: usize = 16;
+
+    // One interpolated child already owns exactly the vector we need.
     if let [MaybeParsedValue::Expression(expr)] = nodes {
         return expr.clone();
     }
-    if nodes
-        .iter()
-        .all(|c| matches!(c, MaybeParsedValue::Value(_)))
+
+    // For large drawings, thousands of inline boxed attribute lists force
+    // rustc to optimize thousands of allocations and their unwind paths.
+    // Emit one loop per long run of literal leaves. Keep short lists inline.
+    let len = nodes.len();
+    if len < TABLE_THRESHOLD
+        && nodes
+            .iter()
+            .all(|c| matches!(c, MaybeParsedValue::Value(_)))
     {
-        quote! { vec![#(#nodes),*] }
-    } else {
-        let mut subtrees = Vec::with_capacity(nodes.len());
-        let mut last_inlined_tree = TokenizeableVec(vec![]);
+        return quote! { vec![#(#nodes),*] };
+    }
 
-        for node in nodes {
-            match node {
-                MaybeParsedValue::Value(value) => last_inlined_tree.0.push(value),
-                MaybeParsedValue::Expression(expr) => {
-                    if !last_inlined_tree.0.is_empty() {
-                        subtrees.push(last_inlined_tree.to_token_stream());
-                    }
-                    subtrees.push(expr.clone());
-
-                    last_inlined_tree = TokenizeableVec(vec![]);
-                }
+    let out = syn::Ident::new("__fframes_nodes", Span::mixed_site());
+    let mut build = TokenStream::new();
+    for run in nodes.chunk_by(|a, b| literal_leaf(a) == literal_leaf(b)) {
+        if run.len() >= TABLE_THRESHOLD && literal_leaf(&run[0]) {
+            let leaves = leaf_table(run);
+            build.extend(quote! { #out.extend(#leaves); });
+        } else {
+            for node in run {
+                build.extend(match node {
+                    MaybeParsedValue::Value(node) => quote! { #out.push(#node); },
+                    MaybeParsedValue::Expression(expr) => quote! { #out.extend(#expr); },
+                });
             }
         }
-
-        if !last_inlined_tree.0.is_empty() {
-            subtrees.push(last_inlined_tree.to_token_stream());
-        }
-
-        quote! {
-            ::core::iter::IntoIterator::into_iter([#(#subtrees),*])
-                .flatten()
-                .collect::<Vec<Option<NestedNodeData>>>()
-        }
     }
+    quote! {{
+        let mut #out = Vec::with_capacity(#len);
+        #build
+        #out
+    }}
 }
 
 static ATTRIBUTE_NAMES_LIST: std::sync::LazyLock<Vec<&'static str>> =
