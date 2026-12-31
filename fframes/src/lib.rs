@@ -127,6 +127,8 @@ mod line_break;
 mod lottie;
 mod media_provider;
 mod named_range;
+#[cfg(feature = "params")]
+pub mod params;
 mod scenes;
 mod shader;
 mod svgr;

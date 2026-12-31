@@ -21,8 +21,9 @@ pub enum ShaderLanguage {
 ///
 /// Create it once (in the video constructor or a `OnceLock`) and call
 /// [`Shader::draw`] from `render_frame`. The renderer compiles and caches the
-/// program the first time it is drawn; compilation errors are logged once and
-/// the layer is skipped. Use `fframes_skia_renderer::compile_shader` in a test
+/// program the first time it is drawn. Native Skia logs compilation errors and
+/// skips the layer. The web SDK's optional `skiaShaders` backend reports an
+/// error to the caller. Use `fframes_skia_renderer::compile_shader` in a test
 /// to validate a shader ahead of rendering.
 #[derive(Clone)]
 pub struct Shader {
@@ -128,6 +129,7 @@ impl Shader {
 
 /// A single value bound to a named `uniform` of a [`Shader`].
 #[derive(Debug, Clone)]
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize), serde(untagged))]
 pub enum ShaderUniformValue {
     Float(f32),
     Float2([f32; 2]),
@@ -137,6 +139,9 @@ pub enum ShaderUniformValue {
     /// A child `uniform shader` sampled with `.eval(coord)` in image pixels.
     #[cfg(not(target_arch = "wasm32"))]
     Image(Arc<usvgr::PreloadedImageData>),
+    /// URL of an embedded image or a decoded browser video frame.
+    #[cfg(target_arch = "wasm32")]
+    Image(String),
 }
 
 /// Named uniform values for one [`Shader::draw`] call.
@@ -204,19 +209,19 @@ impl ShaderUniforms {
 
     /// `uniform shader name;` bound to an image, e.g. `ctx.get_image(..)` or a
     /// synced video frame. Sample it with `name.eval(coord)` where `coord` is
-    /// in the image's pixels. Ignored in the editor.
+    /// in the image's pixels.
     ///
-    /// A child named `uBackdrop` that has no image bound receives what is already
+    /// On native Skia, a child named `uBackdrop` that has no image bound receives what is already
     /// painted under the element instead, in the element's own coordinates, so the
     /// shader can refract or otherwise process the content beneath it. It is
     /// transparent where there is no surface to snapshot (inside a recorded picture
     /// or an isolated layer such as a group with opacity, a mask or a filter).
-    #[allow(unused_variables)]
+    /// In the browser, bind an explicit image to every child.
     pub fn image(self, name: impl Into<Cow<'static, str>>, image: &ImageData<'_>) -> Self {
-        #[cfg(not(target_arch = "wasm32"))]
-        return self.set(name, ShaderUniformValue::Image(image.href()));
+        let image = image.href();
         #[cfg(target_arch = "wasm32")]
-        return self;
+        let image = image.to_owned();
+        self.set(name, ShaderUniformValue::Image(image))
     }
 
     pub fn values(&self) -> &[(Cow<'static, str>, ShaderUniformValue)] {
@@ -226,7 +231,9 @@ impl ShaderUniforms {
 
 /// Everything a renderer needs to execute one queued [`Shader::draw`].
 #[derive(Debug, Clone)]
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize))]
 pub struct ShaderDraw {
+    #[cfg_attr(target_arch = "wasm32", serde(serialize_with = "registry::source"))]
     pub shader: Shader,
     pub uniforms: Vec<(Cow<'static, str>, ShaderUniformValue)>,
     /// Seconds since the start of the video or scene (`iTime`).
@@ -264,22 +271,50 @@ mod registry {
 }
 
 #[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub use registry::collect_shader_draws;
+
+#[cfg(target_arch = "wasm32")]
 mod registry {
-    use super::ShaderDraw;
+    use std::cell::RefCell;
+
+    use super::{Shader, ShaderDraw};
     use crate::media::{ImageData, ImageMetadata, OwnedSharedString};
 
-    /// Shown in the editor, which previews frames as DOM SVG and can not run
-    /// Skia shaders.
-    const PLACEHOLDER: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 160 90' preserveAspectRatio='none'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%231e1b4b'/%3E%3Cstop offset='1' stop-color='%23701a75'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='160' height='90' fill='url(%23g)'/%3E%3Ctext x='80' y='48' fill='%23e9d5ff' font-family='sans-serif' font-size='8' text-anchor='middle'%3EGPU shader (render to preview)%3C/text%3E%3C/svg%3E";
+    thread_local! {
+        static DRAWS: RefCell<Option<Vec<ShaderDraw>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn source<S: serde::Serializer>(
+        shader: &Shader,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(shader.sksl_source())
+    }
+
+    /// Keep each frame's draws with its SVG. A later draw of the same shader
+    /// can have different uniforms, even within a single frame.
+    pub fn collect_shader_draws<T>(render: impl FnOnce() -> T) -> (T, Vec<ShaderDraw>) {
+        let previous = DRAWS.replace(Some(Vec::new()));
+        let frame = render();
+        (frame, DRAWS.replace(previous).unwrap_or_default())
+    }
 
     pub(super) fn create_marker(draw: ShaderDraw) -> ImageData<'static> {
+        let index = DRAWS.with_borrow_mut(|draws| {
+            let Some(draws) = draws else { return 0 };
+            let index = draws.len();
+            draws.push(draw);
+            index
+        });
+        let marker = format!("fframes:shader-{index}");
         ImageData::new_from_web_source(
-            OwnedSharedString::BorrowedStatic(PLACEHOLDER),
-            PLACEHOLDER.to_owned(),
-            format!("fframes-shader:{}", draw.shader.id()),
+            OwnedSharedString::new_owned(marker.as_str()),
+            marker.clone(),
+            marker,
             ImageMetadata {
-                width: 160,
-                height: 90,
+                width: 1,
+                height: 1,
             },
         )
     }

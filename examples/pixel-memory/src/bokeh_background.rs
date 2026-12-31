@@ -38,7 +38,8 @@ fn map_to_heart_coordinates(index: usize, total_points: usize, heart_scale: f64)
 
 /// Generates bokeh circles with sinusoidal pattern and random deviation
 pub fn generate_bokeh(rng: &mut impl Rng, count: Range<usize>) -> Vec<BokehCircle> {
-    let count = rng.gen_range(count);
+    // Sampling usize consumes a different number of random bits on wasm32.
+    let count = rng.gen_range(count.start as u64..count.end as u64) as usize;
 
     // Container for all bokeh circles
     let mut circles = Vec::with_capacity(count);
@@ -210,7 +211,7 @@ impl BokehCircle {
         rng: &mut impl Rng,
     ) -> Self {
         let size_factor = 1.0 - (r / 40.0f64).min(0.7); // 0.3 to 1.0
-        let gradient_idx = rng.gen_range(0..gradients.len());
+        let gradient_idx = rng.gen_range(0..gradients.len() as u64) as usize;
 
         // Choose filter based on radius
         let filter_idx = if r > 25.0 {

@@ -55,6 +55,7 @@ pub struct Show {
     pub story: Story,
     renderer: Renderer,
     read_back: bool,
+    soundtrack: bool,
 }
 
 impl std::fmt::Debug for Show {
@@ -95,7 +96,14 @@ impl Show {
                     threshold: 1.2,
                 }),
             read_back: false,
+            soundtrack: true,
         }
+    }
+
+    /// Play the film without the optional files in `dynamic_media`.
+    pub fn without_soundtrack(mut self) -> Self {
+        self.soundtrack = false;
+        self
     }
 
     /// Length of the film in seconds.
@@ -514,6 +522,9 @@ impl Video for Show {
 
     fn audio(&self) -> AudioMap<'_> {
         use AudioTimestamp::{Eof, Second};
+        if !self.soundtrack {
+            return AudioMap::none();
+        }
         let mut tracks = vec![
             AudioTrack::new("music.wav", Second(0.0)..Eof).gain_db(-4.0),
             AudioTrack::new("room.wav", Second(0.0)..Eof)

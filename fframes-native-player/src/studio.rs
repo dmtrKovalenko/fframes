@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use fframes::{
     AudioData, AudioTimelineSamples, AudioTimelineUnit, MediaProvider, ResolvedRenderingTimeline,
-    TimeBase, TimelineIndex, media::PreloadedAudioData,
+    TimeBase, TimelineIndex, TimelineScene, media::PreloadedAudioData,
 };
 use fframes_skia_renderer::skia_safe::{
     Canvas, Color, Contains, FilterMode, Font, IRect, Image, ImageInfo, Paint, PaintStyle, Path,
@@ -94,10 +94,26 @@ impl Studio {
                 .any(|arrival| now.saturating_duration_since(*arrival) < fade)
     }
 
+    // Retain all scene metadata for frame comments and inspection. A scene
+    // lane and scene navigation only make sense with more than one scene.
+    fn visible_scenes(&self) -> &[TimelineScene] {
+        if self.index.scenes.len() > 1 {
+            &self.index.scenes
+        } else {
+            &[]
+        }
+    }
+
+    pub fn tracks(&self) -> TimelineTracks {
+        TimelineTracks {
+            audio: self.audio_rows(),
+            scenes: !self.visible_scenes().is_empty(),
+        }
+    }
+
     pub fn adjacent_scene(&self, frame: usize, next: bool) -> Option<usize> {
         let starts = self
-            .index
-            .scenes
+            .visible_scenes()
             .iter()
             .map(|scene| scene.frames.start)
             .filter(|&start| start < self.index.duration_in_frames);
@@ -237,7 +253,22 @@ const WAVE: Color = Color::from_rgb(96, 190, 165);
 const TRANSPORT: f32 = 56.;
 const RULER: f32 = 32.;
 const SCENE_HEIGHT: f32 = 30.;
-const PANEL_CHROME: f32 = TRANSPORT + RULER + SCENE_HEIGHT + 16.;
+#[derive(Clone, Copy)]
+pub(crate) struct TimelineTracks {
+    audio: usize,
+    scenes: bool,
+}
+
+impl TimelineTracks {
+    fn scene_height(self) -> f32 {
+        if self.scenes { SCENE_HEIGHT } else { 0. }
+    }
+
+    fn panel_chrome(self) -> f32 {
+        TRANSPORT + RULER + self.scene_height() + 16.
+    }
+}
+
 const FILM: f32 = 58.;
 const LANE: f32 = 36.;
 const MARGIN: f32 = 18.;
@@ -257,6 +288,7 @@ pub(crate) struct StudioLayout {
     transport: Rect,
     pub portrait: bool,
     audio_slots: usize,
+    scene_height: f32,
     film_height: f32,
     lane_height: f32,
     timeline_cache: Option<TimelineCache>,
@@ -278,7 +310,7 @@ impl StudioLayout {
     pub fn new(
         width: f32,
         height: f32,
-        audio_rows: usize,
+        tracks: TimelineTracks,
         video_aspect: f32,
         preferred_height: Option<f32>,
     ) -> Option<Self> {
@@ -302,29 +334,31 @@ impl StudioLayout {
                 transport,
                 restore,
                 portrait: true,
-                audio_slots: audio_rows.min(if panel >= 260. { 3 } else { 1 }),
+                scene_height: tracks.scene_height(),
+                audio_slots: tracks.audio.min(if panel >= 260. { 3 } else { 1 }),
                 film_height: 0.,
                 lane_height: 0.,
                 timeline_cache: None,
             });
         }
-        let (base, audio_slots) = Self::bottom_panel(height, audio_rows);
+        let (base, audio_slots) = Self::bottom_panel(height, tracks);
+        let chrome = tracks.panel_chrome();
         let rows = audio_slots as f32;
         // Only grow automatically into letterboxing. Leave room for at least four
         // thumbnails in a narrow window and avoid giant waveforms on tall displays.
         let film_limit = ((width - GUTTER - MARGIN) / (4. * video_aspect)).clamp(FILM, 180.);
-        let limit = PANEL_CHROME + film_limit * (1. + rows * LANE / FILM);
+        let limit = chrome + film_limit * (1. + rows * LANE / FILM);
         let spare = height - width / video_aspect;
         let auto = spare.floor().min(limit).min(height * 0.4).max(base);
         let min = if height >= 340. {
-            PANEL_CHROME + 30. + rows * 24.
+            chrome + 30. + rows * 24.
         } else {
-            PANEL_CHROME
+            chrome
         };
         // Reserve at least as much picture as the minimum 320 × 240 window.
-        let max = (height * 0.6).min(height - (240. - PANEL_CHROME)).max(min);
+        let max = (height * 0.6).min(height - (240. - chrome)).max(min);
         let panel_height = preferred_height.unwrap_or(auto).round().clamp(min, max);
-        let content = panel_height - PANEL_CHROME;
+        let content = panel_height - chrome;
         let lane_height = (content * LANE / (FILM + rows * LANE)).round().max(24.);
         let film_height = content - lane_height * rows;
         let timeline_y = height - panel_height;
@@ -335,6 +369,7 @@ impl StudioLayout {
             transport: Rect::from_xywh(0., timeline_y, width, TRANSPORT),
             portrait: false,
             audio_slots,
+            scene_height: tracks.scene_height(),
             film_height,
             lane_height,
             timeline_cache: None,
@@ -342,13 +377,13 @@ impl StudioLayout {
     }
 
     /// Keep the requested video size when the display can fit it and the whole timeline.
-    pub fn window_height(video_height: f32, available: f32, audio_rows: usize) -> f32 {
-        let (panel, _) = Self::bottom_panel(available, audio_rows);
+    pub fn window_height(video_height: f32, available: f32, tracks: TimelineTracks) -> f32 {
+        let (panel, _) = Self::bottom_panel(available, tracks);
         (video_height + panel).min(available)
     }
 
-    fn bottom_panel(height: f32, audio_rows: usize) -> (f32, usize) {
-        let audio_slots = audio_rows.min(if height >= 600. {
+    fn bottom_panel(height: f32, tracks: TimelineTracks) -> (f32, usize) {
+        let audio_slots = tracks.audio.min(if height >= 600. {
             3
         } else {
             usize::from(height >= 340.)
@@ -360,7 +395,7 @@ impl StudioLayout {
         } else {
             0.
         };
-        let panel = PANEL_CHROME + film_height + LANE * audio_slots as f32;
+        let panel = tracks.panel_chrome() + film_height + LANE * audio_slots as f32;
         (panel, audio_slots)
     }
 
@@ -400,14 +435,23 @@ impl StudioLayout {
     fn portrait_columns(&self) -> (Rect, Rect, Rect) {
         let track = self.tracks();
         let film_x = (track.width() * 0.14).clamp(30., 46.) + track.left;
-        let film = Rect::from_xywh(
+        let mut film = Rect::from_xywh(
             film_x,
             track.top,
             (track.width() * 0.16).clamp(22., 52.),
             track.height(),
         );
         let audio_x = track.right - 18. * self.audio_slots as f32;
-        let scenes = Rect::from_ltrb(film.right + 6., track.top, audio_x - 3., track.bottom);
+        let scenes = if self.scene_height == 0. {
+            film.right = if self.audio_slots == 0 {
+                track.right
+            } else {
+                audio_x - 6.
+            };
+            Rect::default()
+        } else {
+            Rect::from_ltrb(film.right + 6., track.top, audio_x - 3., track.bottom)
+        };
         let audio = Rect::from_ltrb(audio_x, track.top, track.right, track.bottom);
         (film, scenes, audio)
     }
@@ -420,10 +464,7 @@ impl StudioLayout {
         scroll: &StudioScroll,
     ) {
         let track = self.tracks();
-        let (film, scenes, mut audio) = self.portrait_columns();
-        if model.index.scenes.is_empty() {
-            audio.left = scenes.left;
-        }
+        let (film, scenes, audio) = self.portrait_columns();
         let lane_width = audio.width() / self.audio_slots.max(1) as f32;
         let duration = state.duration_in_frames;
         let at = |f| self.frame_position(f, duration);
@@ -450,7 +491,7 @@ impl StudioLayout {
             ui.fill(Rect::from_xywh(film.left - 4., y, 4., 1.), LINE);
         }
         self.draw_thumbnails(ui, model, None);
-        for scene in &model.index.scenes {
+        for scene in model.visible_scenes() {
             let top = at(scene.frames.start);
             let bottom = at(scene.frames.end);
             if bottom <= top {
@@ -530,23 +571,14 @@ impl StudioLayout {
         let play = button(mid - play_size / 2., play_size);
         let stride = size + gap;
         let full = button(width - margin - size, size);
-        let inner_left = play.left - stride;
-        let inner_right = play.right + gap;
-        let steps = width >= 620.;
-        let offset = if steps { stride } else { 0. };
         [
-            (Control::Back, button(inner_left - offset, size)),
-            (Control::PreviousFrame, button(inner_left, size)),
+            (Control::Back, button(play.left - stride, size)),
             (Control::PlayPause, play),
-            (Control::NextFrame, button(inner_right, size)),
-            (Control::Forward, button(inner_right + offset, size)),
+            (Control::Forward, button(play.right + gap, size)),
             (Control::Loop, button(full.left - stride, size)),
             (Control::Fullscreen, full),
         ]
         .into_iter()
-        .filter(move |(control, _)| {
-            steps || !matches!(control, Control::PreviousFrame | Control::NextFrame)
-        })
     }
 
     /// The translation that moves the whole panel off its edge of the window, so the
@@ -607,11 +639,14 @@ impl StudioLayout {
     }
 
     fn in_scene_lane(&self, point: Point) -> bool {
+        if self.scene_height == 0. {
+            return false;
+        }
         if self.portrait {
             self.portrait_columns().1.contains(point)
         } else {
             let top = self.tracks().top + RULER;
-            (top..top + SCENE_HEIGHT).contains(&point.y)
+            (top..top + self.scene_height).contains(&point.y)
         }
     }
 
@@ -723,12 +758,14 @@ impl StudioLayout {
         }
         let vertical = self.portrait;
         let (film, count) = if vertical {
-            (self.portrait_columns().0, available)
+            let film = self.portrait_columns().0;
+            let fit = (film.height() * model.video_aspect / film.width()).round() as usize;
+            (film, fit.clamp(1, available))
         } else {
             let track = self.tracks();
             let film = Rect::from_xywh(
                 track.left,
-                track.top + RULER + SCENE_HEIGHT,
+                track.top + RULER + self.scene_height,
                 track.width(),
                 self.film_height,
             );
@@ -786,8 +823,7 @@ impl StudioLayout {
             return;
         };
         let Some(scene) = model
-            .index
-            .scenes
+            .visible_scenes()
             .iter()
             .find(|scene| scene.frames.start == start)
         else {
@@ -812,7 +848,7 @@ impl StudioLayout {
         let left = self.frame_position(scene.frames.start, duration);
         let right = self.frame_position(scene.frames.end, duration);
         let scene_top = track.top + RULER;
-        let strip_top = scene_top + SCENE_HEIGHT;
+        let strip_top = scene_top + self.scene_height;
         ui.fill(Rect::from_ltrb(left, scene_top, right, strip_top), color);
         ui.fill(
             Rect::from_ltrb(left, strip_top + self.film_height, right, track.bottom),
@@ -1042,7 +1078,7 @@ impl StudioLayout {
 
                 // Scene labels change color at either end of an overlapping scene.
                 let mut frames = 0..usize::MAX;
-                for scene in &model.index.scenes {
+                for scene in model.visible_scenes() {
                     for boundary in [scene.frames.start, scene.frames.end] {
                         if boundary <= state.frame {
                             frames.start = frames.start.max(boundary);
@@ -1119,20 +1155,14 @@ impl StudioLayout {
             }
         }
 
-        let strip_top = scene_top + SCENE_HEIGHT;
-        ui.track_label("Scenes", scene_top + 12., QUIET);
+        let strip_top = scene_top + self.scene_height;
+        if self.scene_height > 0. {
+            ui.track_label("Scenes", scene_top + 12., QUIET);
+        }
         if self.film_height > 0. {
             ui.track_label("V1", strip_top + self.film_height / 2., QUIET);
         }
-        if model.index.scenes.is_empty() {
-            ui.scene_band(
-                Rect::from_ltrb(track.left, scene_top, track.right, strip_top - 5.),
-                "Video",
-                SCENE_COLORS[0],
-                true,
-            );
-        }
-        for scene in &model.index.scenes {
+        for scene in model.visible_scenes() {
             let left = self.frame_position(scene.frames.start, duration);
             let right = self.frame_position(scene.frames.end, duration);
             if right <= left {
@@ -1222,7 +1252,7 @@ impl StudioLayout {
     }
 
     fn audio_top(&self) -> f32 {
-        self.tracks().top + RULER + SCENE_HEIGHT + self.film_height + 6.
+        self.tracks().top + RULER + self.scene_height + self.film_height + 6.
     }
 
     fn audio_at<'a>(
@@ -1302,8 +1332,6 @@ impl StudioLayout {
         let label = match control {
             Control::Back => "Back 1 second   ←",
             Control::Forward => "Forward 1 second   →",
-            Control::PreviousFrame => "Previous frame   ,",
-            Control::NextFrame => "Next frame   .",
             Control::PlayPause => "Play / Pause   Space",
             Control::Loop => "Loop   R",
             Control::Fullscreen => "Full screen   F",
@@ -1528,7 +1556,12 @@ impl<'a> Ink<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fframes::TimelineScene;
+    fn tracks(audio: usize) -> TimelineTracks {
+        TimelineTracks {
+            audio,
+            scenes: true,
+        }
+    }
 
     #[cfg(feature = "metal")]
     #[test]
@@ -1600,6 +1633,84 @@ mod tests {
     }
 
     #[test]
+    fn zero_or_one_scene_gives_the_lane_to_the_picture_and_filmstrip() {
+        for count in [0, 1] {
+            let mut model = studio();
+            model.index.scenes.truncate(count);
+            model.thumbnails = vec![None; 16];
+            let tracks = model.tracks();
+            assert!(!tracks.scenes);
+            assert_eq!(model.adjacent_scene(25, false), None);
+            assert_eq!(model.index.scenes.len(), count);
+            let height = StudioLayout::window_height(720., 1100., tracks);
+            assert_eq!(height, 720. + TRANSPORT + RULER + 16. + FILM);
+            let layout =
+                StudioLayout::new(1280., height, tracks, model.video_aspect, None).unwrap();
+            let (film, _) = layout.thumbnail_slots(&model).unwrap();
+            assert_eq!(film.top, layout.tracks().top + RULER);
+            assert_eq!(layout.stage.height(), 720.);
+            assert_eq!(layout.audio_top(), film.bottom + 6.);
+            let old_lane = Point::new(film.left + 90., film.top + 10.);
+            assert_eq!(layout.hit(old_lane, &model), Some(Control::Timeline));
+
+            model.video_aspect = 9. / 16.;
+            for audio in [0, 2] {
+                let portrait = StudioLayout::new(
+                    800.,
+                    720.,
+                    TimelineTracks { audio, ..tracks },
+                    model.video_aspect,
+                    None,
+                )
+                .unwrap();
+                let (film, scenes, sound) = portrait.portrait_columns();
+                assert!(scenes.is_empty());
+                assert!(film.width() > portrait.tracks().width() * 0.6);
+                assert!(film.right <= sound.left);
+                assert_eq!(portrait.hit(film.center(), &model), Some(Control::Timeline));
+            }
+        }
+    }
+
+    #[test]
+    fn single_scene_paints_the_same_timeline_as_no_scenes() {
+        let controls = Controls::new();
+        let state = controls_state(None);
+        let review = Review::new(Instant::now());
+        let size = (800, 480);
+        let info = ImageInfo::new_n32_premul(size, None);
+        for aspect in [16. / 9., 9. / 16.] {
+            let draw = |count| {
+                let mut model = studio();
+                model.index.scenes.truncate(count);
+                model.video_aspect = aspect;
+                let mut layout =
+                    StudioLayout::new(800., 480., model.tracks(), aspect, None).unwrap();
+                let mut surface = surfaces::raster_n32_premul(size).unwrap();
+                surface.canvas().clear(Color::BLACK);
+                layout.draw(
+                    surface.canvas(),
+                    &controls,
+                    &state,
+                    &model,
+                    &StudioScroll::default(),
+                    &review,
+                );
+                let mut pixels = vec![0; info.compute_min_byte_size()];
+                assert!(surface.read_pixels(&info, &mut pixels, info.min_row_bytes(), (0, 0)));
+                pixels
+            };
+            let empty = draw(0);
+            let first_difference = |count| empty.iter().zip(draw(count)).position(|(a, b)| *a != b);
+            assert_eq!(first_difference(1), None, "single scene at {aspect}");
+            assert!(
+                first_difference(2).is_some(),
+                "missing scene lane at {aspect}"
+            );
+        }
+    }
+
+    #[test]
     fn navigation_uses_resolved_starts_and_skips_unreachable_scenes() {
         let studio = studio();
         assert_eq!(studio.adjacent_scene(49, true), Some(50));
@@ -1638,7 +1749,7 @@ mod tests {
 
     #[test]
     fn resize_handle_is_only_visible_on_the_divider() {
-        let layout = StudioLayout::new(800., 800., 1, 16. / 9., None).unwrap();
+        let layout = StudioLayout::new(800., 800., tracks(1), 16. / 9., None).unwrap();
         let controls = Controls::new();
         let review = Review::new(Instant::now());
         let mut surface = surfaces::raster_n32_premul((800, 800)).unwrap();
@@ -1703,7 +1814,7 @@ mod tests {
             pixels
         };
         for aspect in [16. / 9., 9. / 16.] {
-            let mut layout = StudioLayout::new(800., 800., 4, aspect, None).unwrap();
+            let mut layout = StudioLayout::new(800., 800., tracks(4), aspect, None).unwrap();
             for scale in [1., 1.25, 2.] {
                 let mut first_id = None;
                 for frame in [0, 1, 49, 50, 59, 60, 99, 0] {
@@ -1755,7 +1866,7 @@ mod tests {
                 }]
             })
             .collect();
-        let layout = StudioLayout::new(800., 720., 4, model.video_aspect, None).unwrap();
+        let layout = StudioLayout::new(800., 720., tracks(4), model.video_aspect, None).unwrap();
         let mut scroll = StudioScroll::default();
         let mut pointer = Point::new(layout.tracks().center_x(), layout.audio_top() + 4.);
         assert_eq!(
@@ -1785,28 +1896,28 @@ mod tests {
     #[test]
     fn default_window_reserves_space_for_the_timeline() {
         for rows in 0..=5 {
-            let height = StudioLayout::window_height(720., 1100., rows);
-            let layout = StudioLayout::new(1280., height, rows, 16. / 9., None).unwrap();
+            let height = StudioLayout::window_height(720., 1100., tracks(rows));
+            let layout = StudioLayout::new(1280., height, tracks(rows), 16. / 9., None).unwrap();
             assert_eq!(layout.stage.height(), 720.);
             assert_eq!(layout.timeline.top, layout.stage.bottom);
             assert_eq!(layout.timeline.bottom, height);
-            assert_eq!(StudioLayout::window_height(720., 700., rows), 700.);
+            assert_eq!(StudioLayout::window_height(720., 700., tracks(rows)), 700.);
         }
     }
 
     #[test]
     fn tall_windows_grow_the_tracks_without_shrinking_the_video() {
         let aspect = 16. / 9.;
-        let normal = StudioLayout::new(1500., 1000., 1, aspect, None).unwrap();
-        let tall = StudioLayout::new(1500., 1628., 1, aspect, None).unwrap();
+        let normal = StudioLayout::new(1500., 1000., tracks(1), aspect, None).unwrap();
+        let tall = StudioLayout::new(1500., 1628., tracks(1), aspect, None).unwrap();
         assert_eq!(normal.film_height, FILM);
         assert_eq!(normal.lane_height, LANE);
         assert!(tall.film_height > normal.film_height);
         assert!(tall.lane_height > normal.lane_height);
         assert!(tall.stage.height() >= tall.stage.width() / aspect);
-        let snug = StudioLayout::new(1280., 1040., 1, aspect, None).unwrap();
+        let snug = StudioLayout::new(1280., 1040., tracks(1), aspect, None).unwrap();
         assert_eq!(snug.stage.height(), 720.);
-        let manual = StudioLayout::new(1500., 1628., 1, aspect, Some(360.)).unwrap();
+        let manual = StudioLayout::new(1500., 1628., tracks(1), aspect, Some(360.)).unwrap();
         assert_eq!(manual.panel_height(), 360.);
         assert_eq!(manual.stage.bottom, 1268.);
         assert_eq!(
@@ -1821,7 +1932,7 @@ mod tests {
             );
             assert_eq!(manual.hit(Point::new(x, 1258.), &model), None);
         }
-        let side = StudioLayout::new(800., 720., 2, 9. / 16., Some(540.)).unwrap();
+        let side = StudioLayout::new(800., 720., tracks(2), 9. / 16., Some(540.)).unwrap();
         assert!(!side.on_divider(Point::new(350., 2.)));
         assert_eq!(side.stage.height(), 720.);
     }
@@ -1831,7 +1942,8 @@ mod tests {
         for height in [240., 320., 340., 480., 600., 900., 1628.] {
             for rows in [0, 1, 2, 6] {
                 for manual in [None, Some(-500.), Some(5000.)] {
-                    let layout = StudioLayout::new(1280., height, rows, 16. / 9., manual).unwrap();
+                    let layout =
+                        StudioLayout::new(1280., height, tracks(rows), 16. / 9., manual).unwrap();
                     assert!(layout.stage.height() >= 106.);
                     assert_eq!(layout.stage.bottom, layout.timeline.top);
                     assert!(layout.timeline.contains(layout.transport));
@@ -1863,7 +1975,8 @@ mod tests {
                 }]
             })
             .collect();
-        let layout = StudioLayout::new(1280., 1200., 2, model.video_aspect, Some(520.)).unwrap();
+        let layout =
+            StudioLayout::new(1280., 1200., tracks(2), model.video_aspect, Some(520.)).unwrap();
         let (film, slots) = layout.thumbnail_slots(&model).unwrap();
         let tiles: Vec<_> = slots.collect();
         assert_eq!(
@@ -1890,8 +2003,8 @@ mod tests {
     fn copy_all_appears_after_submission_and_fits_beside_playback_controls() {
         let model = studio();
         for aspect in [16. / 9., 9. / 16.] {
-            for width in [320., 440., 619., 620., 819., 820., 1280.] {
-                let layout = StudioLayout::new(width, 700., 2, aspect, None).unwrap();
+            for width in [320., 479., 480., 819., 820., 1280.] {
+                let layout = StudioLayout::new(width, 700., tracks(2), aspect, None).unwrap();
                 let mut review = Review::new(Instant::now());
                 review.picture = layout.stage;
                 review.begin(
@@ -1916,31 +2029,27 @@ mod tests {
     #[test]
     fn timeline_seek_and_hit_regions_agree_across_sizes() {
         let model = studio();
-        for width in [320., 440., 460., 560., 619., 620., 720., 1280.] {
-            let layout = StudioLayout::new(width, 700., 2, model.video_aspect, None).unwrap();
+        for width in [320., 440., 479., 480., 560., 720., 1280.] {
+            let layout =
+                StudioLayout::new(width, 700., tracks(2), model.video_aspect, None).unwrap();
             let track = layout.tracks();
             assert_eq!(layout.hit(track.center(), &model), Some(Control::Timeline));
             assert_eq!(layout.hit(layout.stage.center(), &model), None);
             assert_eq!(layout.stage.top, 0.);
             let buttons: Vec<_> = layout.buttons().collect();
-            for step in [Control::PreviousFrame, Control::NextFrame] {
-                assert_eq!(buttons.iter().any(|(c, _)| *c == step), width >= 620.);
-            }
-            assert_eq!(
-                buttons
-                    .iter()
-                    .find(|(c, _)| *c == Control::PlayPause)
-                    .unwrap()
-                    .1
-                    .center_x(),
-                width / 2.
-            );
+            assert!(buttons.iter().map(|(c, _)| *c).eq([
+                Control::Back,
+                Control::PlayPause,
+                Control::Forward,
+                Control::Loop,
+                Control::Fullscreen,
+            ]));
+            assert_eq!(buttons[1].1.center_x(), width / 2.);
             assert!(
                 buttons
                     .windows(2)
                     .all(|pair| pair[0].1.right <= pair[1].1.left)
             );
-            assert!(!buttons.iter().any(|(c, _)| *c == Control::Focus));
             assert!(layout.focus_hit(layout.restore.center()));
             assert_eq!(layout.hit(layout.restore.center(), &model), None);
             assert_eq!(layout.frame_at(track.left - 1., 100), 0);
@@ -1956,17 +2065,17 @@ mod tests {
                 assert_eq!(layout.hit(rect.center(), &model), Some(control));
             }
         }
-        let compact = StudioLayout::new(320., 240., 2, model.video_aspect, None).unwrap();
+        let compact = StudioLayout::new(320., 240., tracks(2), model.video_aspect, None).unwrap();
         assert_eq!(compact.timeline.bottom, 240.);
         assert_eq!(compact.audio_slots, 0);
-        assert!(StudioLayout::new(300., 200., 0, model.video_aspect, None).is_none());
+        assert!(StudioLayout::new(300., 200., tracks(0), model.video_aspect, None).is_none());
     }
 
     #[test]
     fn portrait_uses_the_left_timeline_for_scenes_and_vertical_seeking() {
         let model = studio();
         for (width, height) in [(765., 720.), (1280., 720.), (405., 720.), (320., 240.)] {
-            let ui = StudioLayout::new(width, height, 2, 9. / 16., None).unwrap();
+            let ui = StudioLayout::new(width, height, tracks(2), 9. / 16., None).unwrap();
             let track = ui.tracks();
             let (film, scenes, audio) = ui.portrait_columns();
             assert!(ui.portrait);
@@ -1999,11 +2108,15 @@ mod tests {
             }
         }
         assert!(
-            !StudioLayout::new(405., 720., 2, 16. / 9., None)
+            !StudioLayout::new(405., 720., tracks(2), 16. / 9., None)
                 .unwrap()
                 .portrait
         );
-        assert!(!StudioLayout::new(405., 720., 2, 1., None).unwrap().portrait);
+        assert!(
+            !StudioLayout::new(405., 720., tracks(2), 1., None)
+                .unwrap()
+                .portrait
+        );
     }
 
     #[test]

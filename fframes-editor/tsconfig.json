@@ -8,7 +8,10 @@
     "moduleResolution": "node",
     "baseUrl": "./",
     "paths": {
-      "src": ["src"]
+      "src": ["src"],
+      "@openai/apps-sdk-ui/components/Icon": [
+        "node_modules/@openai/apps-sdk-ui/dist/types/components/Icon"
+      ]
     }
   }
 }

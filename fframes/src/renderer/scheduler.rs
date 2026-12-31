@@ -203,11 +203,6 @@ impl FrameScheduler {
         self.workers
     }
 
-    /// Number of segments the video is encoded in.
-    pub(super) fn segments(&self) -> usize {
-        self.segments.count
-    }
-
     /// Number of workers with a run of segments of their own.
     pub(super) fn initial_runs(&self) -> usize {
         self.slots.len().min(self.segments.count)

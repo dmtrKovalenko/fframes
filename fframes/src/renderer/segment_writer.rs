@@ -9,22 +9,10 @@ use super::FFramesLogger;
 use super::concatenator::AvPacketAutoFree;
 use super::encoder::{Encoder, EncoderOutput};
 use super::frame_export::{EncoderInput, RgbaFrameConverter, VideoEncoderInfo, VideoFrame};
-use super::get_thread_count;
 use super::renderer_error::{RenderEncodingError, RenderEncodingResult};
-use super::scheduler::{FrameClaim, FrameScheduler};
+use super::scheduler::FrameClaim;
 use crate::RenderOptions;
 use crate::ffmpeg_sys_fframes::AVPixelFormat;
-
-/// How many columns of tiles libvpx splits a VP9 frame into: a power of two up to 64, and
-/// every tile is at least 256 pixels wide.
-fn vp9_tile_columns(width: i32) -> usize {
-    let tiles = (width.max(1) as usize).next_multiple_of(64) / 256;
-    1 << tiles.clamp(1, 64).ilog2()
-}
-
-fn segment_threads(threads: usize, segments: usize, tile_columns: usize) -> i32 {
-    (threads / segments.max(1)).clamp(1, tile_columns) as i32
-}
 
 struct Segment {
     encoder: Encoder,
@@ -134,10 +122,6 @@ pub struct SegmentWriter<'a, 'o, 'm> {
     input: EncoderInput,
     /// The encoder is a session on a shared device, see [`Encoders`].
     is_hardware_encoder: bool,
-    /// The tile columns of VP9, which encode in parallel. 1 for other encoders.
-    tile_columns: usize,
-    /// Segments that encode at once and all segments, see [`Self::with_scheduler`].
-    segments: Option<(usize, usize)>,
     open: Mutex<HashMap<usize, SegmentSlot>>,
     finished: Mutex<BTreeMap<usize, SegmentOutput>>,
     encoders: Mutex<Encoders>,
@@ -163,38 +147,15 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
             logger,
             input: EncoderInput::for_options(&render_options.video_encoder_options),
             is_hardware_encoder: false,
-            tile_columns: 1,
-            segments: None,
             open: Mutex::new(HashMap::new()),
             finished: Mutex::default(),
             encoders: Mutex::new(Encoders::default()),
             encoder_released: Condvar::new(),
         };
-        if let Ok(encoder) = writer.encoder_info() {
-            writer.is_hardware_encoder = encoder.is_hardware();
-            if encoder.name() == "libvpx-vp9" {
-                writer.tile_columns = vp9_tile_columns(width);
-            }
-        }
+        writer.is_hardware_encoder = writer
+            .encoder_info()
+            .is_ok_and(|encoder| encoder.is_hardware());
         writer
-    }
-
-    /// Lets the segments of `scheduler` share the threads of the machine.
-    #[must_use]
-    pub fn with_scheduler(mut self, scheduler: &FrameScheduler) -> Self {
-        self.segments = Some((scheduler.initial_runs(), scheduler.segments()));
-        self
-    }
-
-    /// The threads for the encoder of the next segment. Many segments keep every core busy
-    /// with one thread each. A short video, or the last segments of a long one, leave cores
-    /// idle that VP9 can use for its tiles. Threads do not change what it encodes.
-    fn encoder_threads(&self) -> i32 {
-        let Some((at_once, total)) = self.segments.filter(|_| self.tile_columns > 1) else {
-            return 1;
-        };
-        let left = total.saturating_sub(self.finished.lock().unwrap().len());
-        segment_threads(get_thread_count(), at_once.min(left), self.tile_columns)
     }
 
     /// Opens the encoders for the frames a backend negotiated, see [`Self::encoder_info`].
@@ -374,7 +335,6 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
                 &self.segment_path(id),
                 self.render_options,
                 &self.input,
-                self.encoder_threads(),
                 self.logger,
             )
         }
@@ -510,22 +470,6 @@ mod tests {
     use super::*;
     use crate::FFramesLoggerVariant;
     use crate::renderer::fframes_logger::make_logger;
-
-    #[test]
-    fn vp9_segments_share_the_threads_of_the_machine() {
-        assert_eq!(
-            [426, 640, 1280, 1920, 3840].map(vp9_tile_columns),
-            [1, 2, 4, 4, 8]
-        );
-        // A long video has a segment for every core.
-        assert_eq!(segment_threads(16, 16, 4), 1);
-        assert_eq!(segment_threads(16, 24, 4), 1);
-        // Fewer segments get more threads, up to one for every tile.
-        assert_eq!(segment_threads(16, 5, 4), 3);
-        assert_eq!(segment_threads(16, 1, 4), 4);
-        assert_eq!(segment_threads(2, 1, 4), 2);
-        assert_eq!(segment_threads(1, 1, 4), 1);
-    }
 
     #[test]
     fn short_hardware_segments_must_be_replaced_before_joining() {

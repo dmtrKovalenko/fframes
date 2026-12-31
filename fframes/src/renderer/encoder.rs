@@ -184,8 +184,6 @@ pub struct EncoderOptions<'a> {
     ///
     /// Intermediate segments encode in parallel and default to one codec thread each.
     /// Override this with `("threads", "N")`, or `("threads", "0")` for automatic sizing.
-    /// libvpx-vp9 segments share the threads of the machine when there are fewer segments
-    /// than threads. The encoded video is the same with any number of threads.
     /// On the CPU backend, eight or more concurrent libx265 encoders also default
     /// to four row workers per encoder. An explicit `threads` or `x265-params`
     /// setting for the pool takes precedence.
@@ -356,15 +354,13 @@ impl Encoder {
                 filename,
                 render_options,
                 &EncoderInput::for_options(&render_options.video_encoder_options),
-                1,
                 logger,
             )
         }
     }
 
     /// Like [`Self::new`] with the video encoder opened for the frames a rendering backend
-    /// negotiated (`FFramesRenderBackend::negotiate_encoder_input`). An intermediate chunk
-    /// is encoded with `segment_threads`.
+    /// negotiated (`FFramesRenderBackend::negotiate_encoder_input`).
     #[allow(clippy::too_many_arguments)]
     pub unsafe fn new_with_input(
         output: EncoderOutput,
@@ -374,7 +370,6 @@ impl Encoder {
         filename: &Path,
         render_options: &RenderOptions,
         input: &EncoderInput,
-        segment_threads: i32,
         logger: &Arc<dyn FFramesLogger>,
     ) -> RenderEncodingResult<Self> {
         crate::media::libav_log::install();
@@ -405,11 +400,7 @@ impl Encoder {
                 input,
                 // Segments already encode in parallel. Letting each encoder auto-size
                 // its own thread pool multiplies both threads and buffered frames.
-                if matches!(output, EncoderOutput::IntermediateChunk) {
-                    segment_threads
-                } else {
-                    0
-                },
+                i32::from(matches!(output, EncoderOutput::IntermediateChunk)),
             )
             .inspect_err(|_| avformat_free_context(oc))?;
             if logger.should_dump_format_info() || av_log_get_level() >= AV_LOG_INFO {
@@ -458,7 +449,7 @@ impl Encoder {
         }
     }
 
-    pub unsafe fn send_customizable_frame_packet<F: Fn(*mut AVPacket) -> i32>(
+    pub unsafe fn send_customizable_frame_packet<F: FnMut(*mut AVPacket) -> i32>(
         &self,
         stream: &stream::Stream,
         EncoderFrame {
@@ -471,11 +462,11 @@ impl Encoder {
         unsafe { Self::send_raw_frame(stream, *frame, *packet, customize_frame) }
     }
 
-    unsafe fn send_raw_frame<F: Fn(*mut AVPacket) -> i32>(
+    unsafe fn send_raw_frame<F: FnMut(*mut AVPacket) -> i32>(
         stream: &stream::Stream,
         frame: *mut AVFrame,
         packet: *mut AVPacket,
-        customize_frame: F,
+        mut customize_frame: F,
     ) -> RenderEncodingResult<()> {
         unsafe {
             if matches!(stream.variant, stream::StreamVariant::Video) {
@@ -522,24 +513,28 @@ impl Encoder {
         }
     }
 
+    /// Writes a packet whose timestamps are still in the encoder's time base.
+    pub(super) unsafe fn write_packet(&self, stream: &Stream, packet: *mut AVPacket) -> i32 {
+        unsafe {
+            // Some video encoders omit the duration. Even the last frame
+            // needs one tick or an MP4 edit list can discard that picture.
+            if matches!(stream.variant, stream::StreamVariant::Video) && (*packet).duration == 0 {
+                (*packet).duration = 1;
+            }
+            av_packet_rescale_ts(packet, (*stream.enc).time_base, (*stream.st).time_base);
+            (*packet).stream_index = (*stream.st).index;
+            av_interleaved_write_frame(self.oc, packet)
+        }
+    }
+
     pub unsafe fn send_frame(
         &self,
         stream: &stream::Stream,
         frame: &EncoderFrame,
     ) -> RenderEncodingResult<()> {
         unsafe {
-            let oc = self.oc;
-
             self.send_customizable_frame_packet(stream, frame, |packet| {
-                // Encoders may omit duration; video frames use a 1/fps time base.
-                if matches!(stream.variant, stream::StreamVariant::Video) && (*packet).duration == 0
-                {
-                    (*packet).duration = 1;
-                }
-                av_packet_rescale_ts(packet, (*stream.enc).time_base, (*stream.st).time_base);
-
-                (*packet).stream_index = (*stream.st).index;
-                av_interleaved_write_frame(oc, packet)
+                self.write_packet(stream, packet)
             })
         }
     }
@@ -554,20 +549,10 @@ impl Encoder {
     ) -> RenderEncodingResult<()> {
         unsafe {
             let stream = &self.video_stream;
-            let oc = self.oc;
             (*frame.as_ptr()).pts = pts;
 
             Self::send_raw_frame(stream, frame.as_ptr(), packet, |packet| {
-                // VideoToolbox can return packets without a duration. Our video time
-                // base is one frame, including the final packet: otherwise MP4 can
-                // end its edit list at that frame's PTS and discard the last picture.
-                if (*packet).duration == 0 {
-                    (*packet).duration = 1;
-                }
-                av_packet_rescale_ts(packet, (*stream.enc).time_base, (*stream.st).time_base);
-
-                (*packet).stream_index = (*stream.st).index;
-                av_interleaved_write_frame(oc, packet)
+                self.write_packet(stream, packet)
             })
         }
     }
@@ -601,13 +586,7 @@ impl Encoder {
                     });
                 }
 
-                if matches!(stream.variant, stream::StreamVariant::Video) && (*packet).duration == 0
-                {
-                    (*packet).duration = 1;
-                }
-                av_packet_rescale_ts(packet, (*stream.enc).time_base, (*stream.st).time_base);
-                (*packet).stream_index = (*stream.st).index;
-                let status = av_interleaved_write_frame(self.oc, packet);
+                let status = self.write_packet(stream, packet);
                 if status < 0 {
                     break Err(renderer_error::RenderEncodingError::CantWriteFrame(
                         av_error_to_string(status),

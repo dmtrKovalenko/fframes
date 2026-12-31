@@ -20,7 +20,6 @@ syn = { version = "2.0.98", features = [
   "proc-macro",
 ] }
 bytemuck = "1.21.0"
-base64 = "0.22.1"
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 fframes-media.workspace = true

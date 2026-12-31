@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Arm</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module">
+      import init, { create_wasm_bridge } from "./editor-bridge/pkg";
+      import { renderEditor } from "@fframes/editor";
+      import "@fframes/editor/dist/fframes-editor.css";
+
+      const files = import.meta.glob("../dynamic_media/*.wav", {
+        query: "?url",
+        import: "default",
+        eager: true,
+      });
+      init().then(() => {
+        const bridge = create_wasm_bridge(Object.keys(files).length > 0);
+        renderEditor(bridge, { title: "Arm", dynamicMediaFolder: files });
+      });
+    </script>
+  </body>
+</html>

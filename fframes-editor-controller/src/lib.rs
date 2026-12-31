@@ -10,6 +10,18 @@ pub use fframes;
 pub use lazy_static;
 pub use wasm_editor::*;
 
+/// Wrap a finished result in a promise for the JavaScript bridge.
+#[doc(hidden)]
+pub fn settled(
+    result: Result<video_metadata::VideoMetadata, wasm_bindgen::JsValue>,
+) -> wasm_bindgen::JsValue {
+    match result {
+        Ok(metadata) => js_sys::Promise::resolve(&wasm_bindgen::JsValue::from(metadata)),
+        Err(error) => js_sys::Promise::reject(&error),
+    }
+    .into()
+}
+
 pub mod prelude {
     pub use crate::video_metadata::VideoMetadata;
     pub use crate::wasm_audio;

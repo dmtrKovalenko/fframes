@@ -184,8 +184,7 @@ pub(super) fn default_codec_options(
             ("x265-params", "log-level=none"),
         ]),
         // libvpx is tuned for size by default. Without a bitrate or `crf` it uses CRF 32.
-        // Its threads depend on the render, see `SegmentWriter::encoder_threads`.
-        "libvpx-vp9" => Some(&[("deadline", "realtime")]),
+        "libvpx-vp9" => Some(&[("deadline", "realtime"), ("cpu-used", "5")]),
         _ => None,
     }
 }
