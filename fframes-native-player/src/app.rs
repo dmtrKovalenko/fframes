@@ -1046,6 +1046,9 @@ impl ApplicationHandler<FrameReady> for App<'_> {
             Err(err) => return self.fail(event_loop, err),
         }
 
+        if let Err(err) = self.review.open_archive() {
+            return self.fail(event_loop, err);
+        }
         self.window = Some(window);
         self.needs_redraw = true;
     }
