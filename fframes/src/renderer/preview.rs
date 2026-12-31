@@ -1002,6 +1002,13 @@ mod batch_tests {
             previewer.timeline().resolve_range("0.5s..1s").unwrap(),
             10..20
         );
+        #[cfg(feature = "cli")]
+        {
+            let fps = options.fps(Changing::FPS).unwrap();
+            let index = FFramesRendererRuntime::timeline_index(&video, &options, fps).unwrap();
+            assert_eq!(index.resolve_range("0.5s..1s").unwrap(), 10..20);
+            assert_eq!(index.full_range(), previewer.timeline().full_range());
+        }
 
         let zero = RenderOptions {
             override_fps: Some(0),
