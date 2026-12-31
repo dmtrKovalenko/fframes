@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use usvgr::svgtree::SvgAttributeValue;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
 pub enum FontVariant {
@@ -8,13 +9,35 @@ pub enum FontVariant {
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
 pub enum FontStyle {
-    /// A face that is neither italic not obliqued.
+    /// A face that is neither italic nor oblique.
     #[default]
     Normal,
     /// A form that is generally cursive in nature.
     Italic,
     /// A typically-sloped version of the regular face.
     Oblique,
+}
+
+impl FontStyle {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Italic => "italic",
+            Self::Oblique => "oblique",
+        }
+    }
+}
+
+impl std::fmt::Display for FontStyle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl From<FontStyle> for SvgAttributeValue<'_> {
+    fn from(style: FontStyle) -> Self {
+        style.as_str().into()
+    }
 }
 
 impl From<ttf_parser::Style> for FontStyle {
@@ -41,9 +64,9 @@ pub enum FontStretch {
     UltraExpanded,
 }
 
-impl std::fmt::Display for FontStretch {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
+impl FontStretch {
+    fn as_str(&self) -> &'static str {
+        match self {
             FontStretch::UltraCondensed => "ultra-condensed",
             FontStretch::ExtraCondensed => "extra-condensed",
             FontStretch::Condensed => "condensed",
@@ -53,7 +76,19 @@ impl std::fmt::Display for FontStretch {
             FontStretch::Expanded => "expanded",
             FontStretch::ExtraExpanded => "extra-expanded",
             FontStretch::UltraExpanded => "ultra-expanded",
-        })
+        }
+    }
+}
+
+impl std::fmt::Display for FontStretch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl From<FontStretch> for SvgAttributeValue<'_> {
+    fn from(stretch: FontStretch) -> Self {
+        stretch.as_str().into()
     }
 }
 

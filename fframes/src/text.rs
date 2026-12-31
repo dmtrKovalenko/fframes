@@ -20,27 +20,23 @@ pub enum TextAlign {
 }
 
 #[derive(Debug, Clone, Copy, Hash)]
-/// Define a query that will resolve a font from the provided media source.
-/// The values from the struct could be passed directly to the `<text>` element attributes like:
+/// A font to measure and draw. Pass the same query to `svgr!` attributes
+/// to draw labels with the face used for measurement.
 ///
-/// ```no_run
+/// ```rust
+/// use fframes::{FontQuery, FontStyle, svgr};
+///
 /// let font = FontQuery {
-///    family: "Arial",
-///    size: 16,
-///    weight: 700,
-///    ..Default::default()
-/// }
-///
-/// svgr!(
-///  <text
-///     font-size={font.size}
-///     height={font.height}
-///     font-family={font.family}
-///     font-style={font.style}
-///     font-weight={font.weight}
-///     font-stretch={font.stretch}
-///  > "Hello world!" </text>
-/// )
+///     family: "Arial",
+///     size: 16,
+///     weight: 700,
+///     style: FontStyle::Italic,
+///     ..Default::default()
+/// };
+/// let label = svgr!(
+///     <text font-size={font.size} font-family={font.family} font-style={font.style}
+///           font-weight={font.weight} font-stretch={font.stretch}>"Hello world!"</text>
+/// );
 /// ```
 pub struct FontQuery<'a> {
     pub family: &'a str,
@@ -80,7 +76,8 @@ pub struct BreakLinesOpts<
     TX: Into<SvgAttributeValue<'a>> + Hash + Default,
     TY: Into<SvgAttributeValue<'a>> + Hash + Default,
 > {
-    /// The font family to use for the text.
+    /// The font to measure and draw. Its style and stretch override inherited
+    /// group attributes, including when the query uses the default `normal`.
     pub font: FontQuery<'a>,
     pub width: usize,
     /// Similar to css `line-height` property where 1.0 is the line height of the selected font
@@ -132,6 +129,7 @@ where
             fill,
             dominant_baseline,
             text_anchor,
+            opacity,
             ..
         } = self;
 
@@ -143,7 +141,9 @@ where
             font-size={font.size}
             font-family={font.family}
             font-weight={font.weight}
-            font-stretch={font.stretch.to_string()}
+            font-style={font.style}
+            font-stretch={font.stretch}
+            opacity={opacity}
             dominant-baseline={dominant_baseline}
             text-anchor={text_anchor}
           >
@@ -264,6 +264,8 @@ impl WrappedTextStructure {
                 font-size={font.size}
                 font-family={font.family}
                 font-weight={font.weight}
+                font-style={font.style}
+                font-stretch={font.stretch}
                 dominant-baseline={dominant_baseline}
                 text-anchor={text_anchor}
                 opacity={opacity}
