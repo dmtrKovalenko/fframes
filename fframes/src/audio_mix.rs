@@ -151,7 +151,9 @@ impl SincResampler {
             let index = base + j as isize - self.half as isize + 1;
             if index >= 0 && (index as usize) < samples.len() {
                 let coef = row0[j] + (row1[j] - row0[j]) * w;
-                acc += samples[index as usize] * coef;
+                let sample = samples[index as usize];
+                let sample = if sample.is_finite() { sample } else { 0. };
+                acc += sample * coef;
             }
         }
         acc
@@ -264,6 +266,7 @@ fn read_sample(resampler: Option<&SincResampler>, channel: &[f32], position: f64
         None => channel
             .get(position.round() as usize)
             .copied()
+            .filter(|sample| sample.is_finite())
             .unwrap_or(0.),
         Some(resampler) => resampler.sample(channel, position),
     }
@@ -373,6 +376,9 @@ fn duck_db(voices: &[Range<f64>], ducking: &Ducking, n: f64, sample_rate: f64) -
 
 /// Mixes the resolved audio map block by block. Blocks are expected in order (the limiter is
 /// stateful); jumping elsewhere resets the limiter.
+///
+/// Before resampling and effects, the mixer replaces each non-finite source sample
+/// (NaN or infinity) with silence in its channel. It accepts finite samples above full scale.
 pub struct AudioMixer<'m> {
     tracks: Vec<PreparedTrack<'m>>,
     sample_rate: usize,
@@ -800,6 +806,53 @@ mod tests {
             limiter: None,
             declick: false,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn non_finite_samples_do_not_mask_other_channels_or_tracks() {
+        let stereo = AudioData::Preloaded(crate::media::PreloadedAudioData {
+            samples: Cow::Owned(vec![1.25, f32::NAN, f32::INFINITY, f32::NEG_INFINITY]),
+            right: Some(Cow::Owned(vec![f32::NAN, -1.5, 0.25, 0.5])),
+            sample_rate: RATE as u32,
+        });
+        let media = Media(HashMap::from([
+            ("stereo".into(), stereo),
+            ("bed".into(), audio(vec![0.125; 4], RATE as u32)),
+        ]));
+        let map = resolve(
+            AudioMap::from([("stereo", Second(0.)..Eof), ("bed", Second(0.)..Eof)]),
+            &media,
+        );
+        let mut mixer = AudioMixer::new(Some(&map), Some(&media), RATE, 0..4, 4, no_master());
+        let (left, right) = mixer.render_all();
+        assert_eq!(left, [1.375, 0.125, 0.125, 0.125]);
+        assert_eq!(right, [0.125, -1.375, 0.375, 0.625]);
+    }
+
+    #[test]
+    fn non_finite_samples_are_silent_before_resampling_and_filtering() {
+        let mix = |sample| {
+            let mut samples = vec![0.25; 64];
+            samples[12] = sample;
+            let media = Media(HashMap::from([("tone".into(), audio(samples, 48000))]));
+            let map = resolve(
+                AudioMap::from([AudioTrack::new("tone", Second(0.)..Eof).highpass(80.)]),
+                &media,
+            );
+            AudioMixer::new(
+                Some(&map),
+                Some(&media),
+                RATE,
+                0..64,
+                64,
+                AudioMixOptions::default(),
+            )
+            .render_all()
+        };
+        let expected = mix(0.);
+        for sample in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(mix(sample), expected);
         }
     }
 
