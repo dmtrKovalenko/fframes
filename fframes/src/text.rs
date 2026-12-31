@@ -36,9 +36,9 @@ pub enum TextAlign {
 ///     font-size={font.size}
 ///     height={font.height}
 ///     font-family={font.family}
-///     font-style={font.style}
+///     font-style={font.style.to_string()}
 ///     font-weight={font.weight}
-///     font-stretch={font.stretch}
+///     font-stretch={font.stretch.to_string()}
 ///  > "Hello world!" </text>
 /// )
 /// ```
@@ -132,10 +132,11 @@ where
             fill,
             dominant_baseline,
             text_anchor,
+            opacity,
             ..
         } = self;
 
-        svgr!(
+        let text = svgr!(
           <text
             x={x.into()}
             y={y.into()}
@@ -146,10 +147,12 @@ where
             font-stretch={font.stretch.to_string()}
             dominant-baseline={dominant_baseline}
             text-anchor={text_anchor}
+            opacity={opacity}
           >
              {children}
           </text>
-        )
+        );
+        with_font_face(font, text)
     }
 }
 
@@ -219,6 +222,19 @@ impl TextCache {
     }
 }
 
+/// Draws `text` with the style and stretch it was measured with. A normal font adds nothing,
+/// so the text still inherits these attributes from its parents.
+fn with_font_face<'a>(font: FontQuery<'a>, text: Svgr<'a>) -> Svgr<'a> {
+    if font.style == FontStyle::Normal && font.stretch == FontStretch::Normal {
+        return text;
+    }
+    svgr!(
+        <g font-style={font.style.to_string()} font-stretch={font.stretch.to_string()}>
+            {text}
+        </g>
+    )
+}
+
 #[derive(Debug, Clone)]
 pub struct WrappedTextLine {
     pub words: Vec<String>,
@@ -255,7 +271,7 @@ impl WrappedTextStructure {
         let svgr_x: SvgAttributeValue = x.into();
         let svgr_y: SvgAttributeValue = y.into();
 
-        svgr_macro::svgr! {
+        let text = svgr_macro::svgr! {
             <text
                 id={self.hash}
                 x={svgr_x.clone()}
@@ -281,7 +297,8 @@ impl WrappedTextStructure {
                         }
                     }).collect::<Svgr>()}
             </text>
-        }
+        };
+        with_font_face(font, text)
     }
 
     pub fn occupied_height(&self) -> usize {
@@ -530,12 +547,10 @@ pub struct EstimateTextWidthOptions<'a> {
 
 /// Estimates the width of the text in pixels.
 /// Returns `None` if the font is not resolved.
-///
-/// **Important! font**
-pub fn estimate_text_width<'a>(
-    ctx: &FFramesContext<'a, '_>,
-    text: &'a str,
-    options: EstimateTextWidthOptions<'a>,
+pub fn estimate_text_width(
+    ctx: &FFramesContext<'_, '_>,
+    text: &str,
+    options: EstimateTextWidthOptions<'_>,
 ) -> Option<usize> {
     let font_query = FontQuery {
         family: options.font_family,

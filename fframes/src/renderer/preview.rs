@@ -293,24 +293,19 @@ impl Serialize for ReportedDiagnostic {
             diagnostic: &'a Diagnostic,
         }
 
-        // Keep the message already supplied by the flattened diagnostic. Sending
-        // both makes strict readers reject an otherwise useful frame report.
-        let message = match &self.diagnostic {
+        // These bring the same field, and strict readers reject a duplicate one.
+        let has_message = matches!(
+            self.diagnostic,
             Diagnostic::CaptionError { .. }
-            | Diagnostic::MissingFont { .. }
-            | Diagnostic::MissingGlyph { .. }
-            | Diagnostic::RendererWarning { .. }
-            | Diagnostic::Panic { .. } => None,
-            Diagnostic::MissingMedia { .. }
-            | Diagnostic::TextClipped { .. }
-            | Diagnostic::TextOffCanvas { .. }
-            | Diagnostic::InvalidTransform { .. }
-            | Diagnostic::EmptyFrame => Some(self.message.as_str()),
-        };
+                | Diagnostic::MissingFont { .. }
+                | Diagnostic::MissingGlyph { .. }
+                | Diagnostic::RendererWarning { .. }
+                | Diagnostic::Panic { .. }
+        );
         Report {
             severity: self.severity,
             key: &self.key,
-            message,
+            message: (!has_message).then_some(self.message.as_str()),
             diagnostic: &self.diagnostic,
         }
         .serialize(serializer)
@@ -801,20 +796,21 @@ impl<'p, 'media: 'p, TVideo: Video> Conversion<'p, 'media, TVideo> {
                 self.ctx.duration_in_frames
             )));
         }
-        let svgr = self.svgr_images.enter(&self.options, self.font_db, || {
-            super::render_frame_guarded(
-                self.video,
-                Frame::__internal_make_for_renderer(
-                    frame,
-                    frame,
-                    self.ctx.time_base.fps,
-                    worker.text_cache.clone(),
-                    worker.decoders.clone(),
-                ),
-                &self.ctx,
-            )
-        })?;
-        Ok(svgr.into_svg_tree(&self.options, &mut worker.converter_cache, self.font_db)?)
+        self.svgr_images
+            .enter_frame(&self.options, self.font_db, || {
+                let svgr = super::render_frame_guarded(
+                    self.video,
+                    Frame::__internal_make_for_renderer(
+                        frame,
+                        frame,
+                        self.ctx.time_base.fps,
+                        worker.text_cache.clone(),
+                        worker.decoders.clone(),
+                    ),
+                    &self.ctx,
+                )?;
+                Ok(svgr.into_svg_tree(&self.options, &mut worker.converter_cache, self.font_db)?)
+            })
     }
 }
 

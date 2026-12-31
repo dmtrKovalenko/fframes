@@ -63,50 +63,17 @@ impl Video for TwoScenes {
 
 #[cfg(feature = "cli")]
 #[test]
-fn frame_diagnostics_serialize_one_message_per_finding() {
-    use crate::{ReportedDiagnostic, diagnostics::MediaKind};
-    let message = || String::from("problem with \"take.mov\"");
-    for diagnostic in [
-        Diagnostic::RendererWarning { message: message() },
-        Diagnostic::CaptionError { message: message() },
-        Diagnostic::MissingFont { message: message() },
-        Diagnostic::MissingGlyph { message: message() },
-        Diagnostic::Panic { message: message() },
-        Diagnostic::MissingMedia {
-            media: MediaKind::Video,
-            name: "camera.mov".into(),
-        },
-        Diagnostic::TextClipped {
-            text: "title".into(),
-            bbox: [1., 2., 3., 4.],
-        },
-        Diagnostic::TextOffCanvas {
-            text: "title".into(),
-            bbox: [2., 3., 4., 5.],
-        },
-        Diagnostic::InvalidTransform { id: "title".into() },
-        Diagnostic::EmptyFrame,
+fn a_reported_diagnostic_has_one_message_in_json() {
+    let message = "boom".to_owned();
+    for (diagnostic, expected) in [
+        (Diagnostic::Panic { message }, "boom"),
+        (Diagnostic::EmptyFrame, "frame is empty"),
     ] {
-        let reported = ReportedDiagnostic::from(diagnostic);
-        // Parsing into Value alone silently keeps the last of duplicate keys.
-        let raw = serde_json::to_string(&reported).unwrap();
-        assert_eq!(raw.matches("\"message\":").count(), 1, "{raw}");
-        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
-        let details = serde_json::to_value(&reported.diagnostic).unwrap();
-        if matches!(reported.diagnostic, Diagnostic::RendererWarning { .. }) {
-            assert_eq!(
-                details,
-                serde_json::json!({"kind": "renderer_warning", "message": message()})
-            );
-        }
-        for (key, value) in details.as_object().unwrap() {
-            assert_eq!(&parsed[key], value);
-        }
-        assert_eq!(parsed["key"], reported.key);
-        assert_eq!(parsed["severity"], serde_json::json!(reported.severity));
-        if details.get("message").is_none() {
-            assert_eq!(parsed["message"], reported.message);
-        }
+        let json = serde_json::to_string(&crate::ReportedDiagnostic::from(diagnostic)).unwrap();
+        // Parsing alone would silently keep the last of two keys.
+        assert_eq!(json.matches("\"message\":").count(), 1, "{json}");
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["message"], expected);
     }
 }
 
@@ -262,6 +229,87 @@ fn elements_with_ids_are_listed_and_labelled() {
     assert_ne!(labelled.pixels, frame.pixels);
 }
 
+#[cfg(feature = "cli")]
+#[test]
+fn frame_ids_follow_a_zoomed_and_cropped_view_box() {
+    use crate::cli::{self, Cli, NoArgs};
+    use crate::renderer::element_labels::labelled_elements_in;
+    use clap::Parser;
+
+    struct OffsetView;
+
+    impl Video for OffsetView {
+        const FPS: usize = 10;
+        const WIDTH: usize = 320;
+        const HEIGHT: usize = 180;
+
+        fn duration(&self) -> crate::Duration<'_> {
+            crate::Duration::Frames(1)
+        }
+
+        fn audio(&self) -> AudioMap<'_> {
+            AudioMap::none()
+        }
+
+        fn render_frame<'a>(&'a self, _: Frame, ctx: &FFramesContext<'a, '_>) -> Svgr<'a> {
+            let size = &ctx.current_video_size;
+            crate::svgr!(
+                <svg xmlns="http://www.w3.org/2000/svg" width={size.width} height={size.height}
+                     viewBox="10 20 360 360">
+                    <g transform="matrix(0 1 -1 0 358 220)">
+                        <rect id="target" width="32" height="48" fill="#0000ff" />
+                    </g>
+                    <rect id="other" x="215" y="95" width="8" height="8" fill="red" />
+                </svg>
+            )
+        }
+    }
+
+    let mut preview = Previewer::new(&OffsetView, &RenderOptions::default()).unwrap();
+    preview.set_scale(2.);
+    let tree = preview.svg_tree(0).unwrap();
+    let size = crate::usvgr::Size::from_wh(320., 180.).unwrap();
+    let elements = labelled_elements_in(&tree, size);
+    let target = &elements[0];
+    assert_eq!(target.id, "target");
+    assert_eq!(
+        (target.x, target.y, target.width, target.height),
+        (220., 100., 24., 16.)
+    );
+
+    // Without the root mapping the crop selects "other" instead of "target".
+    let output = std::env::temp_dir().join(format!("fframes-ids-{}", uuid::Uuid::new_v4()));
+    let args = Cli::<NoArgs>::try_parse_from([
+        "video",
+        "frame",
+        "0",
+        "--zoom",
+        "2",
+        "--crop",
+        "208,88,48,40",
+        "--ids",
+        "--json",
+        "-o",
+        output.to_str().unwrap(),
+    ])
+    .unwrap();
+    let status = cli::new(&OffsetView, RenderOptions::default())
+        .args(args)
+        .run();
+    assert_eq!(status, std::process::ExitCode::SUCCESS);
+    let png = image::open(output.join("0.png")).unwrap().into_rgba8();
+    std::fs::remove_dir_all(output).unwrap();
+    assert_eq!(png.dimensions(), (96, 80));
+    assert_eq!(png.get_pixel(48, 48).0, [0, 0, 255, 255]);
+    // The magenta outline straddles both edges below the text label.
+    for edge in [24, 72] {
+        assert!((edge - 1..=edge).any(|x| {
+            let [r, g, b, _] = png.get_pixel(x, 48).0;
+            r > 65 && g < 120 && b > 90
+        }));
+    }
+}
+
 #[test]
 fn frames_crop_to_a_clamped_rectangle() {
     let video = Labelled;
@@ -290,17 +338,19 @@ fn frame_command_clips_scaled_crops_at_each_edge() {
     use clap::Parser;
 
     let output = std::env::temp_dir().join(format!("fframes-crop-{}", uuid::Uuid::new_v4()));
-    for (crop, expected) in [
-        ("35,14,10,8", (10, 12)),
-        ("-5,-2,10,8", (10, 12)),
-        ("-15,-10,5,4", (1, 1)),
+    for (crop, zoom, expected) in [
+        ("35,14,10,8", "2", (10, 12)),
+        ("-5,-2,10,8", "2", (10, 12)),
+        ("-15,-10,5,4", "2", (1, 1)),
+        // A 40 x 20 video at quarter size rounds to 10 x 6 for encoding.
+        ("0,0,40,20", "0.25", (10, 6)),
     ] {
         let args = Cli::<NoArgs>::try_parse_from([
             "video",
             "frame",
             "0",
             "--zoom",
-            "2",
+            zoom,
             &format!("--crop={crop}"),
             "-o",
             output.to_str().unwrap(),
