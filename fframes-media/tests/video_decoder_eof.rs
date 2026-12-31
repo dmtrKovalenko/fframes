@@ -276,6 +276,87 @@ fn preview_decoders_serve_recent_frames_out_of_order_without_seeking() {
 }
 
 #[test]
+fn seeking_before_an_open_gop_keyframe_matches_linear_decode() {
+    // Pictures 22 and 23 are presented before key picture 24 but stored after
+    // it. Starting at that key loses both pictures, and likewise at later GOPs.
+    check_open_gop("x264", 6, 24);
+    // With short GOPs even the second key picture can have a negative DTS.
+    check_open_gop("x264", 2, 3);
+    // Also exercise the HEVC output queue when the fixture encoder is installed.
+    let encoders = Command::new("ffmpeg").arg("-encoders").output().unwrap();
+    if String::from_utf8_lossy(&encoders.stdout).contains("libx265") {
+        check_open_gop("x265", 6, 24);
+    }
+}
+
+fn check_open_gop(encoder: &str, b_frames: usize, keyint: usize) {
+    use fframes_media::DecodeMode;
+
+    let dir = std::env::temp_dir().join(format!(
+        "fframes-open-gop-{}-{encoder}-{keyint}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let video = VideoFixture(dir);
+    let mut params = format!("keyint={keyint}:bframes={b_frames}:scenecut=0:open-gop=1:b-adapt=0");
+    if encoder == "x265" {
+        params.push_str(":ctu=16:pools=none:frame-threads=1:log-level=error");
+    }
+    let output = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=32x32:rate=24",
+            "-frames:v",
+            "97",
+            "-c:v",
+            &format!("lib{encoder}"),
+            &format!("-{encoder}-params"),
+            &params,
+        ])
+        .arg(video.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let decoder = || unsafe {
+        FFmpegDecoder::new_with_mode(&video.path(), 24, 1, DecodeMode::Software).unwrap()
+    };
+    let mut linear = decoder();
+    let expected: Vec<_> = (0..97)
+        .map(|index| {
+            let pixels = convert_frame(&mut linear, index, None);
+            (unsafe { linear.get_raw_frame().get_pts() }, pixels)
+        })
+        .collect();
+
+    // Cover a long forward jump, a backward seek and an explicit seek.
+    let mut seek = decoder();
+    for index in [70, 71, 72, 22, 23, 24, 46, 47, 48, 96, 95, 94, 1, 2, 3] {
+        let before = seek.seeks();
+        if matches!(index, 1 | 46 | 72 | 94..=96) {
+            unsafe { seek.seek_to_offset(index).unwrap() };
+        }
+        let pixels = convert_frame(&mut seek, index, None);
+        let pts = unsafe { seek.get_raw_frame().get_pts() };
+        let (want_pts, want_pixels) = &expected[index as usize];
+        assert_eq!(pts, *want_pts, "{encoder}, GOP {keyint}, frame {index}");
+        assert!(
+            pixels == *want_pixels,
+            "{encoder}, GOP {keyint}, frame {index}"
+        );
+        let max_seeks = if index % keyint as i64 == 0 { 1 } else { 2 };
+        assert!(seek.seeks() - before <= max_seeks);
+    }
+}
+
+#[test]
 fn a_frame_requested_again_at_another_size_is_converted_to_that_size() {
     let video = VideoFixture::new(0);
     let thumbnail = FrameConvertOptions {

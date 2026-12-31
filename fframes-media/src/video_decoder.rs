@@ -428,6 +428,8 @@ pub struct FFmpegDecoder {
     draining: bool,
     /// The target frame holds a frame decoded since the last seek.
     has_decoded_frame: bool,
+    /// The codec has been flushed and has not yet received a post-seek packet.
+    awaiting_seek_packet: bool,
     /// Frames received since the last seek, oldest first, at most `recent_capacity`.
     /// Workers that request frames out of order take one of these instead of seeking back.
     recent: VecDeque<*mut AVFrame>,
@@ -899,6 +901,7 @@ impl FFmpegDecoder {
                 last_pts: None,
                 draining: false,
                 has_decoded_frame: false,
+                awaiting_seek_packet: false,
                 recent: VecDeque::new(),
                 // Export workers own their decoders and read in order.
                 recent_capacity: if matches!(
@@ -1032,7 +1035,8 @@ impl FFmpegDecoder {
         }
     }
 
-    /// Seeks to the specified offset in the video stream (to the nearest keyframe)
+    /// Seeks to a keyframe for the specified offset. On open-GOP H.264 and
+    /// HEVC movies, decoding may need one earlier keyframe for leading pictures.
     /// # Safety
     /// Generally safe but uses libav functions
     pub unsafe fn seek_to_offset(&mut self, offset: i64) -> Result<()> {
@@ -1041,6 +1045,7 @@ impl FFmpegDecoder {
 
     unsafe fn seek_to_pts(&mut self, timestamp: i64) -> Result<()> {
         unsafe {
+            av_packet_unref(self.pkt);
             let ret = av_seek_frame(
                 self.fmt_ctx,
                 self.video_stream_info.stream_index,
@@ -1060,11 +1065,33 @@ impl FFmpegDecoder {
             self.last_pts = Some(timestamp);
             self.draining = false;
             self.has_decoded_frame = false;
+            self.awaiting_seek_packet = true;
             self.seeks += 1;
             self.forget_recent();
-            av_packet_unref(self.pkt);
 
             Ok(())
+        }
+    }
+
+    // MOV indexes packets by decode time. In an open GOP the key can decode
+    // before the target but be displayed after it. The intervening B pictures
+    // need references from the preceding GOP, so start just before that key.
+    unsafe fn open_gop_preroll(&self, target_pts: i64) -> Option<i64> {
+        let packet = unsafe { &*self.pkt };
+        if target_pts > 0
+            && packet.pts > target_pts
+            && packet.dts != AV_NOPTS_VALUE
+            && packet.dts <= target_pts
+            && packet.flags & (AV_PKT_FLAG_KEY | AV_PKT_FLAG_DISCARD) == AV_PKT_FLAG_KEY
+            && matches!(
+                unsafe { (*self.codec_ctx).codec_id },
+                AVCodecID::AV_CODEC_ID_H264 | AVCodecID::AV_CODEC_ID_HEVC
+            )
+            && unsafe { (*self.fmt_ctx).iformat == av_find_input_format(c"mov".as_ptr()) }
+        {
+            Some((packet.dts - 1).max(0))
+        } else {
+            None
         }
     }
 
@@ -1364,6 +1391,12 @@ impl FFmpegDecoder {
                 // Consume them before sending another packet (which could return EAGAIN).
                 let ret = avcodec_receive_frame(self.codec_ctx, self.recv_frame);
                 match ret {
+                    // FFmpeg 9.0's HEVC decoder can retain queued output across
+                    // a flush. Until we send a new packet this belongs to the old seek.
+                    0 if self.awaiting_seek_packet => {
+                        av_frame_unref(self.recv_frame);
+                        continue;
+                    }
                     0 => {
                         // AVI stores no presentation times, so use libav's estimate.
                         if (*self.recv_frame).pts == AV_NOPTS_VALUE {
@@ -1410,9 +1443,22 @@ impl FFmpegDecoder {
                 let read_result = loop {
                     av_packet_unref(self.pkt);
                     let ret = av_read_frame(self.fmt_ctx, self.pkt);
-                    if ret < 0 || (*self.pkt).stream_index == self.video_stream_info.stream_index {
+                    if ret < 0 {
                         break ret;
                     }
+                    if (*self.pkt).stream_index != self.video_stream_info.stream_index {
+                        continue;
+                    }
+                    if std::mem::take(&mut self.awaiting_seek_packet)
+                        && let Some(start) = self.open_gop_preroll(target_pts)
+                    {
+                        self.seek_to_pts(start)?;
+                        // Retry at most once, still decoding to the user's target.
+                        self.awaiting_seek_packet = false;
+                        self.last_pts = Some(target_pts);
+                        continue;
+                    }
+                    break ret;
                 };
                 if read_result < 0 && read_result != AVERROR_EOF {
                     av_packet_unref(self.pkt);
