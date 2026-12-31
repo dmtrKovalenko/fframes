@@ -129,20 +129,18 @@ static MISSING_MEDIA: Mutex<BTreeSet<(MediaKind, String)>> = Mutex::new(BTreeSet
 /// to the innermost collector.
 pub fn collect<R>(f: impl FnOnce() -> R) -> (R, Vec<Diagnostic>) {
     /// Puts the previous collector back, also when `f` panics.
-    struct Restore(Option<Option<Vec<Diagnostic>>>);
+    struct Restore(Option<Vec<Diagnostic>>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            if let Some(previous) = self.0.take() {
-                COLLECTOR.with(|c| *c.borrow_mut() = previous);
-            }
+            let previous = self.0.take();
+            COLLECTOR.with(|c| *c.borrow_mut() = previous);
         }
     }
 
     install_log_capture();
-    let mut restore = Restore(Some(COLLECTOR.with(|c| c.borrow_mut().replace(Vec::new()))));
+    let _restore = Restore(COLLECTOR.with(|c| c.borrow_mut().replace(Vec::new())));
     let result = f();
-    let previous = restore.0.take().flatten();
-    let collected = COLLECTOR.with(|c| std::mem::replace(&mut *c.borrow_mut(), previous));
+    let collected = COLLECTOR.with(|c| c.borrow_mut().take());
 
     (result, dedup(collected.unwrap_or_default()))
 }
