@@ -344,6 +344,18 @@ pub(crate) unsafe fn find_encoder(
     }
 }
 
+/// `prores_ks` takes frames with alpha for every profile, but only the 4444 ones store it.
+/// `c` is open: only then it has the profile, which can be automatic.
+unsafe fn discards_alpha(c: *const AVCodecContext, codec: *const AVCodec) -> bool {
+    unsafe {
+        encoder_name(codec) == "prores_ks"
+            && (*c).profile < AV_PROFILE_PRORES_4444
+            && av_pix_fmt_desc_get((*c).pix_fmt)
+                .as_ref()
+                .is_some_and(|format| format.flags & AV_PIX_FMT_FLAG_ALPHA as u64 != 0)
+    }
+}
+
 /// Configures the context of a video encoder for `input` and opens it.
 pub(super) unsafe fn open_video_encoder(
     c: *mut AVCodecContext,
@@ -451,7 +463,13 @@ pub(super) unsafe fn open_video_encoder(
             )
         });
 
-        open_encoder(c, codec, codec_options.unwrap_or(&[]))
+        open_encoder(c, codec, codec_options.unwrap_or(&[]))?;
+        if discards_alpha(c, codec) {
+            crate::log::warn!(
+                "this prores_ks profile discards the alpha channel, use the profile 4444 or 4444xq"
+            );
+        }
+        Ok(())
     }
 }
 
@@ -634,10 +652,39 @@ mod tests {
             let format = c"matroska".as_ptr();
             avformat_alloc_output_context2(&raw mut oc, std::ptr::null(), format, std::ptr::null());
             let input = EncoderInput::for_options(&options);
-            let mut stream = Stream::make_video(64, 48, EncoderRate::Integer(30), oc, &options, &input, 1).unwrap();
+            let mut stream =
+                Stream::make_video(64, 48, EncoderRate::Integer(30), oc, &options, &input, 1)
+                    .unwrap();
             assert_eq!((*stream.enc).codec_id, AVCodecID::AV_CODEC_ID_FFV1);
             stream.free();
             avformat_free_context(oc);
+        }
+    }
+
+    #[test]
+    fn only_prores_4444_keeps_alpha() {
+        for (profile, discards) in [("hq", true), ("auto", false), ("4444", false)] {
+            let options = EncoderOptions {
+                pixel_format: AVPixelFormat::AV_PIX_FMT_YUVA444P10LE,
+                codec_params: Some(&[("profile", profile)]),
+                ..Default::default()
+            };
+            let input = EncoderInput::for_options(&options);
+            unsafe {
+                let codec = avcodec_find_encoder_by_name(c"prores_ks".as_ptr());
+                let c = PendingCodec(avcodec_alloc_context3(codec));
+                open_video_encoder(
+                    c.0,
+                    codec,
+                    (64, 64, EncoderRate::Integer(24)),
+                    false,
+                    &options,
+                    &input,
+                    1,
+                )
+                .unwrap();
+                assert_eq!(discards_alpha(c.0, codec), discards, "{profile}");
+            }
         }
     }
 
