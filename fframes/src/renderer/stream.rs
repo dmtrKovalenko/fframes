@@ -204,6 +204,7 @@ pub(super) fn default_codec_options(
         ]),
         "libx265" => Some(&[
             ("preset", "ultrafast"),
+            ("flags", "+cgop"),
             ("tune", "animation"),
             ("crf", "23"),
             ("x265-params", "log-level=none"),

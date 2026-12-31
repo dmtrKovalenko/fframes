@@ -181,8 +181,14 @@ pub struct EncoderOptions<'a> {
     /// maximum quantizer difference between frames
     /// @default 4
     pub max_qdiff: i32,
-    /// Size of group of picture
-    /// @default 12
+    /// Maximum group of pictures (GOP) size in frames.
+    ///
+    /// The built-in `libx265` settings use closed GOPs so readers seeking just
+    /// before a keyframe can still reach the preceding frames. This can reduce
+    /// compression efficiency. Setting [`Self::codec_params`] replaces these
+    /// settings. Include `("flags", "+cgop")` to keep closed GOPs or
+    /// `("x265-params", "open-gop=1")` to request open GOPs.
+    /// @default 24
     pub gop_size: i32,
     /// The shortest part of the video encoded as a separate encoder run (see
     /// [`EncoderOptions::min_segment_frames`]). `None` keeps parts at most a second long so
@@ -941,5 +947,83 @@ mod tests {
         }
 
         std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[cfg(all(test, feature = "h265"))]
+mod hevc_tests {
+    use super::*;
+    use crate::{FFramesLoggerVariant, concatenator::AvPacketAutoFree, make_logger};
+
+    #[test]
+    fn default_x265_keyframes_have_no_leading_pictures() {
+        let path = std::env::temp_dir().join(format!("fframes-gop-{}.mp4", uuid::Uuid::new_v4()));
+        let options = RenderOptions {
+            video_encoder_options: EncoderOptions {
+                preferred_encoder: Some("libx265"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut packets = Vec::new();
+        unsafe {
+            {
+                let encoder = Encoder::new(
+                    EncoderOutput::IntermediateChunk,
+                    64,
+                    64,
+                    24,
+                    &path,
+                    &options,
+                    &make_logger(FFramesLoggerVariant::Silent),
+                )
+                .unwrap();
+                let stream = &encoder.video_stream;
+                assert_eq!((*stream.enc).codec_id, AVCodecID::AV_CODEC_ID_HEVC);
+                assert_ne!((*stream.enc).flags & AV_CODEC_FLAG_GLOBAL_HEADER as i32, 0);
+                let mut frame = EncoderFrame::new(stream).unwrap();
+                frame.fill_from_rgba_pixmap(&[128; 64 * 64 * 4]);
+                for pts in 0..48 {
+                    frame.set_pts(pts);
+                    encoder.send_frame(stream, &frame).unwrap();
+                }
+                encoder.flush_stream(stream).unwrap();
+            }
+            let filename = CString::new(path.to_str().unwrap()).unwrap();
+            let mut input = std::ptr::null_mut();
+            assert_eq!(
+                avformat_open_input(
+                    &raw mut input,
+                    filename.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null_mut()
+                ),
+                0
+            );
+            let mut packet = AvPacketAutoFree::new();
+            while av_read_frame(input, packet.get()) >= 0 {
+                let p = packet.get_mut();
+                packets.push((p.pts, p.flags & AV_PKT_FLAG_KEY != 0));
+                av_packet_unref(p);
+            }
+            avformat_close_input(&raw mut input);
+        }
+        std::fs::remove_file(path).unwrap();
+
+        // Seeking just before a keyframe can skip pictures decoded after it.
+        assert_eq!(packets.len(), 48);
+        let mut keyframes = 0;
+        let mut key_pts = 0;
+        for (pts, key) in packets {
+            if key {
+                keyframes += 1;
+                key_pts = pts;
+            }
+            assert!(
+                pts >= key_pts,
+                "packet PTS {pts} precedes keyframe PTS {key_pts}"
+            );
+        }
+        assert_eq!(keyframes, 2);
     }
 }
