@@ -331,7 +331,15 @@ fn vs_main(in: VertexIn, copy: InstanceIn) -> VertexOut {
     let rel = mat3x3f(m[0].xyz, m[1].xyz, m[2].xyz) * local.xyz + (m[3].xyz - frame.camera.xyz) * local.w;
     out.clip = frame.view_proj_rel * vec4f(rel, 1.0);
     out.rel = rel;
-    out.normal = (draw.normal_matrix * vec4f(normal * in.normal, 0.0)).xyz;
+    // Unit length before the interpolation, like the CPU renderer. A nonuniform scale would
+    // weight the longer normals more. A large scale gives short normals, too short for
+    // `normalize_or`.
+    let n = (draw.normal_matrix * vec4f(normal * in.normal, 0.0)).xyz;
+    let len = length(n);
+    out.normal = vec3f(0.0, 1.0, 0.0);
+    if (len > 0.0) {
+        out.normal = n / len;
+    }
     out.uv = in.uv;
     out.color = in.color * copy.color;
     out.view_w = out.clip.w;
