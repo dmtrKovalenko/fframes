@@ -199,6 +199,7 @@ with sync_playwright() as playwright:
     page.evaluate("other.player.dispose()")
     page.wait_for_function("other.released === 1 && clocks[1].state === 'closed'")
     page.evaluate("other.shadow.host.remove()")
+    page.evaluate("testStaticAudio()")
     page.evaluate("testMix()")
     page.evaluate("mix.player.play()")
     page.wait_for_function("mix.peak > 0.4")
