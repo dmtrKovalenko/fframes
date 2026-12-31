@@ -710,14 +710,50 @@ impl Scene {
         out
     }
 
-    /// The world bounds of the visible meshes in the subtree of `id`. Skins do not change
-    /// the result.
+    /// The world bounds of the visible meshes in the subtree of `id`. This applies node
+    /// transforms but ignores skinning and morph targets. See [`Self::posed_bounds`] for
+    /// animated vertices.
     pub fn bounds(&self, id: NodeId) -> Aabb {
         self.bounds_of(self.descendants(id))
     }
 
+    /// The world bounds of the visible meshes in the subtree of `id` at their current pose.
+    ///
+    /// Call this after applying the animation. It allocates temporary vertex buffers
+    /// and evaluates each skinned or actively morphed mesh, ignoring copies of these
+    /// meshes just as the renderer does. Rigid meshes and their copies use the same
+    /// conservative boxes as [`Self::bounds`]. Unused vertices can contribute
+    /// to the box. An empty or hidden subtree gives [`Aabb::EMPTY`].
+    ///
+    /// This camera frames an animated subject in a square image looking along -Z.
+    ///
+    /// ```rust
+    /// use fframes::three_d::*;
+    ///
+    /// fn frame_subject(scene: &Scene, subject: NodeId) -> Option<Camera> {
+    ///     let bounds = scene.posed_bounds(subject);
+    ///     let size = bounds.size();
+    ///     let span = size.x.max(size.y);
+    ///     if span <= 0.0 {
+    ///         return None;
+    ///     }
+    ///     let center = bounds.center();
+    ///     Some(Camera::orthographic(1.1 * span)
+    ///         .position(center + Vec3::Z * (0.5 * size.z + 1.0))
+    ///         .look_at(center)
+    ///         .clip(0.05, size.z + 2.0))
+    /// }
+    /// ```
+    pub fn posed_bounds(&self, id: NodeId) -> Aabb {
+        self.collect_bounds(self.descendants(id), true)
+    }
+
     /// The world bounds of the visible meshes among the nodes `ids`.
     pub(crate) fn bounds_of(&self, ids: impl IntoIterator<Item = NodeId>) -> Aabb {
+        self.collect_bounds(ids, false)
+    }
+
+    fn collect_bounds(&self, ids: impl IntoIterator<Item = NodeId>, posed: bool) -> Aabb {
         let worlds = self.world_matrices();
         let visible = self.visibilities();
         let mut aabb = Aabb::EMPTY;
@@ -725,7 +761,16 @@ impl Scene {
             if visible[n.index()]
                 && let Some(mesh) = self[n].as_mesh()
             {
-                aabb = aabb.union(mesh.bounds(&worlds[n.index()]));
+                let world = &worlds[n.index()];
+                let bounds = if posed
+                    && let Some((positions, _)) =
+                        crate::render::prepare::deformed(mesh, world, &worlds)
+                {
+                    Aabb::from_points(positions)
+                } else {
+                    mesh.bounds(world)
+                };
+                aabb = aabb.union(bounds);
             }
         }
         aabb
