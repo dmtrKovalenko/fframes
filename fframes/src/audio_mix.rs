@@ -25,7 +25,7 @@ pub struct AudioMixOptions {
     /// Peak limiter on the master bus. `None` sums without any protection against clipping.
     pub limiter: Option<LimiterOptions>,
     /// 5 ms fades wherever a track or the rendered range cuts into a sound, so cuts do not
-    /// click.
+    /// click. A track edge with its own fade keeps that fade.
     pub declick: bool,
 }
 
@@ -355,17 +355,21 @@ impl PreparedTrack<'_> {
         let to_end = (self.range.end - n) as f64;
         let mut gain = self.gain;
 
-        if self.fade_in > 0. && from_start < self.fade_in {
-            gain *= self.mix.fade_curve.gain((from_start / self.fade_in) as f32);
+        if self.fade_in > 0. {
+            if from_start < self.fade_in {
+                gain *= self.mix.fade_curve.gain((from_start / self.fade_in) as f32);
+            }
         } else if self.declick_in && from_start < DECLICK_SECONDS * sample_rate {
             gain *= (from_start / (DECLICK_SECONDS * sample_rate)) as f32;
         }
 
-        if self.fade_out > 0. && to_end <= self.fade_out {
-            gain *= self
-                .mix
-                .fade_curve
-                .gain(((to_end - 1.) / self.fade_out) as f32);
+        if self.fade_out > 0. {
+            if to_end <= self.fade_out {
+                gain *= self
+                    .mix
+                    .fade_curve
+                    .gain(((to_end - 1.) / self.fade_out) as f32);
+            }
         } else if self.declick_out && to_end <= DECLICK_SECONDS * sample_rate {
             gain *= ((to_end - 1.) / (DECLICK_SECONDS * sample_rate)).max(0.) as f32;
         }
@@ -971,6 +975,32 @@ mod tests {
         let ceiling = db_to_gain(-1.);
         assert!(left.iter().all(|s| s.abs() <= ceiling + 1e-6));
         assert!((left[RATE / 2] - ceiling).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_short_fade_replaces_the_declick_only_at_its_own_cut() {
+        let media = Media(HashMap::from([(
+            "tone".into(),
+            audio(vec![0.5; RATE], RATE as u32),
+        )]));
+        let len = RATE / 2;
+        let render = |fade_out, declick| {
+            let track = AudioTrack::new("tone", Second(0.)..Second(0.5))
+                .offset(0.25)
+                .fade_in(0.001)
+                .fade_out(fade_out);
+            let map = resolve(AudioMap::from([track]), &media);
+            let options = AudioMixOptions {
+                declick,
+                ..no_master()
+            };
+            AudioMixer::new(Some(&map), Some(&media), RATE, 0..len, len, options)
+                .render_all()
+                .0
+        };
+        assert_eq!(render(0.001, true), render(0.001, false));
+        // The cut without a fade is still de-clicked.
+        assert_eq!(render(0., true)[len - 1], 0.);
     }
 
     #[test]
