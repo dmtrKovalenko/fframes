@@ -14,6 +14,10 @@ use std::{
 /// An owned snapshot of a media directory used to prepare a media provider.
 /// Subtitle JSON is parsed once during import and retained for preparation;
 /// other media keeps its bytes or source path as required by its decoder.
+///
+/// MXF files use the same native video path as MOV files. The linked `FFmpeg`
+/// must support the tracks inside the container. Separate audio files in an
+/// OP-Atom clip remain separate assets.
 pub struct MediaDirectory(Vec<(PathBuf, DirectoryMedia)>);
 
 enum DirectoryMedia {
@@ -151,7 +155,7 @@ fn import_entry(path: PathBuf) -> io::Result<Result<(PathBuf, DirectoryMedia), S
         Some("mp3" | "wav" | "flac" | "aac" | "pcm" | "ogg" | "mp2" | "m4a") => {
             DirectoryMedia::Audio
         }
-        Some("mp4" | "webm" | "mkv" | "avi" | "mov" | "flv" | "wmv" | "m4v") => {
+        Some("mp4" | "webm" | "mkv" | "avi" | "mov" | "mxf" | "flv" | "wmv" | "m4v") => {
             DirectoryMedia::Video
         }
         Some("ttf" | "ttc" | "otf" | "otc") => DirectoryMedia::Font,
