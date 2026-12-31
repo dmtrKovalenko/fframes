@@ -261,12 +261,13 @@ jobs:
           sudo apt-get install -y ffmpeg
           pnpm install --frozen-lockfile --filter @fframes/editor
           python -m pip install playwright==1.58.0
-          python -m playwright install --with-deps chromium --only-shell
           version=$(awk '/^name = "wasm-bindgen"$/ {getline; print $3}' Cargo.lock | tr -d '"')
           cargo install --locked wasm-bindgen-cli --version "=$version"
 
+      # Chrome of the runner image: Playwright has no Chromium for the newest Ubuntu.
       - name: Play projects, render WebM and compare with native snapshots
         run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
           just e2e-web
           pnpm --dir fframes-editor test:browser
 
