@@ -151,7 +151,7 @@ fn import_entry(path: PathBuf) -> io::Result<Result<(PathBuf, DirectoryMedia), S
         Some("mp3" | "wav" | "flac" | "aac" | "pcm" | "ogg" | "mp2" | "m4a") => {
             DirectoryMedia::Audio
         }
-        Some("mp4" | "webm" | "mkv" | "avi" | "mov" | "flv" | "wmv" | "m4v") => {
+        Some("mp4" | "webm" | "mkv" | "avi" | "mov" | "mxf" | "flv" | "wmv" | "m4v") => {
             DirectoryMedia::Video
         }
         Some("ttf" | "ttc" | "otf" | "otc") => DirectoryMedia::Font,
@@ -347,6 +347,17 @@ mod tests {
             font_names,
             vec!["DMSans-Regular.ttf", "JetBrainsMono-Regular.ttf"]
         );
+    }
+
+    #[test]
+    fn mxf_files_are_imported_as_video() {
+        let dir = std::env::temp_dir().join(format!("fframes-mxf-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Camera.MXF"), b"").unwrap();
+        let directory = MediaDirectory::read_folder(&dir).unwrap();
+        let provider = directory.process_media_source().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(provider.resolve_video("Camera.MXF").is_some());
     }
 
     #[test]
