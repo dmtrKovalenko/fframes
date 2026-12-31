@@ -32,10 +32,26 @@ impl PreloadedAudioData<'_> {
         self.samples.get(range)
     }
 
-    pub fn get_frame_data(&self, length: usize, frame: usize, fps: i64) -> Option<&[f32]> {
-        let start_index = frame * self.sample_rate as usize / fps as usize;
+    fn frame_start(&self, frame: usize, fps: u128) -> Option<usize> {
+        // The product can exceed usize even when the quotient fits, especially on wasm32.
+        let ticks = frame as u128 * u128::from(self.sample_rate);
+        usize::try_from(ticks.checked_div(fps)?).ok()
+    }
 
-        self.samples.get(start_index..start_index + length)
+    fn frame_range(&self, length: usize, frame: usize, fps: i64) -> Option<std::ops::Range<usize>> {
+        let start = self.frame_start(frame, u128::try_from(fps).ok()?)?;
+        Some(start..start.checked_add(length)?)
+    }
+
+    /// Samples of the left (or only) channel from the start of `frame` to the end
+    /// of the file. Returns `None` past the end or for a zero frame rate.
+    pub fn samples_from_frame(&self, frame: usize, fps: usize) -> Option<&[f32]> {
+        self.samples.get(self.frame_start(frame, fps as u128)?..)
+    }
+
+    /// Exactly `length` samples from the start of `frame`, or `None` if any are missing.
+    pub fn get_frame_data(&self, length: usize, frame: usize, fps: i64) -> Option<&[f32]> {
+        self.samples.get(self.frame_range(length, frame, fps)?)
     }
 
     /// Like `get_frame_data` but averages both channels of stereo files.
@@ -45,8 +61,7 @@ impl PreloadedAudioData<'_> {
         frame: usize,
         fps: i64,
     ) -> Option<Cow<'_, [f32]>> {
-        let start_index = frame * self.sample_rate as usize / fps as usize;
-        let range = start_index..start_index + length;
+        let range = self.frame_range(length, frame, fps)?;
         let left = self.samples.get(range.clone())?;
         match self.right.as_deref() {
             Some(right) => Some(Cow::Owned(
@@ -96,5 +111,42 @@ impl PreloadedAudioData<'_> {
             sample_rate,
             right,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_reads_require_the_entire_range() {
+        let audio = PreloadedAudioData {
+            samples: Cow::Borrowed(&[1., 2., 3., 4.]),
+            sample_rate: 2,
+            right: Some(Cow::Borrowed(&[5., 6., 7., 8.])),
+        };
+
+        assert_eq!(audio.get_frame_data(2, 1, 1).unwrap(), [3., 4.]);
+        assert_eq!(&*audio.get_frame_data_mono(2, 1, 1).unwrap(), &[5., 6.]);
+        assert_eq!(audio.samples_from_frame(1, 1).unwrap(), [3., 4.]);
+        assert_eq!(audio.samples_from_frame(2, 1), Some(&[][..]));
+        assert_eq!(audio.samples_from_frame(3, 1), None);
+        for (length, frame, fps) in [
+            (3, 1, 1),
+            (usize::MAX, 1, 1),
+            (1, usize::MAX, 1),
+            (1, 0, 0),
+            (1, 0, -1),
+        ] {
+            assert!(audio.get_frame_data(length, frame, fps).is_none());
+            assert!(audio.get_frame_data_mono(length, frame, fps).is_none());
+        }
+
+        // The product overflows usize even though the sample index is just 2.
+        let half = usize::MAX / 2;
+        assert_eq!(
+            audio.get_frame_data(2, half + 1, half as i64).unwrap(),
+            [3., 4.]
+        );
     }
 }
