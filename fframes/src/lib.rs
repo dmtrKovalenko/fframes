@@ -95,6 +95,7 @@
 //! - Codecs `h264`, `h265`, `aac`, `mp3lame`, `opus`, `vpx`: compile the library into the static
 //!   `FFmpeg` build. Some of them need `libav-agree-gpl`, `libav-agree-nonfree` or
 //!   `libav-agree-version3`, which state that you accept the corresponding `FFmpeg` license terms.
+//!   `vpx` also reads the transparency of VP8 and VP9 `WebM` clips; without it they are opaque.
 //! - Hardware acceleration `videotoolbox`, `audiotoolbox`, `vaapi`, `nvidia`, `qsv`, `vulkan`,
 //!   `mediacodec`: enable the platform encoders and decoders in `FFmpeg`.
 //!   With `vulkan` and the Skia Vulkan backend (`vulkan-video`), decoded video frames stay on the

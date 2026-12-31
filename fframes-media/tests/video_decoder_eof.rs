@@ -562,6 +562,37 @@ fn preview_falls_back_for_lossless_alpha_video() {
     }
 }
 
+#[test]
+fn transparent_webm_keeps_its_alpha_with_libvpx() {
+    use fframes_media::ffmpeg_sys_fframes::avcodec_find_decoder_by_name;
+
+    let fixture = VideoFixture::with_rate(0, FPS, 1);
+    for name in [c"libvpx", c"libvpx-vp9"] {
+        let codec = name.to_str().unwrap();
+        let file = fixture.0.join(format!("{codec}.webm"));
+        let output = Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .arg("color=red@0.5:s=32x32:r=30,format=yuva420p")
+            .args(["-frames:v", "3", "-c:v", codec, "-auto-alt-ref", "0"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let mut decoder = unsafe { FFmpegDecoder::new(&file, FPS, 1) }.unwrap();
+        let pixels = convert_frame(&mut decoder, 2, None);
+        // Without libvpx in the linked FFmpeg the clip still plays, opaque.
+        let has_libvpx = unsafe { !avcodec_find_decoder_by_name(name.as_ptr()).is_null() };
+        let alpha: u8 = if has_libvpx { 128 } else { 255 };
+        assert!(pixels[3].abs_diff(alpha) <= 3, "{codec}: {}", pixels[3]);
+        assert!(pixels[0].abs_diff(alpha) <= 5, "{codec}: {}", pixels[0]);
+    }
+}
+
 /// The source frame that offset `n` shows at `num / den` speed: the first frame at or
 /// after `n * num / den` (the last frame until the stream ends), in a loop if `looping`.
 fn expected_frame(offset: i64, num: i64, den: i64, looping: bool) -> i64 {
