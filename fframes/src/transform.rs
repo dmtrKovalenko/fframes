@@ -81,7 +81,7 @@ impl Transform {
     }
 
     /// Maps a point from the parent's coordinates back into this group's local space.
-    /// Returns `None` for a singular transform or a non-finite determinant or result.
+    /// Returns `None` for a singular transform or a non-finite inverse calculation.
     ///
     /// To attach a line in one group to a moving point in a sibling group, map
     /// the point to their shared parent and then into the line's group.
@@ -101,13 +101,26 @@ impl Transform {
             return None;
         }
         let m = self.matrix();
-        let det = m.a * m.d - m.b * m.c;
+        // A tiny uniform scale can underflow the inverse numerators even
+        // when the determinant is nonzero. Normalize before multiplying.
+        // With unequal scales, skew or rotation can put the smaller values
+        // together in either a row or a column. Keep that direction intact.
+        let rows = (m.a.abs().max(m.c.abs()), m.b.abs().max(m.d.abs()));
+        let cols = (m.a.abs().max(m.b.abs()), m.c.abs().max(m.d.abs()));
+        let ((rx, ry), (sx, sy)) = if rows.0.min(rows.1) < cols.0.min(cols.1) {
+            (rows, (1.0, 1.0))
+        } else {
+            ((1.0, 1.0), cols)
+        };
+        let (a, b) = (m.a / (rx * sx), m.b / (ry * sx));
+        let (c, d) = (m.c / (rx * sy), m.d / (ry * sy));
+        let det = a * d - b * c;
         if det == 0.0 || !det.is_finite() {
             return None;
         }
-        let (dx, dy) = (x - m.e, y - m.f);
-        let local_x = (m.d * dx - m.c * dy) / det;
-        let local_y = (m.a * dy - m.b * dx) / det;
+        let (dx, dy) = ((x - m.e) / rx, (y - m.f) / ry);
+        let local_x = (d * dx - c * dy) / det / sx;
+        let local_y = (a * dy - b * dx) / det / sy;
         (local_x.is_finite() && local_y.is_finite()).then_some((local_x, local_y))
     }
 }
@@ -432,6 +445,28 @@ mod tests {
         let (x, y) = transform.unmap_point((36.0, 2.0)).unwrap();
         assert_relative_eq!(x, 2.0, epsilon = 1e-10);
         assert_relative_eq!(y, 4.0, epsilon = 1e-10);
+    }
+
+    #[test]
+    fn point_inverse_avoids_underflow_and_overflow_in_intermediate_products() {
+        let point = (1e-10, -2e-10);
+        for transform in [
+            Transform::scale(1e-160),
+            Transform::scale(1e200),
+            Transform::scale((-1e-200, 1e200)),
+            Transform {
+                skew_x: 45.0,
+                ..Transform::scale((1e200, 1e-200))
+            },
+            Transform {
+                skew_y: 45.0,
+                ..Transform::scale((1e-200, 1e200))
+            },
+        ] {
+            let (x, y) = transform.unmap_point(transform.map_point(point)).unwrap();
+            assert_relative_eq!(x, point.0, epsilon = 0.0, max_relative = 1e-12);
+            assert_relative_eq!(y, point.1, epsilon = 0.0, max_relative = 1e-12);
+        }
     }
 
     #[test]
