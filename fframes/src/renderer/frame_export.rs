@@ -277,7 +277,7 @@ pub struct VideoEncoderInfo<'a> {
 }
 
 impl<'a> VideoEncoderInfo<'a> {
-    /// The encoder that will be opened for `output` (only the extension matters).
+    /// The encoder that will be opened for `output` (only the extension matters) and `options`.
     pub fn for_output(
         output: &Path,
         (width, height, fps): (i32, i32, i32),
@@ -293,7 +293,11 @@ impl<'a> VideoEncoderInfo<'a> {
             }
 
             (
-                stream::find_encoder(options.preferred_encoder, (*format).video_codec, false)?,
+                stream::find_encoder(
+                    options.preferred_encoder,
+                    options.codec.unwrap_or((*format).video_codec),
+                    false,
+                )?,
                 (*format).flags & AVFMT_GLOBALHEADER != 0,
             )
         };
@@ -369,7 +373,11 @@ impl<'a> VideoEncoderInfo<'a> {
             let result = stream::open_video_encoder(
                 context,
                 self.codec,
-                (self.width, self.height, self.fps),
+                (
+                    self.width,
+                    self.height,
+                    stream::EncoderRate::Integer(self.fps),
+                ),
                 self.global_header,
                 self.options,
                 input,

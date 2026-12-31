@@ -15,6 +15,12 @@ use crate::media::ImageData;
 pub use crate::media::{image_pixels, rendered_image};
 use crate::{Svgr, usvgr};
 
+#[cfg(not(feature = "compile-time-svgtree"))]
+pub(crate) mod runtime;
+#[cfg(not(feature = "compile-time-svgtree"))]
+#[doc(hidden)]
+pub use runtime::{ImageHref, StringHref};
+
 /// The number of images of static trees that one render keeps.
 const STATIC_IMAGES: NonZeroUsize = NonZeroUsize::new(64).unwrap();
 type StaticImage = Arc<Mutex<Option<ImageData<'static>>>>;
@@ -51,6 +57,8 @@ struct Scope<'s> {
     images: &'s SvgrImages<'s>,
     options: &'s usvgr::Options<'s>,
     font_db: &'s usvgr::fontdb::Database,
+    #[cfg(not(feature = "compile-time-svgtree"))]
+    hrefs: Option<runtime::Images>,
 }
 
 thread_local! {
@@ -90,6 +98,39 @@ impl<'a> SvgrImages<'a> {
         font_db: &usvgr::fontdb::Database,
         f: impl FnOnce() -> R,
     ) -> R {
+        self.enter_scope(
+            &Scope {
+                images: self,
+                options,
+                font_db,
+                #[cfg(not(feature = "compile-time-svgtree"))]
+                hrefs: None,
+            },
+            f,
+        )
+    }
+
+    /// [`Self::enter`] for one frame, from `render_frame` through the conversion of its
+    /// tree. Keeps the images in the `<image href>`s of a string SVG until then.
+    pub(crate) fn enter_frame<R>(
+        &self,
+        options: &usvgr::Options,
+        font_db: &usvgr::fontdb::Database,
+        f: impl FnOnce() -> R,
+    ) -> R {
+        self.enter_scope(
+            &Scope {
+                images: self,
+                options,
+                font_db,
+                #[cfg(not(feature = "compile-time-svgtree"))]
+                hrefs: Some(runtime::Images::default()),
+            },
+            f,
+        )
+    }
+
+    fn enter_scope<R>(&self, scope: &Scope<'_>, f: impl FnOnce() -> R) -> R {
         /// Puts the previous scope back, also when `f` panics.
         struct Restore(*const ());
         impl Drop for Restore {
@@ -98,12 +139,7 @@ impl<'a> SvgrImages<'a> {
             }
         }
 
-        let scope = Scope {
-            images: self,
-            options,
-            font_db,
-        };
-        let _restore = Restore(ACTIVE.replace(std::ptr::from_ref(&scope).cast()));
+        let _restore = Restore(ACTIVE.replace(std::ptr::from_ref(scope).cast()));
         #[cfg(all(feature = "wgpu", not(target_arch = "wasm32")))]
         if let Some(gpu) = &self.gpu {
             return gpu.enter(f);
@@ -166,6 +202,10 @@ pub(crate) fn render_svgr(svgr: Svgr<'_>, width: u32, height: u32) -> Option<Ima
     if width == 0 || height == 0 {
         return None;
     }
+    with_scope(|scope| scope.render(svgr, width, height))
+}
+
+fn with_scope<R>(f: impl FnOnce(&Scope<'_>) -> Option<R>) -> Option<R> {
     let scope = ACTIVE.get();
     if scope.is_null() {
         return None;
@@ -173,7 +213,7 @@ pub(crate) fn render_svgr(svgr: Svgr<'_>, width: u32, height: u32) -> Option<Ima
     // SAFETY: `SvgrImages::enter` sets the pointer to a scope on its stack and puts the
     // previous value back before that scope ends. The reference does not leave this call.
     let scope = unsafe { &*scope.cast::<Scope<'_>>() };
-    scope.render(svgr, width, height)
+    f(scope)
 }
 
 /// The hash of `svgr` when its whole tree is static (has no `{}`). The same hash means the
