@@ -1021,16 +1021,25 @@ impl Geometry {
         for p in &mut self.positions {
             *p = m.transform_point3(*p);
         }
-        for n in &mut self.normals {
-            *n = (normal_matrix * *n).normalize_or_zero();
+        for (i, n) in self.normals.iter_mut().enumerate() {
+            let transformed = normal_matrix * *n;
+            let length = transformed.length();
+            *n = transformed.normalize_or_zero();
+            // A morph adds its offsets to the base normal, so both need the same scale.
+            for target in &mut self.morph_targets {
+                if let Some(d) = target.normals.get_mut(i) {
+                    *d = if length.is_normal() {
+                        normal_matrix * *d / length
+                    } else {
+                        Vec3::ZERO
+                    };
+                }
+            }
         }
-        // the targets hold offsets: no translation, and normal offsets stay unnormalized
+        // the targets hold offsets: no translation
         for target in &mut self.morph_targets {
             for d in &mut target.positions {
                 *d = linear * *d;
-            }
-            for d in &mut target.normals {
-                *d = normal_matrix * *d;
             }
         }
         if m.determinant() < 0.0 {

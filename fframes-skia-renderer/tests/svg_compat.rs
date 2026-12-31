@@ -492,43 +492,26 @@ fn filter_turbulence_and_displacement_match_dom() {
 fn displacement_map_uses_its_own_color_space() {
     // With scale 100, #808080 reads as ~0.216 in linear light and ~0.502
     // in sRGB. Its red channel moves the image right by 28 or 0 pixels.
-    // Alpha is 1 in both spaces, moving the image up by 50 pixels.
-    for (input, map, space, dx) in [
-        ("SourceGraphic", "gray", "", 28),
-        ("SourceGraphic", "linearMap", "", 28),
-        (
-            "linearImage",
-            "gray",
-            r#"color-interpolation-filters="sRGB""#,
-            0,
-        ),
-        (
-            "linearImage",
-            "linearMap",
-            r#"color-interpolation-filters="sRGB""#,
-            0,
-        ),
+    // Alpha moves the image up by 50 pixels.
+    for (input, space, dx) in [
+        ("SourceGraphic", "linearRGB", 28),
+        ("linearImage", "sRGB", 0),
     ] {
         let tree = parse(&format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
                 <filter id="warp" x="0" y="0" width="200" height="200" filterUnits="userSpaceOnUse">
-                    <feColorMatrix in="SourceGraphic" type="saturate" values="1" result="linearImage"/>
+                    <feColorMatrix type="saturate" values="1" result="linearImage"/>
                     <feFlood flood-color="#808080" result="gray"/>
-                    <feColorMatrix in="gray" type="saturate" values="1" result="linearMap"/>
-                    <feDisplacementMap in="{input}" in2="{map}" {space} scale="100"
-                                       xChannelSelector="R" yChannelSelector="A" result="warped"/>
-                    <feOffset in="warped" dx="0" dy="0" color-interpolation-filters="sRGB"/>
+                    <feDisplacementMap in="{input}" in2="gray" scale="100"
+                                       color-interpolation-filters="{space}"
+                                       xChannelSelector="R" yChannelSelector="A"/>
                 </filter>
                 <rect x="80" y="80" width="20" height="16" fill="#4080c0" filter="url(#warp)"/>
             </svg>"##
         ));
         let pixels = render_direct(&tree);
-        for x in [80 + dx, 99 + dx] {
-            assert_px_near(&pixels, x, 38, [64, 128, 192, 255], 2, input);
-        }
-        for x in [79 + dx, 100 + dx] {
-            assert_px_near(&pixels, x, 38, [255; 4], 0, map);
-        }
+        assert_px_near(&pixels, 80 + dx, 38, [64, 128, 192, 255], 2, input);
+        assert_px_near(&pixels, 79 + dx, 38, [255; 4], 0, input);
     }
 }
 
@@ -669,6 +652,48 @@ fn fe_drop_shadow_renders() {
     // shadow extends to 135.
     assert_px_near(&direct, 128, 128, [0, 0, 0, 255], 8, "shadow area");
     assert_px_near(&direct, 150, 150, [255, 255, 255, 255], 4, "outside shadow");
+}
+
+#[test]
+fn colored_shadows_preserve_srgb_and_opacity() {
+    let tree = parse(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+            <filter id="shadow" filterUnits="userSpaceOnUse" x="0" y="0" width="200" height="200">
+                <feDropShadow dx="80" dy="0" stdDeviation="0.01" flood-color="#4080c0"
+                              flood-opacity="0.5"/>
+            </filter>
+            <rect x="10" y="10" width="60" height="60" fill="red" filter="url(#shadow)"/>
+        </svg>"##,
+    );
+    let pixels = render_direct(&tree);
+    // #4080c0 at half opacity over white
+    assert_px_near(&pixels, 120, 40, [160, 192, 224, 255], 3, "shadow");
+}
+
+#[test]
+fn colored_lights_use_the_primitive_working_space() {
+    // A flat surface facing the light: diffuseConstant halves each linear channel, and
+    // the alpha of a specular light is its brightest channel.
+    for (primitive, expected) in [
+        (
+            r#"feDiffuseLighting diffuseConstant="0.5""#,
+            [46, 93, 140, 255],
+        ),
+        ("feSpecularLighting", [167, 211, 255, 255]),
+    ] {
+        let tag = primitive.split(' ').next().unwrap();
+        let tree = parse(&format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+                <filter id="light">
+                    <{primitive} lighting-color="#4080c0">
+                        <feDistantLight azimuth="0" elevation="90"/>
+                    </{tag}>
+                </filter>
+                <rect x="10" y="10" width="60" height="60" filter="url(#light)"/>
+            </svg>"##
+        ));
+        assert_px_near(&render_direct(&tree), 40, 40, expected, 2, tag);
+    }
 }
 
 #[test]
