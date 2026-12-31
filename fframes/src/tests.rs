@@ -367,3 +367,46 @@ fn escapes_markup_in_values() {
     );
     assert_eq!(Escaped(1.5_f32).to_string(), "1.5");
 }
+
+#[test]
+fn cumulative_scenes_share_fractional_frames() {
+    use crate::{Duration, Scenes, ScenesWithAudio, TimeBase};
+
+    #[derive(Debug)]
+    struct Card {
+        cumulative: bool,
+    }
+    impl Scene for Card {
+        fn duration(&self) -> Duration<'_> {
+            Duration::Seconds(0.25)
+        }
+        fn use_cumulative_seconds(&self) -> bool {
+            self.cumulative
+        }
+        fn render_frame(&self, _: Frame, _: &FFramesContext) -> crate::Svgr<'_> {
+            unimplemented!()
+        }
+    }
+
+    // A card is 7.5 frames. The third one ends the first run.
+    let cards = [true, true, false, true, true].map(|cumulative| Card { cumulative });
+    let scenes = Scenes::from(cards.iter().map(|c| c as &dyn Scene).collect::<Vec<_>>());
+    let timeline = resolve_timeline::<AudioTimelineSamples, _>(
+        &Duration::Auto,
+        &ScenesWithAudio::new(&scenes),
+        &TimeBase {
+            fps: 30,
+            sample_rate: 48_000,
+        },
+        &AudioMap::none(),
+        |_| Ok(1.),
+    )
+    .unwrap();
+    let cuts: Vec<usize> = timeline
+        .scenes
+        .unwrap()
+        .iter()
+        .map(|(range, ..)| range.end)
+        .collect();
+    assert_eq!(cuts, [7, 15, 22, 29, 37]);
+}
