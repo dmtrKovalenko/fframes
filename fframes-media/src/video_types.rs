@@ -22,6 +22,21 @@ pub struct GeneralVideoFileMetadata {
     pub fps: f32,
 }
 
+/// Color tags from a video source, using the names printed by `ffprobe`.
+/// A missing tag is `None`. These describe the input, before conversion to RGBA.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct VideoColorInfo {
+    /// Transfer characteristic, such as `smpte2084` (PQ) or `arib-std-b67` (HLG).
+    pub transfer: Option<&'static str>,
+    /// Color primaries, such as `bt709` or `bt2020`.
+    pub primaries: Option<&'static str>,
+    /// Matrix coefficients, such as `bt709` or `bt2020nc`.
+    pub matrix: Option<&'static str>,
+    /// `tv` for limited range or `pc` for full range.
+    pub range: Option<&'static str>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct VideoMedia {
     pub metadata: Option<GeneralVideoFileMetadata>,

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::error::Result;
 #[cfg(not(target_arch = "wasm32"))]
 use fframes_media::ImageMetadata;
-pub use fframes_media::{FrameConvertOptions, PlaybackSpeed, ResizeVideoFrame};
+pub use fframes_media::{FrameConvertOptions, PlaybackSpeed, ResizeVideoFrame, VideoColorInfo};
 #[cfg(not(target_arch = "wasm32"))]
 use std::{
     collections::HashMap,
@@ -89,6 +89,15 @@ pub trait FFramesSyncedVideoFrame<'media> {
     fn stream_fps(&self) -> f32;
     /// Get the duration of the origin video in frames
     fn stream_duration_in_seconds(&self) -> f32;
+    /// Color tags of the source picture. Native frames use stream tags where the
+    /// frame leaves them unspecified. The browser returns unknown tags.
+    /// Native decoding applies supported matrices and ranges. It warns on the first
+    /// picture with a PQ or HLG transfer or with BT.2020 or P3 primaries because
+    /// it does not tone-map HDR or convert wide-gamut primaries. An unknown
+    /// transfer characteristic alone says nothing about whether a video is HDR.
+    fn source_color(&self) -> VideoColorInfo {
+        VideoColorInfo::default()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -237,6 +246,10 @@ impl<'media> FFramesSyncedVideoFrame<'media> for crate::media::FFmpegFrameBuf {
 
     fn stream_fps(&self) -> f32 {
         self.get_stream_fps()
+    }
+
+    fn source_color(&self) -> VideoColorInfo {
+        self.get_source_color()
     }
 }
 
