@@ -1,5 +1,6 @@
 use fframes::cli::clap; // the derive below expands to `clap::...`
 use fframes::{EncoderOptions, RenderOptions, StaticMediaProvider, cli};
+#[cfg(feature = "skia")]
 use fframes_skia_renderer::{
     SkiaPipelineConcurrencyPolicy, SkiaPipelineConfig, cli::SkiaRenderers,
 };
@@ -16,7 +17,7 @@ fn main() -> ExitCode {
     let media = SignalLabMedia::prepare().expect("media");
     let video = SignalLabVideo;
 
-    cli::new(
+    let runner = cli::new(
         &video,
         RenderOptions {
             media: Some(&media),
@@ -28,11 +29,13 @@ fn main() -> ExitCode {
             ..Default::default()
         },
     )
-    .args(args)
-    .preview(fframes_native_player::cli_preview)
-    .renderers(SkiaRenderers::gpu(SkiaPipelineConfig {
-        concurrency_policy: SkiaPipelineConcurrencyPolicy::MaxPerformance,
-        ..Default::default()
-    }))
-    .run()
+    .args(args);
+    #[cfg(feature = "skia")]
+    let runner = runner
+        .preview(fframes_native_player::cli_preview)
+        .renderers(SkiaRenderers::gpu(SkiaPipelineConfig {
+            concurrency_policy: SkiaPipelineConcurrencyPolicy::MaxPerformance,
+            ..Default::default()
+        }));
+    runner.run()
 }

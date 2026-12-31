@@ -1,4 +1,5 @@
 use fframes::{EncoderOptions, RenderOptions, StaticMediaProvider, cli};
+#[cfg(feature = "skia")]
 use fframes_skia_renderer::cli::SkiaRenderers;
 use marketing_example::{MarketingMedia, MarketingVideo};
 use std::process::ExitCode;
@@ -6,11 +7,12 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let media = MarketingMedia::prepare().unwrap();
 
-    cli::new(
-        &MarketingVideo {
-            audio_track: "marketing.mp3",
-            media: &media,
-        },
+    let video = MarketingVideo {
+        audio_track: "marketing.mp3",
+        media: &media,
+    };
+    let runner = cli::new(
+        &video,
         RenderOptions {
             media: Some(&media),
             load_system_fonts: true,
@@ -25,8 +27,10 @@ fn main() -> ExitCode {
     .backend(fframes::cpu::CpuRenderingBackend {
         cache_capacity: 30,
         ..Default::default()
-    })
-    .preview(fframes_native_player::cli_preview)
-    .renderers(SkiaRenderers::default())
-    .run()
+    });
+    #[cfg(feature = "skia")]
+    let runner = runner
+        .preview(fframes_native_player::cli_preview)
+        .renderers(SkiaRenderers::default());
+    runner.run()
 }

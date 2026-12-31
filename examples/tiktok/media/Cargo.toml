@@ -5,7 +5,6 @@ authors = ["Dmitriy Kovalenko <dmtr.kovalenko@outlook.com>"]
 edition = "2024"
 
 [lib]
-crate-type = ["cdylib", "rlib"]
 path = "./lib.rs"
 doctest = false
 

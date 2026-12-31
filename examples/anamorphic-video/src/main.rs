@@ -2,6 +2,7 @@ use std::process::ExitCode;
 
 use anamorphic_video::AnamorphicVideo;
 use fframes::{EncoderOptions, MediaDirectory, RenderOptions, cli};
+#[cfg(feature = "skia")]
 use fframes_skia_renderer::cli::SkiaRenderers;
 
 fn main() -> ExitCode {
@@ -9,7 +10,7 @@ fn main() -> ExitCode {
     let directory = MediaDirectory::read_folder(folder).expect("media folder");
     let media = directory.process_media_source().expect("media");
 
-    cli::new(
+    let runner = cli::new(
         &AnamorphicVideo,
         RenderOptions {
             media: Some(&media),
@@ -19,8 +20,10 @@ fn main() -> ExitCode {
             },
             ..Default::default()
         },
-    )
-    .preview(fframes_native_player::cli_preview)
-    .renderers(SkiaRenderers::default())
-    .run()
+    );
+    #[cfg(feature = "skia")]
+    let runner = runner
+        .preview(fframes_native_player::cli_preview)
+        .renderers(SkiaRenderers::default());
+    runner.run()
 }

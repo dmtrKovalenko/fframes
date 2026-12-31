@@ -3,6 +3,7 @@ use fframes::{
     CombinedMediaProvider, EncoderOptions, MediaDirectory, MediaProvider, RenderOptions,
     StaticMediaProvider,
 };
+#[cfg(feature = "skia")]
 use fframes_skia_renderer::{
     SkiaPipelineConcurrencyPolicy, SkiaPipelineConfig, cli::SkiaRenderers,
 };
@@ -70,17 +71,19 @@ fn main() -> ExitCode {
         ..Default::default()
     };
 
-    cli::new(&video, options)
+    let runner = cli::new(&video, options)
         .args(args)
         .backend(fframes::cpu::CpuRenderingBackend {
             cache_capacity: 300,
             ..Default::default()
-        })
+        });
+    #[cfg(feature = "skia")]
+    let runner = runner
         .preview(fframes_native_player::cli_preview)
         .renderers(SkiaRenderers::gpu(SkiaPipelineConfig {
             buffer_queue_size: 20,
             concurrency_policy: SkiaPipelineConcurrencyPolicy::MaxPerformance,
             ..Default::default()
-        }))
-        .run()
+        }));
+    runner.run()
 }

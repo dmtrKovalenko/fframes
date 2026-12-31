@@ -3,6 +3,7 @@ use fframes::{
     CombinedMediaProvider, EncoderOptions, MediaDirectory, MediaProvider, RenderOptions,
     StaticMediaProvider, cli, cpu::CpuRenderingBackend,
 };
+#[cfg(feature = "skia")]
 use fframes_skia_renderer::cli::SkiaRenderers;
 use hello_world_example::{HelloWorldMedia, HelloWorldVideo};
 use marketing_example::{MarketingMedia, MarketingVideo};
@@ -31,31 +32,32 @@ fn main() -> ExitCode {
         &fs_media as &dyn MediaProvider,
     ]);
 
-    cli::new(
-        &BetaVideo {
-            iphone_scene: beta_example::IphoneScene {
-                hours: 12,
-                minutes: 4,
-            },
-            beta_examples: BetaExamples {
-                marketing_video: Arc::new(MarketingVideo {
-                    audio_track: "beta.mp3",
-                    media: &MARKETING_MEDIA,
-                }),
-                hello_world_video: Arc::new(HelloWorldVideo {
-                    media: &HELLO_WORLD_MEDIA,
-                    slug: "Hello, Beta!",
-                }),
-                podcast_video: Arc::new(PodcastVideo {
-                    duck_audio: "beta.mp3",
-                    goose_audio: "beta.mp3",
-                    guest_audio: "beta.mp3",
-                }),
-                tiktok_video: Arc::new(GooseVideo {
-                    media: &TIKTOK_MEDIA,
-                }),
-            },
+    let video = BetaVideo {
+        iphone_scene: beta_example::IphoneScene {
+            hours: 12,
+            minutes: 4,
         },
+        beta_examples: BetaExamples {
+            marketing_video: Arc::new(MarketingVideo {
+                audio_track: "beta.mp3",
+                media: &MARKETING_MEDIA,
+            }),
+            hello_world_video: Arc::new(HelloWorldVideo {
+                media: &HELLO_WORLD_MEDIA,
+                slug: "Hello, Beta!",
+            }),
+            podcast_video: Arc::new(PodcastVideo {
+                duck_audio: "beta.mp3",
+                goose_audio: "beta.mp3",
+                guest_audio: "beta.mp3",
+            }),
+            tiktok_video: Arc::new(GooseVideo {
+                media: &TIKTOK_MEDIA,
+            }),
+        },
+    };
+    let runner = cli::new(
+        &video,
         RenderOptions {
             media: Some(&media),
             load_system_fonts: true,
@@ -70,8 +72,10 @@ fn main() -> ExitCode {
     .backend(CpuRenderingBackend {
         cache_capacity: 200,
         ..Default::default()
-    })
-    .preview(fframes_native_player::cli_preview)
-    .renderers(SkiaRenderers::default())
-    .run()
+    });
+    #[cfg(feature = "skia")]
+    let runner = runner
+        .preview(fframes_native_player::cli_preview)
+        .renderers(SkiaRenderers::default());
+    runner.run()
 }

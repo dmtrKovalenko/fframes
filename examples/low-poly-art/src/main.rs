@@ -1,4 +1,5 @@
 use fframes::{CombinedMediaProvider, MediaProvider, RenderOptions, cli};
+#[cfg(feature = "skia")]
 use fframes_skia_renderer::cli::SkiaRenderers;
 use low_poly_art_example::{LowPolyMedia, LowPolyVideo, owl};
 use std::process::ExitCode;
@@ -14,11 +15,12 @@ fn main() -> ExitCode {
         &owl_media as &dyn MediaProvider,
     ]);
 
-    cli::new(
-        &LowPolyVideo {
-            media: &media,
-            scene: &owl::Owl { media: &owl_media },
-        },
+    let video = LowPolyVideo {
+        media: &media,
+        scene: &owl::Owl { media: &owl_media },
+    };
+    let runner = cli::new(
+        &video,
         RenderOptions {
             media: Some(&combined_media),
             ..Default::default()
@@ -28,8 +30,10 @@ fn main() -> ExitCode {
     .backend(fframes::cpu::CpuRenderingBackend {
         cache_capacity: 5,
         ..Default::default()
-    })
-    .preview(fframes_native_player::cli_preview)
-    .renderers(SkiaRenderers::default())
-    .run()
+    });
+    #[cfg(feature = "skia")]
+    let runner = runner
+        .preview(fframes_native_player::cli_preview)
+        .renderers(SkiaRenderers::default());
+    runner.run()
 }

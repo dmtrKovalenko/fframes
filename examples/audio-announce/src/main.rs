@@ -1,8 +1,9 @@
 use audio_announce_example::{AudioAnnounce, AudioAnnounceMedia};
 use fframes::cli::{self, clap};
 use fframes::{
-    CombinedMediaProvider, EncoderOptions, MediaProvider, RenderOptions, StaticMediaProvider, Video,
+    CombinedMediaProvider, EncoderOptions, MediaProvider, RenderOptions, StaticMediaProvider,
 };
+#[cfg(feature = "skia")]
 use fframes_skia_renderer::{
     SkiaPipelineConcurrencyPolicy, SkiaPipelineConfig, cli::SkiaRenderers,
 };
@@ -26,11 +27,12 @@ fn main() -> ExitCode {
     ]);
     let font = args.app.font.clone();
 
-    cli::new(
-        &AudioAnnounce {
-            media: &media,
-            font: font.as_deref(),
-        },
+    let video = AudioAnnounce {
+        media: &media,
+        font: font.as_deref(),
+    };
+    let runner = cli::new(
+        &video,
         RenderOptions {
             media: Some(&all_media),
             load_system_fonts: true,
@@ -52,14 +54,16 @@ fn main() -> ExitCode {
             ..Default::default()
         },
     )
-    .args(args)
-    .preview(fframes_native_player::cli_preview)
-    // `--renderer cpu` compares with the CPU backend
-    .renderers(SkiaRenderers::gpu(SkiaPipelineConfig {
-        buffer_queue_size: AudioAnnounce::FPS,
-        // this works well on the author's machine, test other values on yours
-        concurrency_policy: SkiaPipelineConcurrencyPolicy::Concurrency(4),
-        ..Default::default()
-    }))
-    .run()
+    .args(args);
+    #[cfg(feature = "skia")]
+    let runner = runner
+        .preview(fframes_native_player::cli_preview)
+        // `--renderer cpu` compares with the CPU backend
+        .renderers(SkiaRenderers::gpu(SkiaPipelineConfig {
+            buffer_queue_size: <AudioAnnounce as fframes::Video>::FPS,
+            // this works well on the author's machine, test other values on yours
+            concurrency_policy: SkiaPipelineConcurrencyPolicy::Concurrency(4),
+            ..Default::default()
+        }));
+    runner.run()
 }

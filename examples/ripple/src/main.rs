@@ -1,13 +1,14 @@
 use std::process::ExitCode;
 
 use fframes::{EncoderOptions, RenderOptions, StaticMediaProvider, Video, YuvMatrix, cli};
+#[cfg(feature = "skia")]
 use fframes_skia_renderer::cli::SkiaRenderers;
 
 use ripple::{Ripple, RippleMedia};
 
 fn main() -> ExitCode {
     let media = RippleMedia::prepare().expect("embedded score");
-    cli::new(
+    let runner = cli::new(
         &Ripple,
         RenderOptions {
             media: Some(&media),
@@ -25,8 +26,10 @@ fn main() -> ExitCode {
             },
             ..Default::default()
         },
-    )
-    .renderers(SkiaRenderers::default())
-    .preview(fframes_native_player::cli_preview)
-    .run()
+    );
+    #[cfg(feature = "skia")]
+    let runner = runner
+        .renderers(SkiaRenderers::default())
+        .preview(fframes_native_player::cli_preview);
+    runner.run()
 }

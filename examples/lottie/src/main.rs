@@ -4,6 +4,7 @@ use fframes::{
     AudioData, AudioMixOptions, CombinedMediaProvider, DynamicMediaProvider, EncoderOptions,
     LimiterOptions, MediaProvider, RenderOptions, cli,
 };
+#[cfg(feature = "skia")]
 use fframes_skia_renderer::cli::SkiaRenderers;
 use lottie::{LaunchMedia, LaunchVideo, soundtrack};
 
@@ -13,7 +14,7 @@ fn main() -> ExitCode {
         .with_audio("music", AudioData::Preloaded(soundtrack::music()));
     let all = CombinedMediaProvider::from([&media as &dyn MediaProvider, &music]);
 
-    cli::new(
+    let runner = cli::new(
         &LaunchVideo,
         RenderOptions {
             media: Some(&all),
@@ -34,8 +35,10 @@ fn main() -> ExitCode {
             },
             ..Default::default()
         },
-    )
-    .preview(fframes_native_player::cli_preview)
-    .renderers(SkiaRenderers::default())
-    .run()
+    );
+    #[cfg(feature = "skia")]
+    let runner = runner
+        .preview(fframes_native_player::cli_preview)
+        .renderers(SkiaRenderers::default());
+    runner.run()
 }

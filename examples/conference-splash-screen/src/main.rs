@@ -2,6 +2,7 @@
 use conference_splash_screen::ConferenceMedia;
 use fframes::cli::{self, clap};
 use fframes::{CombinedMediaProvider, MediaProvider, StaticMediaProvider};
+#[cfg(feature = "skia")]
 use fframes_skia_renderer::cli::SkiaRenderers;
 use std::process::ExitCode;
 
@@ -49,13 +50,13 @@ fn main() -> ExitCode {
         &dynamic_media as &dyn MediaProvider,
     ]);
 
-    cli::new(
-        &talks::video(&media, talk),
-        talks::render_options(&media_provider),
-    )
-    .args(args)
-    .backend(talks::backend())
-    .preview(fframes_native_player::cli_preview)
-    .renderers(SkiaRenderers::default())
-    .run()
+    let video = talks::video(&media, talk);
+    let runner = cli::new(&video, talks::render_options(&media_provider))
+        .args(args)
+        .backend(talks::backend());
+    #[cfg(feature = "skia")]
+    let runner = runner
+        .preview(fframes_native_player::cli_preview)
+        .renderers(SkiaRenderers::default());
+    runner.run()
 }

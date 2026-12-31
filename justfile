@@ -46,6 +46,23 @@ preview example *ARGS:
 render example *ARGS:
   cd examples/{{example}} && cargo run --release {{ARGS}} && just play {{example}}
 
+# Export on the CPU, including on a headless machine. ARGS go to the video CLI.
+[positional-arguments]
+render-cpu example *ARGS:
+  #!/bin/sh
+  set -eu
+  cd "examples/$1"
+  shift
+  set -- -- --renderer cpu render "$@"
+  # Keep the project's rendering features and omit optional Skia and the player.
+  if grep -q '^skia[[:space:]]*=' Cargo.toml; then
+    if grep -q '^renderer[[:space:]]*=' Cargo.toml; then
+      set -- --features renderer "$@"
+    fi
+    set -- --no-default-features "$@"
+  fi
+  exec cargo run --release "$@"
+
 play example:
   #!/bin/bash
   cd examples/{{example}}

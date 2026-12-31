@@ -14,12 +14,12 @@ image = "0.25.4"
 
 # `--renderer cpu|skia-cpu|gpu`: Skia on Metal on macOS, on Vulkan everywhere else
 [target.'cfg(target_os = "macos")'.dependencies]
-fframes_skia_renderer = { workspace = true, features = ["metal", "cli"] }
-fframes_native_player = { workspace = true, features = ["metal", "audio"] }
+fframes_skia_renderer = { workspace = true, optional = true, features = ["metal", "cli"] }
+fframes_native_player = { workspace = true, optional = true, features = ["metal", "audio"] }
 
 [target.'cfg(not(any(target_os = "macos", target_arch = "wasm32")))'.dependencies]
-fframes_skia_renderer = { workspace = true, features = ["vulkan", "cli"] }
-fframes_native_player = { workspace = true, features = ["vulkan", "audio"] }
+fframes_skia_renderer = { workspace = true, optional = true, features = ["vulkan", "cli"] }
+fframes_native_player = { workspace = true, optional = true, features = ["vulkan", "audio"] }
 
 # FFmpeg codecs, portable so cached source builds work across CI runner CPUs. Windows
 # links a prebuilt FFmpeg instead (see README).
@@ -27,11 +27,11 @@ fframes_native_player = { workspace = true, features = ["vulkan", "audio"] }
 fframes = { workspace = true, features = ["h264", "h265", "libav-agree-gpl", "build-portable"] }
 
 [features]
-default = ["renderer"]
+default = ["renderer", "skia"]
+skia = ["dep:fframes_skia_renderer", "dep:fframes_native_player"]
 renderer = ["fframes/compile-time-svgtree", "fframes/cli"]
 
 [lib]
-crate-type = ["cdylib", "rlib"]
 name = "conference_splash_screen"
 path = "src/lib.rs"
 doctest = false

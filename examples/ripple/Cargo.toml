@@ -9,18 +9,19 @@ fframes.workspace = true
 kurbo = "0.13"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-fframes_skia_renderer = { workspace = true, features = ["metal", "cli"] }
-fframes_native_player = { workspace = true, features = ["metal", "audio"] }
+fframes_skia_renderer = { workspace = true, optional = true, features = ["metal", "cli"] }
+fframes_native_player = { workspace = true, optional = true, features = ["metal", "audio"] }
 
 [target.'cfg(not(any(target_os = "macos", target_arch = "wasm32")))'.dependencies]
-fframes_skia_renderer = { workspace = true, features = ["vulkan", "cli"] }
-fframes_native_player = { workspace = true, features = ["vulkan", "audio"] }
+fframes_skia_renderer = { workspace = true, optional = true, features = ["vulkan", "cli"] }
+fframes_native_player = { workspace = true, optional = true, features = ["vulkan", "audio"] }
 
 [target.'cfg(not(any(target_arch = "wasm32", windows)))'.dependencies]
 fframes = { workspace = true, features = ["h264", "libav-agree-gpl", "build-portable"] }
 
 [features]
-default = ["renderer"]
+default = ["renderer", "skia"]
+skia = ["dep:fframes_skia_renderer", "dep:fframes_native_player"]
 renderer = ["fframes/compile-time-svgtree", "fframes/cli"]
 
 [[bin]]

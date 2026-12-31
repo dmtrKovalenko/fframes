@@ -7,6 +7,7 @@ use fframes::{EncoderOptions, RenderOptions, StaticMediaProvider, cli};
     not(target_feature = "crt-static")
 ))]
 use fframes_dylib as _;
+#[cfg(feature = "skia")]
 use fframes_skia_renderer::cli::SkiaRenderers;
 use hello_world_example::{HelloWorldMedia, HelloWorldVideo};
 use std::path::PathBuf;
@@ -29,7 +30,7 @@ fn main() -> ExitCode {
     };
     let tmp = PathBuf::from("test_render");
 
-    cli::new(
+    let runner = cli::new(
         &video,
         RenderOptions {
             media: Some(&media),
@@ -47,8 +48,10 @@ fn main() -> ExitCode {
             ..Default::default()
         },
     )
-    .args(args)
-    .preview(fframes_native_player::cli_preview)
-    .renderers(SkiaRenderers::default())
-    .run()
+    .args(args);
+    #[cfg(feature = "skia")]
+    let runner = runner
+        .preview(fframes_native_player::cli_preview)
+        .renderers(SkiaRenderers::default());
+    runner.run()
 }
