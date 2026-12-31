@@ -114,6 +114,92 @@ fn previews_paint_the_background_and_fit_the_output_size() {
     assert_eq!(&small.pixels[right..right + 4], &[0, 0, 255, 255]);
 }
 
+#[cfg(feature = "cpu_renderer")]
+#[test]
+fn stacking_after_wrapped_text_keeps_the_next_baseline() {
+    use crate::{BreakLinesOpts, DynamicMediaProvider, FontQuery, RawFontData};
+
+    struct Columns;
+
+    impl Video for Columns {
+        const FPS: usize = 1;
+        const WIDTH: usize = 64;
+        const HEIGHT: usize = 384;
+
+        fn duration(&self) -> crate::Duration<'_> {
+            crate::Duration::Frames(1)
+        }
+
+        fn audio(&self) -> AudioMap<'_> {
+            AudioMap::none()
+        }
+
+        fn render_frame<'a>(&'a self, mut frame: Frame, ctx: &FFramesContext<'a, '_>) -> Svgr<'a> {
+            let opts = BreakLinesOpts {
+                font: FontQuery {
+                    family: "DM Sans",
+                    size: 16,
+                    ..Default::default()
+                },
+                width: 24,
+                line_height: 1.1,
+                x: 4,
+                y: 16usize,
+                fill: "white",
+                ..Default::default()
+            };
+            // On the left, a separate block follows twenty lines at 16 px * 1.1.
+            let text = ["H"; 20].join("\n");
+            let first = frame.text_break_lines_structure(ctx, &text, opts).unwrap();
+            let next = BreakLinesOpts {
+                y: opts.y + first.occupied_height(),
+                ..opts
+            };
+            let last = frame.text_break_lines(ctx, "H", next).unwrap();
+
+            // On the right, all twenty-one lines belong to the same paragraph.
+            let right = BreakLinesOpts { x: 36, ..opts };
+            let reference = frame
+                .text_break_lines(ctx, &format!("{text}\nH"), right)
+                .unwrap();
+            crate::svgr!(
+                <svg xmlns="http://www.w3.org/2000/svg" width="64" height="384">
+                    {first.as_svgr(opts)}{last}{reference}
+                </svg>
+            )
+        }
+    }
+
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../examples/hello-world/media/DMSans-Medium.ttf"
+    );
+    let media = DynamicMediaProvider::default().with_font(RawFontData {
+        file_name: "DMSans-Medium.ttf".into(),
+        data: std::sync::Arc::new(std::fs::read(path).unwrap()),
+    });
+    let options = RenderOptions {
+        media: Some(&media),
+        ..Default::default()
+    };
+    let image = Previewer::new(&Columns, &options)
+        .unwrap()
+        .render(0, &mut CpuFrameRenderer::default())
+        .unwrap();
+    let last_row = |x| {
+        image
+            .crop(x, 0, 32, 384)
+            .pixels
+            .chunks_exact(32 * 4)
+            .rposition(|row| row.chunks_exact(4).any(|pixel| pixel[0] != 0))
+            .expect("each column must contain text")
+    };
+    let reference = last_row(32);
+    // Check that the reference really paints the final H near its baseline (16 + 352).
+    assert!(reference >= 360);
+    assert_eq!(last_row(0), reference);
+}
+
 #[test]
 fn panics_report_frame_time_and_scene() {
     let video = TwoScenes;
