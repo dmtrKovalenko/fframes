@@ -175,9 +175,9 @@ impl Review {
             return;
         }
         let width = note.side_width(self.picture, safe, 274., safe.width().min(310.));
-        let font = controls.font(false, 1.);
+        let font = &controls.review_font;
         let multiline = note.text.contains('\n')
-            || font.measure_str(&note.text, None).0 > width - if editing { 65. } else { 30. };
+            || font.width(&note.text) > width - if editing { 65. } else { 30. };
         let tip = match self.feedback {
             Some((Feedback::Input(message), _)) => Some(message),
             _ if editing && note.annotations.is_empty() && !multiline => {
@@ -228,14 +228,14 @@ impl Review {
             } else {
                 "Annotation"
             };
-            canvas.draw_str(
+            font.draw(
+                canvas,
                 hint,
                 (field.left + 15., field.top + 22.),
-                &font,
                 &paint(MUTED),
             );
         }
-        self.editor.draw(canvas, &font, field, text, editing);
+        self.editor.draw(canvas, font, field, text, editing);
         self.draw_button(canvas);
         canvas.restore();
         if let Some(tip) = tip {

@@ -2,12 +2,13 @@ use std::collections::VecDeque;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
-use fframes_skia_renderer::skia_safe::{Canvas, Color, Font, Point, Rect};
+use fframes_skia_renderer::skia_safe::{Canvas, Color, Point, Rect};
 use unicode_segmentation::UnicodeSegmentation;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use super::view::{ACCENT, paint};
 use super::{Comment, Mark};
+use crate::fallback_font::FallbackFont;
 
 const LINE: f32 = 19.;
 
@@ -387,7 +388,14 @@ impl Editor {
         self.move_to(text.len(), true);
     }
 
-    pub fn draw(&mut self, canvas: &Canvas, font: &Font, field: Rect, text: &str, editing: bool) {
+    pub fn draw(
+        &mut self,
+        canvas: &Canvas,
+        font: &FallbackFont,
+        field: Rect,
+        text: &str,
+        editing: bool,
+    ) {
         let visible = ((field.height() - 16.) / LINE).round().max(1.) as usize;
         let left = field.left + 12.;
         self.top = field.top + 8.;
@@ -397,18 +405,15 @@ impl Editor {
         for (start, word) in text.split_word_bound_indices() {
             // Wrap whole words first. A single long word can still break at
             // grapheme boundaries without moving the caret into a UTF-8 sequence.
-            if x > left
-                && !word.trim().is_empty()
-                && x + font.measure_str(word, None).0 > field.right - 12.
-            {
+            if x > left && !word.trim().is_empty() && x + font.width(word) > field.right - 12. {
                 self.rows.push(line);
                 line = vec![(start, left)];
                 x = left;
             }
             for (offset, g) in word.grapheme_indices(true) {
                 let i = start + offset;
-                let width = font.measure_str(g, None).0;
                 let newline = g.ends_with('\n');
+                let width = if newline { 0. } else { font.width(g) };
                 if newline || x + width > field.right - 12. {
                     let next = if newline { i + g.len() } else { i };
                     self.rows.push(line);
@@ -448,16 +453,16 @@ impl Editor {
                     &paint(ACCENT.with_a(100)),
                 );
             }
-            canvas.draw_str(
+            font.draw(
+                canvas,
                 &text[line[0].0..end],
                 (left, y + 14.),
-                font,
                 &paint(Color::WHITE),
             );
             if editing && i == current {
                 let x = at(self.cursor);
                 self.caret = Point::new(x, y);
-                canvas.draw_str(&self.preedit, (x, y + 14.), font, &paint(ACCENT));
+                font.draw(canvas, &self.preedit, (x, y + 14.), &paint(ACCENT));
                 canvas.draw_rect(Rect::from_xywh(x, y + 1., 1.5, 17.), &paint(ACCENT));
             }
         }
