@@ -475,7 +475,7 @@ impl FFramesRenderBackend for CpuRenderingBackend {
             Ok(())
         };
 
-        std::thread::scope(|scope| {
+        let audio = std::thread::scope(|scope| {
             let workers: Vec<_> = (0..scheduler.workers())
                 .map(|worker| {
                     let (render_worker, failed, svgr_images) =
@@ -491,31 +491,55 @@ impl FFramesRenderBackend for CpuRenderingBackend {
                 })
                 .collect();
 
-            workers
-                .into_iter()
-                .map(|worker| {
-                    worker.join().map_err(|_| {
-                        FFramesRendererError::Internal("Rendering thread panicked".to_owned())
-                    })?
+            // Use the calling thread while it would otherwise wait for the
+            // drawing workers. Respect single-worker renders and keep the
+            // video error if an audio prefetch was interrupted by one.
+            let audio = timeline
+                .audio_map
+                .as_ref()
+                .filter(|_| scheduler.workers() > 1)
+                .map(|map| {
+                    concatenator::PreparedAudio::prepare(
+                        output,
+                        map,
+                        render_options,
+                        ctx,
+                        logger.as_ref(),
+                        &failed,
+                        concatenator::PreparedAudio::PACKET_BUDGET,
+                    )
                 })
-                .collect::<FFramesRendererResult<Vec<_>>>()
+                .transpose();
+            for worker in workers {
+                worker.join().map_err(|_| {
+                    FFramesRendererError::Internal("Rendering thread panicked".to_owned())
+                })??;
+            }
+            audio.map_err(|err| match err {
+                RenderEncodingError::Aborted => FFramesRendererError::Aborted,
+                err => FFramesRendererError::ConcatChunkError(err),
+            })
         })?;
 
         let files = writer
             .finish()
             .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
 
-        unsafe {
-            concatenator::concat_video_files_with_audio(
-                files.as_slice(),
-                output,
-                timeline.audio_map.as_ref(),
-                render_options,
-                ctx,
-                &logger,
-            )
-            .map_err(FFramesRendererError::ConcatChunkError)?;
+        if let Some(audio) = audio {
+            audio.finish(&files, output, ctx.time_base.fps as i32, logger.as_ref())
+        } else {
+            unsafe {
+                concatenator::concat_video_files_with_audio(
+                    &files,
+                    output,
+                    timeline.audio_map.as_ref(),
+                    render_options,
+                    ctx,
+                    &logger,
+                )
+            }
         }
+        .map_err(FFramesRendererError::ConcatChunkError)?;
 
         let mut retained = render_options.tmp_files_directory;
         if retained.is_none()
