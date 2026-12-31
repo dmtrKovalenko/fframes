@@ -157,8 +157,6 @@ pub struct RenderCache {
     images: Generational<SkiaImage>,
     /// Compiled `fframes::Shader` programs, see [`shader`].
     shaders: shader::ShaderCache,
-    /// A saved layer draws offscreen, but Skia still exposes the parent surface.
-    in_saved_layer: bool,
     /// Groups with filters rendered into GPU images, see [`render_cached_filtered_layer`].
     filtered_layers: Generational<FilteredLayer>,
     /// `static_hash` → whether the static subtree contains filters, such subtrees are
@@ -248,7 +246,6 @@ impl RenderCache {
     }
 
     fn begin_frame(&mut self) {
-        self.in_saved_layer = false;
         self.paths.begin_frame();
         self.geometry.begin_frame();
         self.fills.begin_frame();
@@ -343,14 +340,6 @@ fn render_nodes(parent: &usvgr::Group, canvas: &Canvas, cache: &mut RenderCache)
     }
 }
 
-/// The surface snapshot used by `uBackdrop` cannot see the current saved layer.
-/// Restore the enclosing scope after a nested layer, including inside masks.
-fn render_layer_nodes(group: &usvgr::Group, canvas: &Canvas, cache: &mut RenderCache) {
-    let previous = std::mem::replace(&mut cache.in_saved_layer, true);
-    render_nodes(group, canvas, cache);
-    cache.in_saved_layer = previous;
-}
-
 fn render_node(node: &usvgr::Node, canvas: &Canvas, cache: &mut RenderCache) {
     match node {
         usvgr::Node::Group(group) => {
@@ -438,9 +427,10 @@ fn render_isolated_group(group: &usvgr::Group, canvas: &Canvas, cache: &mut Rend
         apply_clip_path(clip_path, canvas, cache);
     }
 
-    // A single draw can use the clip directly and fold opacity into its paint,
-    // avoiding a separate render pass on the GPU.
-    if (has_opacity || has_clip)
+    // An opacity group around a single shape or image that can not overlap itself looks
+    // the same when the shape is drawn with the opacity applied to its paint. That skips
+    // an offscreen layer, which on the GPU is a separate render pass.
+    if has_opacity
         && !has_filters
         && !has_mask
         && !has_blend
@@ -460,20 +450,18 @@ fn render_isolated_group(group: &usvgr::Group, canvas: &Canvas, cache: &mut Rend
         return;
     }
 
-    // A clip applies to the finished group. Blending children start on a
-    // transparent backdrop and overlapping draws share one antialiased edge.
-    // A clip-only group with a live backdrop shader must keep drawing on the
-    // surface itself so the shader can sample its preceding siblings. Inside
-    // a saved layer the parent surface cannot provide that backdrop.
-    let live_backdrop = has_clip
-        && !cache.in_saved_layer
-        && cache.shaders.needs_surface_backdrop(group)
-        // SAFETY: only test for an owning surface. Drop the temporary handle
-        // before drawing. A picture recorder, for example, has no surface.
-        && unsafe { canvas.surface() }.is_some();
-    if live_backdrop {
-        render_nodes(group, canvas, cache);
-    } else {
+    // Step 2: Create an isolation layer for opacity, blend, filters, or an
+    // explicit `isolation: isolate` (which confines children's
+    // mix-blend-mode to the group's own backdrop).  Clip-only groups need
+    // the layer only when their content blends. A `uBackdrop` shader can not
+    // see its siblings in a layer, so such a group is drawn without one.
+    if has_filters
+        || has_opacity
+        || has_blend
+        || has_mask
+        || group.isolate()
+        || (has_clip && has_exposed_blend(group) && !has_backdrop_shader(group))
+    {
         let mut layer_paint = skia_safe::Paint::default();
         layer_paint.set_alpha_f(group.opacity().get());
         layer_paint.set_blend_mode(convert_blend_mode(group.blend_mode()));
@@ -516,10 +504,10 @@ fn render_isolated_group(group: &usvgr::Group, canvas: &Canvas, cache: &mut Rend
                     .paint(&filter_paint)
                     .bounds(&layer_bounds),
             );
-            render_layer_nodes(group, canvas, cache);
+            render_nodes(group, canvas, cache);
             canvas.restore();
         } else {
-            render_layer_nodes(group, canvas, cache);
+            render_nodes(group, canvas, cache);
         }
 
         if let Some(mask) = group.mask() {
@@ -527,11 +515,37 @@ fn render_isolated_group(group: &usvgr::Group, canvas: &Canvas, cache: &mut Rend
         }
 
         canvas.restore();
+    } else {
+        render_nodes(group, canvas, cache);
     }
 
     if has_clip {
         canvas.restore();
     }
+}
+
+/// Whether content of the group blends with what is under the group when it is drawn
+/// without a layer.
+fn has_exposed_blend(group: &usvgr::Group) -> bool {
+    group.children().iter().any(|node| match node {
+        usvgr::Node::Group(child) => {
+            child.blend_mode() != usvgr::BlendMode::Normal
+                || (!child.should_isolate() && has_exposed_blend(child))
+        }
+        _ => false,
+    })
+}
+
+fn has_backdrop_shader(group: &usvgr::Group) -> bool {
+    group.children().iter().any(|node| match node {
+        usvgr::Node::Group(child) => has_backdrop_shader(child),
+        usvgr::Node::Image(image) => match image.kind() {
+            usvgr::ImageKind::DATA(pixels) => fframes::resolve_shader_draw(pixels)
+                .is_some_and(|draw| draw.shader.sksl_source().contains(shader::BACKDROP_CHILD)),
+            usvgr::ImageKind::SVG { .. } => false,
+        },
+        _ => false,
+    })
 }
 
 fn subtree_has_filters(group: &usvgr::Group) -> bool {
@@ -692,7 +706,7 @@ fn rasterize_filtered_layer(
             .paint(&filter_paint)
             .bounds(&local_bounds),
     );
-    render_layer_nodes(group, layer_canvas, cache);
+    render_nodes(group, layer_canvas, cache);
     layer_canvas.restore();
 
     if let Some(mask) = group.mask() {
@@ -736,11 +750,6 @@ fn render_folded_opacity(
             true
         }
         usvgr::Node::Image(image) => match image.kind() {
-            // With only a clip, a shader also draws directly and can sample its backdrop.
-            usvgr::ImageKind::DATA(_) if alpha >= 1.0 => {
-                render_image(image, canvas, cache);
-                true
-            }
             // shader images are drawn by the shader path
             usvgr::ImageKind::DATA(img) if fframes::resolve_shader_draw(img).is_some() => false,
             usvgr::ImageKind::DATA(img) => {
@@ -927,10 +936,10 @@ fn apply_mask(mask: &usvgr::Mask, canvas: &Canvas, cache: &mut RenderCache) {
                 .paint(&luma_paint)
                 .bounds(&bounds),
         );
-        render_layer_nodes(mask.root(), canvas, cache);
+        render_nodes(mask.root(), canvas, cache);
         canvas.restore();
     } else {
-        render_layer_nodes(mask.root(), canvas, cache);
+        render_nodes(mask.root(), canvas, cache);
     }
 
     canvas.restore();

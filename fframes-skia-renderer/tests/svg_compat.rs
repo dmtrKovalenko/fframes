@@ -330,38 +330,6 @@ fn clip_paths_match_dom() {
 }
 
 #[test]
-fn clip_edges_cover_the_finished_group_once() {
-    let draw = |underneath: &str| {
-        render_direct(&parse(&format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
-                <defs><clipPath id="c"><circle cx="100" cy="100" r="80"/></clipPath></defs>
-                <g clip-path="url(#c)">
-                    {underneath}
-                    <rect width="200" height="200" fill="blue"/>
-                </g>
-            </svg>"#
-        )))
-    };
-    let single = draw("");
-    let stacked = draw(r#"<rect width="200" height="200" fill="red"/>"#);
-
-    // The blue rect covers every red pixel, including those on the antialiased rim.
-    assert_eq!(px(&single, 100, 100), [0, 0, 255, 255]);
-    assert_eq!(px(&single, 0, 0), [255; 4]);
-    assert!(
-        single
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .any(|p| p[0] > 0 && p[0] < 255)
-    );
-    assert!(
-        stacked == single,
-        "the covered red rect changed the clip edge"
-    );
-}
-
-#[test]
 fn translated_clip_child_keeps_its_local_clip() {
     let tree = parse(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">

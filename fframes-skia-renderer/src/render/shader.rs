@@ -43,39 +43,6 @@ impl ShaderCache {
             .clone()
     }
 
-    /// An unbound `uBackdrop` needs a snapshot containing earlier siblings.
-    /// Static pictures cannot contain a dynamic shader draw, and layer effects
-    /// already isolate any nested shaders from the parent surface.
-    pub(super) fn needs_surface_backdrop(&mut self, group: &usvgr::Group) -> bool {
-        if group.static_hash().is_some()
-            || group.opacity().get() < 1.0
-            || group.isolate()
-            || group.mask().is_some()
-            || !group.filters().is_empty()
-            || group.blend_mode() != usvgr::BlendMode::Normal
-        {
-            return false;
-        }
-        group.children().iter().any(|node| match node {
-            usvgr::Node::Group(child) => self.needs_surface_backdrop(child),
-            usvgr::Node::Image(image) if image.visibility() == usvgr::Visibility::Visible => {
-                let usvgr::ImageKind::DATA(pixels) = image.kind() else {
-                    return false;
-                };
-                fframes::resolve_shader_draw(pixels).is_some_and(|draw| {
-                    let bound = draw.uniforms.iter().any(|(name, value)| {
-                        name == BACKDROP_CHILD && matches!(value, ShaderUniformValue::Image(_))
-                    });
-                    !bound
-                        && self
-                            .effect(&draw.shader)
-                            .is_some_and(|effect| effect.find_child(BACKDROP_CHILD).is_some())
-                })
-            }
-            _ => false,
-        })
-    }
-
     fn warn_once(&mut self, shader: &fframes::Shader, message: String) {
         if self.warned.insert((shader.id(), message.clone())) {
             fframes::log::warn!("shader #{}: {message}", shader.id());

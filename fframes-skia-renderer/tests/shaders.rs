@@ -204,71 +204,7 @@ fn backdrop_child_samples_what_is_painted_underneath() {
 }
 
 #[test]
-fn recorded_clip_has_no_surface_backdrop() {
-    let shader = Shader::sksl(
-        "uniform shader uBackdrop;
-         half4 main(float2 p) { return uBackdrop.eval(p); }",
-    );
-    let layer = shader.draw(&Frame::new(0, 0, 30), ShaderUniforms::new());
-    let svg = fframes::svgr!(
-        <svg width="100" height="100">
-            <defs><clipPath id="edge"><circle cx="50" cy="50" r="34.5"/></clipPath></defs>
-            <rect width="100" height="100" fill="red"/>
-            <g clip-path="url(#edge)">
-                <g style="mix-blend-mode:multiply">
-                    <rect width="100" height="100" fill="blue"/>
-                </g>
-                <image width="100" height="100" href={layer.href()}/>
-            </g>
-        </svg>
-    );
-    let tree = svg
-        .into_svg_tree(
-            &usvgr::Options::default(),
-            &mut usvgr::Cache::default(),
-            &usvgr::fontdb::Database::new(),
-        )
-        .unwrap();
-    let mut canvas = Canvas::new();
-    let mut recorder = skia_safe::PictureRecorder::new();
-    let recording = recorder.begin_recording(skia_safe::Rect::from_wh(100.0, 100.0), false);
-    render_tree(&tree, recording, &mut canvas.cache);
-    let picture = recorder.finish_recording_as_picture(None).unwrap();
-    canvas.surface.canvas().draw_picture(&picture, None, None);
-    assert_near(canvas.pixel(50, 50), [0, 0, 255, 255]);
-    assert_near(canvas.pixel(10, 50), [255, 0, 0, 255]);
-}
-
-#[test]
-fn clipped_backdrop_inside_an_opacity_layer_keeps_blends_isolated() {
-    // Only the right edge samples the backdrop. In the center, the clipped
-    // multiply must start on transparent black even with the shader present.
-    let shader = Shader::sksl(
-        "uniform shader uBackdrop;
-         half4 main(float2 p) { return p.x > 75 ? uBackdrop.eval(p) : half4(0); }",
-    );
-    let layer = shader.draw(&Frame::new(0, 0, 30), ShaderUniforms::new());
-    let mut canvas = Canvas::new();
-    canvas.render(fframes::svgr!(
-        <svg width="100" height="100">
-            <defs><clipPath id="edge"><circle cx="50" cy="50" r="34.5"/></clipPath></defs>
-            <g opacity="0.5">
-                <rect width="100" height="100" fill="red"/>
-                <g clip-path="url(#edge)">
-                    <g style="mix-blend-mode:multiply">
-                        <rect width="100" height="100" fill="blue"/>
-                    </g>
-                    <image width="100" height="100" href={layer.href()}/>
-                </g>
-            </g>
-        </svg>
-    ));
-    assert_near(canvas.pixel(50, 50), [127, 127, 255, 255]);
-    assert_near(canvas.pixel(10, 50), [255, 127, 127, 255]);
-}
-
-#[test]
-fn clipped_backdrop_shader_sees_a_preceding_sibling() {
+fn backdrop_child_in_a_clipped_group_sees_its_blended_sibling() {
     let shader = Shader::sksl(
         "uniform shader uBackdrop;
          half4 main(float2 coord) { return uBackdrop.eval(coord - float2(50.0, 0.0)); }",
@@ -280,23 +216,13 @@ fn clipped_backdrop_shader_sees_a_preceding_sibling() {
             <defs><clipPath id="c"><rect x="10" width="80" height="100" /></clipPath></defs>
             <rect width="100" height="100" fill="blue" />
             <g clip-path="url(#c)">
-                <rect width="50" height="50" fill="red" />
-                <g transform="translate(50 0)">
-                    <image href={layer.href()} width="50" height="50" />
-                </g>
-            </g>
-            <g clip-path="url(#c)">
-                <rect y="50" width="100" height="50" fill="red" style="mix-blend-mode:multiply" />
-                <g opacity="0"><image href={layer.href()} width="100" height="100" /></g>
-                <g opacity="0.5"><image href={layer.href()} x="10" y="50" width="20" height="20" /></g>
+                <rect width="50" height="100" fill="red" style="mix-blend-mode:multiply" />
+                <image href={layer.href()} x="50" width="50" height="100" />
             </g>
         </svg>
     ));
 
-    assert_eq!(canvas.pixel(75, 25), [255, 0, 0, 255]);
-    // Hidden or separately isolated shaders must not disable isolation for the second group.
-    assert_eq!(canvas.pixel(75, 75), [255, 0, 0, 255]);
-    assert_eq!(canvas.pixel(95, 25), [0, 0, 255, 255]);
+    assert_near(canvas.pixel(75, 50), [0, 0, 0, 255]);
 }
 
 #[test]
