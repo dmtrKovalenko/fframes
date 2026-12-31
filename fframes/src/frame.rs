@@ -274,7 +274,8 @@ impl Frame {
     /// **Important: it won't work with system fonts in the editor, but would work with them in the renderer**.
     ///
     /// Line breaking rules are compatible with CSS line breaking rules with not support for word
-    /// break in any form.
+    /// break in any form. With the `thai` feature lines also break between Thai words, which
+    /// have no spaces between them. Join words that belong together with `U+2060`.
     /// If font can not be resolved returns `None`.
     ///
     /// ```no_run
