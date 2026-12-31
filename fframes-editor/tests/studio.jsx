@@ -550,6 +550,56 @@ async function checkColor(blob, channel, expected = meta.durationInFrames) {
   }
 }
 
+window.testWaveform = async () => {
+  const host = document.createElement("main");
+  host.style.cssText = "width:900px;height:600px";
+  document.body.append(host);
+  // At this scale, sampling every nth value misses the impulse at index 1.
+  const samples = new Float32Array(32 * 48000);
+  samples[1] = 0.9;
+  samples[samples.length - 1] = -0.9;
+  const end = 32 * meta.fps;
+  const frame = () => '<svg xmlns="http://www.w3.org/2000/svg"/>';
+  const player = renderEditor(
+    {
+      ...bridge,
+      prepare: async () => ({
+        ...meta,
+        durationInFrames: end,
+        scenesTimeline: [],
+        audioMap: [{ name: "peaks.wav", start: 0, end }],
+      }),
+      render_frame: frame,
+      render_preview_frame: frame,
+      get_static_audio_data_by_index: i =>
+        i
+          ? null
+          : { name: "peaks.wav", sample_rate: 48000, fltp_data: samples },
+    },
+    { container: host }
+  );
+  try {
+    await player.ready;
+    for (let i = 0; i < 120; i++) {
+      await new Promise(requestAnimationFrame);
+      const canvas = host.querySelector(".ff-clip canvas");
+      if (!canvas?.width || !canvas.height) continue;
+      const { width, height } = canvas;
+      const pixels = canvas
+        .getContext("2d")
+        .getImageData(0, Math.floor(height / 4), width, 1).data;
+      if (pixels[3] && pixels.at(-1) && !pixels[4 * Math.floor(width / 2) + 3])
+        return;
+    }
+    throw Error(
+      "Timeline lost a peak at the start or end of a zoomed-out clip"
+    );
+  } finally {
+    player.dispose();
+    host.remove();
+  }
+};
+
 // A mixer that makes sound, whose level is a parameter, in a bridge that can panic.
 window.testMix = async () => {
   const host = document.createElement("main");

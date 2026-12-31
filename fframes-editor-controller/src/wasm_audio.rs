@@ -72,19 +72,29 @@ pub struct AudioData {
 
 impl AudioData {
     pub fn new(audio: &fframes::AudioData, name: &'static str) -> Self {
+        // The mixer keeps both original channels.
+        Self::mono(audio, name, |left, right| (left + right) * 0.5)
+    }
+
+    /// The louder channel of every frame for the timeline. Unlike the downmix, opposite
+    /// channels do not cancel. Never play it.
+    pub(crate) fn waveform(audio: &fframes::AudioData, name: &'static str) -> Self {
+        Self::mono(audio, name, |left, right| left.abs().max(right.abs()))
+    }
+
+    fn mono(audio: &fframes::AudioData, name: &'static str, mix: impl Fn(f32, f32) -> f32) -> Self {
         let preloaded_data = match audio {
             fframes::AudioData::Preloaded(data) => data,
             fframes::AudioData::Lazy => panic!("Lazy audio is not supported in wasm"),
         };
 
-        // The media panel uses mono waveforms. The mixer keeps both original channels.
         let fltp_data = match &preloaded_data.right {
             Some(right) => {
                 let mixed: Vec<f32> = preloaded_data
                     .samples
                     .iter()
                     .zip(right.iter())
-                    .map(|(left, right)| (left + right) * 0.5)
+                    .map(|(left, right)| mix(*left, *right))
                     .collect();
                 js_sys::Float32Array::from(mixed.as_slice())
             }
@@ -95,28 +105,6 @@ impl AudioData {
             name,
             fltp_data,
             sample_rate: preloaded_data.sample_rate,
-        }
-    }
-
-    /// One peak per source frame for the timeline. Keep the ordinary PCM
-    /// downmix available to bridges that also use it for playback.
-    pub(crate) fn waveform(audio: &fframes::AudioData, name: &'static str) -> Self {
-        if let fframes::AudioData::Preloaded(data) = audio
-            && let Some(right) = &data.right
-        {
-            let peaks: Vec<f32> = data
-                .samples
-                .iter()
-                .zip(right.iter())
-                .map(|(l, r)| l.abs().max(r.abs()))
-                .collect();
-            Self {
-                name,
-                sample_rate: data.sample_rate,
-                fltp_data: js_sys::Float32Array::from(peaks.as_slice()),
-            }
-        } else {
-            Self::new(audio, name)
         }
     }
 }

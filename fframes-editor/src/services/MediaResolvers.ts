@@ -159,13 +159,7 @@ function resolveStaticAudio(wasmController: VideoController) {
     const item = load(waveform ?? pcm, i);
     if (!item) break;
     const { name, buffer } = item;
-    if (waveform) {
-      registerWaveform(buffer, () => {
-        const source = load(pcm, i);
-        if (source?.name !== name) throw new Error("Missing audio: " + name);
-        return source.buffer;
-      });
-    }
+    if (waveform) registerWaveform(buffer, () => load(pcm, i)!.buffer);
     project.addAudio(name, buffer);
   }
 }

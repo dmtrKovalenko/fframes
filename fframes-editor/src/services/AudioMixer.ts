@@ -27,8 +27,8 @@ export function openPreviewMixer(meta: VideoMeta) {
 
 export const sampleRate = 48000;
 
-// A custom export snapshot may omit its parent's mixer. Resolve the original
-// PCM only on that legacy path, never play the display peaks as samples.
+// Display peaks must never play. A custom export snapshot without its parent's
+// mixer loads the original PCM here.
 const originals = new WeakMap<AudioBuffer, () => AudioBuffer>();
 
 export function registerWaveform(buffer: AudioBuffer, load: () => AudioBuffer) {
