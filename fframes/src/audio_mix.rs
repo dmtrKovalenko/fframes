@@ -62,6 +62,7 @@ fn db_to_gain(db: f32) -> f32 {
 }
 
 const DECLICK_SECONDS: f64 = 0.005;
+const MIX_BLOCK: usize = 4096;
 
 /// Modified Bessel function of the first kind, order 0 (for the Kaiser window).
 fn bessel_i0(x: f64) -> f64 {
@@ -662,15 +663,44 @@ impl<'m> AudioMixer<'m> {
         }
     }
 
+    /// Writes the whole output range to a stereo WAV stream, a block at a time.
+    /// `float` selects 32-bit float instead of dithered 16-bit PCM. Files too large for
+    /// RIFF use RF64. The output need not support seeking.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unrepresentable size or rate, or a write or flush failure.
+    pub fn write_wav(
+        &mut self,
+        mut output: impl std::io::Write,
+        float: bool,
+    ) -> std::io::Result<()> {
+        let mut wav = crate::audio_analysis::WavEncoder::new(
+            self.output_range.len(),
+            self.sample_rate,
+            float,
+        )?;
+        output.write_all(&wav.bytes)?;
+        let mut left = vec![0.; MIX_BLOCK];
+        let mut right = vec![0.; MIX_BLOCK];
+        for start in self.output_range.clone().step_by(MIX_BLOCK) {
+            let len = MIX_BLOCK.min(self.output_range.end - start);
+            self.render(start, &mut left[..len], &mut right[..len]);
+            wav.bytes.clear();
+            wav.append(&left[..len], &right[..len]);
+            output.write_all(&wav.bytes)?;
+        }
+        output.flush()
+    }
+
     /// Mixes the whole output range into two channel buffers.
     pub fn render_all(&mut self) -> (Vec<f32>, Vec<f32>) {
         let len = self.output_range.len();
         let mut left = vec![0.; len];
         let mut right = vec![0.; len];
-        let block = 4096;
         let mut offset = 0;
         while offset < len {
-            let n = block.min(len - offset);
+            let n = MIX_BLOCK.min(len - offset);
             let start = self.output_range.start + offset;
             self.render(
                 start,
@@ -1062,6 +1092,69 @@ mod tests {
         );
         let (left, right) = mixer.render_all();
         assert_eq!(fingerprint(&left, &right), 9_847_675_520_623_648_258);
+    }
+
+    #[test]
+    fn streamed_wav_matches_render_all_across_blocks_and_short_writes() {
+        struct Sink {
+            bytes: Vec<u8>,
+            flushed: bool,
+        }
+        impl std::io::Write for Sink {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                let len = data.len().min(3);
+                self.bytes.extend_from_slice(&data[..len]);
+                Ok(len)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.flushed = true;
+                Ok(())
+            }
+        }
+
+        let media = Media(HashMap::from([(
+            "tone".into(),
+            audio(sine(317., 1.2, RATE, 1.), RATE as u32),
+        )]));
+        let map = resolve(AudioMap::from([("tone", Second(0.)..Eof)]), &media);
+        for float in [false, true] {
+            for len in [
+                0,
+                1,
+                MIX_BLOCK - 1,
+                MIX_BLOCK,
+                MIX_BLOCK + 1,
+                2 * MIX_BLOCK + 17,
+            ] {
+                let mix = || {
+                    AudioMixer::new(
+                        Some(&map),
+                        Some(&media),
+                        RATE,
+                        123..123 + len,
+                        RATE,
+                        AudioMixOptions::default(),
+                    )
+                };
+                let (left, right) = mix().render_all();
+                let expected = crate::encode_wav(&left, &right, RATE, float);
+                let mut output = Sink {
+                    bytes: Vec::new(),
+                    flushed: false,
+                };
+                mix().write_wav(&mut output, float).unwrap();
+                assert!(output.flushed);
+                assert_eq!(output.bytes, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn streamed_wav_reports_output_errors() {
+        let mut mixer = AudioMixer::new(None, None, RATE, 0..100, 100, no_master());
+        let mut too_short = [0_u8; 64];
+        let err = mixer.write_wav(too_short.as_mut_slice(), true).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::WriteZero);
     }
 
     fn sine(frequency: f64, amplitude: f32, rate: usize, seconds: f64) -> Vec<f32> {

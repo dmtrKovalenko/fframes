@@ -337,7 +337,7 @@ fn crop_frame<V: Video>(frame: &RgbaFrame, region: Region) -> RgbaFrame {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum AudioCommand {
-    /// Mix the audio (or a range of it) to a stereo WAV file.
+    /// Mix the audio (or a range of it) to stereo WAV. Large files use RF64.
     Render {
         range: Option<String>,
         #[arg(short, long, default_value = "audio.wav")]
@@ -1538,6 +1538,48 @@ fn mixer_for<'a, 'm: 'a, V: Video>(
     (mixer, samples)
 }
 
+/// Finish reading the mix before replacing an existing file, even if it is also an input.
+fn write_mix(output: &Path, mut mixer: AudioMixer<'_>, float: bool) -> std::io::Result<()> {
+    use std::fs::{self, File};
+    use std::io::ErrorKind;
+
+    let permissions = match fs::metadata(output) {
+        // Write pipes and devices directly. Never replace them with a regular file.
+        Ok(info) if !info.is_file() => return mixer.write_wav(File::create(output)?, float),
+        Ok(info) => {
+            File::options().write(true).open(output)?;
+            Some(info.permissions())
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            if output.is_symlink() {
+                // Follow a link to a new file instead of replacing the link itself.
+                return mixer.write_wav(File::create(output)?, float);
+            }
+            None
+        }
+        Err(e) => return Err(e),
+    };
+    let target = if output.is_symlink() {
+        output.canonicalize()?
+    } else {
+        output.to_owned()
+    };
+    let temp = target.with_file_name(format!(".fframes-{}.tmp", uuid::Uuid::new_v4()));
+    let mut file = File::create_new(&temp)?;
+    let write = || {
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
+        mixer.write_wav(&mut file, float)?;
+        drop(file);
+        drop(mixer);
+        fs::rename(&temp, target)
+    };
+    write().inspect_err(|_| {
+        let _ = fs::remove_file(&temp);
+    })
+}
+
 fn audio<'a, 'm: 'a, V: Video>(
     json: bool,
     previewer: &Previewer<'a, 'm, V>,
@@ -1556,21 +1598,17 @@ fn audio<'a, 'm: 'a, V: Video>(
             output,
             float,
         } => {
-            let (mut mixer, samples) = mixer_for(previewer, resolve(&range)?);
-            let (left, right) = mixer.render_all();
+            let (mixer, samples) = mixer_for(previewer, resolve(&range)?);
+            let missing = mixer.missing_files().to_vec();
             ensure_parent(&output)?;
-            std::fs::write(
-                &output,
-                crate::encode_wav(&left, &right, sample_rate, float),
-            )
-            .map_err(err)?;
+            write_mix(&output, mixer, float).map_err(err)?;
             print(
                 json,
                 &serde_json::json!({
                     "output": output,
                     "start_seconds": samples.start as f64 / sample_rate as f64,
                     "end_seconds": samples.end as f64 / sample_rate as f64,
-                    "missing_files": mixer.missing_files(),
+                    "missing_files": missing,
                 }),
                 || {
                     let mut text = format!(
@@ -1579,7 +1617,7 @@ fn audio<'a, 'm: 'a, V: Video>(
                         samples.start as f64 / sample_rate as f64,
                         samples.end as f64 / sample_rate as f64
                     );
-                    for file in mixer.missing_files() {
+                    for file in &missing {
                         let _ = write!(
                             text,
                             "\nwarning: audio \"{file}\" is not in the media provider"
@@ -1868,6 +1906,30 @@ mod tests {
         assert_eq!(spread(0..101, 5), vec![0, 25, 50, 75, 100]);
         assert_eq!(spread(10..11, 5), vec![10]);
         assert_eq!(spread(0..3, 10), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn invalid_wav_parameters_leave_the_previous_file_intact() {
+        let dir = std::env::temp_dir().join(format!("fframes-wav-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let output = dir.join("mix.wav");
+        std::fs::write(&output, b"previous mix").unwrap();
+        let mixer = AudioMixer::new(
+            None,
+            None,
+            usize::MAX,
+            0..1,
+            1,
+            crate::AudioMixOptions {
+                limiter: None,
+                ..Default::default()
+            },
+        );
+        let err = write_mix(&output, mixer, true).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(std::fs::read(&output).unwrap(), b"previous mix");
+        std::fs::remove_file(output).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
