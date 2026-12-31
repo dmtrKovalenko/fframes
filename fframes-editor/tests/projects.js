@@ -33,6 +33,8 @@ window.checkUniforms = () => {
   const create = skiaShaders(kit);
   const backend = create();
   const canvas = document.createElement("canvas");
+  canvas.width = 64;
+  canvas.height = 32;
   const ctx = canvas.getContext("2d");
   const draw = {
     shader: `uniform int iFrame; uniform int index; uniform float3 iResolution;
@@ -64,6 +66,37 @@ window.checkUniforms = () => {
     ctx.drawImage(result, 0, 0);
     if (result.width !== 32 || ctx.getImageData(0, 0, 1, 1).data[1] < 245)
       throw Error("Incorrect shader uniforms or child image");
+    const narrow = document.createElement("canvas");
+    narrow.width = 7;
+    narrow.height = 3;
+    const channels = backend.draw(
+      {
+        ...draw,
+        shader: `uniform float3 iChannelResolution[4];
+          uniform shader iChannel2, iChannel0;
+          half4 main(float2 p) {
+            return half4(iChannelResolution[0] == float3(64, 32, 1) ? 1 : 0,
+                         iChannelResolution[2] == float3(7, 3, 1) ? 1 : 0,
+                         iChannelResolution[1].x, 1);
+          }`,
+        uniforms: [
+          ["iChannel0", "wide"],
+          ["iChannel2", "narrow"],
+        ],
+      },
+      16,
+      8,
+      0.5,
+      new Map([
+        ["wide", canvas],
+        ["narrow", narrow],
+      ])
+    );
+    const sizes = document.createElement("canvas").getContext("2d");
+    sizes.drawImage(channels, 0, 0);
+    if (sizes.getImageData(0, 0, 1, 1).data.join() !== "255,255,0,255")
+      throw Error("Incorrect shader channel dimensions");
+
     const other = create();
     const images = new Map([["source", canvas]]);
     const shared = other.draw(draw, 64, 32, 0.5, images);

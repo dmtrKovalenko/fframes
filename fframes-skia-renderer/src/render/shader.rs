@@ -154,6 +154,15 @@ fn pack_uniforms(
         };
 
         let Some(value) = value else {
+            if name == "iChannelResolution"
+                && declared.ty() == uniform::Type::Float3
+                && declared.count() == 4
+            {
+                let offset = declared.offset();
+                let bytes = f32_bytes(&channel_resolutions(draw));
+                data[offset..offset + bytes.len()].copy_from_slice(&bytes);
+                continue;
+            }
             // Unset uniforms stay zero, which is what Shadertoy's
             // `iMouse`/`iDate` expect. Only report user-declared ones.
             if !matches!(name, "iMouse" | "iDate") {
@@ -194,6 +203,28 @@ fn pack_uniforms(
 
 fn f32_bytes(values: &[f32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_ne_bytes()).collect()
+}
+
+/// `(width, height, 1)` in source pixels for each image bound to `iChannel0` to `iChannel3`.
+fn channel_resolutions(draw: &ShaderDraw) -> [f32; 12] {
+    const CHANNELS: [&str; 4] = ["iChannel0", "iChannel1", "iChannel2", "iChannel3"];
+    let mut sizes = [0.0; 12];
+    for (name, value) in &draw.uniforms {
+        let ShaderUniformValue::Image(image) = value else {
+            continue;
+        };
+        let Some(i) = CHANNELS.iter().position(|channel| channel == name) else {
+            continue;
+        };
+        let size = (image.width, image.height);
+        // the image that stands for a shared texture is one pixel
+        #[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
+        let size = fframes::resolve_wgpu_layer(image).map_or(size, |layer| {
+            (layer.texture().width(), layer.texture().height())
+        });
+        sizes[i * 3..i * 3 + 3].copy_from_slice(&[size.0 as f32, size.1 as f32, 1.0]);
+    }
+    sizes
 }
 
 /// Name of the `uniform shader` child that receives what is already painted under the
