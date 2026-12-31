@@ -181,6 +181,8 @@ fn default_codec_options(encoder: &str) -> Option<&'static [(&'static str, &'sta
             ("crf", "23"),
             ("x265-params", "log-level=none"),
         ]),
+        // libvpx is tuned for size by default. Without a bitrate or `crf` it uses CRF 32.
+        "libvpx-vp9" => Some(&[("deadline", "realtime"), ("cpu-used", "5")]),
         _ => None,
     }
 }
