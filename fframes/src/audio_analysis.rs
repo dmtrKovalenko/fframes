@@ -129,12 +129,15 @@ const TRUE_PEAK_PHASES: [[f64; 12]; 4] = [
 
 fn true_peak(channel: &[f32]) -> f64 {
     let mut peak: f64 = channel.iter().fold(0., |m, s| m.max(f64::from(s.abs())));
-    for n in 0..channel.len() {
+    // The filter lags its input: its tail has the peaks between the last samples.
+    let tail = TRUE_PEAK_PHASES[0].len() - 1;
+    for n in 0..channel.len() + tail {
         for phase in &TRUE_PEAK_PHASES {
             let mut acc = 0.;
             for (k, coefficient) in phase.iter().enumerate() {
-                if n >= k {
-                    acc += coefficient * f64::from(channel[n - k]);
+                // Silence before the first (the index wraps) and after the last sample.
+                if let Some(&sample) = channel.get(n.wrapping_sub(k)) {
+                    acc += coefficient * f64::from(sample);
                 }
             }
             peak = peak.max(acc.abs());
@@ -502,6 +505,14 @@ mod tests {
         assert!((lufs + 3.01).abs() < 0.05, "{lufs}");
         assert!(report.true_peak_dbtp.unwrap().abs() < 0.1);
         assert_eq!(report.clipped_samples, 0);
+    }
+
+    #[test]
+    fn true_peak_includes_the_last_samples() {
+        // Phase 1 gives (0.465088 + 0.779785) * 0.85 between the two samples.
+        let mut channel = [0.; 16];
+        channel[14..].fill(0.85);
+        assert!((to_db(true_peak(&channel)) - 0.49).abs() < 0.01);
     }
 
     #[test]
