@@ -1,5 +1,7 @@
 #[cfg(feature = "cpu_renderer")]
 mod alpha_render_tests;
+#[cfg(all(feature = "cpu_renderer", feature = "vpx"))]
+mod container_tests;
 #[cfg(all(feature = "cpu_renderer", feature = "lottie"))]
 mod lottie_tests;
 mod preview_tests;
