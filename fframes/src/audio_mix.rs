@@ -523,8 +523,9 @@ impl<'m> AudioMixer<'m> {
             let pan = if pan.abs() < 1e-6 {
                 (1., 1.)
             } else if stereo {
-                // Balance: attenuate the opposite side.
-                let attenuation = (pan.abs() * std::f32::consts::FRAC_PI_2).cos();
+                // Balance: attenuate the opposite side. The cosine of `FRAC_PI_2` is slightly
+                // negative, the clamp makes a hard pan exact.
+                let attenuation = (pan.abs() * std::f32::consts::FRAC_PI_2).cos().max(0.);
                 if pan > 0. {
                     (attenuation, 1.)
                 } else {
@@ -534,7 +535,7 @@ impl<'m> AudioMixer<'m> {
                 // Equal power, compensated to unity at the center.
                 let x = f32::midpoint(pan, 1.) * std::f32::consts::FRAC_PI_2;
                 (
-                    (std::f32::consts::SQRT_2 * x.cos()).min(1.),
+                    (std::f32::consts::SQRT_2 * x.cos()).clamp(0., 1.),
                     (std::f32::consts::SQRT_2 * x.sin()).min(1.),
                 )
             };
@@ -1088,6 +1089,43 @@ mod tests {
         let (left, _) = mixer.render_all();
         assert_eq!(left[23999], 0.);
         assert!(left[24000] > 0.4);
+    }
+
+    #[test]
+    fn zero_volume_is_silent() {
+        let media = Media(HashMap::from([(
+            "tone".into(),
+            audio(vec![0.5; 16], RATE as u32),
+        )]));
+        let track = AudioTrack::new("tone", Second(0.)..Eof).volume(0.);
+        let map = resolve(AudioMap::from([track]), &media);
+        let mut mixer = AudioMixer::new(Some(&map), Some(&media), RATE, 0..16, 16, no_master());
+        assert_eq!(mixer.render_all(), (vec![0.; 16], vec![0.; 16]));
+        assert_eq!(mixer.active_tracks_at(15)[0].gain_db, f32::NEG_INFINITY);
+    }
+
+    #[test]
+    fn hard_pan_silences_the_opposite_channel_for_mono_and_stereo() {
+        let stereo = AudioData::Preloaded(crate::media::PreloadedAudioData {
+            samples: Cow::Owned(vec![0.5; 16]),
+            sample_rate: RATE as u32,
+            right: Some(Cow::Owned(vec![0.25; 16])),
+        });
+        let media = Media(HashMap::from([
+            ("mono".into(), audio(vec![0.5; 16], RATE as u32)),
+            ("stereo".into(), stereo),
+        ]));
+        for (file, right) in [("mono", 0.5), ("stereo", 0.25)] {
+            let render = |pan| {
+                let track = AudioTrack::new(file, Second(0.)..Eof).pan(pan);
+                let map = resolve(AudioMap::from([track]), &media);
+                let mut mixer =
+                    AudioMixer::new(Some(&map), Some(&media), RATE, 0..16, 16, no_master());
+                mixer.render_all()
+            };
+            assert_eq!(render(-1.), (vec![0.5; 16], vec![0.; 16]));
+            assert_eq!(render(1.), (vec![0.; 16], vec![right; 16]));
+        }
     }
 
     #[test]
