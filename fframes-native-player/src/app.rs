@@ -1128,13 +1128,13 @@ impl ApplicationHandler<FrameReady> for App<'_> {
                 self.needs_redraw = true;
             }
             WindowEvent::KeyboardInput { event, .. } => self.handle_key(event_loop, event),
-            WindowEvent::CursorMoved { position, .. } => self.on_pointer_moved(position),
             WindowEvent::MouseInput { state, .. } if self.shortcuts.is_some() => {
                 if state.is_pressed() {
                     self.set_shortcuts(None);
                 }
             }
             WindowEvent::MouseWheel { .. } if self.shortcuts.is_some() => {}
+            WindowEvent::CursorMoved { position, .. } => self.on_pointer_moved(position),
             WindowEvent::MouseWheel { delta, .. }
                 if self.cursor_inside && (self.studio_open || self.review.is_open()) =>
             {
