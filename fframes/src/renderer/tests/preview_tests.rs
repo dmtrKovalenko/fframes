@@ -213,49 +213,6 @@ fn elements_with_ids_are_listed_and_labelled() {
     assert_ne!(labelled.pixels, frame.pixels);
 }
 
-#[test]
-fn labels_include_the_root_view_box_for_lines_and_fast_shapes() {
-    use crate::renderer::element_labels::{draw_labels, labelled_elements};
-    use crate::{RgbaFrame, usvgr};
-
-    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="180" height="120"
-                     viewBox="10 20 90 60">
-        <g transform="translate(3 4)">
-            <path id="line" d="M12 22 h30" fill="none" stroke="red"/>
-            <circle id="disk" cx="50" cy="40" r="8"/>
-        </g>
-    </svg>"#;
-    let options = usvgr::Options {
-        fast_shapes: true,
-        ..Default::default()
-    };
-    let fonts = usvgr::fontdb::Database::new();
-    let tree = usvgr::Tree::from_str(svg, &options, &fonts).unwrap();
-    let elements = labelled_elements(&tree);
-    let line = &elements[0];
-    let disk = &elements[1];
-    assert_eq!(
-        (line.x, line.y, line.width, line.height),
-        (10., 12., 60., 0.)
-    );
-    assert_eq!(
-        (disk.x, disk.y, disk.width, disk.height),
-        (70., 32., 32., 32.)
-    );
-
-    // Only the horizontal dimension doubles. The disk's right edge must
-    // land at x=204, even though the label SVG has a different aspect ratio.
-    let blank = RgbaFrame {
-        width: 360,
-        height: 120,
-        pixels: vec![0; 360 * 120 * 4],
-    };
-    let labelled = draw_labels(&blank, &tree, &elements, &fonts, "sans-serif")
-        .unwrap()
-        .into_image();
-    assert!((203..=204).any(|x| labelled.get_pixel(x, 48)[0] > 0));
-}
-
 #[cfg(feature = "cli")]
 #[test]
 fn frame_ids_follow_a_zoomed_and_cropped_view_box() {

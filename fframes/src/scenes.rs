@@ -1,6 +1,8 @@
 use crate::{AudioMap, Svgr};
 use std::fmt::Debug;
 
+/// Extend a scene into its neighbours by the given seconds. An overlap that starts
+/// before the video, e.g. `Previous` on the first scene, is an error.
 pub enum Overlap {
     Previous(f32),
     Next(f32),
@@ -30,7 +32,8 @@ impl Overlap {
 #[derive(Debug, Clone, Copy)]
 /// Represents current scene position and duration within a video.
 pub struct SceneInfo {
-    /// Resolved duration of scene in frames. The `frame.index` is always < `frame.scene_info.duration_in_frames`
+    /// The declared length in frames, excluding overlaps. The scene is active
+    /// in `start_frame..end_frame`, which includes the overlaps.
     pub duration_in_frames: usize,
     /// The index of the scene in a video
     pub index: usize,
@@ -47,6 +50,19 @@ pub struct SceneInfo {
 #[allow(unused_variables)]
 pub trait Scene: Debug + Sync + Send {
     fn duration(&self) -> crate::Duration<'_>;
+
+    /// Return `true` to share fractional frames with the adjacent scenes that also do.
+    ///
+    /// Each `Duration::Seconds` is a whole number of frames, so a long sequence of scenes can
+    /// drift from its soundtrack. In a run of these scenes the seconds are added up first and
+    /// each cut is converted to a frame once: two 0.25 s cards at 30 fps last 7 and 8 frames
+    /// instead of 7 each. Any other duration variant ends the run.
+    ///
+    /// A finite [`crate::Clip`] has no image for the extra frame.
+    fn use_cumulative_seconds(&self) -> bool {
+        false
+    }
+
     fn render_frame<'a>(
         &'a self,
         frame: crate::Frame,
