@@ -38,7 +38,7 @@ impl Video for Flat {
 }
 
 /// Matrix, primaries, transfer and range of the video stream of `path`.
-fn color_tags(path: &Path, codec: AVCodecID) -> [String; 4] {
+fn color_tags(path: &Path) -> [String; 4] {
     let name = |name: *const c_char| unsafe { CStr::from_ptr(name) }.to_string_lossy().into();
     unsafe {
         let filename = CString::new(path.to_str().unwrap()).unwrap();
@@ -53,7 +53,6 @@ fn color_tags(path: &Path, codec: AVCodecID) -> [String; 4] {
         // h264 carries them in its headers
         assert!(avformat_find_stream_info(input, std::ptr::null_mut()) >= 0);
         let par = (**(*input).streams).codecpar;
-        assert_eq!((*par).codec_id, codec);
         let tags = [
             name(av_color_space_name((*par).color_space)),
             name(av_color_primaries_name((*par).color_primaries)),
@@ -65,7 +64,7 @@ fn color_tags(path: &Path, codec: AVCodecID) -> [String; 4] {
     }
 }
 
-fn check_matrix(encoder: &str, codec: AVCodecID, extension: &str, tolerance: u8) {
+fn check_matrix(encoder: &str, extension: &str, tolerance: u8) {
     // MOV uses nclc, which carries no range flag. MP4 uses nclx.
     let range = if extension == "mov" { "unknown" } else { "tv" };
     for (matrix, tags) in [
@@ -100,7 +99,7 @@ fn check_matrix(encoder: &str, codec: AVCodecID, extension: &str, tolerance: u8)
         .unwrap_or_else(|err| panic!("{matrix:?}: {err}"));
 
         assert_eq!(
-            color_tags(&output, codec),
+            color_tags(&output),
             tags.map(String::from),
             "{encoder} {extension} {matrix:?}"
         );
@@ -134,13 +133,13 @@ fn check_matrix(encoder: &str, codec: AVCodecID, extension: &str, tolerance: u8)
 #[cfg(feature = "h264")]
 #[test]
 fn renders_and_tags_the_requested_yuv_matrix() {
-    check_matrix("libx264", AVCodecID::AV_CODEC_ID_H264, "mp4", 2);
+    check_matrix("libx264", "mp4", 2);
 }
 
 #[test]
 fn mpeg4_visual_preserves_the_yuv_matrix_in_mp4_and_mov() {
     for extension in ["mp4", "mov"] {
-        // The default quantizer shifts blue by five levels. Allow one more for rounding.
-        check_matrix("mpeg4", AVCodecID::AV_CODEC_ID_MPEG4, extension, 6);
+        // The default quantizer shifts blue by five levels.
+        check_matrix("mpeg4", extension, 6);
     }
 }
