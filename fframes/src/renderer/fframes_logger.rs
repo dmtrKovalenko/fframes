@@ -1,3 +1,4 @@
+use super::ffmpeg_helper::display_output_path;
 use super::renderer_error::{FFramesRendererError, FFramesRendererResult};
 use crate::media::ffmpeg_sys_fframes::AV_LOG_FATAL;
 use colored::*;
@@ -80,8 +81,9 @@ impl FFramesLogger for CompactFFramesLogger {
             "{} Watch your video: \n$ {} {}\n\n{}",
             "Success!".green().bold(),
             "ffplay".bold(),
-            output_path.display(),
-            temp_files_dir.map_or_default(|path| format!("Generated files {}\n", path.display()))
+            display_output_path(output_path),
+            temp_files_dir
+                .map_or_default(|path| format!("Generated files {}\n", display_output_path(path)))
         );
     }
 
@@ -158,7 +160,7 @@ impl FFramesLogger for SilentLogger {
 pub struct QuietLogger;
 impl FFramesLogger for QuietLogger {
     fn success(&self, output_path: &Path, _temp_files_dir: Option<&PathBuf>) {
-        println!("Success. Your video {}", output_path.display());
+        println!("Success. Your video {}", display_output_path(output_path));
     }
 }
 
@@ -184,6 +186,8 @@ pub enum FFramesLoggerVariant {
     /// CI logs and by agents that capture the output.
     Lines,
     /// One JSON object per line on stderr (`{"event":"progress","done":10,"total":100}`).
+    /// For non-UTF-8 Unix filenames, the `done` event reports `output: null` and
+    /// the original path as an array of unsigned bytes in `output_bytes`.
     Json,
     /// Pass custom logger functionality by implementing `FFramesLogger` trait
     Custom(Arc<dyn FFramesLogger>),
@@ -238,6 +242,20 @@ impl LinesLogger {
         } else {
             eprintln!("{text}");
         }
+    }
+}
+
+// Keep the CLI result and the serializer-independent progress logger in sync.
+pub(super) fn output_path_parts(path: &Path) -> (Option<&str>, Option<&[u8]>) {
+    match path.to_str() {
+        Some(name) => (Some(name), None),
+        #[cfg(unix)]
+        None => {
+            use std::os::unix::ffi::OsStrExt;
+            (None, Some(path.as_os_str().as_bytes()))
+        }
+        #[cfg(not(unix))]
+        None => (None, None),
     }
 }
 
@@ -323,14 +341,27 @@ impl FFramesLogger for LinesLogger {
 
     fn success(&self, output_path: &Path, _temp_files_dir: Option<&PathBuf>) {
         let elapsed = self.started.elapsed().as_secs_f32();
-        let output = output_path.display().to_string();
+        let (output, bytes) = output_path_parts(output_path);
+        let mut fields = vec![(
+            "output",
+            output.map_or_else(|| "null".to_owned(), json_string),
+        )];
+        if let Some(bytes) = bytes {
+            let values = bytes
+                .iter()
+                .map(u8::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            fields.push(("output_bytes", format!("[{values}]")));
+        }
+        fields.push(("elapsed", format!("{elapsed:.3}")));
         self.emit(
             "done",
-            format!("wrote {output} in {elapsed:.1}s"),
-            &[
-                ("output", json_string(&output)),
-                ("elapsed", format!("{elapsed:.3}")),
-            ],
+            format!(
+                "wrote {} in {elapsed:.1}s",
+                display_output_path(output_path)
+            ),
+            &fields,
         );
     }
 }

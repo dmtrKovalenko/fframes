@@ -1,3 +1,4 @@
+use super::ffmpeg_helper::display_output_path;
 use crate::media::ffmpeg_sys_fframes::AVPixelFormat;
 use colored::Colorize;
 use std::{error::Error, fmt, path::PathBuf, str::Utf8Error, sync::PoisonError};
@@ -37,11 +38,11 @@ impl fmt::Display for RenderEncodingError {
             match self {
                 Self::Aborted => "Aborted by the user".to_owned(),
                 Self::MissingVideoStreamInFile(file) =>
-                    format!("Missing video stream in file {}", file.to_string_lossy().as_ref().cyan()),
-                Self::CantOpenFile(file) => format!("Can not open file {}", file.to_string_lossy().as_ref().cyan()),
+                    format!("Missing video stream in file {}", display_output_path(file).as_ref().cyan()),
+                Self::CantOpenFile(file) => format!("Can not open file {}", display_output_path(file).as_ref().cyan()),
                 Self::UnknownExtension(file) => format!(
                     "Can not deduce file format of output file {} from extension.",
-                    file.to_string_lossy().as_ref().cyan().bold()
+                    display_output_path(file).as_ref().cyan().bold()
                 ),
                 Self::CantAllocate(what) => format!("Can not allocate {what}"),
                 Self::FFmpegError(code, description) =>

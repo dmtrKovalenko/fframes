@@ -7,7 +7,7 @@ use super::{FrameRenderer, encoder::av_error_to_string, stream};
 use crate::media::ffmpeg_sys_fframes::SwsFlags::SWS_BICUBIC;
 use crate::media::ffmpeg_sys_fframes::*;
 use crate::{Color, usvgr};
-use std::ffi::{CStr, CString, c_void};
+use std::ffi::{CStr, c_void};
 use std::path::Path;
 use std::ptr::NonNull;
 
@@ -283,8 +283,7 @@ impl<'a> VideoEncoderInfo<'a> {
         (width, height, fps): (i32, i32, i32),
         options: &'a EncoderOptions<'a>,
     ) -> RenderEncodingResult<Self> {
-        let c_filename = CString::new(output.to_string_lossy().as_ref())
-            .map_err(RenderEncodingError::CStringError)?;
+        let c_filename = super::ffmpeg_helper::video_path(output)?;
 
         let (codec, global_header) = unsafe {
             let format = av_guess_format(std::ptr::null(), c_filename.as_ptr(), std::ptr::null());

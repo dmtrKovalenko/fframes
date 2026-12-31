@@ -1,5 +1,6 @@
 use super::{
     encoder::{Encoder, write_header},
+    ffmpeg_helper::video_path,
     renderer_error::{RenderEncodingError, RenderEncodingResult},
     stream::Stream,
     stream::StreamVariant,
@@ -8,7 +9,6 @@ pub use crate::ffmpeg_action;
 use crate::{AudioTimelineSamples, FFramesContext, ResolvedAudioMap};
 use crate::{RenderOptions, ffmpeg_sys_fframes::*};
 use std::{
-    ffi::CString,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -61,8 +61,7 @@ unsafe fn open_file_stream(
     codec_type: AVMediaType,
 ) -> RenderEncodingResult<*mut AVStream> {
     unsafe {
-        let input_file = CString::new(filename.to_string_lossy().as_ref())
-            .map_err(RenderEncodingError::CStringError)?;
+        let input_file = video_path(filename)?;
 
         ffmpeg_action!(
             avformat_open_input(
@@ -151,8 +150,7 @@ unsafe fn allocate_output(
     unsafe {
         let mut output_format_ctx: *mut AVFormatContext = std::ptr::null_mut();
 
-        let output_file = CString::new(output.to_string_lossy().as_ref())
-            .map_err(RenderEncodingError::CStringError)?;
+        let output_file = video_path(output)?;
         ffmpeg_action!(
             avformat_alloc_output_context2(
                 &raw mut output_format_ctx,
@@ -198,8 +196,7 @@ unsafe fn copy_segments(
         .first()
         .ok_or_else(|| RenderEncodingError::InvalidArgument("no video segments".to_owned()))?;
     unsafe {
-        let output_file = CString::new(output.to_string_lossy().as_ref())
-            .map_err(RenderEncodingError::CStringError)?;
+        let output_file = video_path(output)?;
         let output_video_stream = encoder.video_stream.st;
         let mut input_format_ctx = std::ptr::null_mut();
         let input_video_stream =
@@ -289,8 +286,7 @@ impl Encoder {
                 let mut input_format_ctx = std::ptr::null_mut();
 
                 // Open the file once and find both video and audio streams
-                let input_file = CString::new(file.to_string_lossy().as_ref())
-                    .map_err(RenderEncodingError::CStringError)?;
+                let input_file = video_path(file)?;
 
                 ffmpeg_action!(
                     avformat_open_input(
@@ -573,7 +569,7 @@ mod tests {
             unsafe {
                 let mut encoder = allocate_output(&output, &options).unwrap();
                 copy_segments(&mut encoder, &files, &output, FPS).unwrap();
-                let filename = CString::new(files[0].to_str().unwrap()).unwrap();
+                let filename = video_path(&files[0]).unwrap();
                 let mut input = std::ptr::null_mut();
                 assert_eq!(
                     avformat_open_input(

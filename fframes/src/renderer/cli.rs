@@ -19,7 +19,8 @@ use super::{
     Previewer, RgbaFrame,
     continuity::{PopDetector, PopKind},
     element_labels::{self, LabelledElement},
-    fframes_logger::FFramesLoggerVariant,
+    ffmpeg_helper::display_output_path,
+    fframes_logger::{FFramesLoggerVariant, output_path_parts},
     sheet,
 };
 use crate::diagnostics::Severity;
@@ -168,6 +169,8 @@ pub struct RenderArgs {
     /// Only render this range, e.g. `Intro`, `10s..20s`.
     pub range: Option<String>,
     /// Output file, `out.mp4` unless the video sets another default.
+    /// For non-UTF-8 Unix paths, `--json` reports `output: null` and the original
+    /// path as an array of unsigned bytes in `output_bytes`.
     #[arg(short, long)]
     pub output: Option<PathBuf>,
     /// Fast low quality preview: half resolution (unless --scale) and fastest encoder preset.
@@ -762,8 +765,10 @@ fn ensure_parent(path: &Path) -> CliResult<()> {
 }
 
 #[derive(Serialize)]
-struct RenderResult {
-    output: PathBuf,
+struct RenderResult<'a> {
+    output: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_bytes: Option<&'a [u8]>,
     frames: std::ops::Range<usize>,
     start_seconds: f32,
     end_seconds: f32,
@@ -806,8 +811,10 @@ fn render<'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend>(
     super::render(&output, video, backend, &options).map_err(err)?;
 
     let size = crate::VideoSize::new_scaled(V::WIDTH, V::HEIGHT, options.scale_resolution);
+    let (output_name, output_bytes) = output_path_parts(&output);
     let result = RenderResult {
-        output,
+        output: output_name,
+        output_bytes,
         start_seconds: timeline.frame_to_seconds(range.start),
         end_seconds: timeline.frame_to_seconds(range.end),
         frames: range,
@@ -818,7 +825,7 @@ fn render<'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend>(
     print(json, &result, || {
         format!(
             "{} frames {}..{} ({:.2}s..{:.2}s) {}x{} in {:.1}s",
-            result.output.display(),
+            display_output_path(&output),
             result.frames.start,
             result.frames.end,
             result.start_seconds,

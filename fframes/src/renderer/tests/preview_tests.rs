@@ -311,3 +311,69 @@ fn audio_device_rate_is_only_requested_for_playable_tracks() {
         48000
     );
 }
+
+#[cfg(all(feature = "cli", target_os = "linux"))]
+#[test]
+fn render_command_preserves_non_utf8_output_and_segment_paths() {
+    use crate::{
+        EncoderOptions,
+        cli::{self, Cli, NoArgs},
+    };
+    use clap::Parser;
+    use std::{ffi::OsStr, fs, os::unix::ffi::OsStrExt};
+
+    let root = std::env::temp_dir().join(format!("fframes-output-{}", uuid::Uuid::new_v4()));
+    let output = root.join(OsStr::from_bytes(b"clip-\x80.mkv"));
+    let segments = root.join(OsStr::from_bytes(b"segments-\xff"));
+    let other_output = root.join("clip-\u{fffd}.mkv");
+    let other_segment = root.join("segments-\u{fffd}/0000000000.mkv");
+    fs::create_dir_all(other_segment.parent().unwrap()).unwrap();
+    fs::write(&other_output, b"existing output").unwrap();
+    fs::write(&other_segment, b"existing segment").unwrap();
+
+    let args = Cli::<NoArgs>::try_parse_from([
+        OsStr::new("video"),
+        OsStr::new("render"),
+        OsStr::new("0..4"),
+        OsStr::new("--json"),
+        OsStr::new("-o"),
+        output.as_os_str(),
+    ])
+    .unwrap();
+    let options = RenderOptions {
+        tmp_files_directory: Some(&segments),
+        video_encoder_options: EncoderOptions {
+            preferred_encoder: Some("ffv1"),
+            segment_frames: Some(2),
+            ..Default::default()
+        },
+        audio_encoder_options: EncoderOptions {
+            preferred_encoder: Some("pcm_s16le"),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let status = cli::new(&TwoScenes, options)
+        .backend(crate::cpu::CpuRenderingBackend {
+            concurrency: 2,
+            ..Default::default()
+        })
+        .args(args)
+        .run();
+
+    assert_eq!(status, std::process::ExitCode::SUCCESS);
+    assert_eq!(fs::read(other_output).unwrap(), b"existing output");
+    assert_eq!(fs::read(other_segment).unwrap(), b"existing segment");
+    for path in [
+        output,
+        segments.join("0000000000.mkv"),
+        segments.join("0000000002.mkv"),
+    ] {
+        assert!(
+            fs::read(path)
+                .unwrap()
+                .starts_with(&[0x1a, 0x45, 0xdf, 0xa3])
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
