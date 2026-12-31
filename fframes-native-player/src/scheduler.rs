@@ -377,6 +377,18 @@ mod tests {
         .unwrap()
     }
 
+    impl Scheduler {
+        /// Let app tests decide exactly when the next worker result arrives.
+        pub(crate) fn prepare_next_frame(&self) -> usize {
+            let job = self.claim_playback(&mut self.lock()).expect("playback job");
+            let JobKind::Playback { position, epoch } = job.kind else {
+                unreachable!()
+            };
+            assert!(self.complete(position, epoch, Some(tree())));
+            job.frame
+        }
+    }
+
     #[test]
     fn taking_out_of_order_frames_preserves_future_frames_and_rejects_stale_jobs() {
         let scheduler = Scheduler::new(100, 4, false, 2, false);
