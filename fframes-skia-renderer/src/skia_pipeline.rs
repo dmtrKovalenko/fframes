@@ -296,7 +296,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
                     ctx,
                     failed,
                     background_color,
-                    pipeline_config.cache,
+                    pipeline_config,
                     #[cfg(feature = "debug")]
                     metrics,
                 ))
@@ -461,7 +461,7 @@ fn render_frames<TBackend: SkiaBackend>(
     ctx: &FFramesContext,
     failed: &AtomicBool,
     background_color: skia_safe::Color,
-    cache_config: SkiaCacheConfig,
+    config: SkiaPipelineConfig,
     #[cfg(feature = "debug")] metrics: Arc<crate::metrics::ThreadMetrics>,
 ) -> FFramesRendererResult<()> {
     // Keeps the surfaces, the GPU context and the render cache (static paths and images are
@@ -473,7 +473,10 @@ fn render_frames<TBackend: SkiaBackend>(
         ctx.current_video_size.width as u32,
         ctx.current_video_size.height as u32,
     )?
-    .with_cache_config(cache_config);
+    .with_cache_config(config.cache);
+    // Parallel contexts already overlap GPU work. With a single context,
+    // record the next frame while the encoder waits for the previous one.
+    let asynchronous = config.gpu_contexts() == 1;
 
     while let Some((claim, tree)) = {
         #[cfg(feature = "debug")]
@@ -498,7 +501,9 @@ fn render_frames<TBackend: SkiaBackend>(
         #[cfg(feature = "debug")]
         let start = Instant::now();
 
-        let rendered = renderer.render(&tree, background_color, |size| buffers.take(size))?;
+        let rendered = renderer.render(&tree, background_color, asynchronous, |size| {
+            buffers.take(size)
+        })?;
 
         logger.log_frame(claim.frame, 0);
 
@@ -529,11 +534,7 @@ fn encode_frames(
     failed: &AtomicBool,
     #[cfg(feature = "debug")] metrics: Arc<crate::metrics::ThreadMetrics>,
 ) -> FFramesRendererResult<()> {
-    while let Some(RenderedFrame {
-        claim,
-        rendered,
-        tree,
-    }) = {
+    while let Some(job) = {
         #[cfg(feature = "debug")]
         let wait_start = Instant::now();
         let request = receive(frame_receiver);
@@ -553,13 +554,19 @@ fn encode_frames(
         // Video-frame pixels must outlive the GPU flush in `render`. Reclaim the
         // tree here afterwards: large trees contain many allocations, and dropping
         // them on the GPU worker delays recording its next frame.
-        drop(tree);
-
-        match rendered {
-            Rendered::Frame(frame) => writer.submit_frame(claim, frame),
-            Rendered::Rgba(pixels) => writer
-                .submit_owned(claim, pixels)
-                .map(|released| buffers.give_back(released)),
+        let claim = job.claim;
+        match job.rendered {
+            Rendered::Frame(frame) => {
+                let frame = frame.wait()?;
+                drop(job.tree);
+                writer.submit_frame(claim, frame)
+            }
+            Rendered::Rgba(pixels) => {
+                drop(job.tree);
+                writer
+                    .submit_owned(claim, pixels)
+                    .map(|released| buffers.give_back(released))
+            }
         }
         .map_err(|err| FFramesRendererError::RenderChunkError(claim.segment, err))?;
 
