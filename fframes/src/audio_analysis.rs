@@ -267,7 +267,7 @@ impl LoudnessAnalysis {
     /// Ranges (seconds) of at least `min_seconds` where the momentary loudness is below
     /// `threshold_lufs`.
     pub fn quiet_ranges(&self, threshold_lufs: f64, min_seconds: f64) -> Vec<Range<f64>> {
-        let hop_seconds = self.hop as f64 / self.sample_rate as f64;
+        let seconds = |samples: usize| samples as f64 / self.sample_rate as f64;
         let mut ranges = Vec::new();
         let mut start = None;
         let momentary = self.momentary();
@@ -277,9 +277,11 @@ impl LoudnessAnalysis {
                 (Some(s), false) => {
                     // A momentary block covers 4 hops: the quiet part ends where the block
                     // that hears the sound begins plus its length.
-                    let range = s as f64 * hop_seconds..(i + 3) as f64 * hop_seconds;
-                    if range.end - range.start >= min_seconds {
-                        ranges.push(range);
+                    let first = s * self.hop;
+                    let end = (i + 3) * self.hop;
+                    // Subtracting rounded timestamps can drop a gap exactly at the minimum.
+                    if seconds(end - first) >= min_seconds {
+                        ranges.push(seconds(first)..seconds(end));
                     }
                     start = None;
                 }
@@ -523,6 +525,20 @@ mod tests {
         let report = analyze_audio(&tone, &tone, rate, &[]);
         let lufs = report.integrated_lufs.unwrap();
         assert!((lufs + 23.).abs() < 0.1, "{lufs}");
+    }
+
+    #[test]
+    fn quiet_ranges_include_the_minimum_duration_at_any_position() {
+        let mut analysis = LoudnessAnalysis {
+            sample_rate: 44100,
+            hop: 4410,
+            hops: vec![1.; 60],
+        };
+        for gap in [10..20, 22..31, 33..43] {
+            analysis.hops[gap].fill(0.);
+        }
+        // 4.3 - 3.3 is below 1.0 in floating point.
+        assert_eq!(analysis.quiet_ranges(-60., 1.), [1.0..2.0, 3.3..4.3]);
     }
 
     #[test]
