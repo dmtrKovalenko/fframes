@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -5,7 +6,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{CursorIcon, Fullscreen, Window, WindowId};
 
 use crate::controls::{Control, ControlsState};
@@ -158,6 +159,7 @@ pub(crate) struct App<'s> {
     scroll: StudioScroll,
     review: Review,
     modifiers: ModifiersState,
+    inherited_keys: HashSet<PhysicalKey>,
 
     stats_since: Instant,
     /// New frames drawn into the window since `stats_since`. Frames taken from the
@@ -224,6 +226,7 @@ impl<'s> App<'s> {
             scroll: StudioScroll::default(),
             review: Review::new(now).with_output(config.review_output),
             modifiers: ModifiersState::default(),
+            inherited_keys: HashSet::new(),
             stats_since: now,
             frames_shown: 0,
             presented: None,
@@ -365,6 +368,41 @@ impl<'s> App<'s> {
         }
     }
 
+    // On focus gain winit synthesizes presses for keys held in the previous window.
+    // X11 can report the first real repeat as a fresh press, so wait for release.
+    fn inherited_key(&mut self, key: PhysicalKey, state: ElementState, synthetic: bool) -> bool {
+        // Windows reports both Enter keys as VK_RETURN on focus gain, then
+        // sends the extended scan code for a keypad release.
+        #[cfg(windows)]
+        let key = match key {
+            PhysicalKey::Code(winit::keyboard::KeyCode::NumpadEnter) => {
+                PhysicalKey::Code(winit::keyboard::KeyCode::Enter)
+            }
+            other => other,
+        };
+        match state {
+            ElementState::Released => self.inherited_keys.remove(&key),
+            ElementState::Pressed if synthetic => {
+                self.inherited_keys.insert(key);
+                true
+            }
+            ElementState::Pressed => self.inherited_keys.contains(&key),
+        }
+    }
+
+    fn can_repeat(&self, key: Key<&str>) -> bool {
+        match key {
+            Key::Named(NamedKey::Escape) => false,
+            Key::Named(NamedKey::Enter) => {
+                self.review.editing() && (self.modifiers.shift_key() || self.modifiers.alt_key())
+            }
+            Key::Named(NamedKey::Space) | Key::Character("q" | "r" | "f" | "b" | "t" | "T") => {
+                self.review.editing()
+            }
+            _ => true,
+        }
+    }
+
     fn review_action(&mut self, action: Action) {
         let editing = self.review.editing();
         match action {
@@ -460,7 +498,7 @@ impl<'s> App<'s> {
                 self.controls_enabled = !self.controls_enabled;
                 self.needs_redraw = true;
             }
-            Key::Character("t" | "T") if !event.repeat => {
+            Key::Character("t" | "T") => {
                 self.set_studio(!self.modifiers.shift_key() || self.is_fullscreen());
             }
             Key::Character("[" | "]") => {
@@ -1004,6 +1042,17 @@ impl ApplicationHandler<FrameReady> for App<'_> {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if let WindowEvent::KeyboardInput {
+            event,
+            is_synthetic,
+            ..
+        } = &event
+            && (self.inherited_key(event.physical_key, event.state, *is_synthetic)
+                || (event.repeat && !self.can_repeat(event.logical_key.as_ref())))
+        {
+            return;
+        }
+
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
@@ -1060,6 +1109,7 @@ impl ApplicationHandler<FrameReady> for App<'_> {
                 }
             }
             WindowEvent::Focused(false) => {
+                self.inherited_keys.clear();
                 self.divider.last_press = None;
                 self.set_drag(None);
                 if let Some(action) = self.review.focus_lost() {
@@ -1264,5 +1314,71 @@ mod tests {
         app.on_pointer_released(MouseButton::Left);
         assert!(!scheduler.is_scrubbing());
         assert_eq!(app.drag, None);
+    }
+
+    #[test]
+    fn keys_held_across_focus_changes_wait_for_their_own_release() {
+        use winit::event::ElementState::{Pressed, Released};
+        use winit::keyboard::KeyCode;
+
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        let space = PhysicalKey::Code(KeyCode::Space);
+        let letter = PhysicalKey::Code(KeyCode::KeyQ);
+        assert!(app.inherited_key(space, Pressed, true));
+        assert!(app.inherited_key(letter, Pressed, true));
+        assert!(app.inherited_key(space, Pressed, false));
+        assert!(!app.inherited_key(PhysicalKey::Code(KeyCode::Period), Pressed, false));
+        app.inherited_key(space, Released, false);
+        assert!(!app.inherited_key(space, Pressed, false));
+        assert!(app.inherited_key(letter, Pressed, false));
+        app.inherited_key(letter, Released, true);
+        assert!(!app.inherited_key(letter, Pressed, false));
+        #[cfg(windows)]
+        {
+            let enter = PhysicalKey::Code(KeyCode::Enter);
+            let keypad = PhysicalKey::Code(KeyCode::NumpadEnter);
+            assert!(app.inherited_key(enter, Pressed, true));
+            assert!(app.inherited_key(keypad, Pressed, false));
+            app.inherited_key(keypad, Released, false);
+            assert!(!app.inherited_key(enter, Pressed, false));
+        }
+    }
+
+    #[test]
+    fn repeated_shortcuts_do_not_escape_review_or_block_typing_and_navigation() {
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        let toggles = ["q", "r", "f", "b", "t", "T"];
+        for key in toggles {
+            assert!(!app.can_repeat(Key::Character(key)));
+        }
+        assert!(!app.can_repeat(Key::Named(NamedKey::Space)));
+        assert!(!app.can_repeat(Key::Named(NamedKey::Enter)));
+        for key in [",", ".", "h", "j", "k", "l"] {
+            assert!(app.can_repeat(Key::Character(key)));
+        }
+        app.review.picture = fframes_skia_renderer::skia_safe::Rect::from_wh(640., 360.);
+        app.review_action(Action::New);
+        for key in toggles {
+            assert!(app.can_repeat(Key::Character(key)));
+        }
+        for key in [NamedKey::Space, NamedKey::Backspace, NamedKey::ArrowLeft] {
+            assert!(app.can_repeat(Key::Named(key)));
+        }
+        assert!(!app.can_repeat(Key::Named(NamedKey::Escape)));
+        assert!(!app.can_repeat(Key::Named(NamedKey::Enter)));
+        for mods in [ModifiersState::SHIFT, ModifiersState::ALT] {
+            app.modifiers = mods;
+            assert!(app.can_repeat(Key::Named(NamedKey::Enter)));
+        }
+        app.modifiers = ModifiersState::empty();
+        app.review.commit("note");
+        app.review.send(Vec::new());
+        assert!(!app.can_repeat(Key::Named(NamedKey::Enter)));
+        app.review_action(Action::View(0));
+        assert!(!app.can_repeat(Key::Named(NamedKey::Space)));
+        app.review_action(Action::Close);
+        assert!(!app.can_repeat(Key::Named(NamedKey::Escape)));
     }
 }

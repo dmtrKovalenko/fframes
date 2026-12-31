@@ -40,6 +40,7 @@
 //!   comment and seek to its frame. Space resumes playback from a sent comment.
 //! - scroll the audio lanes to browse overlapping clips
 //! - `r`: toggle looping, `f`: full screen, `q`/`Esc`: quit
+//! - Hold `,` or `.` to repeat. Holding `Esc` to close a note leaves the player open.
 //!
 //! [`play`] must be called from the main thread and only once per process (a winit
 //! requirement on macOS).
