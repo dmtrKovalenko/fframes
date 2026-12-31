@@ -696,8 +696,8 @@ impl FFmpegFrameBuf {
         }
     }
 
-    /// Returns the fps value of the stream
-    /// Remember that the fps value is always a guess based on the stream timestamps
+    /// The average frames per second of the stream, 0 if it is unknown. The frames of a
+    /// variable-rate stream are not evenly spaced, see [`Self::timestamp_seconds`].
     pub fn get_stream_fps(&self) -> f32 {
         self.video_stream_info.frame_rate.num as f32 / self.video_stream_info.frame_rate.den as f32
     }
@@ -1048,7 +1048,11 @@ impl FFmpegDecoder {
                     color_range: (*video_dec_ctx).color_range,
                     time_base: (*stream).time_base,
                     duration: stream_duration(fmt_ctx, stream),
-                    frame_rate: (*stream).r_frame_rate,
+                    // The base rate of a variable-rate stream can be far above its average.
+                    frame_rate: [(*stream).avg_frame_rate, (*stream).r_frame_rate]
+                        .into_iter()
+                        .find(|rate| rate.num > 0 && rate.den > 0)
+                        .unwrap_or(AVRational { num: 0, den: 1 }),
                 },
                 gpu_frames,
             ))
