@@ -273,12 +273,25 @@ pub fn image_pixels(
     Some(Arc::clone(image))
 }
 
+/// Decodes an image upright: phones store a portrait photo sideways and put the rotation
+/// into the EXIF orientation.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn decode_image(
     filename: &str,
     data: &[u8],
 ) -> crate::error::Result<usvgr::PreloadedImageData> {
-    let image = image::load_from_memory(data)?;
+    use image::ImageDecoder;
+
+    let format = image::guess_format(data)?;
+    let mut decoder =
+        image::ImageReader::with_format(std::io::Cursor::new(data), format).into_decoder()?;
+    // `ImageReader::decode` reserves the pixels too, `from_decoder` does not.
+    let mut limits = image::Limits::default();
+    limits.reserve(decoder.total_bytes())?;
+    decoder.set_limits(limits)?;
+    let orientation = decoder.orientation()?;
+    let mut image = image::DynamicImage::from_decoder(decoder)?;
+    image.apply_orientation(orientation);
     let has_alpha = image.color().has_alpha();
     let (width, height) = (image.width(), image.height());
     // A photo has tens of megabytes of pixels: convert and blend them without a copy.

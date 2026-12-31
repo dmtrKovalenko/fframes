@@ -84,7 +84,7 @@
 //! - `captions`: [`captions`], per-word SVG rendering over the media subtitles API.
 //! - `compile-time-svgtree`: [`svgr!`] builds the SVG tree at compile time and hashes static
 //!   subtrees. Required by the Skia backend and by [`Shader`].
-//! - `exif`: EXIF orientation of loaded images.
+//! - `exif`: EXIF fields of loaded images, see `ImageData::get_exif_data`.
 //! - `3d`: [`three_d`], 3D scenes with the building blocks of three.js, rendered into an
 //!   `<image>` of the frame. Runs on the CPU, also in the editor.
 //! - `wgpu`: `wgpu_layer` puts textures rendered with wgpu into frames, and the Skia
