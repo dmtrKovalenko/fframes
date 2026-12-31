@@ -4,6 +4,7 @@
 //! |-------------------|--------------------------------------------------------------|
 //! | `120`, `120f`     | frame 120                                                    |
 //! | `3.2s`, `1:05.5`  | a timestamp (`m:ss`, `h:mm:ss` work too)                     |
+//! | `00:00:12:26`     | a review timecode (`hh:mm:ss:ff` at the video's fps)         |
 //! | `50%`             | a fraction of the whole video                                |
 //! | `start`, `end`    | the first / last frame of the video                          |
 //! | `Intro`           | the first frame of the scene named `Intro` (case-insensitive)|
@@ -334,8 +335,26 @@ impl TimelineIndex {
             .ok_or_else(|| TimeSpecError::Invalid(spec.to_owned()))
     }
 
-    /// Frames, seconds, clock time or a percentage of `length` frames.
+    /// The `hh:mm:ss:ff` timecode of the native player's review comments.
+    fn timecode_frames(&self, spec: &str) -> Option<usize> {
+        let fields: Option<Vec<usize>> = spec.split(':').map(|f| f.trim().parse().ok()).collect();
+        let [hours, minutes, seconds, frame] = fields?[..] else {
+            return None;
+        };
+        if minutes >= 60 || seconds >= 60 || frame >= self.fps {
+            return None;
+        }
+        hours
+            .checked_mul(3600 * self.fps)?
+            .checked_add((minutes * 60 + seconds) * self.fps + frame)
+    }
+
+    /// Frames, seconds, clock time, review timecode or a percentage of `length` frames.
     fn try_parse_offset(&self, spec: &str, length: usize, side: Side) -> Option<usize> {
+        // Never reinterpret an invalid frame field as seconds.
+        if spec.matches(':').count() >= 3 {
+            return self.timecode_frames(spec);
+        }
         let to_frames = |seconds: f64| crate::time_base::seconds_to_frames(seconds, self.fps);
 
         if let Some(percent) = spec.strip_suffix('%') {
@@ -516,5 +535,25 @@ mod tests {
     fn short_names() {
         assert_eq!(short_scene_name("a::b::Intro<'_>"), "Intro");
         assert_eq!(short_scene_name("Intro"), "Intro");
+    }
+
+    #[test]
+    fn review_timecodes_select_the_frame_in_the_comment() {
+        let t = TimelineIndex::new(30, 900, None);
+        assert_eq!(t.resolve_frame("00:00:12:26"), Ok(386));
+        assert_eq!(t.resolve_range("00:00:12:26..00:00:13:00"), Ok(386..390));
+        assert_eq!(t.resolve_frame("00:00:12.26"), Ok(367));
+        assert_eq!(index().resolve_frame("Speaker[1]@00:00:01:26"), Ok(256));
+        for invalid in [
+            "00:00:00:30",
+            "00:00:60:00",
+            "00:00:01:1.5",
+            "0:00:00:01:00",
+        ] {
+            assert_eq!(
+                t.resolve_frame(invalid),
+                Err(TimeSpecError::Invalid(invalid.to_owned()))
+            );
+        }
     }
 }
