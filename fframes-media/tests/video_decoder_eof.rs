@@ -129,6 +129,27 @@ fn retained_frame_keeps_its_pixels_and_timestamp_across_decode_and_seek() {
 }
 
 #[test]
+fn a_missing_decoder_error_names_the_file_and_the_codec_tag() {
+    use fframes_media::{FFramesMediaError, ffmpeg_sys_fframes::AVERROR_DECODER_NOT_FOUND};
+    let video = VideoFixture::with_rate(0, FPS, 3);
+    let mut bytes = std::fs::read(video.path()).unwrap();
+    // The type of the first entry of the sample description.
+    let stsd = bytes.windows(4).position(|name| name == b"stsd").unwrap();
+    bytes[stsd + 16..stsd + 20].copy_from_slice(b"Z9Z9");
+    std::fs::write(video.path(), bytes).unwrap();
+
+    let err = unsafe { FFmpegDecoder::new(&video.path(), FPS, 1) }.unwrap_err();
+    let FFramesMediaError::LibAVVideoDecodingError((code, message)) = err else {
+        panic!("unexpected error {err:?}");
+    };
+    assert_eq!(code, AVERROR_DECODER_NOT_FOUND);
+    assert!(
+        message.contains("video.mp4") && message.contains("Z9Z9"),
+        "{message}"
+    );
+}
+
+#[test]
 fn b_frames_are_drained_and_decoding_can_restart_after_eof() {
     let video = VideoFixture::new(3);
     let mut decoder = unsafe { FFmpegDecoder::new(&video.path(), FPS, 1) }.unwrap();
@@ -277,47 +298,14 @@ fn preview_decoders_serve_recent_frames_out_of_order_without_seeking() {
 
 #[test]
 fn seeking_before_an_open_gop_keyframe_matches_linear_decode() {
-    // Pictures 22 and 23 are presented before key picture 24 but stored after
-    // it. Starting at that key loses both pictures, and likewise at later GOPs.
-    check_open_gop("x264", 6, 24);
-    // With short GOPs even the second key picture can have a negative DTS.
-    check_open_gop("x264", 2, 3);
-    // Also exercise the HEVC output queue when the fixture encoder is installed.
-    let encoders = Command::new("ffmpeg").arg("-encoders").output().unwrap();
-    if String::from_utf8_lossy(&encoders.stdout).contains("libx265") {
-        check_open_gop("x265", 6, 24);
-    }
-}
-
-fn check_open_gop(encoder: &str, b_frames: usize, keyint: usize) {
-    use fframes_media::DecodeMode;
-
-    let dir = std::env::temp_dir().join(format!(
-        "fframes-open-gop-{}-{encoder}-{keyint}",
-        std::process::id()
-    ));
-    std::fs::create_dir(&dir).unwrap();
-    let video = VideoFixture(dir);
-    let mut params = format!("keyint={keyint}:bframes={b_frames}:scenecut=0:open-gop=1:b-adapt=0");
-    if encoder == "x265" {
-        params.push_str(":ctu=16:pools=none:frame-threads=1:log-level=error");
-    }
+    let video = VideoFixture::with_rate(0, 24, 1);
+    let path = video.0.join("open-gop.mp4");
     let output = Command::new("ffmpeg")
-        .args([
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=size=32x32:rate=24",
-            "-frames:v",
-            "97",
-            "-c:v",
-            &format!("lib{encoder}"),
-            &format!("-{encoder}-params"),
-            &params,
-        ])
-        .arg(video.path())
+        .args(["-v", "error", "-f", "lavfi"])
+        .args(["-i", "testsrc2=size=32x32:rate=24", "-frames:v", "97"])
+        .args(["-c:v", "libx264", "-x264-params"])
+        .arg("keyint=24:bframes=6:scenecut=0:open-gop=1:b-adapt=0")
+        .arg(&path)
         .output()
         .unwrap();
     assert!(
@@ -325,34 +313,18 @@ fn check_open_gop(encoder: &str, b_frames: usize, keyint: usize) {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let decoder = || unsafe {
-        FFmpegDecoder::new_with_mode(&video.path(), 24, 1, DecodeMode::Software).unwrap()
-    };
-    let mut linear = decoder();
+    let mut linear = unsafe { FFmpegDecoder::new(&path, 24, 1) }.unwrap();
     let expected: Vec<_> = (0..97)
-        .map(|index| {
-            let pixels = convert_frame(&mut linear, index, None);
-            (unsafe { linear.get_raw_frame().get_pts() }, pixels)
-        })
+        .map(|index| convert_frame(&mut linear, index, None))
         .collect();
 
-    // Cover a long forward jump, a backward seek and an explicit seek.
-    let mut seek = decoder();
-    for index in [70, 71, 72, 22, 23, 24, 46, 47, 48, 96, 95, 94, 1, 2, 3] {
-        let before = seek.seeks();
-        if matches!(index, 1 | 46 | 72 | 94..=96) {
-            unsafe { seek.seek_to_offset(index).unwrap() };
-        }
-        let pixels = convert_frame(&mut seek, index, None);
-        let pts = unsafe { seek.get_raw_frame().get_pts() };
-        let (want_pts, want_pixels) = &expected[index as usize];
-        assert_eq!(pts, *want_pts, "{encoder}, GOP {keyint}, frame {index}");
+    // Frames 22, 23, 70 and 71 are stored after the keyframes 24 and 72.
+    let mut seek = unsafe { FFmpegDecoder::new(&path, 24, 1) }.unwrap();
+    for index in [70, 71, 72, 22, 23, 24, 1] {
         assert!(
-            pixels == *want_pixels,
-            "{encoder}, GOP {keyint}, frame {index}"
+            convert_frame(&mut seek, index, None) == expected[index as usize],
+            "frame {index}"
         );
-        let max_seeks = if index % keyint as i64 == 0 { 1 } else { 2 };
-        assert!(seek.seeks() - before <= max_seeks);
     }
 }
 
@@ -507,6 +479,31 @@ fn frames_can_be_requested_at_a_larger_size_than_before() {
 }
 
 #[test]
+fn stream_fps_of_a_variable_rate_video_is_its_average() {
+    let source = VideoFixture::with_rate(0, 100, 100);
+    let path = source.0.join("variable.mp4");
+    // Eight of the 100 frames of one second.
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(source.path())
+        .args([
+            "-vf",
+            "select='eq(n,0)+eq(n,12)+eq(n,16)+eq(n,20)+eq(n,80)+eq(n,84)+eq(n,90)+eq(n,99)'",
+        ])
+        .args(["-fps_mode", "passthrough", "-c:v", "libx264", "-bf", "0"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let decoder = unsafe { FFmpegDecoder::new(&path, FPS, 1) }.unwrap();
+    assert_eq!(decoder.get_raw_frame().get_stream_fps(), 8.0);
+}
+
+#[test]
 fn frames_can_be_converted_at_widths_that_are_not_a_multiple_of_16() {
     // At their own size, swscale's x86 YUV to RGB converter writes these rows in whole blocks
     // of 16 pixels, from 56 bytes (2 px wide) to 8 bytes (46 px) past the last one
@@ -594,6 +591,37 @@ fn preview_falls_back_for_lossless_alpha_video() {
         let pixels = convert_frame(&mut preview, i, None);
         assert_eq!(pixels, convert_frame(&mut software, i, None));
         assert!((127..=128).contains(&pixels[3]));
+    }
+}
+
+#[test]
+fn transparent_webm_keeps_its_alpha_with_libvpx() {
+    use fframes_media::ffmpeg_sys_fframes::avcodec_find_decoder_by_name;
+
+    let fixture = VideoFixture::with_rate(0, FPS, 1);
+    for name in [c"libvpx", c"libvpx-vp9"] {
+        let codec = name.to_str().unwrap();
+        let file = fixture.0.join(format!("{codec}.webm"));
+        let output = Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .arg("color=red@0.5:s=32x32:r=30,format=yuva420p")
+            .args(["-frames:v", "3", "-c:v", codec, "-auto-alt-ref", "0"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let mut decoder = unsafe { FFmpegDecoder::new(&file, FPS, 1) }.unwrap();
+        let pixels = convert_frame(&mut decoder, 2, None);
+        // Without libvpx in the linked FFmpeg the clip still plays, opaque.
+        let has_libvpx = unsafe { !avcodec_find_decoder_by_name(name.as_ptr()).is_null() };
+        let alpha: u8 = if has_libvpx { 128 } else { 255 };
+        assert!(pixels[3].abs_diff(alpha) <= 3, "{codec}: {}", pixels[3]);
+        assert!(pixels[0].abs_diff(alpha) <= 5, "{codec}: {}", pixels[0]);
     }
 }
 

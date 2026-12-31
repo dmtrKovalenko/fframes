@@ -1,6 +1,15 @@
+use std::{ffi::CString, path::Path};
+
+use super::renderer_error::{RenderEncodingError, RenderEncodingResult};
 use crate::ffmpeg_sys_fframes::{
     AV_CH_LAYOUT_MONO, AVChannelLayout, AVChannelLayout__bindgen_ty_1, AVChannelOrder,
 };
+
+/// The path for libav, with the exact bytes of a name that is not UTF-8: replaced
+/// characters could name another existing file.
+pub(super) fn c_path(path: &Path) -> RenderEncodingResult<CString> {
+    CString::new(path.as_os_str().as_encoded_bytes()).map_err(RenderEncodingError::CStringError)
+}
 
 pub const STEREO_CH_LAYOUT: AVChannelLayout = AVChannelLayout {
     order: AVChannelOrder::AV_CHANNEL_ORDER_NATIVE,
