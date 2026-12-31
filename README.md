@@ -561,8 +561,12 @@ troubleshooting please refer the [ffmpeg compilation guide](https://trac.ffmpeg.
 - **Build fails in the Skia bindings with a bindgen or libclang error** (only when Skia is compiled from source, e.g. with
   both `metal` and `vulkan` enabled): point `LIBCLANG_PATH` at a working libclang,
   on macOS Xcode's: `export LIBCLANG_PATH=$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib`.
-- **Text renders in the wrong font:** `inspect` reports `No match for ... font-family`; put the font file in the
-  project's `media/` folder and use its exact family name.
+- **Text renders in the wrong font.** If `inspect` reports `No match for ... font-family`,
+  run `cargo run --release -- fonts` in your video project to see registered family names,
+  styles and nominal weights. Compare `fonts --json` locally and on the render machine.
+  Each face comes from `media` (embedded or loaded at runtime) or `system` (only when
+  `RenderOptions::load_system_fonts` is enabled). For reproducible renders, put the font in
+  `media/` and use its exact family name. The list cannot tell which face drew a glyph.
 
 </details>
 

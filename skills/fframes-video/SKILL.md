@@ -194,6 +194,7 @@ times with commas.
 | command | use it to |
 | --- | --- |
 | `timeline` | see scenes, durations, audio tracks and their mix settings |
+| `fonts [--json]` | find registered family names, nominal weights and which fonts come from the system |
 | `inspect [RANGE] [--every 0.1s \| --all-frames] [--fail-on warning] [--pops]` | find problems without rendering pixels; `--pops` also finds elements that pop in or out |
 | `strip [RANGE \| TIMES] -n N [--columns 4] [--width 480] [--crop x,y,w,h]` | review flow and motion in one image |
 | `frame TIMES [-o dir] [--svg] [--crop x,y,w,h] [--zoom N] [--ids]` | full-size PNGs (and the laid-out SVG) of chosen frames, sharp crops, labelled elements |
@@ -312,5 +313,5 @@ Report the output path and duration.
 - ``can't find crate for `fframes_media_dir_macro` `` on macOS 27 while the file exists: the
   proc macro was linked by an older Rust whose output the macOS 27 loader rejects (a "LINKEDIT
   string pool" error). Update Rust (`rustup update`; 1.98 works) and rebuild.
-- Text renders in the wrong font or not at all: `inspect` shows "No match for ... font-family";
-  add the font file to `media/` and use its exact family name.
+- If `F inspect` reports "No match for ... font-family", run `F fonts` to check the exact
+  family name. Compare `F fonts --json` across machines and ship required fonts in `media/`.
