@@ -135,6 +135,7 @@ mod shader;
 mod svgr;
 #[cfg(not(target_arch = "wasm32"))]
 mod svgr_image;
+mod svgr_motion_blur;
 mod text;
 mod time_base;
 mod time_spec;
