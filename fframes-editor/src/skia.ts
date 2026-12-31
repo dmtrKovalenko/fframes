@@ -125,6 +125,7 @@ function openSurface(kit: CanvasKit): ShaderRenderer & { lost(): boolean } {
       let shader: Shader | undefined;
       try {
         const values = new Map(layer.uniforms);
+        const samplers = new Map(layer.samplers);
         for (const name of children(layer.shader)) {
           const url = values.get(name);
           // Native Skia binds transparent black to optional image inputs.
@@ -137,13 +138,14 @@ function openSurface(kit: CanvasKit): ShaderRenderer & { lost(): boolean } {
           }
           const source = typeof url === "string" && images.get(url);
           if (!source) throw new Error("Missing shader image: " + name);
+          const sampler = samplers.get(name);
           const image = kit.MakeImageFromCanvasImageSource(source);
           try {
             inputs.push(
               image.makeShaderOptions(
-                kit.TileMode.Clamp,
-                kit.TileMode.Clamp,
-                kit.FilterMode.Linear,
+                kit.TileMode[sampler?.tile_x ?? "Clamp"],
+                kit.TileMode[sampler?.tile_y ?? "Clamp"],
+                kit.FilterMode[sampler?.filter ?? "Linear"],
                 kit.MipmapMode.None
               )
             );
