@@ -2,6 +2,11 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
+mod sequence;
+#[cfg(not(target_arch = "wasm32"))]
+pub use sequence::ImageSequence;
+
+#[cfg(not(target_arch = "wasm32"))]
 pub use usvgr::PreloadedImageData;
 
 /// A more efficient version of `Cow` that is cheap to clone
