@@ -31,6 +31,8 @@ pub struct RenderOptions<'a, 'media> {
     /// `Some(0)` makes rendering return an error.
     pub override_fps: Option<usize>,
     /// Directory used to store temporary files and artifacts generated for rendering and encoding.
+    /// The built-in CPU backend keeps the segments when a directory is supplied.
+    /// Otherwise it creates a private directory and removes its segments after a successful export.
     pub tmp_files_directory: Option<&'a PathBuf>,
     /// Scale resolution factor, in svg terms this is basically increases the `viewBox` size,
     /// allowing to scale the video down or up, e.g. if the `WIDTH` and `HEIGHT` of the video
