@@ -396,11 +396,11 @@ impl Frame {
     /// Returns the actual text width in pixels of the provided text for a certain font query.
     /// If the font is not resolved returns `None` (make sure that system fonts are not resolvable
     /// in the web preview edtitor).
-    pub fn text_width<'a>(
+    pub fn text_width(
         &mut self,
-        ctx: &crate::FFramesContext<'a, '_>,
-        font_query: FontQuery,
-        value: &'a str,
+        ctx: &crate::FFramesContext<'_, '_>,
+        font_query: FontQuery<'_>,
+        value: &str,
     ) -> Option<usize> {
         let font_source = ctx.font_source?;
         let Some(text_cache) = self.text_cache.as_ref() else {

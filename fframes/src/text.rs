@@ -530,12 +530,10 @@ pub struct EstimateTextWidthOptions<'a> {
 
 /// Estimates the width of the text in pixels.
 /// Returns `None` if the font is not resolved.
-///
-/// **Important! font**
-pub fn estimate_text_width<'a>(
-    ctx: &FFramesContext<'a, '_>,
-    text: &'a str,
-    options: EstimateTextWidthOptions<'a>,
+pub fn estimate_text_width(
+    ctx: &FFramesContext<'_, '_>,
+    text: &str,
+    options: EstimateTextWidthOptions<'_>,
 ) -> Option<usize> {
     let font_query = FontQuery {
         family: options.font_family,
