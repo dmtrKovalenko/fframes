@@ -463,20 +463,20 @@ macro_rules! timeline {
 #[macro_export]
 macro_rules! option_duration {
     ($start: expr) => {
-        ::core::option::Option::None
+        None
     };
     ($start: expr, $duration:expr) => {
-        ::core::option::Option::Some($crate::animation::duration_end($start, $duration))
+        Some($crate::animation::duration_end($start, $duration))
     };
 }
 
 #[macro_export]
 macro_rules! option_literal {
     () => {
-        ::core::option::Option::None
+        None
     };
     ($e:expr) => {
-        ::core::option::Option::Some($e)
+        Some($e)
     };
 }
 
