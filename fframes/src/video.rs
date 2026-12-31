@@ -106,11 +106,17 @@ impl<'a> ResolvedScenesTimeline<'a> {
 
         for (index, SceneWithAudio { scene, audio_map }) in scenes.iter().enumerate() {
             let duration = match scene.duration() {
-                Duration::Seconds(seconds)
-                    if scene.use_cumulative_seconds() && seconds.is_finite() && seconds >= 0. =>
-                {
+                Duration::Seconds(seconds) if scene.use_cumulative_seconds() && seconds >= 0. => {
                     // Round each shared boundary once, before applying any overlaps.
                     elapsed_seconds += f64::from(seconds);
+                    // Two individually valid durations can exceed the frame counter
+                    // together. Check the sum before the timestamp conversion saturates.
+                    if elapsed_seconds * time_base.fps as f64 >= (1_u128 << usize::BITS) as f64 {
+                        return Err(crate::error::FFramesError::UserError(format!(
+                            "Cumulative duration through scene #{index} exceeds the frame count limit at {} fps.",
+                            time_base.fps
+                        )));
+                    }
                     let cut = time_base.seconds_to_frames(elapsed_seconds);
                     let frames = cut - previous_cut;
                     previous_cut = cut;

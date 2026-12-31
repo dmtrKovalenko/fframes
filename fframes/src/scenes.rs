@@ -53,7 +53,9 @@ pub trait Scene: Debug + Sync + Send {
     /// For a run of scenes with finite, nonnegative [`crate::Duration::Seconds`],
     /// the timeline adds their seconds before converting each cut to a frame.
     /// For example, two 0.25 s cards at 30 fps last 7 and 8 frames instead of
-    /// 7 each. Any other duration or a scene that returns `false` ends the run.
+    /// 7 each. A positive infinite duration or a total that cannot fit the
+    /// frame counter returns an error. Other duration variants, negative or
+    /// NaN seconds and scenes that return `false` end the run.
     /// A short scene can still receive zero frames. Overlap lengths and audio
     /// clips keep their own timing.
     ///

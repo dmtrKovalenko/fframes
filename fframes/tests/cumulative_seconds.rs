@@ -137,3 +137,24 @@ fn overlap_uses_the_same_number_of_frames_after_the_cut_is_resolved() {
 fn a_run_of_subframe_scenes_can_fill_whole_frames() {
     assert_eq!(lengths(&[Card::Timed(0.02); 5]), [0, 1, 0, 1, 1]);
 }
+
+#[test]
+fn the_running_total_must_fit_even_when_each_scene_fits() {
+    let half = (1_u128 << (usize::BITS - 1)) as f32;
+    let options = RenderOptions {
+        override_fps: Some(1),
+        ..Default::default()
+    };
+    for (cards, index) in [
+        (&[Card::Timed(f32::MAX)][..], 0),
+        (&[Card::Timed(f32::INFINITY)][..], 0),
+        (&[Card::Timed(half); 2][..], 1),
+    ] {
+        let error = Previewer::new(&Film(cards), &options)
+            .err()
+            .expect("unrepresentable scene boundary")
+            .to_string();
+        assert!(error.contains(&format!("scene #{index}")), "{error}");
+        assert!(error.contains("1 fps"), "{error}");
+    }
+}
