@@ -13,7 +13,7 @@ use crate::controls::{Control, ControlsState};
 use crate::error::PlayerError;
 use crate::motion::{Intent, Motion, Timing};
 use crate::options::PlayerBackend;
-use crate::presenter::{Presenter, WorkerBackend};
+use crate::presenter::{Presenter, SafeArea, WorkerBackend};
 use crate::review::{Action, OutputFormat, Review};
 use crate::scheduler::Scheduler;
 use crate::studio::{Studio, StudioLayout, StudioScroll};
@@ -107,6 +107,7 @@ pub(crate) struct AppConfig<'a> {
     pub video_size: (u32, u32),
     pub window_size: LogicalSize<u32>,
     pub fit_to_screen: bool,
+    pub safe_area: Option<SafeArea>,
     pub backend: PlayerBackend,
     pub vsync: bool,
     pub fps: usize,
@@ -508,6 +509,12 @@ impl<'s> App<'s> {
                 }
             }
             Key::Character("f") => self.toggle_fullscreen(),
+            Key::Character("s") if !event.repeat && self.modifiers.is_empty() => {
+                if let Some(guide) = self.presenter.as_mut().and_then(|p| p.safe_area.as_mut()) {
+                    guide.toggle();
+                    self.needs_redraw = true;
+                }
+            }
             Key::Character(digit) if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
                 let tenth = i64::from(digit.as_bytes()[0] - b'0');
                 self.seek_to_frame(self.config.duration_in_frames as i64 * tenth / 10);
@@ -1179,6 +1186,7 @@ mod tests {
                 video_size: (1920, 1080),
                 window_size: LogicalSize::new(640, 480),
                 fit_to_screen: false,
+                safe_area: None,
                 backend: PlayerBackend::Cpu,
                 vsync: false,
                 fps: time.fps,

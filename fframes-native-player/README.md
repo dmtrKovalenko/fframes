@@ -34,3 +34,21 @@ cargo run --release -p made-of-motion -- preview --paused 10.75s
 <img width="720" src="screenshots/made-of-motion.webp" alt="Made of Motion paused on frame 258 with an orange playhead over the filmstrip and audio waveform" />
 
 [Rust API and keyboard shortcuts](https://docs.rs/fframes_native_player/)
+
+## Check a safe area
+
+To check whether captions or other details might sit under a destination player's controls,
+set four margins in **left, top, right, bottom** order. Use fractions of the picture's width
+or height. For example, leave more space at the right and bottom of a portrait video.
+
+```sh
+FFRAMES_PREVIEW_SAFE_AREA=0.06,0.12,0.18,0.24 cargo run --release -p captions-example -- preview --paused
+```
+
+This example leaves 6% on the left, 12% at the top, 18% on the right and 24% at the
+bottom. Choose the margins for your layout. Each margin must be nonnegative, and
+opposite margins must total less than 1.
+
+The preview dims the margins. With the comment panel closed, press `s` to hide or show
+the guide. With the variable unset, no guide appears. Review PNGs and exported videos
+always omit the guide.

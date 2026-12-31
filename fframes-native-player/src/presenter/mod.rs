@@ -5,6 +5,7 @@
 mod cpu;
 #[cfg(feature = "metal")]
 mod metal;
+mod safe_area;
 #[cfg(feature = "vulkan")]
 mod vulkan;
 
@@ -23,6 +24,7 @@ use crate::controls::{Control, Controls, ControlsLayout, ControlsState, mix};
 use crate::error::PlayerResult;
 use crate::options::PlayerBackend;
 use crate::studio::{Studio, StudioLayout, StudioScroll, TimelineTracks};
+pub(crate) use safe_area::SafeArea;
 
 /// Published once the window has selected a GPU or the CPU fallback.
 pub(crate) type WorkerBackend = OnceLock<Option<Arc<dyn SkiaBackend>>>;
@@ -54,6 +56,7 @@ trait WindowTarget {
 // the context and the device.
 pub(crate) struct Presenter {
     pub studio_layout: Option<StudioLayout>,
+    pub safe_area: Option<SafeArea>,
     render_cache: RenderCache,
     target: Box<dyn WindowTarget>,
     window: Rc<Window>,
@@ -99,6 +102,7 @@ impl Presenter {
             layout,
             duration_label,
             studio_layout: None,
+            safe_area: config.safe_area,
             tracks: model.tracks(),
             video_aspect: model.video_aspect,
             timeline_height: None,
@@ -240,6 +244,7 @@ impl Presenter {
             controls: bar,
             layout,
             studio_layout,
+            safe_area,
             ..
         } = self;
 
@@ -268,6 +273,9 @@ impl Presenter {
             review.picture = picture.map_or(Rect::default(), logical);
             if let (Some(tree), Some(picture)) = (frame, picture) {
                 draw_video(canvas, tree, picture, *background, render_cache);
+                if let Some(guide) = safe_area {
+                    guide.draw(canvas, picture, pixel_scale);
+                }
             }
             if !review.is_open() && review.frames().next().is_some() {
                 canvas.save();
