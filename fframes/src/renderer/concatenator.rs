@@ -8,7 +8,7 @@ pub use crate::ffmpeg_action;
 use crate::{AudioTimelineSamples, FFramesContext, ResolvedAudioMap};
 use crate::{RenderOptions, ffmpeg_sys_fframes::*};
 use std::{
-    ffi::CString,
+    ffi::{CStr, CString},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -188,6 +188,34 @@ unsafe fn allocate_output(
     }
 }
 
+// WebM can reject a codec after writing part of its header. Its query uses the
+// same codec table. Other muxers can accept codecs that their query rejects.
+unsafe fn check_webm_codecs(encoder: &Encoder) -> RenderEncodingResult<()> {
+    unsafe {
+        let oc = &*encoder.oc;
+        let name = (*oc.oformat).name;
+        if name.is_null() || CStr::from_ptr(name) != c"webm" {
+            return Ok(());
+        }
+
+        for stream in std::iter::once(&encoder.video_stream).chain(&encoder.audio_stream) {
+            let id = (*(*stream.st).codecpar).codec_id;
+            // A negative result means libav cannot tell.
+            if avformat_query_codec(oc.oformat, id, oc.strict_std_compliance) == 0 {
+                let codec = CStr::from_ptr(avcodec_get_name(id)).to_string_lossy();
+                let (kind, choices) = match stream.variant {
+                    StreamVariant::Video => ("video", "VP8, VP9 or AV1"),
+                    StreamVariant::Audio => ("audio", "Opus or Vorbis"),
+                };
+                return Err(RenderEncodingError::Internal(format!(
+                    "WebM does not support {codec} {kind}. Use {choices} for WebM, or choose a different container."
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 unsafe fn copy_segments(
     encoder: &mut Encoder,
     files: &[PathBuf],
@@ -239,6 +267,9 @@ unsafe fn copy_segments(
         if status < 0 {
             return Err(super::encoder::ffmpeg_error_with_cause(status));
         }
+        // The video parameters now come from the first segment. Check the actual
+        // output streams before opening a destination that may already exist.
+        check_webm_codecs(encoder)?;
         ffmpeg_action!(
             avio_open(
                 &raw mut (*encoder.oc).pb,
