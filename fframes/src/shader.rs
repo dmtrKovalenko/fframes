@@ -213,9 +213,10 @@ impl ShaderUniforms {
     ///
     /// On native Skia, a child named `uBackdrop` that has no image bound receives what is already
     /// painted under the element instead, in the element's own coordinates, so the
-    /// shader can refract or otherwise process the content beneath it. It is
-    /// transparent where there is no surface to snapshot (inside a recorded picture
-    /// or an isolated layer such as a group with opacity, a mask or a filter).
+    /// shader can refract or otherwise process the content beneath it. The automatic
+    /// input is transparent inside a recorded picture or a group isolated by opacity,
+    /// a mask, a filter, a blend mode or `isolation: isolate`. A clip alone keeps the
+    /// backdrop visible. An explicitly bound image works in all these groups.
     /// In the browser, bind an explicit image to every child.
     pub fn image(self, name: impl Into<Cow<'static, str>>, image: &ImageData<'_>) -> Self {
         let image = image.href();

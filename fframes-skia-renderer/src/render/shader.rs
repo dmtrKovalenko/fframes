@@ -231,7 +231,7 @@ fn bind_children(
         });
 
         let image_shader = image_shader.or_else(|| {
-            if pixels.is_none() && child.name() == BACKDROP_CHILD {
+            if pixels.is_none() && child.name() == BACKDROP_CHILD && !cache.in_saved_layer {
                 let backdrop = backdrop_shader(canvas);
                 if backdrop.is_none() {
                     cache.shaders.warn_once(

@@ -157,6 +157,8 @@ pub struct RenderCache {
     images: Generational<SkiaImage>,
     /// Compiled `fframes::Shader` programs, see [`shader`].
     shaders: shader::ShaderCache,
+    /// A saved layer draws offscreen, but Skia still exposes the parent surface.
+    in_saved_layer: bool,
     /// Groups with filters rendered into GPU images, see [`render_cached_filtered_layer`].
     filtered_layers: Generational<FilteredLayer>,
     /// `static_hash` → whether the static subtree contains filters, such subtrees are
@@ -246,6 +248,7 @@ impl RenderCache {
     }
 
     fn begin_frame(&mut self) {
+        self.in_saved_layer = false;
         self.paths.begin_frame();
         self.geometry.begin_frame();
         self.fills.begin_frame();
@@ -338,6 +341,14 @@ fn render_nodes(parent: &usvgr::Group, canvas: &Canvas, cache: &mut RenderCache)
             render_node(node, canvas, cache);
         }
     }
+}
+
+/// The surface snapshot used by `uBackdrop` cannot see the current saved layer.
+/// Restore the enclosing scope after a nested layer, including inside masks.
+fn render_layer_nodes(group: &usvgr::Group, canvas: &Canvas, cache: &mut RenderCache) {
+    let previous = std::mem::replace(&mut cache.in_saved_layer, true);
+    render_nodes(group, canvas, cache);
+    cache.in_saved_layer = previous;
 }
 
 fn render_node(node: &usvgr::Node, canvas: &Canvas, cache: &mut RenderCache) {
@@ -497,10 +508,10 @@ fn render_isolated_group(group: &usvgr::Group, canvas: &Canvas, cache: &mut Rend
                     .paint(&filter_paint)
                     .bounds(&layer_bounds),
             );
-            render_nodes(group, canvas, cache);
+            render_layer_nodes(group, canvas, cache);
             canvas.restore();
         } else {
-            render_nodes(group, canvas, cache);
+            render_layer_nodes(group, canvas, cache);
         }
 
         if let Some(mask) = group.mask() {
@@ -675,7 +686,7 @@ fn rasterize_filtered_layer(
             .paint(&filter_paint)
             .bounds(&local_bounds),
     );
-    render_nodes(group, layer_canvas, cache);
+    render_layer_nodes(group, layer_canvas, cache);
     layer_canvas.restore();
 
     if let Some(mask) = group.mask() {
@@ -905,10 +916,10 @@ fn apply_mask(mask: &usvgr::Mask, canvas: &Canvas, cache: &mut RenderCache) {
                 .paint(&luma_paint)
                 .bounds(&bounds),
         );
-        render_nodes(mask.root(), canvas, cache);
+        render_layer_nodes(mask.root(), canvas, cache);
         canvas.restore();
     } else {
-        render_nodes(mask.root(), canvas, cache);
+        render_layer_nodes(mask.root(), canvas, cache);
     }
 
     canvas.restore();
