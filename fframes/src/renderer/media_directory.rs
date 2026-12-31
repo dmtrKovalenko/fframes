@@ -14,10 +14,6 @@ use std::{
 /// An owned snapshot of a media directory used to prepare a media provider.
 /// Subtitle JSON is parsed once during import and retained for preparation;
 /// other media keeps its bytes or source path as required by its decoder.
-///
-/// MXF files use the same native video path as MOV files. The linked `FFmpeg`
-/// must support the tracks inside the container. Separate audio files in an
-/// OP-Atom clip remain separate assets.
 pub struct MediaDirectory(Vec<(PathBuf, DirectoryMedia)>);
 
 enum DirectoryMedia {
@@ -351,6 +347,17 @@ mod tests {
             font_names,
             vec!["DMSans-Regular.ttf", "JetBrainsMono-Regular.ttf"]
         );
+    }
+
+    #[test]
+    fn mxf_files_are_imported_as_video() {
+        let dir = std::env::temp_dir().join(format!("fframes-mxf-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Camera.MXF"), b"").unwrap();
+        let directory = MediaDirectory::read_folder(&dir).unwrap();
+        let provider = directory.process_media_source().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(provider.resolve_video("Camera.MXF").is_some());
     }
 
     #[test]

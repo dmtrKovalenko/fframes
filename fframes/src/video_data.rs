@@ -1,12 +1,13 @@
 use crate::{FFramesContext, media::GeneralVideoFileMetadata, media::ImageData};
 use fframes_media::VideoMedia;
+use fframes_media::video_frame_tick as editor_tick;
 use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::error::Result;
 #[cfg(not(target_arch = "wasm32"))]
 use fframes_media::ImageMetadata;
-pub use fframes_media::{FrameConvertOptions, PlaybackSpeed, ResizeVideoFrame};
+pub use fframes_media::{FrameConvertOptions, PlaybackSpeed, ResizeVideoFrame, VideoColorInfo};
 #[cfg(not(target_arch = "wasm32"))]
 use std::{
     collections::HashMap,
@@ -85,10 +86,15 @@ pub trait FFramesSyncedVideoFrame<'media> {
     /// Source timestamp in track ticks. Browser frames use the requested
     /// source time, in microseconds if the track clock is unknown.
     fn timestamp(&self) -> i64;
-    /// Get the FPS of the origin video
+    /// The average frames per second of the source, 0 if it is unknown.
     fn stream_fps(&self) -> f32;
     /// Get the duration of the origin video in frames
     fn stream_duration_in_seconds(&self) -> f32;
+    /// Color tags of the source, unknown in the editor. Matrix and range are converted. HDR
+    /// (`transfer`) and wide gamut (`primaries`) are not, the decoder warns about them.
+    fn source_color(&self) -> VideoColorInfo {
+        VideoColorInfo::default()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -237,6 +243,10 @@ impl<'media> FFramesSyncedVideoFrame<'media> for crate::media::FFmpegFrameBuf {
 
     fn stream_fps(&self) -> f32 {
         self.get_stream_fps()
+    }
+
+    fn source_color(&self) -> VideoColorInfo {
+        self.get_source_color()
     }
 }
 
@@ -625,9 +635,8 @@ fn editor_source_time(
     Some(position.max(0.0))
 }
 
-// FFmpeg rounds explicit seeks to microseconds, then both seek and playback
-// positions to source ticks. A fractional position can round up to EOF at
-// either step. Keep the unquantized playback step for browser lookahead.
+// Seek and playback use the same source clock. Only a seek with no known
+// track clock uses microseconds. Keep the playback step for browser lookahead.
 #[cfg(any(test, target_arch = "wasm32"))]
 fn editor_sample_time(
     position: f64,
@@ -637,7 +646,7 @@ fn editor_sample_time(
     ticks_per_second: Option<f64>,
 ) -> Option<f64> {
     let sample = |seconds: f64| {
-        let time = if seek {
+        let time = if seek && ticks_per_second.is_none() {
             (seconds * 1_000_000.).round() / 1_000_000.
         } else {
             seconds
@@ -649,12 +658,6 @@ fn editor_sample_time(
         inside.then_some(time)
     };
     sample(position).or_else(|| sample(loop_start?.max(0.0)))
-}
-
-// Match VideoFrameDecoder.frameKey at half-tick boundaries.
-fn editor_tick(seconds: f64, ticks_per_second: f64) -> f64 {
-    let ticks = seconds * ticks_per_second;
-    ((ticks * 1_000_000.).round() / 1_000_000.).round()
 }
 
 /// Resolve a source time through this project's decoder, falling back to
@@ -723,6 +726,20 @@ fn editor_frame<'f>(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod decoder_pool_tests {
     use super::*;
+
+    #[test]
+    fn editor_seeks_use_the_track_clock_like_playback() {
+        for (seconds, clock, expected) in [
+            (2. / 30., 10_000_000., 666_667.),
+            (1.001 / 60., 90_000., 1502.),
+            (288.250_000_000_5, 1_000_000_000., 288_250_000_001.),
+        ] {
+            for seek in [false, true] {
+                let time = editor_sample_time(seconds, 300., None, seek, Some(clock)).unwrap();
+                assert_eq!(editor_tick(time, clock), expected);
+            }
+        }
+    }
 
     #[test]
     fn editor_seeks_preserve_fractional_positions_across_loops() {

@@ -22,6 +22,21 @@ pub struct GeneralVideoFileMetadata {
     pub fps: f32,
 }
 
+/// Color tags from a video source, using the names printed by `ffprobe`.
+/// A missing tag is `None`. These describe the input, before conversion to RGBA.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct VideoColorInfo {
+    /// Transfer characteristic, such as `smpte2084` (PQ) or `arib-std-b67` (HLG).
+    pub transfer: Option<&'static str>,
+    /// Color primaries, such as `bt709` or `bt2020`.
+    pub primaries: Option<&'static str>,
+    /// Matrix coefficients, such as `bt709` or `bt2020nc`.
+    pub matrix: Option<&'static str>,
+    /// `tv` for limited range or `pc` for full range.
+    pub range: Option<&'static str>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct VideoMedia {
     pub metadata: Option<GeneralVideoFileMetadata>,
@@ -56,6 +71,20 @@ impl PlaybackSpeed {
 impl Default for PlaybackSpeed {
     fn default() -> Self {
         Self::NORMAL
+    }
+}
+
+/// The tick of a video track's clock nearest to `seconds`, the same as
+/// `VideoFrameDecoder.frameKey` in the editor. A half tick rounds up even when floating
+/// point leaves it just below, like 1501.4999999999998.
+#[doc(hidden)]
+pub fn video_frame_tick(seconds: f64, ticks_per_second: f64) -> f64 {
+    let ticks = seconds * ticks_per_second;
+    let fraction = ticks.fract();
+    if fraction.abs() >= 0.5 - 0.5e-6 {
+        ticks.trunc() + fraction.signum()
+    } else {
+        ticks.trunc()
     }
 }
 
