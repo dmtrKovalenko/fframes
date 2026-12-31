@@ -84,6 +84,42 @@ impl Transform {
             ..Default::default()
         }
     }
+
+    /// Maps a point inside the transformed group to the coordinates of its parent. For nested
+    /// groups, apply the innermost transform first: `parent.map_point(child.map_point(p))`.
+    ///
+    /// The point moves like the content of `transform={...}`. A separate `transform-origin`
+    /// or `viewBox` attribute is not part of the calculation.
+    pub fn map_point(&self, (x, y): (f64, f64)) -> (f64, f64) {
+        let m = self.matrix();
+        (m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f)
+    }
+
+    /// The inverse of [`Transform::map_point`]: maps a point of the parent into the group.
+    /// `None` when the transform has no inverse, for example with a scale of 0.
+    ///
+    /// Use both to connect two groups with a line: map the target to the shared parent and
+    /// then into the group of the line.
+    ///
+    /// ```rust
+    /// use fframes::Transform;
+    ///
+    /// let target = Transform::translate(40, 20);
+    /// let lines = Transform::scale(2.0);
+    /// let anchor = target.map_point((8.0, 4.0));
+    /// assert_eq!(lines.unmap_point(anchor), Some((24.0, 12.0)));
+    /// ```
+    pub fn unmap_point(&self, (x, y): (f64, f64)) -> Option<(f64, f64)> {
+        // Rotation and skew can round the zero determinant of a collapsed axis.
+        if self.scale.x == 0.0 || self.scale.y == 0.0 {
+            return None;
+        }
+        let m = self.matrix();
+        let det = m.a * m.d - m.b * m.c;
+        let (x, y) = (x - m.e, y - m.f);
+        let (x, y) = ((m.d * x - m.c * y) / det, (m.a * y - m.b * x) / det);
+        (x.is_finite() && y.is_finite()).then_some((x, y))
+    }
 }
 
 impl Animatable for Transform {
@@ -98,12 +134,6 @@ impl Animatable for Transform {
                         x.apply_progress(&target_x, progress),
                         y.apply_progress(&target_y, progress),
                     )),
-                    // Keep an invalid target pivot out of the progress-zero sample.
-                    (None, Some((x, y)))
-                        if progress == 0.0 && !(x.is_finite() && y.is_finite()) =>
-                    {
-                        None
-                    }
                     (from, to) => from.or(to),
                 },
             },
@@ -188,17 +218,16 @@ fn multiply(ts1: &svgrtypes::Transform, ts2: &svgrtypes::Transform) -> svgrtypes
     }
 }
 
-impl From<Transform> for SvgAttributeValue<'static> {
-    fn from(
-        Transform {
+impl Transform {
+    fn matrix(&self) -> svgrtypes::Transform {
+        let Self {
             translate_x,
             translate_y,
             scale,
             rotate,
             skew_x,
             skew_y,
-        }: Transform,
-    ) -> Self {
+        } = *self;
         let mut final_transform = svgrtypes::Transform::default();
 
         // Apply translate transformation
@@ -319,7 +348,13 @@ impl From<Transform> for SvgAttributeValue<'static> {
             );
         }
 
-        Self::Transform(final_transform)
+        final_transform
+    }
+}
+
+impl From<Transform> for SvgAttributeValue<'static> {
+    fn from(transform: Transform) -> Self {
+        Self::Transform(transform.matrix())
     }
 }
 
@@ -387,6 +422,37 @@ impl std::fmt::Display for Transform {
 mod tests {
     use super::*;
     use approx::assert_relative_eq;
+
+    #[test]
+    fn point_mapping_uses_svg_order_and_the_rotation_pivot() {
+        let transform = Transform {
+            rotate: Rotate {
+                angle: 90.0,
+                origin: Some((5.0, 7.0)),
+            },
+            scale: (-2.0, 3.0).into(),
+            skew_x: 45.0,
+            skew_y: -45.0,
+            ..Transform::translate(30, 8)
+        };
+        // (2,4) -> (2,2) -> (4,2) -> (-8,6) -> (6,-6) -> (36,2).
+        let (x, y) = transform.map_point((2.0, 4.0));
+        assert_relative_eq!(x, 36.0, epsilon = 1e-10);
+        assert_relative_eq!(y, 2.0, epsilon = 1e-10);
+        let (x, y) = transform.unmap_point((36.0, 2.0)).unwrap();
+        assert_relative_eq!(x, 2.0, epsilon = 1e-10);
+        assert_relative_eq!(y, 4.0, epsilon = 1e-10);
+    }
+
+    #[test]
+    fn a_collapsed_axis_has_no_inverse() {
+        let collapsed = Transform {
+            rotate: 50.0.into(),
+            skew_y: 44.0,
+            ..Transform::scale((0.0, 2.0))
+        };
+        assert_eq!(collapsed.unmap_point((0.0, 0.0)), None);
+    }
 
     #[test]
     fn transform_translate_only() {

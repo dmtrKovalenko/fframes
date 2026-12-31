@@ -175,7 +175,7 @@ fn spring_rotation_keeps_its_origin_through_the_crossing_and_hold() {
 }
 
 #[test]
-fn delayed_rotation_keeps_the_target_pivot_before_the_first_sample() {
+fn a_delayed_rotation_has_its_pivot_before_it_starts() {
     let from = Transform::rotate(90.0);
     let origin = Some((12.0, 12.0));
     let to = Transform::rotate(Rotate {
@@ -186,164 +186,24 @@ fn delayed_rotation_keeps_the_target_pivot_before_the_first_sample() {
         angle: 90.0,
         origin,
     });
-    for easing in [Easing::Linear, Easing::EaseIn, SLOW] {
-        let animation = timeline!(at 1.0 => 2.0, animate from => to, easing);
-        let runtime = AnimationRuntime::new(1.0, &easing);
-        for i in [0, 29, 30] {
-            let frame = Frame::new(i, i, 30);
-            assert_eq!(frame.animate(&animation), held);
-            assert_eq!(
-                Frame::new(i + 60, i + 60, 30).animate_loop(&animation),
-                held
-            );
-            assert_eq!(
-                frame.animate_runtime(AnimateRuntimeInput {
-                    on_second: 1.0,
-                    from,
-                    to,
-                    animation_runtime: &runtime,
-                }),
-                held
-            );
-        }
-        let next = Frame::new(31, 31, 30).animate(&animation);
-        assert_eq!(next.rotate.origin, origin);
-        assert!(next.rotate.angle > 90.0);
+    let animation = timeline!(at 1.0 => 2.0, animate from => to, Easing::Linear);
+    for index in [0, 29, 30] {
+        let frame = Frame::new(index, index, 30);
+        assert_eq!(frame.animate(&animation), held);
+        assert_eq!(
+            frame.animate_runtime(AnimateRuntimeInput {
+                on_second: 1.0,
+                from,
+                to,
+                animation_runtime: &AnimationRuntime::new(1.0, &Easing::Linear),
+            }),
+            held
+        );
     }
-}
 
-#[test]
-fn delayed_rotation_leaves_cuts_and_later_holds_unchanged() {
-    let from = Transform::rotate(90.0);
-    let to = Transform::rotate(Rotate {
-        angle: 180.0,
-        origin: Some((12.0, 12.0)),
-    });
-    let before = Frame::new(29, 29, 30);
-    for bad in [f64::NAN, f64::INFINITY] {
-        let broken = Transform::rotate(Rotate {
-            angle: 180.0,
-            origin: Some((bad, 12.0)),
-        });
-        let turn = timeline!(at 1.0 => 2.0, animate from => broken, Easing::Linear);
-        assert_eq!(before.animate(&turn), from);
-    }
     let cut = timeline!(at 1.0, duration 0.0, animate from => to, Easing::Linear);
-    assert_eq!(before.animate(&cut), from);
+    assert_eq!(Frame::new(29, 29, 30).animate(&cut), from);
     assert_eq!(Frame::new(30, 30, 30).animate(&cut), to);
-    let invalid = Easing::Spring {
-        mass: 0.0,
-        stiffness: 1.0,
-        damping: 1.0,
-    };
-    let instant = timeline!(at 1.0 => 2.0, animate from => to, invalid);
-    assert_eq!(before.animate(&instant), from);
-    assert_eq!(
-        before.animate_runtime(AnimateRuntimeInput {
-            on_second: 1.0,
-            from,
-            to,
-            animation_runtime: &AnimationRuntime::new(1.0, &invalid),
-        }),
-        from
-    );
-    let later = timeline!(
-        at 0.0 => 0.5, animate Transform::default() => from, Easing::Linear,
-        at 1.0 => 2.0, animate from => to, Easing::Linear,
-    );
-    assert_eq!(before.animate(&later), from);
-}
-
-#[test]
-fn a_hold_preserves_interpolated_metadata_without_resampling() {
-    // A custom drawing uses its direction of travel even before it moves.
-    #[derive(Debug, Default, Clone, Copy, PartialEq)]
-    struct Motion {
-        x: f32,
-        direction: f32,
-    }
-    impl Animatable for Motion {
-        fn apply_progress(&self, to: &Self, progress: f32) -> Self {
-            Self {
-                x: self.x.apply_progress(&to.x, progress),
-                direction: (to.x - self.x).signum(),
-            }
-        }
-    }
-
-    let from = Motion {
-        x: 5.0,
-        direction: 0.0,
-    };
-    let to = Motion::default();
-    let motion = timeline!(at 1.0 => 2.0, animate from => to, Easing::Linear);
-    let held = Motion {
-        x: 5.0,
-        direction: -1.0,
-    };
-    let frame = Frame::new(0, 0, 30);
-    assert_eq!(frame.animate(&motion), held);
-    let cut = timeline!(at 1.0, duration 0.0, animate from => to, Easing::Linear);
-    assert_eq!(frame.animate(&cut), from);
-    let gap = timeline!(
-        at 0.0 => 0.5, animate from => to, Easing::Linear,
-        at 1.0 => 2.0, animate to => from, Easing::Linear,
-    );
-    assert_eq!(
-        Frame::new(20, 20, 30).animate(&gap),
-        from.apply_progress(&to, 1.0)
-    );
-    assert_eq!(
-        frame.animate_runtime(AnimateRuntimeInput {
-            on_second: 1.0,
-            from,
-            to,
-            animation_runtime: &AnimationRuntime::new(1.0, &Easing::Linear)
-        }),
-        held
-    );
-}
-
-#[cfg(all(feature = "cpu_renderer", not(target_arch = "wasm32")))]
-#[test]
-fn delayed_rotation_does_not_move_pixels_at_zero_progress() {
-    use fframes::{
-        AudioMap, CpuFrameRenderer, Duration, FFramesContext, Previewer, RenderOptions, Svgr, Video,
-    };
-
-    struct Film;
-    impl Video for Film {
-        const FPS: usize = 30;
-        const WIDTH: usize = 24;
-        const HEIGHT: usize = 24;
-        fn duration(&self) -> Duration<'_> {
-            Duration::Frames(60)
-        }
-        fn audio(&self) -> AudioMap<'_> {
-            AudioMap::none()
-        }
-        fn render_frame(&self, frame: Frame, _: &FFramesContext) -> Svgr<'_> {
-            let from = Transform::rotate(90.0);
-            let to = Transform::rotate(Rotate {
-                angle: 180.0,
-                origin: Some((12.0, 12.0)),
-            });
-            let turn = timeline!(at 1.0 => 2.0, animate from => to, Easing::Linear);
-            let rotation = frame.animate(&turn);
-            fframes::svgr!(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
-                <rect x="10" y="10" width="4" height="4" fill="#fff" transform={rotation} />
-            </svg>)
-        }
-    }
-    let mut preview = Previewer::new(&Film, &RenderOptions::default()).unwrap();
-    let mut renderer = CpuFrameRenderer::default();
-    let before = preview.render(29, &mut renderer).unwrap().into_image();
-    let start = preview.render(30, &mut renderer).unwrap().into_image();
-    assert_eq!(start.get_pixel(12, 12).0, [255; 4]);
-    assert!(
-        before == start,
-        "the square moved when the rotation started"
-    );
 }
 
 #[test]

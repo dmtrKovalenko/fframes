@@ -107,6 +107,8 @@ fframes::svgr!(
 )
 ```
 
+- Each keyframe can use an end time or a duration. Omit both to use the next
+  keyframe's start or to let a final spring settle naturally.
 - The optimizer recognizes an attribute block whose sole expression is
   `frame.animate(timeline!(...))` (also with `&timeline!(...)`). Use `i32`, `i64`, or `f32` literals or
   imported `Color` / `Transform` constructors for the animated values; the cached timeline
@@ -117,9 +119,7 @@ fframes::svgr!(
   `frame.animate(&self.animation)` / `frame.animate_loop(&self.animation)`. Data-dependent
   staggering can also build one timeline per item in the constructor. Camera parameters,
   shader uniforms and custom projection can consume these cached animations.
-- Before the first tween, the animation holds its progress-zero value. A rotation
-  with one pivot keeps it through the initial delay and final hold. Specify both
-  pivots to move between them. An instant cut keeps `from` until the cut.
+- Before the first keyframe the value is `from` (a rotation already has the pivot of `to`), after the last it stays at `to`.
 - Prefer integer timelines when a coordinate should snap to whole pixels. Start with
   `animate 0_i64 => 1000` or `animate -24_i32 => 0`. An open final spring ends once the
   remaining motion always rounds to the target integer. This can shorten a loop without
@@ -192,9 +192,11 @@ family, size and weight in the `<text>` attributes. `text-anchor="middle"` cente
 - Video frames: `frame.get_synced_video_frame(ctx, "clip.mp4", &SyncVideoFrameInput { start_from, looping, speed, editor_fallback_image })`
   (`speed: 2.0` plays twice as fast, `..Default::default()` keeps 1.0)
   returns an `Option`: `let Some(video_frame) = .. else { return Svgr::empty() };` then
-  `let image = video_frame.into_image();` and `<image href={image.href()} .../>` (needs the
-  `compile-time-svgtree` feature). The video frame itself has no `href()`, and its methods
-  need `use fframes::FFramesSyncedVideoFrame;`.
+  `let image = video_frame.into_image();` and `<image href={image.href()} .../>`.
+  Bring the frame methods into scope with `use fframes::FFramesSyncedVideoFrame;`.
+  The default CPU renderer and previewer resolve these images during `render_frame`.
+  To reuse an image, keep its `ImageData` and build the `<image>` each frame. Keep
+  `compile-time-svgtree` enabled for projects that retain SVG trees or use Skia.
   `start_from` is when the video starts on the timeline, not a position in the file.
 - Footage: `Clip::new("IMG_0926.mov", 19.2..24.7)` is seconds 19.2 to 24.7 of the file,
   `Clip::new("cam.mp4", 0.0..)` the whole file (`.at(1.2)` starts it at 1.2 s of the scene, `.speed(1.5)`, `.reverse()`, `.looping()`).

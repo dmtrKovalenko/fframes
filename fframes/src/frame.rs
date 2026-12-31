@@ -29,8 +29,7 @@ pub struct AnimateRuntimeInput<'a, TValue: animation::Animatable> {
     /// The second when animation should start.
     /// If you want to animate based on frames then use `frame.animate_runtime(AnimateRuntimeInput { on_second: frame.frame_to_second(10), .. })`
     ///
-    /// Before this second the animation holds its progress-zero value, including
-    /// a rotation pivot supplied by `to`. An instant cut holds `from`.
+    /// Before this second the value is `from`. A rotation already has the pivot of `to`.
     pub on_second: f32,
     /// The value to animate from.
     pub from: TValue,
@@ -149,14 +148,6 @@ impl Frame {
             return animation.final_value;
         };
 
-        // Holds are already resolved. Interpolating a value with itself can
-        // lose metadata derived from the original pair of endpoints.
-        if matches!(
-            keyframe.animation_runtime,
-            animation::AnimationRuntime::Static(_)
-        ) {
-            return keyframe.from;
-        }
         keyframe.animation_runtime.sample(
             keyframe.from,
             keyframe.to,
@@ -165,8 +156,8 @@ impl Frame {
         )
     }
 
-    /// Samples a timeline at the current scene time. Holds the first tween's
-    /// progress-zero value before it starts and the last interpolated endpoint in gaps.
+    /// Samples a timeline at the current scene time. Holds the first `from`
+    /// before the animation and the last interpolated endpoint in gaps.
     /// During overlaps, the latest active keyframe takes precedence.
     ///
     /// ```rust
