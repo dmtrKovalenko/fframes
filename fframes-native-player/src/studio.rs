@@ -606,7 +606,9 @@ impl StudioLayout {
 
     fn frame_position(&self, frame: usize, duration: usize) -> f32 {
         let (start, length) = self.time_bounds();
-        start + length * (frame.min(duration) as f32 / duration.max(1) as f32)
+        // Round only the final coordinate so exact pixel boundaries stay exact.
+        let offset = f64::from(length) * frame.min(duration) as f64 / duration.max(1) as f64;
+        (f64::from(start) + offset) as f32
     }
 
     pub fn review_at(&self, review: &Review, point: Point, duration: usize) -> Option<usize> {
@@ -633,9 +635,19 @@ impl StudioLayout {
     }
 
     pub fn frame_at(&self, position: f32, duration: usize) -> usize {
-        let (start, length) = self.time_bounds();
-        let fraction = ((position - start) / length).clamp(0., 1.);
-        ((fraction * duration as f32).floor() as usize).min(duration.saturating_sub(1))
+        // Find the last frame whose drawn start is at or before the pointer.
+        // Inverting the rounded coordinate can otherwise land one frame before a cut.
+        let mut frame = 0;
+        let mut end = duration;
+        while end - frame > 1 {
+            let mid = usize::midpoint(frame, end);
+            if self.frame_position(mid, duration) <= position {
+                frame = mid;
+            } else {
+                end = mid;
+            }
+        }
+        frame
     }
 
     fn in_scene_lane(&self, point: Point) -> bool {
@@ -2022,6 +2034,18 @@ mod tests {
                 assert!(layout.buttons().all(|(_, rect)| !rect.intersects(button)));
                 review.view(0);
                 assert_eq!(layout.copy_button(&review), Some(button));
+            }
+        }
+    }
+
+    #[test]
+    fn pointer_picks_the_frame_drawn_at_its_position_on_both_axes() {
+        for (width, height, aspect) in [(1024., 700., 16. / 9.), (1280., 1034., 9. / 16.)] {
+            let ui = StudioLayout::new(width, height, tracks(2), aspect, None).unwrap();
+            for frame in 1..300 {
+                let at = ui.frame_position(frame, 300);
+                assert_eq!(ui.frame_at(at.next_down(), 300), frame - 1);
+                assert_eq!(ui.frame_at(at, 300), frame);
             }
         }
     }
