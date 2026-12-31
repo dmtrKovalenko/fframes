@@ -337,7 +337,8 @@ impl FFramesRenderBackend for CpuRenderingBackend {
             &segment_options,
             &logger,
         )
-        .with_encoder_input(encoder_input);
+        .with_encoder_input(encoder_input)
+        .with_scheduler(&scheduler);
         let failed = AtomicBool::new(false);
         let svgr_images = SvgrImages::new(self.svgr_rasterizer());
         // When there are more workers than segments, let helpers share a segment's
