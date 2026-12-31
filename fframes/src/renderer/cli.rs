@@ -23,6 +23,7 @@ use super::{
     sheet,
 };
 use crate::diagnostics::Severity;
+use crate::ffmpeg_sys_fframes::AVCodecID::{AV_CODEC_ID_H264, AV_CODEC_ID_HEVC};
 use crate::{AudioMixer, FFramesRendererRuntime, RenderOptions, Video};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
@@ -795,7 +796,12 @@ fn render<'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend>(
             options.scale_resolution = 0.5;
         }
         let encoder = options.video_encoder_options.preferred_encoder;
-        if matches!(encoder, None | Some("libx264" | "libx265")) {
+        if matches!(encoder, None | Some("libx264" | "libx265"))
+            && matches!(
+                options.video_encoder_options.codec,
+                None | Some(AV_CODEC_ID_H264 | AV_CODEC_ID_HEVC)
+            )
+        {
             options.video_encoder_options.codec_params =
                 Some(&[("preset", "ultrafast"), ("crf", "30")]);
         }
