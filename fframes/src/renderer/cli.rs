@@ -22,7 +22,7 @@ use super::{
     fframes_logger::FFramesLoggerVariant,
     sheet,
 };
-use crate::diagnostics::Severity;
+use crate::diagnostics::{Diagnostic, Severity};
 use crate::{
     AudioMixer, AudioTimelineSamples, AudioTimelineUnit, FFramesRendererRuntime, RenderOptions,
     Video,
@@ -37,6 +37,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 pub use clap;
+mod audit;
 
 const TIME_SPECS: &str = "\
 TIME SPECS (for --at, ranges and positional times):
@@ -245,11 +246,12 @@ pub enum FailOn {
 pub struct InspectArgs {
     #[arg(default_value = "all")]
     pub range: String,
-    /// Distance between checked frames (every scene's first and last frame are always checked).
-    #[arg(long, default_value = "0.25s")]
-    pub every: String,
-    /// Check every single frame.
+    /// Check only one frame in this distance, like `0.25s`, and the first and last frame of
+    /// every scene. Without it every frame is checked, which the motion checks need.
     #[arg(long)]
+    pub every: Option<String>,
+    /// The default. Kept for scripts from before it was.
+    #[arg(long, hide = true)]
     pub all_frames: bool,
     /// Report frames entirely off canvas and other informational findings too.
     #[arg(long)]
@@ -1217,6 +1219,8 @@ fn timeline<'a, 'm: 'a, V: Video>(json: bool, previewer: &Previewer<'a, 'm, V>) 
 
 #[derive(Serialize)]
 struct Finding {
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    detail: Option<audit::Detail>,
     severity: Severity,
     #[serde(skip)]
     key: String,
@@ -1348,6 +1352,7 @@ fn scan_pops<'a, 'm: 'a, V: Video>(
                 }
             }
             Finding {
+                detail: None,
                 severity: Severity::Warning,
                 key: format!("pop:{first}:{}:{}", pop.x, pop.y),
                 message: format!(
@@ -1373,15 +1378,15 @@ fn inspect<'a, 'm: 'a, V: Video>(
 ) -> CliResult {
     let timeline = previewer.timeline().clone();
     let range = timeline.resolve_range(&args.range).map_err(err)?;
-    let step = if args.all_frames {
-        1
-    } else {
+    let step = if let Some(every) = args.every.as_ref().filter(|_| !args.all_frames) {
         // `every` is a duration: resolve it as an offset from the start.
         timeline
-            .resolve_range(&format!("0..{}", args.every))
+            .resolve_range(&format!("0..{every}"))
             .map_err(err)?
             .end
             .max(1)
+    } else {
+        1
     };
 
     let mut frames: Vec<usize> = range.clone().step_by(step).collect();
@@ -1397,39 +1402,64 @@ fn inspect<'a, 'm: 'a, V: Video>(
     frames.dedup();
 
     let mut findings: Vec<Finding> = Vec::new();
+    let glyphs = audit::GlyphOutlines::default();
+    let mut audit = audit::Audit::default();
     previewer
-        .inspect_each(&frames, |report| {
-            let frame = report.frame;
-            for diagnostic in report.diagnostics {
-                if diagnostic.severity == Severity::Info && !args.info {
-                    continue;
+        .inspect_with(
+            &frames,
+            super::preview::convert_threads(),
+            step == 1,
+            // no snapshot for a frame that panicked
+            |tree, db| Some(audit::scan(&tree, db, V::BACKGROUND_COLOR, &glyphs)),
+            |report, snapshot| {
+                let frame = report.frame;
+                if let Some(snapshot) = snapshot {
+                    // sampled frames have no motion checks, also where two of them are neighbors
+                    let cut = step > 1
+                        || timeline
+                            .scenes
+                            .iter()
+                            .any(|s| s.frames.start == frame || s.frames.end == frame);
+                    audit.check(snapshot, &report, cut, &mut findings);
+                } else {
+                    audit.skip();
                 }
-                match findings.iter_mut().find(|f| f.key == diagnostic.key) {
-                    Some(finding) => {
-                        finding.last_frame = frame;
-                        finding.last_seconds = report.seconds;
-                        finding.frames += 1;
-                        for scene in &report.scenes {
-                            if !finding.scenes.contains(scene) {
-                                finding.scenes.push(scene.clone());
+                for diagnostic in report.diagnostics {
+                    // the audit reports text that stays cut off
+                    if matches!(diagnostic.diagnostic, Diagnostic::TextClipped { .. }) {
+                        continue;
+                    }
+                    if diagnostic.severity == Severity::Info && !args.info {
+                        continue;
+                    }
+                    match findings.iter_mut().find(|f| f.key == diagnostic.key) {
+                        Some(finding) => {
+                            finding.last_frame = frame;
+                            finding.last_seconds = report.seconds;
+                            finding.frames += 1;
+                            for scene in &report.scenes {
+                                if !finding.scenes.contains(scene) {
+                                    finding.scenes.push(scene.clone());
+                                }
                             }
                         }
+                        None => findings.push(Finding {
+                            detail: None,
+                            severity: diagnostic.severity,
+                            key: diagnostic.key,
+                            message: diagnostic.message,
+                            first_frame: frame,
+                            last_frame: frame,
+                            first_seconds: report.seconds,
+                            last_seconds: report.seconds,
+                            frames: 1,
+                            scenes: report.scenes.clone(),
+                        }),
                     }
-                    None => findings.push(Finding {
-                        severity: diagnostic.severity,
-                        key: diagnostic.key,
-                        message: diagnostic.message,
-                        first_frame: frame,
-                        last_frame: frame,
-                        first_seconds: report.seconds,
-                        last_seconds: report.seconds,
-                        frames: 1,
-                        scenes: report.scenes.clone(),
-                    }),
                 }
-            }
-            Ok(())
-        })
+                Ok(())
+            },
+        )
         .map_err(err)?;
     let pop_scanned_frames = if args.pops {
         findings.extend(scan_pops(json, previewer, renderer, range.clone())?);
@@ -1938,10 +1968,17 @@ mod tests {
             matches!(cli.command, Some(Command::Strip(StripArgs { ref range, crop: Some(_), .. })) if range == "1s,Intro@end,50%")
         );
 
-        let cli = Cli::<NoArgs>::try_parse_from(["video", "inspect", "Intro", "--pops"]).unwrap();
+        let cli = Cli::<NoArgs>::try_parse_from([
+            "video", "inspect", "Intro", "--pops", "--every", "0.5s",
+        ])
+        .unwrap();
         assert!(matches!(
             cli.command,
-            Some(Command::Inspect(InspectArgs { pops: true, .. }))
+            Some(Command::Inspect(InspectArgs {
+                pops: true,
+                every: Some(_),
+                ..
+            }))
         ));
     }
 

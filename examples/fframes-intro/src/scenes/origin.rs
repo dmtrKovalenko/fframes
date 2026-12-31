@@ -1,9 +1,12 @@
 //! Since 2021: the first commit, five years of history scrolling past, and
 //! the numbers behind it.
 
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
-use fframes::{Duration, FFramesContext, Frame, Scene, ShaderUniforms, Svgr};
+use fframes::{
+    Duration, FFramesContext, FontQuery, Frame, Scene, ShaderUniforms, Svgr, TextOverflow,
+};
 
 use crate::beat::*;
 use crate::shaders::SHADERS;
@@ -130,7 +133,16 @@ fn first_commit(frame: &mut Frame, ctx: &FFramesContext, lb: f32) -> Svgr<'stati
     let year = first.date.get(..4).unwrap_or("2021");
     let years_ago = format!("{} YEARS AGO", HISTORY.days / 365);
     let date_and_author = format!("{}   Dmitriy Kovalenko", first.date);
-    let message = format!("“{}”", first.message);
+    // A shallow clone starts at any commit. End its message before the title block.
+    let font = FontQuery {
+        family: SERIF,
+        size: 64,
+        ..Default::default()
+    };
+    let message = frame
+        .text_fit(ctx, font, first.message, 180, TextOverflow::Ellipsis)
+        .map_or_else(|| first.message.to_owned(), Cow::into_owned);
+    let message = format!("“{message}”");
     let exit = expo_in(prog(lb, 7.6, 8.0));
     let command = "$ git log --reverse | head -1";
     let typed = ((lb / 0.8) * command.len() as f32) as usize;
@@ -223,7 +235,8 @@ fn history(lb: f32) -> Svgr<'static> {
             let dist = ((y - center_y) / 480.0).abs();
             let o = (1.0 - dist).clamp(0.0, 1.0).powf(1.5);
             let is_current = i as usize == current;
-            let msg: String = c.message.chars().filter(char::is_ascii).take(48).collect();
+            // ends before the year
+            let msg: String = c.message.chars().filter(char::is_ascii).take(31).collect();
             let text_color = if is_current { BONE } else { "#8f8a82" };
             fframes::svgr!(
                 <g opacity={o}>
@@ -241,7 +254,7 @@ fn history(lb: f32) -> Svgr<'static> {
 
     fframes::svgr!(
         <g opacity={enter * (1.0 - exit)} transform={format!("translate(0 {})", (1.0 - enter) * 80.0 - exit * 80.0)}>
-            <rect x="140" y={center_y - 34.0} width="1060" height="48" fill={ORANGE} fill-opacity="0.12" />
+            <rect x="140" y={center_y - 34.0} width="860" height="48" fill={ORANGE} fill-opacity="0.12" />
             <rect x="140" y={center_y - 34.0} width="4" height="48" fill={ORANGE} />
             {rows}
             <text x="1770" y="600" text-anchor="end" font-family={DISPLAY} font-size="300" letter-spacing="-10" fill={ORANGE}>{year}</text>
@@ -288,11 +301,11 @@ fn stats(frame: &mut Frame, ctx: &FFramesContext, lb: f32) -> Svgr<'static> {
         let num_w = measure(frame, ctx, DISPLAY, 400, 400, false, &num) - 10.0 * num.len() as f32;
         let unit_s = snap(local - 0.5);
         let unit_w = measure(frame, ctx, DISPLAY, 110, 400, false, unit) - 3.0 * unit.len() as f32;
-        // the unit goes next to the number when it fits, below it otherwise
+        // the unit goes next to the number when it fits, otherwise below it and its comma
         let (ux, uy, cap_y) = if 150.0 + num_w + 40.0 + unit_w < 1770.0 {
             (num_w + 40.0, 0.0, 0.0)
         } else {
-            (8.0, 130.0, 130.0)
+            (8.0, 176.0, 176.0)
         };
         let cap = prog(local, 1.0, 1.4);
         let shown = thousands((value as f32 * expo_out(prog(local, 0.0, 1.3))).round() as u64);

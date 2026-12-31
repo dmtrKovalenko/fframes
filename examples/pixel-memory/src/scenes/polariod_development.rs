@@ -12,6 +12,8 @@ use std::sync::OnceLock;
 // Larger photos, thinner border, squarer corners
 const BORDER_SIZE: f32 = 14.0;
 const CAPTION_HEIGHT: f32 = 60.0;
+/// Space below a polaroid for the corner that its rotation moves down.
+const BOTTOM_MARGIN: f32 = 55.0;
 const MIN_PHOTO_DIMENSION: f32 = 450.0;
 
 pub struct PolaroidDevelopment<'a> {
@@ -21,6 +23,8 @@ pub struct PolaroidDevelopment<'a> {
     /// animation for linked x (top-left), y (top-left), rotation
     position_animations: Vec<KeyFramesAnimation<(f32, f32, f32)>>,
     drop_shadow_animations: Vec<KeyFramesAnimation<f32>>,
+    /// The top of every polaroid after it landed.
+    landed_y: Vec<f32>,
 }
 
 impl Scene for PolaroidDevelopment<'_> {
@@ -88,6 +92,10 @@ impl Scene for PolaroidDevelopment<'_> {
                 let polaroid_height = photo_height + BORDER_SIZE + CAPTION_HEIGHT;
 
                 let (translate_x, translate_y, rotation) = frame.animate(&self.position_animations[index]);
+                // The layout does not know the size of the photo. Keep the caption on the canvas.
+                let lift = (self.landed_y[index] + polaroid_height + BOTTOM_MARGIN - video_height)
+                    .clamp(0.0, self.landed_y[index].max(0.0));
+                let translate_y = translate_y - lift;
                 let shadow_opacity = frame.animate(&self.drop_shadow_animations[index]);
                 let development_progress = frame.animate(&self.development_animations[index]);
 
@@ -227,6 +235,7 @@ impl<'a> PolaroidDevelopment<'a> {
         let mut development_animations = Vec::new();
         let mut position_animations = Vec::new();
         let mut drop_shadow_animations = Vec::new();
+        let mut landed_y = Vec::new();
 
         let video_width = PixelVideo::WIDTH as f32;
         let video_height = PixelVideo::HEIGHT as f32;
@@ -341,6 +350,7 @@ impl<'a> PolaroidDevelopment<'a> {
                 rotation + rng.gen_range(-1.0..1.0),
             );
 
+            landed_y.push(target_y.max(last_position.1));
             position_animations.push(KeyFramesAnimation::new(vec![
                 KeyFrame {
                     start: start_time - 0.5,
@@ -388,6 +398,7 @@ impl<'a> PolaroidDevelopment<'a> {
             development_animations,
             position_animations,
             drop_shadow_animations,
+            landed_y,
         }
     }
 

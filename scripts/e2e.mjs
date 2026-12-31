@@ -1,6 +1,7 @@
 // Renders key frames of every example through its command line with one renderer and compares
 // them with odiff to e2e/snapshots, which every renderer has to match. Frames and diffs of the
-// run go to target/e2e/<renderer>.
+// run go to target/e2e/<renderer>. The cpu run on macOS also checks that `inspect` finds
+// nothing in the examples: a warning is a mistake in the example or in the check.
 //   node scripts/e2e.mjs cpu|skia-cpu|gpu [--update] [--example name]
 import { spawnSync } from "node:child_process";
 import {
@@ -99,6 +100,28 @@ rmSync(selectedExample ? join(out, selectedExample) : out, {
 });
 const failed = [];
 const created = [];
+const flagged = [];
+
+// Needs no renderer. Only macOS has the system fonts that some examples use.
+if (renderer === "cpu" && process.platform === "darwin") {
+  for (const { dir, bin, args = [] } of examples) {
+    const { stdout } = spawnSync(
+      join(target, "release", bin + exe),
+      [...args, "--json", "inspect", "--every", "0.1s"],
+      { cwd: join(root, "examples", dir), encoding: "utf8" }
+    );
+    let findings;
+    try {
+      ({ findings } = JSON.parse(stdout));
+    } catch {}
+    // an error is printed as JSON too
+    findings ??= [{ message: `inspect failed: ${stdout}` }];
+    console.log(`${dir}: ${findings.length} findings of inspect`);
+    for (const { first_frame, message } of findings)
+      flagged.push(`${dir}: frame ${first_frame}: ${message}`);
+  }
+}
+
 for (const { dir, bin, frames, skia, args = [] } of examples) {
   if (skia && renderer === "cpu") continue;
   const frameDir = join(out, dir);
@@ -141,7 +164,10 @@ if (created.length) {
   // CI compares nothing against a snapshot it just created
   if (process.env.CI) process.exit(1);
 }
+if (flagged.length)
+  console.error(`inspect found problems:\n${flagged.join("\n")}`);
 if (failed.length) {
   console.error(`frames differ (${renderer}):\n${failed.join("\n")}`);
   process.exit(1);
 }
+if (flagged.length) process.exit(1);

@@ -194,7 +194,7 @@ times with commas.
 | command | use it to |
 | --- | --- |
 | `timeline` | see scenes, durations, audio tracks and their mix settings |
-| `inspect [RANGE] [--every 0.1s \| --all-frames] [--fail-on warning] [--pops]` | find problems without rendering pixels; `--pops` also finds elements that pop in or out |
+| `inspect [RANGE] [--every 0.25s] [--fail-on warning] [--pops]` | check layout, media, text overlap, contrast and motion in every frame. `--every` samples frames and skips the motion checks. `--pops` also renders small frames to find sudden changes |
 | `strip [RANGE \| TIMES] -n N [--columns 4] [--width 480] [--crop x,y,w,h]` | review flow and motion in one image |
 | `frame TIMES [-o dir] [--svg] [--crop x,y,w,h] [--zoom N] [--ids]` | full-size PNGs (and the laid-out SVG) of chosen frames, sharp crops, labelled elements |
 | `onion RANGE -n N` | see a movement's trajectory and easing |
@@ -204,6 +204,18 @@ times with commas.
 | `audio analyze [RANGE] [--waveform w.png]` | loudness (LUFS), true peak, clipping, silence, per scene |
 | `audio at TIMES` | which sounds play at a moment, where in their file and how loud |
 | `audio render [RANGE] -o a.wav` | the mix as a WAV file |
+
+Run `F inspect Intro --json` to check each frame in a range. A repeated warning is one
+finding with the first frame's boxes in pixels. Low contrast (below 3:1) is one finding per
+color pair. Look at every warning with `F frame TIME --ids` and fix it: a finding means that
+letters share painted pixels, a shape merges with a letter of its color, or text is cut off,
+in one place for 0.2 seconds or more. Slides, scrolling text, transitions, shadows, faded
+backdrops and tight lettering are not reported. Contrast checks need opaque text on a solid
+background. Content of clipped, masked, filtered and blended groups is not checked.
+
+Use stable SVG IDs to catch position jumps, sudden opacity changes and one-frame jitter.
+Motion checks reset at scene boundaries. Use `--pops` as well for objects that disappear
+entirely or have no ID.
 
 ### Browser editor
 
