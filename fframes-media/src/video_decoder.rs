@@ -269,6 +269,8 @@ const MAX_PIXEL_STRETCH: i64 = 4;
 /// have padding there.
 const SWS_DST_PADDING: usize = 64;
 
+mod yuv422;
+
 impl SwsScaler {
     unsafe fn init_sws_context(
         video_stream_info: &VideoStreamInfo,
@@ -474,6 +476,10 @@ impl SwsScaler {
         // Reserve the SIMD tail without zeroing a full frame before swscale fills it.
         let capacity = self.frame_data_len + SWS_DST_PADDING;
         rgba_dst.reserve(capacity.saturating_sub(rgba_dst.len()));
+
+        if self.convert_bt709_422(&*source_frame, rgba_dst)? {
+            return Ok(());
+        }
 
         // sws_scale reads four plane pointers even for packed RGBA.
         let mut planes = [ptr::null_mut(); 4];
@@ -2301,6 +2307,122 @@ mod color_tests {
                 frame.fill(yuv, space, AVColorRange::AVCOL_RANGE_MPEG);
                 assert_conversion(&mut scaler, &frame, None, expected_rgb(yuv, bt709, false));
             }
+        }
+    }
+
+    #[test]
+    fn limited_bt709_422_rounds_each_high_depth_luma_once() {
+        // All 877/3505 legal luma codes, including exact half-way values.
+        // Two padded rows with opposite gradients and negative plane strides.
+        for (format, scale) in [
+            (AVPixelFormat::AV_PIX_FMT_YUV422P10LE, 4),
+            (AVPixelFormat::AV_PIX_FMT_YUV422P12LE, 16),
+        ] {
+            let span = 219 * scale;
+            let width = span + 2;
+            let frame = TestFrame::sized(format, width, 2);
+            let mut scaler = sized_scaler(
+                AVColorSpace::AVCOL_SPC_BT709,
+                AVColorRange::AVCOL_RANGE_MPEG,
+                width,
+                2,
+            );
+            let mut actual = vec![0xaa; 32];
+            unsafe {
+                let f = &mut *frame.0;
+                for p in 0..3 {
+                    let stride = f.linesize[p] as isize;
+                    assert!(stride > if p == 0 { 2 * width } else { width } as isize);
+                    f.data[p] = f.data[p].add(1); // Deliberately unaligned.
+                    for y in 0..2 {
+                        let row = f.data[p].offset(y * stride);
+                        for x in 0..if p == 0 { width } else { width / 2 } {
+                            let code = if p == 0 {
+                                16 * scale + if y == 0 { span + 1 - x } else { x }
+                            } else {
+                                128 * scale
+                            };
+                            row.add(x as usize * 2)
+                                .cast::<[u8; 2]>()
+                                .write((code as u16).to_le_bytes());
+                        }
+                    }
+                    f.data[p] = f.data[p].offset(stride);
+                    f.linesize[p] *= -1;
+                }
+                scaler.convert(None, frame.0, &mut actual).unwrap();
+            }
+            assert_eq!(actual.len(), width as usize * 8);
+            for (index, pixel) in actual.as_chunks::<4>().0.iter().enumerate() {
+                let x = index as i32;
+                let n = if x < width { x } else { 2 * width - 1 - x };
+                let v = ((n * 255 + span / 2) / span).min(255) as u8;
+                assert_eq!(*pixel, [v, v, v, 255], "{format:?} at {index}");
+            }
+        }
+    }
+
+    #[test]
+    fn high_depth_422_preserves_pair_colors_and_saturates_only_at_output() {
+        // A partial SIMD block, padded planes, legal and super-white codes.
+        let mut scaler = sized_scaler(
+            AVColorSpace::AVCOL_SPC_SMPTE170M,
+            AVColorRange::AVCOL_RANGE_JPEG,
+            34,
+            3,
+        );
+        let mut pixels = Vec::new();
+        for (format, scale) in [
+            (AVPixelFormat::AV_PIX_FMT_YUV422P10LE, 4),
+            (AVPixelFormat::AV_PIX_FMT_YUV422P12LE, 16),
+        ] {
+            let f = TestFrame::sized(format, 34, 3);
+            let frame = unsafe { &mut *f.0 };
+            frame.colorspace = AVColorSpace::AVCOL_SPC_BT709;
+            frame.color_range = AVColorRange::AVCOL_RANGE_MPEG;
+            frame.chroma_location = AVChromaLocation::AVCHROMA_LOC_CENTER;
+            let values = [
+                [126, 155, 72, 196],
+                [12, 242, 154, 77],
+                [235, 16, 240, 16],
+                [84, 103, 225, 240],
+            ];
+            let mut expected = Vec::new();
+            for y in 0..3 {
+                for x in 0..17 {
+                    let [a, b, cb, cr] = if x == 0 {
+                        // Half an 8-bit code on either side of neutral chroma.
+                        let mid = 128 * scale;
+                        expected.extend([[130, 131, 131, 255]; 2]);
+                        [mid, mid, mid + scale / 2, mid - scale / 2]
+                    } else {
+                        let pair = values[(y + x) % values.len()];
+                        let [a, b, cb, cr] = pair;
+                        expected
+                            .extend([a, b].map(|luma| expected_rgb([luma, cb, cr], true, false)));
+                        pair.map(|v| u16::from(v) * scale)
+                    };
+                    for (p, i, v) in [(0, 2 * x, a), (0, 2 * x + 1, b), (1, x, cb), (2, x, cr)] {
+                        unsafe {
+                            frame.data[p]
+                                .add(y * frame.linesize[p] as usize + 2 * i)
+                                .cast::<[u8; 2]>()
+                                .write(v.to_le_bytes());
+                        }
+                    }
+                }
+            }
+            let resize = FrameConvertOptions {
+                resize: ResizeVideoFrame {
+                    width: 32,
+                    height: 4,
+                },
+            };
+            unsafe { scaler.convert(Some(resize), f.0, &mut pixels).unwrap() };
+            assert_eq!(pixels.len(), 32 * 4 * 4);
+            unsafe { scaler.convert(None, f.0, &mut pixels).unwrap() };
+            assert_eq!(pixels.as_chunks::<4>().0, expected);
+            assert!(!scaler.source_has_alpha);
         }
     }
 
