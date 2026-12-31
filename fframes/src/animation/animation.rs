@@ -91,7 +91,13 @@ impl AnimationRuntime {
 
     pub(crate) fn sample<T: Animatable>(&self, from: T, to: T, start: f32, second: f32) -> T {
         if second < start {
-            return from;
+            // The delay shows the tween at progress zero: a rotation can take its
+            // pivot from `to`. A cut shows `from` until it happens.
+            return if self.get_duration() > 0.0 {
+                from.apply_progress(&to, 0.0)
+            } else {
+                from
+            };
         }
         let progress = if second < end_after(start, self.get_duration()) {
             self.solve(&(second - start))
@@ -292,7 +298,13 @@ impl<T: Animatable + Copy + Default> KeyFramesAnimation<T> {
         });
         let mut keyframes = Vec::with_capacity(tweens.len());
         let mut total_duration = tweens[0].start.min(0.0);
-        let mut final_value = tweens[0].from;
+        // The value of an initial delay, see `AnimationRuntime::sample`.
+        let first = &tweens[0];
+        let mut final_value = if first.end.is_some_and(|end| end <= first.start) {
+            first.from
+        } else {
+            first.from.apply_progress(&first.to, 0.0)
+        };
 
         for (i, tween) in tweens.iter().enumerate() {
             // Only a gap in the union of all previous ranges needs a hold.
