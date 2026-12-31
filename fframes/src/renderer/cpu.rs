@@ -366,11 +366,10 @@ impl FFramesRenderBackend for CpuRenderingBackend {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "cli"))]
 mod tests {
     use super::*;
 
-    #[cfg(feature = "cli")]
     #[test]
     fn explicit_cpu_selection_keeps_worker_and_cache_settings() {
         let backend = CpuRenderingBackend {
