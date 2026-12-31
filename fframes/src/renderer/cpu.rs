@@ -194,16 +194,20 @@ impl EncoderFrameRenderer for CpuEncoderFrameRenderer {
         tree: &usvgr::Tree,
         background: crate::Color,
     ) -> FFramesRendererResult<VideoFrame> {
-        self.pixmap.fill(Color::from_rgba8(
-            background.r,
-            background.g,
-            background.b,
-            background.a,
-        ));
+        let (width, height) = (self.pixmap.width(), self.pixmap.height());
+        let fit = super::fit_transform(tree, width, height);
+        if !overwrites_canvas(tree, fit, width, height) {
+            self.pixmap.fill(Color::from_rgba8(
+                background.r,
+                background.g,
+                background.b,
+                background.a,
+            ));
+        }
 
         svgr::render(
             tree,
-            super::fit_transform(tree, self.pixmap.width(), self.pixmap.height()),
+            fit,
             &mut self.pixmap.as_mut(),
             &mut self.cache,
             &self.pixmap_pool,
@@ -214,6 +218,46 @@ impl EncoderFrameRenderer for CpuEncoderFrameRenderer {
             .convert(self.pixmap.data())
             .map_err(|err| FFramesRendererError::from_chunk(0, err))
     }
+}
+
+/// A full-screen solid background already overwrites the previous frame.
+/// Check the path itself, since even a path with full-screen bounds may
+/// have holes. Ignore groups, paint servers and transformed geometry.
+pub(super) fn overwrites_canvas(
+    tree: &usvgr::Tree,
+    fit: usvgr::Transform,
+    width: u32,
+    height: u32,
+) -> bool {
+    use usvgr::tiny_skia_path::{PathVerb, Point};
+
+    let Some(usvgr::Node::Path(path)) = tree.root().children().first() else {
+        return false;
+    };
+    let (w, h) = (width as f32, height as f32);
+    width.max(height) < 8192
+        && path.visibility() == usvgr::Visibility::Visible
+        && path.fill().is_some_and(|fill| {
+            fill.opacity() == usvgr::Opacity::ONE && matches!(fill.paint(), usvgr::Paint::Color(_))
+        })
+        && path.data().verbs()
+            == [
+                PathVerb::Move,
+                PathVerb::Line,
+                PathVerb::Line,
+                PathVerb::Line,
+                PathVerb::Close,
+            ]
+        && path.data().points()
+            == [
+                Point::from_xy(0.0, 0.0),
+                Point::from_xy(w, 0.0),
+                Point::from_xy(w, h),
+                Point::from_xy(0.0, h),
+            ]
+        && fit
+            .pre_concat(tree.view_box().to_transform(tree.size()))
+            .is_identity()
 }
 
 /// Renders the trees of `FFramesContext::render_svgr` with tiny-skia, the rasterizer of the
@@ -526,6 +570,32 @@ mod tests {
         assert_eq!(selected.cache_capacity, 0);
         assert_eq!(selected.concurrency, 3);
         assert_eq!(selected.text_cache_capacity, 7);
+    }
+
+    #[test]
+    fn only_a_solid_canvas_sized_background_can_replace_the_clear() {
+        let covers = |markup| {
+            let svg = format!(
+                r#"<svg width="64" height="48" xmlns="http://www.w3.org/2000/svg">{markup}</svg>"#
+            );
+            let tree = usvgr::Tree::from_str(
+                &svg,
+                &usvgr::Options::default(),
+                &usvgr::fontdb::Database::new(),
+            )
+            .unwrap();
+            overwrites_canvas(&tree, usvgr::Transform::identity(), 64, 48)
+        };
+        assert!(covers(r#"<rect width="64" height="48" fill="blue"/>"#));
+        assert!(!covers(
+            r#"<rect width="64" height="48" fill-opacity="0.5"/>"#
+        ));
+        assert!(!covers(r#"<rect width="64" height="48" rx="4"/>"#));
+        assert!(!covers(r#"<rect width="64" height="48" x="0.1"/>"#));
+        assert!(!covers(
+            r#"<rect width="64" height="48" visibility="hidden"/>"#
+        ));
+        assert!(!covers(r#"<path d="M0 0H64V48H0Z M1 1V47H63V1Z"/>"#));
     }
 
     #[test]

@@ -172,7 +172,8 @@ impl FrameRenderer for CpuFrameRenderer {
         let mut pixmap = tiny_skia::Pixmap::new(width, height).ok_or_else(|| {
             FFramesRendererError::Internal(format!("can not allocate a {width}x{height} pixmap"))
         })?;
-        if background.a != 0 {
+        let fit = fit_transform(tree, width, height);
+        if background.a != 0 && !super::cpu::overwrites_canvas(tree, fit, width, height) {
             pixmap.fill(tiny_skia::Color::from_rgba8(
                 background.r,
                 background.g,
@@ -184,7 +185,7 @@ impl FrameRenderer for CpuFrameRenderer {
         let ctx = svgr::Context::new_from_pixmap_unsafe(&pixmap);
         svgr::render(
             tree,
-            fit_transform(tree, width, height),
+            fit,
             &mut pixmap.as_mut(),
             &mut self.cache,
             &self.pixmap_pool,
