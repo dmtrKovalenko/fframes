@@ -204,6 +204,28 @@ fn backdrop_child_samples_what_is_painted_underneath() {
 }
 
 #[test]
+fn backdrop_child_in_a_clipped_group_sees_its_blended_sibling() {
+    let shader = Shader::sksl(
+        "uniform shader uBackdrop;
+         half4 main(float2 coord) { return uBackdrop.eval(coord - float2(50.0, 0.0)); }",
+    );
+    let layer = shader.draw(&Frame::new(0, 0, 30), ShaderUniforms::new());
+    let mut canvas = Canvas::new();
+    canvas.render(fframes::svgr!(
+        <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+            <defs><clipPath id="c"><rect x="10" width="80" height="100" /></clipPath></defs>
+            <rect width="100" height="100" fill="blue" />
+            <g clip-path="url(#c)">
+                <rect width="50" height="100" fill="red" style="mix-blend-mode:multiply" />
+                <image href={layer.href()} x="50" width="50" height="100" />
+            </g>
+        </svg>
+    ));
+
+    assert_near(canvas.pixel(75, 50), [0, 0, 0, 255]);
+}
+
+#[test]
 fn invalid_shaders_report_errors_and_are_skipped() {
     let shader = Shader::sksl("half4 main(float2 coord) { return nope; }");
     let error = compile_shader(&shader).expect_err("invalid sksl");
