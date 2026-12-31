@@ -113,11 +113,11 @@ if (renderer === "cpu" && process.platform === "darwin") {
     let findings;
     try {
       ({ findings } = JSON.parse(stdout));
-    } catch {
-      findings = [{ message: "inspect failed" }];
-    }
-    console.log(`${dir}: ${findings?.length ?? 0} findings of inspect`);
-    for (const { first_frame, message } of findings ?? [])
+    } catch {}
+    // an error is printed as JSON too
+    findings ??= [{ message: `inspect failed: ${stdout}` }];
+    console.log(`${dir}: ${findings.length} findings of inspect`);
+    for (const { first_frame, message } of findings)
       flagged.push(`${dir}: frame ${first_frame}: ${message}`);
   }
 }

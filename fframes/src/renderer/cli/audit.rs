@@ -151,6 +151,11 @@ impl Audit {
         self.motion(snapshot, report, cut, findings);
     }
 
+    /// A frame without a snapshot ends every hold.
+    pub(super) fn skip(&mut self) {
+        self.checks += 1;
+    }
+
     fn hold(&mut self, snapshot: &Snapshot, report: &FrameReport, findings: &mut Vec<Finding>) {
         let check = self.checks;
         let mut seen: HashMap<&str, usize> = HashMap::new();
@@ -237,6 +242,11 @@ impl Audit {
                 finding.last_frame = report.frame;
                 finding.last_seconds = report.seconds;
                 finding.frames += 1;
+                for scene in &report.scenes {
+                    if !finding.scenes.contains(scene) {
+                        finding.scenes.push(scene.clone());
+                    }
+                }
                 continue;
             }
             let frames = if change == "one-frame jitter" { 2 } else { 1 };
@@ -341,15 +351,17 @@ impl ttf_parser::OutlineBuilder for Pen {
 struct Ink {
     rect: Rect,
     path: Arc<Path>,
+    rule: FillRule,
     transform: Transform,
 }
 
 impl Ink {
-    fn new(path: Arc<Path>, transform: Transform) -> Option<Self> {
+    fn new(path: Arc<Path>, rule: FillRule, transform: Transform) -> Option<Self> {
         let rect = path.bounds().transform(transform)?;
         Some(Self {
             rect,
             path,
+            rule,
             transform,
         })
     }
@@ -361,7 +373,7 @@ impl Ink {
             .transform
             .post_translate(-area.x(), -area.y())
             .post_scale(width as f32 / area.width(), height as f32 / area.height());
-        mask.fill_path(&self.path, FillRule::Winding, true, transform);
+        mask.fill_path(&self.path, self.rule, true, transform);
         Some(mask)
     }
 }
@@ -482,6 +494,13 @@ impl<'a> Layout<'a> {
             }
             match node {
                 Node::Path(p) if p.visibility() != usvgr::Visibility::Visible => continue,
+                Node::Text(t)
+                    if t.layouted()
+                        .iter()
+                        .all(|s| s.visibility != usvgr::Visibility::Visible) =>
+                {
+                    continue;
+                }
                 Node::Image(i) if i.visibility() != usvgr::Visibility::Visible => continue,
                 _ => {}
             }
@@ -569,7 +588,7 @@ impl<'a> Layout<'a> {
                     let Some(glyph) = self
                         .outlines
                         .get(self.fonts, glyph)
-                        .and_then(|path| Ink::new(path, ts))
+                        .and_then(|path| Ink::new(path, FillRule::Winding, ts))
                     else {
                         continue;
                     };
@@ -597,7 +616,12 @@ impl<'a> Layout<'a> {
                     let ratio = contrast(color, bg);
                     if ratio < MIN_CONTRAST {
                         let hit = Hit {
-                            key: format!("contrast:{key}"),
+                            // a counter with an ID changes its text and stays unreadable
+                            key: if text.id().is_empty() {
+                                format!("contrast:{key}")
+                            } else {
+                                format!("contrast:id:{}:{ordinal}", text.id())
+                            },
                             // the fix is a color, so words in the same colors are one finding
                             group: format!("contrast:{color:?}:{bg:?}"),
                             message: format!(
@@ -744,7 +768,12 @@ impl<'a> Layout<'a> {
             if words.peek().is_none() {
                 continue;
             }
-            let Some(shape) = Ink::new(Arc::new(path.data().clone()), path.abs_transform()) else {
+            let rule = match path.fill().map(usvgr::Fill::rule) {
+                Some(usvgr::FillRule::EvenOdd) => FillRule::EvenOdd,
+                _ => FillRule::Winding,
+            };
+            let outline = Arc::new(path.data().clone());
+            let Some(shape) = Ink::new(outline, rule, path.abs_transform()) else {
                 continue;
             };
             for word in words {
@@ -943,6 +972,10 @@ mod tests {
                 r#"<text x="10" y="90" font-size="100">U</text><rect x="54" y="72" width="16" height="16"/><rect width="400" height="100"/>"#,
             ),
             (
+                "contours that cancel",
+                r#"<text x="10" y="90" font-size="100">U</text><path fill-rule="evenodd" d="M54 72h16v16H54z M54 72h16v16H54z"/>"#,
+            ),
+            (
                 "an underline",
                 r#"<text x="10" y="48">gypsy</text><rect x="10" y="50" width="90" height="2"/>"#,
             ),
@@ -998,6 +1031,13 @@ mod tests {
     }
 
     #[test]
+    fn a_faint_counter_is_one_finding() {
+        let count =
+            (0..10).map(|i| format!(r#"<text id="n" x="10" y="48" fill="white">{i}</text>"#));
+        assert_eq!(clip(count).len(), 1);
+    }
+
+    #[test]
     fn motion_needs_an_id_that_is_on_screen_once() {
         let boxes =
             |x: [i32; 4]| x.map(|x| format!(r#"<rect id="box" x="{x}" width="40" height="40"/>"#));
@@ -1018,6 +1058,10 @@ mod tests {
         let fill = ["0.1", "0.1", "1", "1"]
             .map(|o| format!(r#"<text id="title" x="10" y="48" fill-opacity="{o}">Title</text>"#));
         assert_eq!(change(fill), ["opacity jump"]);
+        let hidden = [0, 0, 300, 300].map(|x| {
+            format!(r#"<text id="title" x="{x}" y="48" visibility="hidden">Title</text>"#)
+        });
+        assert_eq!(change(hidden), [] as [&str; 0]);
         // two instances of a scene, one of them leaves the canvas
         let mut twice = boxes([0, 0, 300, 300]);
         twice[1].push_str(r#"<rect id="box" x="300" width="40" height="40"/>"#);

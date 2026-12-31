@@ -1434,6 +1434,8 @@ fn inspect<'a, 'm: 'a, V: Video>(
                             .iter()
                             .any(|s| s.frames.start == frame || s.frames.end == frame);
                     audit.check(snapshot, &report, cut, &mut findings);
+                } else {
+                    audit.skip();
                 }
                 for diagnostic in report.diagnostics {
                     // the audit reports text that stays cut off

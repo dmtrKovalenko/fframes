@@ -1,9 +1,12 @@
 //! Since 2021: the first commit, five years of history scrolling past, and
 //! the numbers behind it.
 
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
-use fframes::{Duration, FFramesContext, Frame, Scene, ShaderUniforms, Svgr};
+use fframes::{
+    Duration, FFramesContext, FontQuery, Frame, Scene, ShaderUniforms, Svgr, TextOverflow,
+};
 
 use crate::beat::*;
 use crate::shaders::SHADERS;
@@ -130,7 +133,16 @@ fn first_commit(frame: &mut Frame, ctx: &FFramesContext, lb: f32) -> Svgr<'stati
     let year = first.date.get(..4).unwrap_or("2021");
     let years_ago = format!("{} YEARS AGO", HISTORY.days / 365);
     let date_and_author = format!("{}   Dmitriy Kovalenko", first.date);
-    let message = format!("“{}”", first.message);
+    // A shallow clone starts at any commit. End its message before the title block.
+    let font = FontQuery {
+        family: SERIF,
+        size: 64,
+        ..Default::default()
+    };
+    let message = frame
+        .text_fit(ctx, font, first.message, 180, TextOverflow::Ellipsis)
+        .map_or_else(|| first.message.to_owned(), Cow::into_owned);
+    let message = format!("“{message}”");
     let exit = expo_in(prog(lb, 7.6, 8.0));
     let command = "$ git log --reverse | head -1";
     let typed = ((lb / 0.8) * command.len() as f32) as usize;

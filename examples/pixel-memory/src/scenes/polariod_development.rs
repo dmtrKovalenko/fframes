@@ -93,7 +93,8 @@ impl Scene for PolaroidDevelopment<'_> {
 
                 let (translate_x, translate_y, rotation) = frame.animate(&self.position_animations[index]);
                 // The layout does not know the size of the photo. Keep the caption on the canvas.
-                let lift = (self.landed_y[index] + polaroid_height + BOTTOM_MARGIN - video_height).max(0.0);
+                let lift = (self.landed_y[index] + polaroid_height + BOTTOM_MARGIN - video_height)
+                    .clamp(0.0, self.landed_y[index].max(0.0));
                 let translate_y = translate_y - lift;
                 let shadow_opacity = frame.animate(&self.drop_shadow_animations[index]);
                 let development_progress = frame.animate(&self.development_animations[index]);
