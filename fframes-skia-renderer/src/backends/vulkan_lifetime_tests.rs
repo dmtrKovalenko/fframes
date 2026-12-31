@@ -306,7 +306,7 @@ fn surfaces_release_images_and_memory_on_success_and_failure() {
         .unwrap();
         FAIL_WAIT.store(true, Ordering::SeqCst);
         let error = renderer
-            .render(&tree, skia_safe::Color::RED, |size| vec![0; size])
+            .render(&tree, skia_safe::Color::RED, false, |size| vec![0; size])
             .err()
             .unwrap();
         assert!(

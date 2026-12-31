@@ -183,6 +183,8 @@ pub struct Node {
     /// An invisible node hides its whole subtree. Default `true`.
     pub visible: bool,
     pub object: Object,
+    /// Optional optical properties for ray tracing. Scene clones share the data.
+    pub optics: Option<Arc<crate::Optics>>,
     pub(crate) parent: Option<NodeId>,
     pub(crate) children: Vec<NodeId>,
 }
@@ -197,6 +199,7 @@ impl Node {
             scale: Vec3::ONE,
             visible: true,
             object,
+            optics: None,
             parent: None,
             children: Vec::new(),
         }
