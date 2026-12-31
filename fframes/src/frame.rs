@@ -23,13 +23,14 @@ pub struct Frame {
     pub fps: usize,
     text_cache: Option<TextCache>,
     worker_local_video_decoders: VideoDecodersWorker,
+    scene_index: Option<usize>,
 }
 
 pub struct AnimateRuntimeInput<'a, TValue: animation::Animatable> {
     /// The second when animation should start.
     /// If you want to animate based on frames then use `frame.animate_runtime(AnimateRuntimeInput { on_second: frame.frame_to_second(10), .. })`
     ///
-    /// If current frame is before this second then `from` value will be returned.
+    /// Before this second the value is `from`. A rotation already has the pivot of `to`.
     pub on_second: f32,
     /// The value to animate from.
     pub from: TValue,
@@ -47,6 +48,7 @@ impl Frame {
             fps,
             text_cache: None,
             worker_local_video_decoders: VideoDecodersWorker::default(),
+            scene_index: None,
         }
     }
 
@@ -68,6 +70,7 @@ impl Frame {
             fps,
             text_cache: breaks_lru_cache,
             worker_local_video_decoders: worker_local_decoders,
+            scene_index: None,
         }
     }
 
@@ -80,7 +83,26 @@ impl Frame {
             fps: frame.fps,
             text_cache: frame.text_cache.clone(),
             worker_local_video_decoders: frame.worker_local_video_decoders.clone(),
+            scene_index: None,
         }
+    }
+
+    pub(crate) fn for_scene(&self, info: &crate::SceneInfo) -> Self {
+        let mut local = Self::clone_with_scene_offset(self, info.start_frame);
+        local.scene_index = Some(info.index);
+        local
+    }
+
+    /// The position of the scene that is being rendered, also when the same scene is on the
+    /// timeline more than once. `ctx` is the context passed to
+    /// [`Scene::render_frame`](crate::Scene::render_frame) with this frame.
+    /// `None` outside of a scene.
+    pub fn scene_info<'a>(
+        &self,
+        ctx: &crate::FFramesContext<'a, '_>,
+    ) -> Option<&'a crate::SceneInfo> {
+        let (_, info, _) = ctx.scenes?.timeline.get(self.scene_index?)?;
+        Some(info)
     }
 
     /// Borrows the frame into the same one, but removes relative index in favor of global one.
@@ -88,6 +110,7 @@ impl Frame {
     pub fn into_global(self) -> Self {
         Self {
             index: self.global_index,
+            scene_index: None,
             ..self
         }
     }
@@ -130,7 +153,9 @@ impl Frame {
             animation_runtime,
         }: AnimateRuntimeInput<TValue>,
     ) -> TValue {
-        animation_runtime.sample(from, to, on_second, self.seconds())
+        let second = self.seconds();
+        let end = animation_runtime.end_near(on_second, second);
+        animation_runtime.sample(from, to, on_second, end, second)
     }
 
     fn animate_impl<T: animation::Animatable + Default>(
@@ -148,12 +173,7 @@ impl Frame {
             return animation.final_value;
         };
 
-        keyframe.animation_runtime.sample(
-            keyframe.from,
-            keyframe.to,
-            keyframe.seconds_range.start,
-            second,
-        )
+        keyframe.sample(second)
     }
 
     /// Samples a timeline at the current scene time. Holds the first `from`
@@ -376,11 +396,11 @@ impl Frame {
     /// Returns the actual text width in pixels of the provided text for a certain font query.
     /// If the font is not resolved returns `None` (make sure that system fonts are not resolvable
     /// in the web preview edtitor).
-    pub fn text_width<'a>(
+    pub fn text_width(
         &mut self,
-        ctx: &crate::FFramesContext<'a, '_>,
-        font_query: FontQuery,
-        value: &'a str,
+        ctx: &crate::FFramesContext<'_, '_>,
+        font_query: FontQuery<'_>,
+        value: &str,
     ) -> Option<usize> {
         let font_source = ctx.font_source?;
         let Some(text_cache) = self.text_cache.as_ref() else {
@@ -499,9 +519,7 @@ impl Frame {
         let offset = self.index - start_from_frame;
         self.worker_local_video_decoders
             .get_synced_frame(video, offset as i64, ctx, input)
-            .map_err(|e| {
-                crate::log::warn!("can not decode a video frame: {e:?}");
-            })
+            .inspect_err(report_video_error)
             .ok()
             .flatten()
     }
@@ -538,12 +556,40 @@ impl Frame {
         let video = ctx.get_video(file_name)?;
         self.worker_local_video_decoders
             .get_frame_at_source(video, seconds, loop_start, key, ctx, editor_fallback_image)
-            .map_err(|e| {
-                crate::log::warn!("can not decode a video frame: {e:?}");
-            })
+            .inspect_err(report_video_error)
             .ok()
             .flatten()
     }
+}
+
+fn report_video_error(error: &crate::error::FFramesError) {
+    // Every frame of the file is missing, so `inspect` shows it too.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let crate::error::FFramesError::MediaError(
+        crate::media::FFramesMediaError::LibAVVideoDecodingError((
+            crate::ffmpeg_sys_fframes::AVERROR_DECODER_NOT_FOUND,
+            message,
+        )),
+    ) = error
+    {
+        crate::diagnostics::report(crate::diagnostics::Diagnostic::RendererWarning {
+            message: message.clone(),
+        });
+    }
+    crate::log::warn!("can not decode a video frame: {error:?}");
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn a_missing_video_decoder_is_a_diagnostic() {
+    use crate::diagnostics::{Diagnostic, collect};
+    let message = "no decoder for clip.mov".to_owned();
+    let error = crate::media::FFramesMediaError::LibAVVideoDecodingError((
+        crate::ffmpeg_sys_fframes::AVERROR_DECODER_NOT_FOUND,
+        message.clone(),
+    ));
+    let ((), diagnostics) = collect(|| report_video_error(&error.into()));
+    assert_eq!(diagnostics, [Diagnostic::RendererWarning { message }]);
 }
 
 #[cfg(test)]

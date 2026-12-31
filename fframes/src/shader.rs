@@ -17,6 +17,41 @@ pub enum ShaderLanguage {
     Shadertoy,
 }
 
+/// How an image bound with [`ShaderUniforms::image`] is sampled between pixel centers.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize))]
+pub enum ShaderFilter {
+    /// Interpolate the four neighboring pixels.
+    #[default]
+    Linear,
+    /// Use the closest pixel, for example for pixel art or a lookup table.
+    Nearest,
+}
+
+/// How a shader samples beyond an image's edge, independently on each axis.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize))]
+pub enum ShaderTileMode {
+    /// Extend the edge pixel.
+    #[default]
+    Clamp,
+    /// Repeat the image.
+    Repeat,
+    /// Repeat the image, flipping every other tile.
+    Mirror,
+    /// Return transparent black beyond the edge.
+    Decal,
+}
+
+/// Sampling for one image input of a [`Shader`]. Defaults to linear filtering and clamped edges.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize))]
+pub struct ShaderSampler {
+    pub filter: ShaderFilter,
+    pub tile_x: ShaderTileMode,
+    pub tile_y: ShaderTileMode,
+}
+
 /// A compiled-once GPU shader definition. Cheap to clone.
 ///
 /// Create it once (in the video constructor or a `OnceLock`) and call
@@ -30,10 +65,12 @@ pub struct Shader {
     inner: Arc<ShaderInner>,
 }
 
+#[derive(Clone)]
 struct ShaderInner {
     id: u64,
     language: ShaderLanguage,
     sksl: String,
+    samplers: Vec<(Cow<'static, str>, ShaderSampler)>,
 }
 
 impl std::fmt::Debug for Shader {
@@ -75,8 +112,13 @@ impl Shader {
     /// `precision` statements are dropped, but function-like macros,
     /// `while` loops, non-constant loop bounds and `texture()` are not
     /// available. To sample an image declare `uniform shader iChannel0;` and
-    /// call `iChannel0.eval(uv * iResolution.xy)`, then pass the image with
-    /// [`ShaderUniforms::image`].
+    /// pass the image with [`ShaderUniforms::image`]. To scale normalized UVs to
+    /// the source size, declare `uniform float3 iChannelResolution[4];` and use
+    /// `iChannel0.eval(uv * iChannelResolution[0].xy)`.
+    ///
+    /// The array is filled in both languages with `(width, height, 1)` in source pixels
+    /// for the images bound to `iChannel0` to `iChannel3`, and zero for the others. A
+    /// [`ShaderUniforms::float3`] of that name sets the first entry instead.
     pub fn shadertoy(source: impl AsRef<str>) -> Self {
         Self::new(
             ShaderLanguage::Shadertoy,
@@ -90,6 +132,7 @@ impl Shader {
                 id: NEXT_SHADER_ID.fetch_add(1, Ordering::Relaxed),
                 language,
                 sksl,
+                samplers: Vec::new(),
             }),
         }
     }
@@ -107,6 +150,40 @@ impl Shader {
     /// The final `SkSL` source handed to Skia (after the Shadertoy translation).
     pub fn sksl_source(&self) -> &str {
         &self.inner.sksl
+    }
+
+    /// Set the sampling of the image input `name` ([`ShaderUniforms::image`]), on native
+    /// Skia and in the web SDK's `skiaShaders` backend. An automatic backdrop ignores it.
+    ///
+    /// ```rust
+    /// use fframes::{Shader, ShaderFilter, ShaderSampler, ShaderTileMode};
+    ///
+    /// let shader = Shader::sksl("uniform shader noise;
+    ///     half4 main(float2 p) { return noise.eval(p); }")
+    ///     .with_sampler("noise", ShaderSampler {
+    ///         filter: ShaderFilter::Nearest,
+    ///         tile_x: ShaderTileMode::Repeat,
+    ///         tile_y: ShaderTileMode::Repeat,
+    ///     });
+    /// ```
+    pub fn with_sampler(
+        mut self,
+        name: impl Into<Cow<'static, str>>,
+        sampler: ShaderSampler,
+    ) -> Self {
+        let samplers = &mut Arc::make_mut(&mut self.inner).samplers;
+        samplers.push((name.into(), sampler));
+        self
+    }
+
+    /// The sampling settings for the named image, including the defaults for an unset input.
+    pub fn sampler(&self, name: &str) -> ShaderSampler {
+        self.inner
+            .samplers
+            .iter()
+            .rev()
+            .find(|(key, _)| key == name)
+            .map_or_default(|(_, sampler)| *sampler)
     }
 
     /// Queue this shader for the current frame and get an image to place with
@@ -168,6 +245,31 @@ impl ShaderUniforms {
         self.set(name, ShaderUniformValue::Float(value))
     }
 
+    /// Set a scalar array such as `uniform float gains[3];` or `uniform half gains[3];`.
+    /// It replaces the values set for the array before. Missing elements are zero and
+    /// elements past the declared length are ignored.
+    ///
+    /// One element can be set with `.float("gains[1]", 0.8)`.
+    pub fn float_array(
+        mut self,
+        name: impl Into<Cow<'static, str>>,
+        values: impl AsRef<[f32]>,
+    ) -> Self {
+        let name = name.into();
+        self.values
+            .retain(|(key, _)| array_index(&name, key).is_none());
+        for (index, &value) in values.as_ref().iter().enumerate() {
+            // The browser reports an array of one element as a scalar.
+            let key = if index == 0 {
+                name.clone()
+            } else {
+                Cow::Owned(format!("{name}[{index}]"))
+            };
+            self.values.push((key, ShaderUniformValue::Float(value)));
+        }
+        self
+    }
+
     /// `uniform float2 name;`
     pub fn float2(self, name: impl Into<Cow<'static, str>>, x: f32, y: f32) -> Self {
         self.set(name, ShaderUniformValue::Float2([x, y]))
@@ -209,7 +311,12 @@ impl ShaderUniforms {
 
     /// `uniform shader name;` bound to an image, e.g. `ctx.get_image(..)` or a
     /// synced video frame. Sample it with `name.eval(coord)` where `coord` is
-    /// in the image's pixels.
+    /// in the image's pixels. The default is linear filtering with clamped
+    /// edges. Use [`Shader::with_sampler`] to change it for this input.
+    ///
+    /// An SVG of the same frame rendered with
+    /// [`FFramesContext::render_svgr`](crate::FFramesContext::render_svgr) works too, also
+    /// at a higher resolution than the video. Its colors are premultiplied by alpha.
     ///
     /// On native Skia, a child named `uBackdrop` that has no image bound receives what is already
     /// painted under the element instead, in the element's own coordinates, so the
@@ -231,9 +338,7 @@ impl ShaderUniforms {
 
 /// Everything a renderer needs to execute one queued [`Shader::draw`].
 #[derive(Debug, Clone)]
-#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize))]
 pub struct ShaderDraw {
-    #[cfg_attr(target_arch = "wasm32", serde(serialize_with = "registry::source"))]
     pub shader: Shader,
     pub uniforms: Vec<(Cow<'static, str>, ShaderUniformValue)>,
     /// Seconds since the start of the video or scene (`iTime`).
@@ -242,6 +347,28 @@ pub struct ShaderDraw {
     pub time_delta: f32,
     /// Frame index (`iFrame`).
     pub frame: usize,
+}
+
+/// The element of the array `name` that the uniform `key` sets: `name` or `name[index]`.
+fn array_index(name: &str, key: &str) -> Option<usize> {
+    let suffix = key.strip_prefix(name)?;
+    if suffix.is_empty() {
+        return Some(0);
+    }
+    suffix.strip_prefix('[')?.strip_suffix(']')?.parse().ok()
+}
+
+impl ShaderDraw {
+    /// The values set for the elements of the array `name`, in the order they were set.
+    /// An index can be past the declared length.
+    pub fn array_elements<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> impl Iterator<Item = (usize, &'a ShaderUniformValue)> {
+        self.uniforms
+            .iter()
+            .filter_map(move |(key, value)| array_index(name, key).map(|index| (index, value)))
+    }
 }
 
 /// Returns the shader draw request if `image` is a placeholder created by
@@ -278,18 +405,27 @@ pub use registry::collect_shader_draws;
 mod registry {
     use std::cell::RefCell;
 
-    use super::{Shader, ShaderDraw};
+    use super::ShaderDraw;
     use crate::media::{ImageData, ImageMetadata, OwnedSharedString};
 
     thread_local! {
         static DRAWS: RefCell<Option<Vec<ShaderDraw>>> = const { RefCell::new(None) };
     }
 
-    pub(super) fn source<S: serde::Serializer>(
-        shader: &Shader,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(shader.sksl_source())
+    // Samplers go beside the uniforms: every string uniform is an image URL.
+    impl serde::Serialize for ShaderDraw {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeStruct;
+
+            let mut draw = serializer.serialize_struct("ShaderDraw", 6)?;
+            draw.serialize_field("shader", self.shader.sksl_source())?;
+            draw.serialize_field("samplers", &self.shader.inner.samplers)?;
+            draw.serialize_field("uniforms", &self.uniforms)?;
+            draw.serialize_field("time", &self.time)?;
+            draw.serialize_field("time_delta", &self.time_delta)?;
+            draw.serialize_field("frame", &self.frame)?;
+            draw.end()
+        }
     }
 
     /// Keep each frame's draws with its SVG. A later draw of the same shader

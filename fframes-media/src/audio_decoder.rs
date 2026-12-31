@@ -241,15 +241,7 @@ impl AudioDecoder {
     /// one of the audio. 0 for a file without video and for audio that starts first.
     unsafe fn leading_silence(&self) -> usize {
         unsafe {
-            // Selected like in the video decoder, so it is the video that is shown.
-            let video_idx = av_find_best_stream(
-                self.fmt_context,
-                AVMediaType::AVMEDIA_TYPE_VIDEO,
-                -1,
-                -1,
-                ptr::null_mut(),
-                0,
-            );
+            let video_idx = crate::video_decoder::best_video_stream(self.fmt_context);
             if video_idx < 0 {
                 return 0;
             }

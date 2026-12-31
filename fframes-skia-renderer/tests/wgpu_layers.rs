@@ -119,6 +119,33 @@ fn layer_texture(gpu: &fframes::SharedGpu, side: u32) -> wgpu::Texture {
 }
 
 #[test]
+fn channel_resolution_reports_the_shared_texture_size() {
+    let _turn = take_turn();
+    let Ok(ctx) = GpuCtx::new(SIZE as usize, SIZE as usize) else {
+        eprintln!("no GPU device, skipped");
+        return;
+    };
+    let gpu = ctx.shared_gpu().expect("wgpu opens the device");
+    let texture = layer_texture(gpu, 16);
+    fill(gpu, &texture, [1., 0., 0., 1.]);
+    let input = fframes::wgpu_layer(gpu, &texture);
+    let shader = fframes::Shader::sksl(
+        "uniform float3 iChannelResolution[4];
+         uniform shader iChannel3;
+         half4 main(float2 p) {
+             float3 size = iChannelResolution[3];
+             return half4(size.xy / 32.0, size.z, 1);
+         }",
+    );
+    let layer = shader.draw(
+        &fframes::Frame::new(0, 0, 30),
+        fframes::ShaderUniforms::new().image("iChannel3", &input),
+    );
+    let mut cache = RenderCache::new().for_backend(&ctx);
+    assert_near(draw(&ctx, &layer, &mut cache), [128, 128, 255, 255]);
+}
+
+#[test]
 fn reduced_layers_filter_thin_stripes_after_each_update() {
     use wgpu::util::DeviceExt;
 
@@ -197,7 +224,19 @@ fn layers_are_sampled_in_place_and_reused() {
         draw(&ctx, &layer, &mut RenderCache::new()),
         [128, 128, 255, 255],
     );
+    // a shader samples the layer the same way on both devices
+    let shader = fframes::Shader::sksl(
+        "uniform shader iChannel0;
+         half4 main(float2 coord) { return iChannel0.eval(coord).bgra; }",
+    );
+    let output = shader.draw(
+        &fframes::Frame::new(0, 0, 30),
+        fframes::ShaderUniforms::new().image("iChannel0", &layer),
+    );
     drop(layer);
+    for cache in [&mut cache, &mut RenderCache::new()] {
+        assert_near(draw(&ctx, &output, cache), [255, 128, 128, 255]);
+    }
 
     // an sRGB view changes the colors, and Skia needs the copy usages: not a layer
     let wrong = gpu.device().create_texture(&wgpu::TextureDescriptor {
