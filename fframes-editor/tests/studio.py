@@ -406,6 +406,7 @@ with sync_playwright() as playwright:
     assert page.get_by_role("alert").count() == 0
     assert align.input_value() == "RIGHT"
     page.evaluate("parameterProject.dispose()")
+    page.evaluate("testWaveform()")
     page.evaluate("testEarlyAbort()")
     print(
         "Concurrent inputs, renderer reuse, reset and independent player disposal verified"
