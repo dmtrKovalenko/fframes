@@ -610,10 +610,18 @@ impl StudioLayout {
     }
 
     pub fn review_at(&self, review: &Review, point: Point, duration: usize) -> Option<usize> {
-        review.frames().rev().find_map(|(i, frame)| {
+        let mut closest = None;
+        let mut radius = 8.;
+        for (i, frame) in review.frames() {
             let marker = self.review_marker(frame, duration);
-            ((point.x - marker.x).hypot(point.y - marker.y) <= 8.).then_some(i)
-        })
+            let distance = (point.x - marker.x).hypot(point.y - marker.y);
+            // On a tie, prefer the newest comment, whose marker is drawn on top.
+            if distance <= radius {
+                radius = distance;
+                closest = Some(i);
+            }
+        }
+        closest
     }
 
     fn review_marker(&self, frame: usize, duration: usize) -> Point {
@@ -1718,6 +1726,57 @@ mod tests {
         assert_eq!(studio.adjacent_scene(51, false), Some(50));
         assert_eq!(studio.adjacent_scene(50, true), None);
         assert_eq!(studio.adjacent_scene(0, false), None);
+    }
+
+    #[test]
+    fn overlapping_review_targets_pick_the_nearest_marker_then_the_newest() {
+        let tracks = TimelineTracks {
+            audio: 0,
+            scenes: false,
+        };
+        let timeline = TimelineIndex::new(30, 300, None);
+        // Both timelines span 600 points, so the two centers are eight points apart.
+        for (width, height, aspect) in [(674., 480., 16. / 9.), (740., 684., 9. / 16.)] {
+            let layout = StudioLayout::new(width, height, tracks, aspect, None).unwrap();
+            let mut review = Review::new(Instant::now());
+            review.picture = layout.stage;
+            let submit = |review: &mut Review, frame| {
+                review.begin(
+                    "test",
+                    (1920, 1080),
+                    frame,
+                    &timeline,
+                    layout.stage.center(),
+                );
+                review.commit("Note");
+                review.send(std::io::sink());
+            };
+            let at = |review: &Review, frame| {
+                let point = layout.review_marker(frame, timeline.duration_in_frames);
+                layout.review_at(review, point, timeline.duration_in_frames)
+            };
+
+            submit(&mut review, 100);
+            submit(&mut review, 104);
+            assert_eq!(at(&review, 100), Some(0));
+            assert_eq!(at(&review, 101), Some(0));
+            assert_eq!(at(&review, 102), Some(1));
+            assert_eq!(at(&review, 103), Some(1));
+            assert_eq!(at(&review, 104), Some(1));
+            assert_eq!(at(&review, 96), Some(0));
+            assert_eq!(at(&review, 95), None);
+            let center = layout.review_marker(100, timeline.duration_in_frames);
+            let outside = Point::new(center.x - 6., center.y - 6.);
+            assert_eq!(
+                layout.review_at(&review, outside, timeline.duration_in_frames),
+                None
+            );
+
+            submit(&mut review, 100);
+            assert_eq!(at(&review, 100), Some(2));
+            assert_eq!(at(&review, 102), Some(2));
+            assert_eq!(at(&review, 104), Some(1));
+        }
     }
 
     fn controls_state(hovered: Option<Control>) -> ControlsState {
