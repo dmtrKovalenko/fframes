@@ -99,6 +99,41 @@ fn assert_frame(decoder: &mut FFmpegDecoder, index: i64) {
 }
 
 #[test]
+fn seeking_by_seconds_matches_playback_on_fine_and_uneven_source_clocks() {
+    // Rounding 2/30 s to microseconds first turns 666667 ticks into 666670.
+    // Even a 90 kHz clock can cross a tick boundary at 10/29 s.
+    for (fps, clock) in [(30, "10000000"), (29, "90000")] {
+        let source = VideoFixture::with_rate(3, fps, fps as i64);
+        let path = source.0.join("clock.mp4");
+        let output = Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-i"])
+            .arg(source.path())
+            .args(["-c", "copy", "-video_track_timescale", clock])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        unsafe {
+            let mut playback = FFmpegDecoder::new(&path, fps, 1).unwrap();
+            let mut seek = FFmpegDecoder::new(&path, fps, 1).unwrap();
+            for i in 0..fps as i64 {
+                assert!(playback.decode_up_to(i).unwrap());
+                assert!(seek.decode_at_seconds(i as f64 / fps as f64).unwrap());
+                assert_eq!(
+                    seek.get_raw_frame().get_pts(),
+                    playback.get_raw_frame().get_pts(),
+                    "frame {i} at {fps} fps with a {clock} Hz clock"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn retained_frame_keeps_its_pixels_and_timestamp_across_decode_and_seek() {
     let video = VideoFixture::new(3);
     let mut decoder = unsafe { FFmpegDecoder::new(&video.path(), FPS, 1) }.unwrap();
