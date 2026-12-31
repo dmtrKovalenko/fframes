@@ -190,7 +190,8 @@ pub struct FrameArgs {
     /// wide (at most 8).
     #[arg(long)]
     pub zoom: Option<f64>,
-    /// Outline every element that has an `id` and label it with its id (listed in --json).
+    /// Outline and label elements with an `id`. Boxes in `--json` use unscaled video pixels,
+    /// including when `--crop` or `--zoom` is set.
     #[arg(long)]
     pub ids: bool,
 }
@@ -307,7 +308,6 @@ fn check_render_size<V: Video>(scale: f64) -> CliResult<()> {
     Ok(())
 }
 
-/// The pixels of `region` (video pixels) in a frame rendered at any scale.
 /// The file name of a time spec: `Intro@1.5s` -> `intro_1.5s`.
 fn file_name(spec: &str) -> String {
     let name: String = spec
@@ -321,15 +321,17 @@ fn file_name(spec: &str) -> String {
     name.trim_matches('_').to_owned()
 }
 
+/// Map video pixels to the raster. Each dimension is rounded to an even size separately.
 fn crop_frame<V: Video>(frame: &RgbaFrame, region: Region) -> RgbaFrame {
-    let scale = f64::from(frame.width) / V::WIDTH as f64;
+    let sx = f64::from(frame.width) / V::WIDTH as f64;
+    let sy = f64::from(frame.height) / V::HEIGHT as f64;
     let width = region.width + region.x.min(0.);
     let height = region.height + region.y.min(0.);
     frame.crop(
-        (region.x * scale).round().max(0.) as u32,
-        (region.y * scale).round().max(0.) as u32,
-        (width * scale).round().max(1.) as u32,
-        (height * scale).round().max(1.) as u32,
+        (region.x * sx).round().max(0.) as u32,
+        (region.y * sy).round().max(0.) as u32,
+        (width * sx).round().max(1.) as u32,
+        (height * sy).round().max(1.) as u32,
     )
 }
 
@@ -907,7 +909,11 @@ fn frame<'a, 'm: 'a, V: Video>(
     for ((spec, frame), (mut pixels, report)) in specs.into_iter().zip(rendered) {
         let elements = if args.ids {
             let tree = previewer.svg_tree(frame).map_err(err)?;
-            let mut elements = element_labels::labelled_elements(&tree);
+            // Crops and reported boxes use unscaled video pixels, even when
+            // the SVG takes its width and height from ctx.current_video_size.
+            let size = crate::usvgr::Size::from_wh(V::WIDTH as f32, V::HEIGHT as f32)
+                .ok_or("video dimensions must be positive")?;
+            let mut elements = element_labels::labelled_elements_in(&tree, size);
             if let Some(crop) = args.crop {
                 elements.retain(|e| {
                     f64::from(e.x) < crop.x + crop.width
@@ -916,9 +922,9 @@ fn frame<'a, 'm: 'a, V: Video>(
                         && f64::from(e.y + e.height) > crop.y
                 });
             }
-            pixels = element_labels::draw_labels(
+            pixels = element_labels::draw_labels_in(
                 &pixels,
-                &tree,
+                size,
                 &elements,
                 previewer.font_db(),
                 previewer.options().default_font,
