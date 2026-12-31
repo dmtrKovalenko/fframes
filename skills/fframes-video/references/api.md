@@ -69,7 +69,8 @@ impl Scene for Intro<'_> {
   0.5 s before the previous one ends and runs `duration() + 0.5` s. To land scene `i` on a cue
   (a lyric, a beat) after a 0.5 s transition, use `duration = cue[i + 1] - cue[i]` and
   `Overlap::Previous(0.5)`; the scene then covers `cue[i] - 0.5 .. cue[i + 1]`. Check with
-  `timeline`.
+  `timeline`. The first scene cannot have
+  a previous overlap.
 - `ctx.render_scenes(&frame)` in the video's `render_frame` renders the active scene(s).
 - `frame.index` / `frame.seconds()` are scene relative inside a scene; `frame.global_index`
   is the video frame. `ctx.get_scene_info(&self.intro)` gives a scene's resolved range.
