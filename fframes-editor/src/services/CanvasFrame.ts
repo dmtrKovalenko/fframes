@@ -56,6 +56,7 @@ const attributes = new Map(
       "font-family",
       "font-weight",
       "text-anchor",
+      "xml:space",
     ],
     image: [
       ...common,
@@ -282,9 +283,11 @@ export class CanvasPainter {
       if (!Number.isFinite(x) || !Number.isFinite(y))
         return this.fail(element, Number.isFinite(x) ? "y" : "x");
       if (!this.font(ctx, element)) return false;
-      const text = (element.textContent ?? "")
-        .replace(/[\t\n\r ]+/g, " ")
-        .replace(/^ | $/g, "");
+      const content = element.textContent ?? "";
+      const text =
+        element.getAttribute("xml:space") === "preserve"
+          ? content.replace(/\r\n|[\t\n\r]/g, " ")
+          : content.replace(/[\t\n\r ]+/g, " ").replace(/^ | $/g, "");
       fill = () => ctx.fillText(text, x, y);
       stroke = () => ctx.strokeText(text, x, y);
     } else {

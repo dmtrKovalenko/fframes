@@ -22,6 +22,11 @@ pub(crate) fn prepare_svg_nodes_for_format_statement(
                     prepare_svg_nodes_for_format_statement(node.attributes, fframes_crate_ident);
                 out.push_str(&svg_string);
                 values.extend(attribute_values);
+                if name == "text" {
+                    // The compile-time tree draws the exact string. Browsers collapse
+                    // repeated and trailing spaces without this attribute.
+                    out.push_str(r#" xml:space="preserve""#);
+                }
                 out.push('>');
 
                 // children
