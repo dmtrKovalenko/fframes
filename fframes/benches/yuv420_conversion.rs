@@ -1,6 +1,6 @@
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
 use fframes::pix_fmt::YuvMatrix;
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use fframes::pix_fmt::fill_yuv420_from_rgba_pixmap_accelerated;
 use fframes::pix_fmt::fill_yuv420_from_rgba_pixmap_base;
 
@@ -41,9 +41,9 @@ fn benchmark_yuv420_conversion(c: &mut Criterion) {
             });
         });
 
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         {
-            group.bench_function(format!("neon_{width}x{height}"), |b| {
+            group.bench_function(format!("accelerated_{width}x{height}"), |b| {
                 b.iter(|| {
                     unsafe {
                         fill_yuv420_from_rgba_pixmap_accelerated(
