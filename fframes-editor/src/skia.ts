@@ -23,9 +23,8 @@ function packFloatArray(
       else if (Array.isArray(value) && value.length === slots.length)
         slots.set(value);
     } else if (typeof value === "number" && key.startsWith(name)) {
-      const match = /^\[(0|[1-9]\d*)\]$/.exec(key.slice(name.length));
-      if (match && Number(match[1]) < slots.length)
-        slots[Number(match[1])] = value;
+      const index = Number(/^\[(\d+)\]$/.exec(key.slice(name.length))?.[1]);
+      if (index < slots.length) slots[index] = value;
     }
   }
 }
@@ -37,23 +36,20 @@ function uniforms(
   height: number
 ) {
   const values = new Map(draw.uniforms);
-  const builtins: Record<string, number | number[]> = {
-    iTime: draw.time,
-    iTimeDelta: draw.time_delta,
-    iFrame: draw.frame,
-    iResolution: [width, height, 1],
-  };
+  values.set("iTime", draw.time);
+  values.set("iTimeDelta", draw.time_delta);
+  values.set("iFrame", draw.frame);
+  values.set("iResolution", [width, height, 1]);
   const packed = new Float32Array(effect.getUniformFloatCount());
   for (let i = 0; i < effect.getUniformCount(); i++) {
     const name = effect.getUniformName(i);
-    const builtin = Object.hasOwn(builtins, name);
     const { slot, columns, rows, isInteger } = effect.getUniform(i);
     // CanvasKit reports a scalar array as one column with one row per element.
-    if (!builtin && !isInteger && columns === 1 && rows > 1) {
+    if (!isInteger && columns === 1 && rows > 1) {
       packFloatArray(packed.subarray(slot, slot + rows), name, draw.uniforms);
       continue;
     }
-    const value = builtin ? builtins[name] : values.get(name);
+    const value = values.get(name);
     if (value === undefined || typeof value === "string") continue;
     const parts = typeof value === "number" ? [value] : value;
     if (parts.length === columns * rows) packed.set(parts, slot);
@@ -153,6 +149,7 @@ function openSurface(kit: CanvasKit): ShaderRenderer & { lost(): boolean } {
       let shader: Shader | undefined;
       try {
         const values = new Map(layer.uniforms);
+        const samplers = new Map(layer.samplers);
         for (const name of children(layer.shader)) {
           const url = values.get(name);
           // Native Skia binds transparent black to optional image inputs.
@@ -165,13 +162,14 @@ function openSurface(kit: CanvasKit): ShaderRenderer & { lost(): boolean } {
           }
           const source = typeof url === "string" && images.get(url);
           if (!source) throw new Error("Missing shader image: " + name);
+          const sampler = samplers.get(name);
           const image = kit.MakeImageFromCanvasImageSource(source);
           try {
             inputs.push(
               image.makeShaderOptions(
-                kit.TileMode.Clamp,
-                kit.TileMode.Clamp,
-                kit.FilterMode.Linear,
+                kit.TileMode[sampler?.tile_x ?? "Clamp"],
+                kit.TileMode[sampler?.tile_y ?? "Clamp"],
+                kit.FilterMode[sampler?.filter ?? "Linear"],
                 kit.MipmapMode.None
               )
             );

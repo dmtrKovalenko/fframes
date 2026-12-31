@@ -190,9 +190,11 @@ family, size and weight in the `<text>` attributes. `text-anchor="middle"` cente
 - Video frames: `frame.get_synced_video_frame(ctx, "clip.mp4", &SyncVideoFrameInput { start_from, looping, speed, editor_fallback_image })`
   (`speed: 2.0` plays twice as fast, `..Default::default()` keeps 1.0)
   returns an `Option`: `let Some(video_frame) = .. else { return Svgr::empty() };` then
-  `let image = video_frame.into_image();` and `<image href={image.href()} .../>` (needs the
-  `compile-time-svgtree` feature). The video frame itself has no `href()`, and its methods
-  need `use fframes::FFramesSyncedVideoFrame;`.
+  `let image = video_frame.into_image();` and `<image href={image.href()} .../>`.
+  Bring the frame methods into scope with `use fframes::FFramesSyncedVideoFrame;`.
+  The default CPU renderer and previewer resolve these images during `render_frame`.
+  To reuse an image, keep its `ImageData` and build the `<image>` each frame. Keep
+  `compile-time-svgtree` enabled for projects that retain SVG trees or use Skia.
   `start_from` is when the video starts on the timeline, not a position in the file.
 - Footage: `Clip::new("IMG_0926.mov", 19.2..24.7)` is seconds 19.2 to 24.7 of the file,
   `Clip::new("cam.mp4", 0.0..)` the whole file (`.at(1.2)` starts it at 1.2 s of the scene, `.speed(1.5)`, `.reverse()`, `.looping()`).

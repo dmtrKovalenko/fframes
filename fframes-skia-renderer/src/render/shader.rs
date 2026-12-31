@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 
 use fframes::usvgr::ahash::AHashMap;
-use fframes::{ShaderDraw, ShaderUniformValue, usvgr};
+use fframes::{ShaderDraw, ShaderFilter, ShaderTileMode, ShaderUniformValue, usvgr};
 use skia_safe::runtime_effect::{ChildPtr, ChildType, uniform};
-use skia_safe::{Canvas, Data, Paint, Rect, RuntimeEffect};
+use skia_safe::{Canvas, Data, FilterMode, Paint, Rect, RuntimeEffect, TileMode};
 
 use super::RenderCache;
 
@@ -99,7 +99,6 @@ fn pack_float_array(
     cache: &mut RenderCache,
 ) -> bool {
     // Skia packs both float and half scalar uniforms as adjacent f32s.
-    // Bound the writes to this uniform before looking up user-supplied indices.
     let (slots, _) = data.as_chunks_mut::<4>();
     let mut assigned = false;
     for (index, value) in draw.array_elements(name) {
@@ -219,6 +218,27 @@ fn backdrop_shader(canvas: &Canvas) -> Option<skia_safe::Shader> {
     )
 }
 
+fn sample_image(
+    image: &skia_safe::Image,
+    sampler: fframes::ShaderSampler,
+) -> Option<skia_safe::Shader> {
+    let tile_mode = |mode| match mode {
+        ShaderTileMode::Clamp => TileMode::Clamp,
+        ShaderTileMode::Repeat => TileMode::Repeat,
+        ShaderTileMode::Mirror => TileMode::Mirror,
+        ShaderTileMode::Decal => TileMode::Decal,
+    };
+    let filter = match sampler.filter {
+        ShaderFilter::Linear => FilterMode::Linear,
+        ShaderFilter::Nearest => FilterMode::Nearest,
+    };
+    image.to_shader(
+        (tile_mode(sampler.tile_x), tile_mode(sampler.tile_y)),
+        skia_safe::SamplingOptions::from(filter),
+        None,
+    )
+}
+
 /// Every `uniform shader` child must be bound; missing images are bound to a
 /// transparent shader so the rest of the program still runs. A child named
 /// [`BACKDROP_CHILD`] with no image bound receives the backdrop.
@@ -257,16 +277,17 @@ fn bind_children(
             None => None,
         };
         let image_shader = downloaded.as_ref().or(pixels).and_then(|pixels| {
-            cache.image(pixels).and_then(|image| {
-                image.image().to_shader(
-                    (skia_safe::TileMode::Clamp, skia_safe::TileMode::Clamp),
-                    skia_safe::SamplingOptions::new(
-                        skia_safe::FilterMode::Linear,
-                        skia_safe::MipmapMode::None,
-                    ),
-                    None,
-                )
-            })
+            let sampler = draw.shader.sampler(child.name());
+            #[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
+            if let Some(layer) = fframes::resolve_wgpu_layer(pixels) {
+                let texture = super::wgpu_layer::image(&layer, canvas, cache.shared_gpu);
+                return if let Some(texture) = texture {
+                    sample_image(&texture, sampler)
+                } else {
+                    sample_image(cache.image(&layer.pixels()?)?.image(), sampler)
+                };
+            }
+            sample_image(cache.image(pixels)?.image(), sampler)
         });
 
         let image_shader = image_shader.or_else(|| {
