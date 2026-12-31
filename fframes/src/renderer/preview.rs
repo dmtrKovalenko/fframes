@@ -272,14 +272,44 @@ pub struct FrameReport {
     pub diagnostics: Vec<ReportedDiagnostic>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct ReportedDiagnostic {
     pub severity: diagnostics::Severity,
     /// Same key in different frames means the same problem (see `Diagnostic::group_key`).
     pub key: String,
     pub message: String,
-    #[serde(flatten)]
     pub diagnostic: Diagnostic,
+}
+
+impl Serialize for ReportedDiagnostic {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Report<'a> {
+            severity: diagnostics::Severity,
+            key: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            message: Option<&'a str>,
+            #[serde(flatten)]
+            diagnostic: &'a Diagnostic,
+        }
+
+        // These bring the same field, and strict readers reject a duplicate one.
+        let has_message = matches!(
+            self.diagnostic,
+            Diagnostic::CaptionError { .. }
+                | Diagnostic::MissingFont { .. }
+                | Diagnostic::MissingGlyph { .. }
+                | Diagnostic::RendererWarning { .. }
+                | Diagnostic::Panic { .. }
+        );
+        Report {
+            severity: self.severity,
+            key: &self.key,
+            message: (!has_message).then_some(self.message.as_str()),
+            diagnostic: &self.diagnostic,
+        }
+        .serialize(serializer)
+    }
 }
 
 impl From<Diagnostic> for ReportedDiagnostic {
