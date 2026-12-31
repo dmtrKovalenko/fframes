@@ -334,7 +334,7 @@ fn crop_frame<V: Video>(frame: &RgbaFrame, region: Region) -> RgbaFrame {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum AudioCommand {
-    /// Mix the audio (or a range of it) to a stereo WAV file.
+    /// Mix the audio (or a range of it) to a stereo WAV file (RF64 above 4 GiB).
     Render {
         range: Option<String>,
         #[arg(short, long, default_value = "audio.wav")]
@@ -351,8 +351,6 @@ pub enum AudioCommand {
         waveform: Option<PathBuf>,
     },
     /// Which tracks play at the given times, where in the file and how loud.
-    /// Timestamps such as `515ms` and `Intro@1.25s` inspect the nearest audio sample.
-    /// Frame numbers, percentages and scene names use the time of the frame's first sample.
     At {
         #[arg(required = true, value_delimiter = ',', num_args = 1..)]
         at: Vec<String>,
@@ -1512,13 +1510,6 @@ fn track_processing(rate: f32, effects: &[crate::Effect]) -> String {
     text
 }
 
-fn nearest_audio_sample(seconds: f64, sample_rate: usize, end: usize) -> usize {
-    // Decimal timestamps can land one representable value below a half-sample tie.
-    // Round ties forward consistently for absolute and scene-relative timestamps.
-    let position = seconds * sample_rate as f64;
-    (position.next_up().round() as usize).min(end.saturating_sub(1))
-}
-
 fn mixer_for<'a, 'm: 'a, V: Video>(
     previewer: &Previewer<'a, 'm, V>,
     range: std::ops::Range<usize>,
@@ -1559,13 +1550,9 @@ fn audio<'a, 'm: 'a, V: Video>(
             float,
         } => {
             let (mut mixer, samples) = mixer_for(previewer, resolve(&range)?);
-            let (left, right) = mixer.render_all();
             ensure_parent(&output)?;
-            std::fs::write(
-                &output,
-                crate::encode_wav(&left, &right, sample_rate, float),
-            )
-            .map_err(err)?;
+            let file = std::fs::File::create(&output).map_err(err)?;
+            mixer.write_wav(file, float).map_err(err)?;
             print(
                 json,
                 &serde_json::json!({
@@ -1661,12 +1648,12 @@ fn audio<'a, 'm: 'a, V: Video>(
                 let (frame, seconds) = timeline
                     .resolve_audio_time(spec, sample_rate)
                     .map_err(err)?;
-                let sample = nearest_audio_sample(seconds, sample_rate, samples.end);
+                let sample = (seconds * sample_rate as f64).round() as usize;
                 results.push(AudioAt {
                     spec: spec.to_owned(),
                     frame,
                     seconds,
-                    tracks: mixer.active_tracks_at(sample),
+                    tracks: mixer.active_tracks_at(sample.min(samples.end.saturating_sub(1))),
                 });
             }
             print(json, &results, || {
@@ -1746,6 +1733,23 @@ fn audio_report_text(
     text
 }
 
+/// Lowest and highest sample of both channels per column. Their average would hide
+/// opposite-polarity audio.
+fn waveform_columns(left: &[f32], right: &[f32], width: usize) -> impl Iterator<Item = (f32, f32)> {
+    let len = left.len();
+    (0..width).map(move |x| {
+        let from = x * len / width;
+        // With fewer samples than columns, a sample fills several columns.
+        let to = ((x + 1) * len / width).max(from + 1).min(len);
+        let (mut lo, mut hi) = (0f32, 0f32);
+        for i in from..to {
+            lo = lo.min(left[i]).min(right[i]);
+            hi = hi.max(left[i]).max(right[i]);
+        }
+        (lo, hi)
+    })
+}
+
 /// Waveform (min/max per column), momentary loudness, scene starts and cue starts.
 fn waveform_image<'a, 'm: 'a, V: Video>(
     left: &[f32],
@@ -1760,18 +1764,9 @@ fn waveform_image<'a, 'm: 'a, V: Video>(
     let (top, wave_h) = (28usize, 300usize);
     let duration = left.len().max(1) as f64 / sample_rate as f64;
     let x_of = |seconds: f64| seconds / duration * width as f64;
-    let per_column = (left.len() / width).max(1);
 
     let mut wave = String::new();
-    for x in 0..width {
-        let from = (x * per_column).min(left.len());
-        let to = ((x + 1) * per_column).min(left.len());
-        let (mut lo, mut hi) = (0f32, 0f32);
-        for i in from..to {
-            let v = f32::midpoint(left[i], right[i]);
-            lo = lo.min(v);
-            hi = hi.max(v);
-        }
+    for (x, (lo, hi)) in waveform_columns(left, right, width).enumerate() {
         let mid = top as f32 + wave_h as f32 / 2.;
         let scale = wave_h as f32 / 2.;
         let _ = write!(
@@ -1862,19 +1857,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn waveform_keeps_late_peaks_aligned_with_cues() {
+        // Two frames at 30 fps and 44.1 kHz. The 50 ms cue is at 75% of the image.
+        let mut samples = vec![0.; 2940];
+        samples[2205] = 0.5;
+        samples[2939] = -0.75;
+        let peaks: Vec<_> = waveform_columns(&samples, &samples, 1600)
+            .enumerate()
+            .filter(|(_, peak)| *peak != (0., 0.))
+            .collect();
+        assert_eq!(peaks, [(1200, (0., 0.5)), (1599, (-0.75, 0.))]);
+    }
+
+    #[test]
+    fn waveform_shows_both_channels_even_in_short_ranges() {
+        let columns: Vec<_> = waveform_columns(&[0.5, 0.], &[-0.5, 0.75], 4).collect();
+        assert_eq!(columns, [(-0.5, 0.5), (-0.5, 0.5), (0., 0.75), (0., 0.75)]);
+    }
+
+    #[test]
     fn file_names_are_safe() {
         assert_eq!(file_name("Intro@1.5s"), "intro_1.5s");
         assert_eq!(file_name("50%"), "50p");
         assert_eq!(file_name("#3"), "3");
-    }
-
-    #[test]
-    fn audio_at_rounds_half_samples_consistently_within_the_mix() {
-        let sample = |seconds| nearest_audio_sample(seconds, 44100, 44100);
-        assert_eq!(sample(0.695), 30650);
-        assert_eq!(sample(0.5 + 0.195), 30650);
-        assert_eq!(sample(0.694_999), 30649);
-        assert_eq!(sample(0.999_999), 44099);
     }
 
     #[test]
