@@ -12,6 +12,7 @@
 use crate::{
     AudioData, AudioTimelineSamples, AudioTimelineUnit, Ducking, Effect, MediaProvider,
     ResolvedAudioMap, TrackMix,
+    audio_analysis::{WavEncoder, wav_header},
 };
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -62,6 +63,7 @@ fn db_to_gain(db: f32) -> f32 {
 }
 
 const DECLICK_SECONDS: f64 = 0.005;
+const MIX_BLOCK: usize = 4096;
 
 /// Modified Bessel function of the first kind, order 0 (for the Kaiser window).
 fn bessel_i0(x: f64) -> f64 {
@@ -682,15 +684,37 @@ impl<'m> AudioMixer<'m> {
         }
     }
 
+    /// Writes the whole output range as a WAV file, the same bytes as `encode_wav` of
+    /// `render_all`, without holding the mix in memory.
+    pub fn write_wav(
+        &mut self,
+        mut output: impl std::io::Write,
+        float: bool,
+    ) -> std::io::Result<()> {
+        let range = self.output_range.clone();
+        output.write_all(&wav_header(range.len(), self.sample_rate, float))?;
+        let mut bytes = Vec::new();
+        let mut encoder = WavEncoder::new(float);
+        let mut left = vec![0.; MIX_BLOCK];
+        let mut right = vec![0.; MIX_BLOCK];
+        for start in range.clone().step_by(MIX_BLOCK) {
+            let len = MIX_BLOCK.min(range.end - start);
+            self.render(start, &mut left[..len], &mut right[..len]);
+            bytes.clear();
+            encoder.encode(&left[..len], &right[..len], &mut bytes);
+            output.write_all(&bytes)?;
+        }
+        output.flush()
+    }
+
     /// Mixes the whole output range into two channel buffers.
     pub fn render_all(&mut self) -> (Vec<f32>, Vec<f32>) {
         let len = self.output_range.len();
         let mut left = vec![0.; len];
         let mut right = vec![0.; len];
-        let block = 4096;
         let mut offset = 0;
         while offset < len {
-            let n = block.min(len - offset);
+            let n = MIX_BLOCK.min(len - offset);
             let start = self.output_range.start + offset;
             self.render(
                 start,
@@ -1111,6 +1135,31 @@ mod tests {
         );
         let (left, right) = mixer.render_all();
         assert_eq!(fingerprint(&left, &right), 9_847_675_520_623_648_258);
+    }
+
+    #[test]
+    fn streamed_wav_matches_render_all() {
+        let media = Media(HashMap::from([(
+            "tone".into(),
+            audio(sine(317., 1.2, RATE, 1.), RATE as u32),
+        )]));
+        let map = resolve(AudioMap::from([("tone", Second(0.)..Eof)]), &media);
+        let mix = || {
+            AudioMixer::new(
+                Some(&map),
+                Some(&media),
+                RATE,
+                123..123 + 2 * MIX_BLOCK + 17,
+                RATE,
+                AudioMixOptions::default(),
+            )
+        };
+        let (left, right) = mix().render_all();
+        for float in [false, true] {
+            let mut output = Vec::new();
+            mix().write_wav(&mut output, float).unwrap();
+            assert!(output == crate::encode_wav(&left, &right, RATE, float));
+        }
     }
 
     fn sine(frequency: f64, amplitude: f32, rate: usize, seconds: f64) -> Vec<f32> {
