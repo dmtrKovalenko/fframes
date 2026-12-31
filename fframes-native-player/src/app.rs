@@ -152,7 +152,7 @@ pub(crate) struct App<'s> {
     drag: Option<Control>,
     scene_press_axis: f32,
     divider: TimelineDivider,
-    /// The newest destination under the pointer while a native frame is being prepared.
+    /// The latest paused seek, including steps made while a frame is being prepared.
     scrub_target: Option<usize>,
     studio_open: bool,
     scroll: StudioScroll,
@@ -251,7 +251,9 @@ impl<'s> App<'s> {
 
     /// Seeks to `position`, reusing prepared scenes when possible.
     fn seek_to(&mut self, position: u64, playing: bool) {
-        self.scrub_target = None;
+        // A review jump replaces any pending seek. Keep its destination available
+        // to Space and frame stepping even before the picture arrives.
+        self.scrub_target = (!playing).then(|| self.scheduler.frame_of(position, self.looping));
         if !self.scheduler.seek_buffered(position, self.looping) {
             self.scheduler.seek(position, self.looping);
         }
@@ -271,8 +273,43 @@ impl<'s> App<'s> {
     }
 
     fn seek_to_frame(&mut self, frame: i64) {
-        let frame = frame.clamp(0, self.last_frame() as i64) as u64;
-        self.seek_to(frame, self.clock.is_playing());
+        let frame = frame.clamp(0, self.last_frame() as i64) as usize;
+        if self.clock.is_playing() {
+            self.seek_to(frame as u64, true);
+        } else {
+            self.seek_paused(frame);
+        }
+    }
+
+    /// Finish one frame before requesting the latest destination. Restarting the
+    /// workers for every key repeat or pointer move can starve the preview.
+    fn seek_paused(&mut self, frame: usize) {
+        if let Some(target) = &mut self.scrub_target {
+            *target = frame;
+        } else {
+            if !self.clock.is_playing()
+                && self.current.is_some()
+                && frame == self.current_frame()
+                && self.clock.position() == frame as u64
+            {
+                return;
+            }
+            self.seek_to(frame as u64, false);
+        }
+        self.needs_redraw = true;
+    }
+
+    fn toggle_looping(&mut self) {
+        let position = self.playhead() as u64;
+        // A position past the first lap would clamp to the final frame once
+        // looping is off. Preserve the loaded and presented pictures separately.
+        let frame = |p| self.scheduler.frame_of(p, self.looping) as u64;
+        if let Some((loaded, _)) = &mut self.current {
+            *loaded = frame(*loaded);
+        }
+        self.presented = self.presented.map(frame);
+        self.looping = !self.looping;
+        self.seek_to(position, self.clock.is_playing());
     }
 
     fn toggle_play(&mut self) {
@@ -281,10 +318,9 @@ impl<'s> App<'s> {
         let position = self.clock.position();
         if playing && !self.looping && frame >= self.last_frame() {
             self.seek_to(0, true);
-        } else if self.scrub_target.is_none()
-            && self.scheduler.frame_of(position, self.looping) == frame
-        {
-            // The workers have already prepared frames ahead of this position.
+        } else if self.scheduler.frame_of(position, self.looping) == frame {
+            // Keep the in-flight frame and any prepared frames ahead of it.
+            self.scrub_target = None;
             self.set_playback(position, playing);
         } else {
             self.seek_to(frame as u64, playing);
@@ -332,7 +368,6 @@ impl<'s> App<'s> {
         if let Some(target) = self.scrub_target.take() {
             if target != frame {
                 self.seek_to(target as u64, false);
-                self.scrub_target = Some(target);
             }
             self.needs_redraw = true;
         }
@@ -451,11 +486,7 @@ impl<'s> App<'s> {
             Key::Named(NamedKey::End) | Key::Character("G") => {
                 self.seek_to_frame(self.last_frame() as i64);
             }
-            Key::Character("r") => {
-                self.looping = !self.looping;
-                let playing = self.clock.is_playing();
-                self.seek_to(frame as u64, playing);
-            }
+            Key::Character("r") => self.toggle_looping(),
             Key::Character("b") => {
                 self.controls_enabled = !self.controls_enabled;
                 self.needs_redraw = true;
@@ -480,8 +511,7 @@ impl<'s> App<'s> {
 
     /// Frame stepping always pauses.
     fn step(&mut self, frame: i64) {
-        let frame = frame.clamp(0, self.last_frame() as i64) as u64;
-        self.seek_to(frame, false);
+        self.seek_paused(frame.clamp(0, self.last_frame() as i64) as usize);
     }
 
     fn studio_layout(&self) -> Option<&StudioLayout> {
@@ -650,20 +680,7 @@ impl<'s> App<'s> {
             if let Some(ui) = self.studio_layout() {
                 let frame =
                     ui.frame_at(ui.time_axis(self.pointer()), self.config.duration_in_frames);
-                // Finish the in-flight frame before requesting the newest pointer
-                // position. Starting a fresh generation on every move can starve it.
-                if self.scrub_target.is_none() {
-                    if !self.clock.is_playing()
-                        && self.current.is_some()
-                        && frame == self.current_frame()
-                        && self.clock.position() == frame as u64
-                    {
-                        return;
-                    }
-                    self.seek_to(frame as u64, false);
-                }
-                self.scrub_target = Some(frame);
-                self.needs_redraw = true;
+                self.seek_paused(frame);
             }
             return;
         }
@@ -838,11 +855,7 @@ impl<'s> App<'s> {
                 self.set_drag(Some(control));
             }
             Some(Control::Focus) => self.set_studio(true),
-            Some(Control::Loop) => {
-                self.looping = !self.looping;
-                let playing = self.clock.is_playing();
-                self.seek_to(frame as u64, playing);
-            }
+            Some(Control::Loop) => self.toggle_looping(),
             Some(Control::Fullscreen) => self.toggle_fullscreen(),
             Some(Control::CopyAll) => self.review.act(Action::CopyAll),
             Some(Control::Bar) => {}
@@ -1145,6 +1158,13 @@ mod tests {
         )
     }
 
+    fn load_frame(app: &mut App<'_>, expected: usize) {
+        assert_eq!(app.scheduler.prepare_next_frame(), expected);
+        app.tick();
+        assert!(app.current.is_some());
+        assert_eq!(app.current_frame(), expected);
+    }
+
     #[test]
     fn divider_drag_keeps_the_grab_offset_and_double_click_resets_only_in_place() {
         let mut divider = TimelineDivider::default();
@@ -1227,11 +1247,160 @@ mod tests {
     }
 
     #[test]
-    fn failed_scrub_continues_at_the_latest_pointer_position() {
+    fn paused_steps_count_from_the_latest_request_while_a_frame_is_pending() {
         let scheduler = Scheduler::new(100, 3, false, 0, false);
         let mut app = paused_app(&scheduler);
-        app.seek_to(10, false);
-        app.scrub_target = Some(20);
+        load_frame(&mut app, 0);
+        app.step(-1);
+        assert!(scheduler.is_current_seek(0, 1));
+        for _ in 0..3 {
+            app.step(app.playhead() as i64 + 1);
+        }
+        app.seek_to_frame(app.playhead() as i64 + app.config.fps as i64);
+        app.step(app.playhead() as i64 - 1);
+        assert!(!scheduler.is_scrubbing());
+        assert!(scheduler.is_current_seek(1, 2));
+        assert_eq!(app.current_frame(), 0);
+        assert_eq!(app.playhead(), 32);
+        load_frame(&mut app, 1);
+        assert_eq!(app.playhead(), 32);
+        load_frame(&mut app, 32);
+        assert_eq!(app.scrub_target, None);
+        assert!(!app.clock.is_playing());
+    }
+
+    #[test]
+    fn dock_seeks_coalesce_only_while_paused_and_finish_after_release() {
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        load_frame(&mut app, 0);
+        app.set_studio(false);
+        app.set_drag(Some(Control::Seek));
+        for frame in [45, 45, 70, 17] {
+            app.seek_to_frame(frame);
+        }
+        assert!(scheduler.is_scrubbing());
+        assert!(scheduler.is_current_seek(45, 2));
+        app.on_pointer_released(MouseButton::Left);
+        assert!(!scheduler.is_scrubbing());
+        assert_eq!(app.playhead(), 17);
+        load_frame(&mut app, 45);
+        load_frame(&mut app, 17);
+
+        app.toggle_play();
+        app.set_drag(Some(Control::Seek));
+        app.seek_to_frame(30);
+        app.seek_to_frame(60);
+        assert!(app.clock.is_playing());
+        assert!(scheduler.is_current_seek(60, 5));
+        assert_eq!(app.scrub_target, None);
+    }
+
+    #[test]
+    fn changing_loop_mode_and_resuming_keep_the_pending_destination() {
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        load_frame(&mut app, 0);
+        app.step(40);
+        app.step(42);
+        app.toggle_looping();
+        assert_eq!(app.playhead(), 42);
+        app.toggle_play();
+        assert!(app.clock.is_playing());
+        assert_eq!(app.scrub_target, None);
+        assert!(scheduler.is_current_seek(42, 3));
+
+        app.step(98);
+        assert!(!app.clock.is_playing());
+        app.step(100);
+        assert_eq!(app.playhead(), 99);
+        app.toggle_play();
+        assert!(app.clock.is_playing());
+        assert!(scheduler.is_current_seek(99, 5));
+        assert_eq!(app.scrub_target, None);
+    }
+
+    #[test]
+    fn a_review_during_a_seek_pins_the_presented_frame_and_cancels_the_seek() {
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        load_frame(&mut app, 0);
+        app.presented = Some(0);
+        app.review.picture = fframes_skia_renderer::skia_safe::Rect::from_wh(640., 360.);
+        app.step(1);
+        app.step(2);
+        load_frame(&mut app, 1);
+        assert_eq!(app.playhead(), 2);
+        app.review_action(Action::New);
+        assert_eq!(app.current_frame(), 1);
+        assert_eq!(app.playhead(), 0);
+        assert_eq!(app.clock.position(), 0);
+        app.review.commit("Look here");
+        app.review.send(std::io::sink());
+        assert_eq!(app.review.frames().next(), Some((0, 0)));
+        load_frame(&mut app, 0);
+        assert_eq!(app.scrub_target, None);
+    }
+
+    #[test]
+    fn resuming_or_stepping_before_a_review_frame_arrives_uses_the_selected_note() {
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        app.review.picture = fframes_skia_renderer::skia_safe::Rect::from_wh(640., 360.);
+        for frame in [12, 80] {
+            app.seek_to(frame, false);
+            load_frame(&mut app, frame as usize);
+            app.review_action(Action::New);
+            app.review.commit("Check timing");
+            app.review.send(std::io::sink());
+        }
+        app.seek_to(0, false);
+        load_frame(&mut app, 0);
+        app.step(4);
+        app.review_action(Action::View(0));
+        assert_eq!(app.clock.position(), 12);
+        app.review_action(Action::View(1));
+        app.review_action(Action::Close);
+        app.toggle_play();
+        assert_eq!(app.clock.anchor_position, 80.);
+        assert!(app.clock.is_playing());
+
+        app.review_action(Action::View(0));
+        app.review_action(Action::Close);
+        app.step(app.playhead() as i64 + 1);
+        assert_eq!(app.playhead(), 13);
+        load_frame(&mut app, 12);
+        load_frame(&mut app, 13);
+    }
+
+    #[test]
+    fn turning_off_looping_preserves_the_pictures_used_for_review() {
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        app.toggle_looping();
+        app.seek_to(110, false);
+        load_frame(&mut app, 10);
+        app.presented = Some(110);
+        app.seek_to(111, false);
+        load_frame(&mut app, 11);
+        assert_eq!(app.current.as_ref().unwrap().0, 111);
+        app.toggle_looping();
+        app.review.picture = fframes_skia_renderer::skia_safe::Rect::from_wh(640., 360.);
+        app.review_action(Action::New);
+        assert_eq!(app.current_frame(), 11);
+        assert_eq!(app.playhead(), 10);
+        app.review.commit("Second lap");
+        app.review.send(std::io::sink());
+        assert_eq!(app.review.frames().next(), Some((0, 10)));
+    }
+
+    #[test]
+    fn failed_scrub_continues_at_the_latest_requested_frame() {
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        load_frame(&mut app, 0);
+        app.seek_to_frame(10);
+        app.step(20);
         // A stale completion (even at the same position) and a failed lookahead
         // frame must not advance the pending scrub.
         for (position, epoch) in [(10, 1), (11, 2)] {
@@ -1251,6 +1420,9 @@ mod tests {
         });
         assert_eq!(app.scrub_target, None);
         assert!(scheduler.is_current_seek(20, 3));
+        assert_eq!(app.playhead(), 0);
+        app.step(1);
+        load_frame(&mut app, 1);
     }
 
     #[test]
