@@ -4,6 +4,7 @@
 //! |-------------------|--------------------------------------------------------------|
 //! | `120`, `120f`     | frame 120                                                    |
 //! | `3.2s`, `1:05.5`  | a timestamp (`m:ss`, `h:mm:ss` work too)                     |
+//! | `00:00:12:26`     | a review timecode (`hh:mm:ss:ff` at the video's fps)         |
 //! | `50%`             | a fraction of the whole video                                |
 //! | `start`, `end`    | the first / last frame of the video                          |
 //! | `Intro`           | the first frame of the scene named `Intro` (case-insensitive)|
@@ -199,6 +200,14 @@ impl TimelineIndex {
     }
 
     /// Resolves a single point (`3.2s`, `Intro@50%`, ...) to a frame index inside the video.
+    ///
+    /// A review timecode ends with the zero-based frame within the second.
+    /// Use the same integer fps as the player that produced the comment.
+    ///
+    /// ```rust
+    /// let timeline = fframes::TimelineIndex::new(30, 900, None);
+    /// assert_eq!(timeline.resolve_frame("00:00:12:26"), Ok(386));
+    /// ```
     pub fn resolve_frame(&self, spec: &str) -> Result<usize, TimeSpecError> {
         let frame = self.resolve_point(spec.trim(), Side::Start)?;
         if frame >= self.duration_in_frames {
@@ -233,7 +242,7 @@ impl TimelineIndex {
         } else {
             // A single point is a one-frame range.
             let frame = self.resolve_point(spec, Side::Start)?;
-            frame..frame + 1
+            frame..frame.saturating_add(1)
         };
 
         let range =
@@ -267,7 +276,7 @@ impl TimelineIndex {
                 },
                 offset => self.parse_offset(offset, length, side)?,
             };
-            return Ok(scene.frames.start + offset);
+            return Ok(scene.frames.start.saturating_add(offset));
         }
 
         if let Some(offset) = self.try_parse_offset(spec, self.duration_in_frames, side) {
@@ -293,8 +302,35 @@ impl TimelineIndex {
             .ok_or_else(|| TimeSpecError::Invalid(spec.to_owned()))
     }
 
-    /// Frames, seconds, clock time or a percentage of `length` frames.
+    /// The native player's hh:mm:ss:ff timecode, in integer frames throughout.
+    fn timecode_frames(&self, spec: &str) -> Option<usize> {
+        let mut fields = spec.split(':');
+        let mut field = || {
+            let digits = fields.next()?.trim();
+            if !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            digits.parse::<usize>().ok()
+        };
+        let hours = field()?;
+        let minutes = field()?;
+        let seconds = field()?;
+        let frame = field()?;
+        if fields.next().is_some() || minutes >= 60 || seconds >= 60 || frame >= self.fps {
+            return None;
+        }
+        let elapsed = hours
+            .checked_mul(3600)?
+            .checked_add(minutes * 60 + seconds)?;
+        elapsed.checked_mul(self.fps)?.checked_add(frame)
+    }
+
+    /// Frames, seconds, clock time, review timecode or a percentage of `length` frames.
     fn try_parse_offset(&self, spec: &str, length: usize, side: Side) -> Option<usize> {
+        // Never reinterpret an invalid frame field as seconds.
+        if spec.matches(':').count() >= 3 {
+            return self.timecode_frames(spec);
+        }
         let to_frames = |seconds: f64| crate::time_base::seconds_to_frames(seconds, self.fps);
 
         if let Some(percent) = spec.strip_suffix('%') {
@@ -442,5 +478,54 @@ mod tests {
     fn short_names() {
         assert_eq!(short_scene_name("a::b::Intro<'_>"), "Intro");
         assert_eq!(short_scene_name("Intro"), "Intro");
+    }
+
+    #[test]
+    fn review_timecodes_select_the_frame_in_the_comment() {
+        // The native player's review fixture emits this timecode for frame 386.
+        let t = TimelineIndex::new(30, 900, None);
+        assert_eq!(t.resolve_frame("00:00:12:26"), Ok(386));
+        let long = TimelineIndex::new(30, 432_000, None);
+        assert_eq!(long.resolve_frame("00:00:12:26"), Ok(386));
+        assert_eq!(t.resolve_range("00:00:12:26..00:00:13:00"), Ok(386..390));
+        assert_eq!(t.resolve_range("00:00:29:29"), Ok(899..900));
+        assert_eq!(t.resolve_frame("00:00:12.26"), Ok(367));
+        assert_eq!(t.resolve_frame("00:12.26"), Ok(367));
+        assert_eq!(index().resolve_frame("Speaker[1]@00:00:01:26"), Ok(256));
+
+        let fast = TimelineIndex::new(120, usize::MAX, None);
+        assert_eq!(fast.resolve_frame("100:00:01:119"), Ok(43_200_239));
+    }
+
+    #[test]
+    fn invalid_timecodes_cannot_turn_into_clock_times() {
+        let t = TimelineIndex::new(30, usize::MAX, None);
+        for spec in [
+            "00:00:00:30",
+            "00:00:60:00",
+            "00:60:00:00",
+            "00:00:01:1.5",
+            "00:00:01:-1",
+            "00:00:01:+1",
+            "00:00:01:00:01",
+            "00:00:01;02",
+            "00::01:02",
+        ] {
+            assert!(t.resolve_frame(spec).is_err(), "{spec}");
+        }
+        assert!(
+            t.resolve_frame(&format!("{}:00:00:00", usize::MAX))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn the_last_representable_timecode_cannot_wrap() {
+        let mut t = index();
+        t.fps = 1;
+        let last = usize::MAX;
+        let spec = format!("{}:{}:{}:00", last / 3600, last / 60 % 60, last % 60);
+        assert!(t.resolve_range(&spec).is_err());
+        assert!(t.resolve_frame(&format!("#1@{spec}")).is_err());
     }
 }

@@ -43,6 +43,7 @@ pub use crate::params::ArgExt;
 const TIME_SPECS: &str = "\
 TIME SPECS (for --at, ranges and positional times):
   120, 120f        frame 120               3.2s, 500ms, 1:05.5   a timestamp
+  00:00:12:26      review timecode (hh:mm:ss:ff, frame within the second)
   50%              half of the video       start, end            first / last frame
   Intro            first frame of a scene (case-insensitive)   #3   scene index 3
   Intro[1]         second scene of type Intro

@@ -270,6 +270,23 @@ fn frame_command_clips_scaled_crops_at_each_edge() {
     std::fs::remove_dir_all(output).unwrap();
 }
 
+#[cfg(feature = "cli")]
+#[test]
+fn audio_at_accepts_the_same_review_timecode_as_frame() {
+    use crate::cli::{self, Cli, NoArgs};
+    use clap::Parser;
+
+    // Both point to frame 19 of 20. Reading the last field as seconds would
+    // move the inspection past the end of the video.
+    let args =
+        Cli::<NoArgs>::try_parse_from(["video", "audio", "at", "00:00:01:09,Outro@00:00:00:09"])
+            .unwrap();
+    let status = cli::new(&TwoScenes, RenderOptions::default())
+        .args(args)
+        .run();
+    assert_eq!(status, std::process::ExitCode::SUCCESS);
+}
+
 #[test]
 fn audio_device_rate_is_only_requested_for_playable_tracks() {
     use crate::{AudioTimestamp::Second, FFramesRendererRuntime, Scenes, TimeBase};
