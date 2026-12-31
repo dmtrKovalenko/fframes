@@ -180,7 +180,8 @@ impl<'a> Clip<'a> {
     /// The number of frames the clip plays at `fps`, the same as [`Clip::duration`].
     /// `usize::MAX` for a clip to the end of the file.
     pub fn frames(&self, fps: usize) -> usize {
-        crate::time_base::seconds_to_frames(self.seconds(), fps)
+        // `f32` like the duration, so the clip and its scene end on the same frame.
+        crate::seconds_to_frames(&(self.seconds() as f32), fps)
     }
 
     /// The second of the file shown on frame `index` of the clip (0 is the first frame of

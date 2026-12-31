@@ -16,7 +16,8 @@ pub enum Duration<'a> {
     Seconds(f32),
     /// Duration in pure frames, not recommended to use because the value must keep in sync with FPS.
     Frames(usize),
-    /// The duration that will be inferred automatically either from scenes or audio map.
+    /// The total duration of the video's scenes, also inside `+` and `-`. Without scenes,
+    /// and for the duration of a scene itself, the end of the last audio track.
     /// If neither provided – rendering is not possible.
     Auto,
     /// Sum of two durations.
@@ -88,6 +89,19 @@ impl<'a> Duration<'a> {
         related_audio_map: &AudioMap,
         resolve_duration: &'a TFun,
     ) -> crate::error::Result<usize> {
+        self.to_frames_with_scenes(fps, related_audio_map, resolve_duration, None)
+    }
+
+    pub(super) fn to_frames_with_scenes<TFun: Fn(MediaKind, &str) -> super::error::Result<f64>>(
+        &'a self,
+        fps: usize,
+        related_audio_map: &AudioMap,
+        resolve_duration: &'a TFun,
+        scene_frames: Option<usize>,
+    ) -> crate::error::Result<usize> {
+        let frames = |duration: &'a Self| {
+            duration.to_frames_with_scenes(fps, related_audio_map, resolve_duration, scene_frames)
+        };
         match self {
             Duration::FromAudio(file) => Ok(crate::time_base::seconds_to_frames(
                 resolve_duration(MediaKind::Audio, file)?,
@@ -103,6 +117,9 @@ impl<'a> Duration<'a> {
             )),
             Duration::Frames(frames) => Ok(*frames),
             Duration::Auto => {
+                if let Some(total) = scene_frames {
+                    return Ok(total);
+                }
                 let resolved_audio_map = related_audio_map
                     .resolve::<AudioTimelineFrames>(
                         AudioTimelineFrames::from_usize(0),
@@ -125,18 +142,11 @@ impl<'a> Duration<'a> {
             }
             Duration::__Add(sum) => {
                 let (left, right) = sum.as_ref();
-
-                let left = left.to_frames_async(fps, related_audio_map, resolve_duration)?;
-                let right = right.to_frames_async(fps, related_audio_map, resolve_duration)?;
-                Ok(left + right)
+                Ok(frames(left)? + frames(right)?)
             }
             Duration::__Subtract(sub) => {
                 let (left, right) = sub.as_ref();
-
-                let left = left.to_frames_async(fps, related_audio_map, resolve_duration)?;
-                let right = right.to_frames_async(fps, related_audio_map, resolve_duration)?;
-
-                Ok(left.saturating_sub(right))
+                Ok(frames(left)?.saturating_sub(frames(right)?))
             }
         }
     }
