@@ -1,14 +1,14 @@
 use crate::FFramesMediaError;
 use crate::error::Result;
 use crate::gpu_frames::{GpuFrames, GpuVideoFrame};
-use crate::video_types::{FrameConvertOptions, PlaybackSpeed};
+use crate::video_types::{FrameConvertOptions, PlaybackSpeed, VideoColorInfo};
 use ffmpeg_sys_fframes::SwsFlags::{SWS_BICUBIC, SWS_BILINEAR};
 use ffmpeg_sys_fframes::*;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_void};
 use std::mem::size_of;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::{Arc, Mutex};
 use usvgr::PreloadedImageData;
@@ -122,10 +122,116 @@ struct VideoStreamInfo {
     display_width: i32,
     display_height: i32,
     color_space: AVColorSpace,
+    primaries: AVColorPrimaries,
+    transfer: AVColorTransferCharacteristic,
     color_range: AVColorRange,
     time_base: AVRational,
     frame_rate: AVRational,
     duration: i64,
+}
+
+/// Color tags libav read from a file. They can be reserved codes the Rust enums do not have,
+/// like the primaries 13 to 21 in Matroska; those are unspecified here.
+unsafe fn color_tags(
+    transfer: *const AVColorTransferCharacteristic,
+    primaries: *const AVColorPrimaries,
+    matrix: *const AVColorSpace,
+    range: *const AVColorRange,
+) -> (
+    AVColorTransferCharacteristic,
+    AVColorPrimaries,
+    AVColorSpace,
+    AVColorRange,
+) {
+    unsafe fn read<T: Copy>(ptr: *const T, unknown: T, valid: impl FnOnce(u32) -> bool) -> T {
+        const { assert!(size_of::<T>() == size_of::<u32>()) };
+        if valid(unsafe { ptr.cast::<u32>().read_unaligned() }) {
+            unsafe { ptr.read() }
+        } else {
+            unknown
+        }
+    }
+    use AVColorPrimaries::*;
+    use AVColorRange::*;
+    use AVColorSpace::*;
+    use AVColorTransferCharacteristic::*;
+    unsafe {
+        (
+            read(transfer, AVCOL_TRC_UNSPECIFIED, |id| {
+                id <= AVCOL_TRC_ARIB_STD_B67 as u32
+            }),
+            read(primaries, AVCOL_PRI_UNSPECIFIED, |id| {
+                id <= AVCOL_PRI_SMPTE432 as u32 || id == AVCOL_PRI_EBU3213 as u32
+            }),
+            read(matrix, AVCOL_SPC_UNSPECIFIED, |id| id < AVCOL_SPC_NB as u32),
+            read(range, AVCOL_RANGE_UNSPECIFIED, |id| {
+                id < AVCOL_RANGE_NB as u32
+            }),
+        )
+    }
+}
+
+impl VideoStreamInfo {
+    /// The color tags of the frame, and of the stream where the frame has none.
+    unsafe fn with_frame_color(mut self, frame: *const AVFrame) -> Self {
+        let (transfer, primaries, matrix, range) = unsafe {
+            color_tags(
+                &raw const (*frame).color_trc,
+                &raw const (*frame).color_primaries,
+                &raw const (*frame).colorspace,
+                &raw const (*frame).color_range,
+            )
+        };
+        if transfer != AVColorTransferCharacteristic::AVCOL_TRC_UNSPECIFIED {
+            self.transfer = transfer;
+        }
+        if primaries != AVColorPrimaries::AVCOL_PRI_UNSPECIFIED {
+            self.primaries = primaries;
+        }
+        if matrix != AVColorSpace::AVCOL_SPC_UNSPECIFIED {
+            self.color_space = matrix;
+        }
+        if range != AVColorRange::AVCOL_RANGE_UNSPECIFIED {
+            self.color_range = range;
+        }
+        self
+    }
+
+    fn color_info(self) -> VideoColorInfo {
+        unsafe fn tag(ptr: *const libc::c_char) -> Option<&'static str> {
+            if ptr.is_null() {
+                return None;
+            }
+            let name = unsafe { CStr::from_ptr(ptr) }.to_str().ok()?;
+            (name != "unknown").then_some(name)
+        }
+        unsafe {
+            VideoColorInfo {
+                transfer: tag(av_color_transfer_name(self.transfer)),
+                primaries: tag(av_color_primaries_name(self.primaries)),
+                matrix: tag(av_color_space_name(self.color_space)),
+                range: tag(av_color_range_name(self.color_range)),
+            }
+        }
+    }
+
+    fn color_warning(self) -> Option<(&'static str, &'static str)> {
+        use AVColorPrimaries::*;
+        use AVColorTransferCharacteristic::*;
+        const HDR: &str =
+            "fframes does not tone-map HDR. Use a tone-mapped SDR copy to avoid washed-out colors.";
+        const WIDE: &str = "fframes does not convert color primaries. Convert the source to BT.709 before import for accurate colors.";
+        match self.transfer {
+            AVCOL_TRC_SMPTE2084 => Some(("PQ HDR", HDR)),
+            AVCOL_TRC_ARIB_STD_B67 => Some(("HLG HDR", HDR)),
+            _ => match self.primaries {
+                AVCOL_PRI_BT2020 => Some(("BT.2020 primaries", WIDE)),
+                AVCOL_PRI_SMPTE431 => Some(("DCI-P3 primaries", WIDE)),
+                AVCOL_PRI_SMPTE432 => Some(("P3-D65 primaries", WIDE)),
+                _ => None,
+            },
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -355,17 +461,8 @@ impl SwsScaler {
             });
         }
         let source_pix_fmt: AVPixelFormat = std::mem::transmute((*source_frame).format);
-        // Decoded frame metadata takes precedence over the stream defaults and
-        // survives hardware transfers through av_frame_copy_props.
-        let color_space = match (*source_frame).colorspace {
-            AVColorSpace::AVCOL_SPC_UNSPECIFIED => self.video_stream_info.color_space,
-            color_space => color_space,
-        };
-        let color_range = match (*source_frame).color_range {
-            AVColorRange::AVCOL_RANGE_UNSPECIFIED => self.video_stream_info.color_range,
-            color_range => color_range,
-        };
-        let source_color = (color_space, color_range);
+        let info = self.video_stream_info.with_frame_color(source_frame);
+        let source_color = (info.color_space, info.color_range);
         if self.sws_ctx.is_null()
             || self.options != options
             || self.source_format != Some(source_pix_fmt)
@@ -451,6 +548,8 @@ pub struct FFmpegDecoder {
     frame_buf: Arc<FFmpegFrameBuf>,
     fmt_ctx: *mut AVFormatContext,
     video_stream_info: VideoStreamInfo,
+    /// The path until the decoder warned about colors it does not convert.
+    pending_color_warning: Option<PathBuf>,
     codec_ctx: *mut AVCodecContext,
     pkt: *mut AVPacket,
     /// Offsets are counted in this time base: `speed / target_fps` seconds per offset.
@@ -595,6 +694,11 @@ impl FFmpegFrameBuf {
         self.video_stream_info.display_height as u32
     }
 
+    /// The color tags of a [retained frame](FFmpegDecoder::retained_frame), or of the stream.
+    pub fn get_source_color(&self) -> VideoColorInfo {
+        self.video_stream_info.color_info()
+    }
+
     pub fn get_width(&self) -> u32 {
         self.converted.lock().unwrap().scaler.width as u32
     }
@@ -680,22 +784,11 @@ impl FFmpegFrameBuf {
             }
             frame
         };
-        let colors = unsafe {
-            (
-                source_matrix(
-                    match (*frame).colorspace {
-                        AVColorSpace::AVCOL_SPC_UNSPECIFIED => info.color_space,
-                        color_space => color_space,
-                    },
-                    info.width,
-                    info.height,
-                ),
-                match (*frame).color_range {
-                    AVColorRange::AVCOL_RANGE_UNSPECIFIED => info.color_range,
-                    color_range => color_range,
-                },
-            )
-        };
+        let info = unsafe { info.with_frame_color(frame) };
+        let colors = (
+            source_matrix(info.color_space, info.width, info.height),
+            info.color_range,
+        );
         let display = options.map_or(
             (info.display_width as u32, info.display_height as u32),
             |options| (options.resize.width, options.resize.height),
@@ -803,7 +896,7 @@ impl FFmpegDecoder {
         Ok(Arc::new(FFmpegFrameBuf {
             latest_av_frame,
             resource_name: Arc::clone(&frame.resource_name),
-            video_stream_info: self.video_stream_info,
+            video_stream_info: unsafe { self.video_stream_info.with_frame_color(latest_av_frame) },
             converted: Arc::clone(&frame.converted),
             gpu_frames: frame.gpu_frames.as_ref().filter(|_| on_gpu).cloned(),
         }))
@@ -966,6 +1059,7 @@ impl FFmpegDecoder {
                 recv_frame: ptr::null_mut(),
                 frame_buf: Arc::new(frame_buf),
                 video_stream_info,
+                pending_color_warning: Some(path.to_owned()),
                 custom_time_base,
                 target_fps: target_fps as i32,
                 current_loop: 0,
@@ -1082,6 +1176,12 @@ impl FFmpegDecoder {
             }
 
             let (width, height) = ((*video_dec_ctx).width, (*video_dec_ctx).height);
+            let (transfer, primaries, color_space, color_range) = color_tags(
+                &raw const (*video_dec_ctx).color_trc,
+                &raw const (*video_dec_ctx).color_primaries,
+                &raw const (*video_dec_ctx).colorspace,
+                &raw const (*video_dec_ctx).color_range,
+            );
             let (display_width, display_height) = match sample_aspect_ratio(
                 (*stream).sample_aspect_ratio,
                 (*video_dec_ctx).sample_aspect_ratio,
@@ -1104,8 +1204,10 @@ impl FFmpegDecoder {
                     height,
                     display_width,
                     display_height,
-                    color_space: (*video_dec_ctx).colorspace,
-                    color_range: (*video_dec_ctx).color_range,
+                    color_space,
+                    primaries,
+                    transfer,
+                    color_range,
                     time_base: (*stream).time_base,
                     duration: stream_duration(fmt_ctx, stream),
                     // The base rate of a variable-rate stream can be far above its average.
@@ -1480,6 +1582,15 @@ impl FFmpegDecoder {
                         // AVI stores no presentation times, so use libav's estimate.
                         if (*self.recv_frame).pts == AV_NOPTS_VALUE {
                             (*self.recv_frame).pts = (*self.recv_frame).best_effort_timestamp;
+                        }
+                        if let Some(path) = &self.pending_color_warning
+                            && let Some((color, advice)) = self
+                                .video_stream_info
+                                .with_frame_color(self.recv_frame)
+                                .color_warning()
+                        {
+                            crate::log::warn!("{} uses {color}. {advice}", path.display());
+                            self.pending_color_warning = None;
                         }
                         av_frame_unref(target_frame);
                         av_frame_move_ref(target_frame, self.recv_frame);
@@ -2025,6 +2136,8 @@ mod color_tests {
             display_width: width,
             display_height: height,
             color_space: space,
+            primaries: AVColorPrimaries::AVCOL_PRI_UNSPECIFIED,
+            transfer: AVColorTransferCharacteristic::AVCOL_TRC_UNSPECIFIED,
             color_range: range,
             time_base: AVRational { num: 1, den: 30 },
             frame_rate: AVRational { num: 30, den: 1 },
