@@ -58,6 +58,7 @@ mod tests {
         let windowed = hamming_window(&[1.0; 5]);
         let expected = [0.08, 0.54, 1.0, 0.54, 0.08];
 
+        assert_eq!(windowed.len(), expected.len());
         for (actual, expected) in windowed.iter().zip(expected) {
             assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
         }
