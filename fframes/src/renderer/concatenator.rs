@@ -180,6 +180,27 @@ unsafe fn allocate_output(
     }
 }
 
+/// The `WebM` muxer refuses a codec only after the output file was truncated. Other muxers
+/// take codecs that their query rejects, so they are left alone.
+unsafe fn check_webm_codecs(encoder: &Encoder) -> RenderEncodingResult<()> {
+    unsafe {
+        let oc = &*encoder.oc;
+        if oc.oformat != av_guess_format(c"webm".as_ptr(), std::ptr::null(), std::ptr::null()) {
+            return Ok(());
+        }
+        for stream in std::iter::once(&encoder.video_stream).chain(&encoder.audio_stream) {
+            let id = (*(*stream.st).codecpar).codec_id;
+            if avformat_query_codec(oc.oformat, id, oc.strict_std_compliance) == 0 {
+                let codec = std::ffi::CStr::from_ptr(avcodec_get_name(id)).to_string_lossy();
+                return Err(RenderEncodingError::Internal(format!(
+                    "WebM does not support {codec}. Use VP8, VP9 or AV1 with Opus or Vorbis, or another container."
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 unsafe fn copy_segments(
     encoder: &mut Encoder,
     files: &[PathBuf],
@@ -230,6 +251,7 @@ unsafe fn copy_segments(
         if status < 0 {
             return Err(super::encoder::ffmpeg_error_with_cause(status));
         }
+        check_webm_codecs(encoder)?;
         ffmpeg_action!(
             avio_open(
                 &raw mut (*encoder.oc).pb,
