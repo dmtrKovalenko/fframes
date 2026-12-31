@@ -10,8 +10,10 @@ mod vulkan;
 
 use std::io;
 use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
 
 use fframes::usvgr;
+use fframes_skia_renderer::SkiaBackend;
 use fframes_skia_renderer::render::RenderCache;
 use fframes_skia_renderer::skia_safe::{Canvas, Color, ImageInfo, Rect, Surface, gpu, surfaces};
 use fframes_skia_renderer::{QueueLock, lock_queue};
@@ -22,6 +24,9 @@ use crate::error::PlayerResult;
 use crate::options::PlayerBackend;
 use crate::studio::{Studio, StudioLayout, StudioScroll, TimelineTracks};
 
+/// Published once the window has selected a GPU or the CPU fallback.
+pub(crate) type WorkerBackend = OnceLock<Option<Arc<dyn SkiaBackend>>>;
+
 /// The images of the window that Skia draws into.
 trait WindowTarget {
     fn is_gpu(&self) -> bool;
@@ -31,10 +36,9 @@ trait WindowTarget {
         (None, None)
     }
 
-    /// An empty cache for the canvas of this target. A target on a GPU that the backend
-    /// shares with wgpu samples the wgpu layers of the frames in place.
-    fn render_cache(&self) -> RenderCache {
-        RenderCache::new()
+    /// Workers share the device and queue, never the window's Skia context.
+    fn backend(&self) -> Option<Arc<dyn SkiaBackend>> {
+        None
     }
 
     /// The window has a new size in physical pixels, neither is zero.
@@ -84,7 +88,10 @@ impl Presenter {
         );
 
         let mut presenter = Self {
-            render_cache: target.render_cache(),
+            render_cache: match target.backend() {
+                Some(backend) => RenderCache::new().for_backend(backend.as_ref()),
+                None => RenderCache::new(),
+            },
             target,
             window,
             background: Color::from_argb(background.a, background.r, background.g, background.b),
@@ -103,6 +110,10 @@ impl Presenter {
 
     pub(crate) fn is_gpu(&self) -> bool {
         self.target.is_gpu()
+    }
+
+    pub(crate) fn backend(&self) -> Option<Arc<dyn SkiaBackend>> {
+        self.target.backend()
     }
 
     /// Where the control bar is for the current window size, in physical pixels.

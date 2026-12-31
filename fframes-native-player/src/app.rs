@@ -12,7 +12,7 @@ use crate::controls::{Control, ControlsState};
 use crate::error::PlayerError;
 use crate::motion::{Intent, Motion, Timing};
 use crate::options::PlayerBackend;
-use crate::presenter::Presenter;
+use crate::presenter::{Presenter, WorkerBackend};
 use crate::review::{Action, OutputFormat, Review};
 use crate::scheduler::Scheduler;
 use crate::studio::{Studio, StudioLayout, StudioScroll};
@@ -119,6 +119,7 @@ pub(crate) struct AppConfig<'a> {
 pub(crate) struct App<'s> {
     config: AppConfig<'s>,
     scheduler: &'s Scheduler,
+    worker_backend: &'s WorkerBackend,
     #[cfg(feature = "audio")]
     audio: Option<&'s crate::audio::AudioOutput>,
 
@@ -171,6 +172,7 @@ impl<'s> App<'s> {
     pub(crate) fn new(
         config: AppConfig<'s>,
         scheduler: &'s Scheduler,
+        worker_backend: &'s WorkerBackend,
         #[cfg(feature = "audio")] audio: Option<&'s crate::audio::AudioOutput>,
     ) -> Self {
         let now = Instant::now();
@@ -183,6 +185,7 @@ impl<'s> App<'s> {
         let mut app = Self {
             looping: config.looping,
             scheduler,
+            worker_backend,
             #[cfg(feature = "audio")]
             audio,
             window: None,
@@ -984,7 +987,10 @@ impl ApplicationHandler<FrameReady> for App<'_> {
         };
 
         match Presenter::new(window.clone(), &self.config) {
-            Ok(presenter) => self.presenter = Some(presenter),
+            Ok(presenter) => {
+                let _ = self.worker_backend.set(presenter.backend());
+                self.presenter = Some(presenter);
+            }
             Err(err) => return self.fail(event_loop, err),
         }
 
@@ -1105,6 +1111,7 @@ mod tests {
     use super::*;
 
     fn paused_app(scheduler: &Scheduler) -> App<'_> {
+        static BACKEND: WorkerBackend = WorkerBackend::new();
         let timeline = fframes::ResolvedRenderingTimeline {
             audio_map: None,
             scenes: None,
@@ -1132,6 +1139,7 @@ mod tests {
                 start_frame: 0,
             },
             scheduler,
+            &BACKEND,
             #[cfg(feature = "audio")]
             None,
         )

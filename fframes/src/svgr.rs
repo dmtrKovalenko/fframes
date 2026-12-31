@@ -173,17 +173,17 @@ impl<'a> FromIterator<Svgr<'a>> for Svgr<'a> {
 #[cfg(all(feature = "compile-time-svgtree", not(target_arch = "wasm32")))]
 impl<'a> FromIterator<Svgr<'a>> for Svgr<'a> {
     fn from_iter<T: IntoIterator<Item = Svgr<'a>>>(iter: T) -> Self {
-        let mut child_nodes = usvgr::svgtree::NestedSvgDocument::from_nodes(vec![]);
-
-        for sub_tree in iter {
-            let mut nested_tree = sub_tree.svg_tree;
-
-            child_nodes.nodes.append(&mut nested_tree.nodes);
+        let mut iter = iter.into_iter();
+        let Some(mut tree) = iter.next() else {
+            return Self::default();
+        };
+        // Most iterators produce one node per element. Reuse the first
+        // subtree and avoid repeated growth while appending its siblings.
+        tree.svg_tree.nodes.reserve(iter.size_hint().0);
+        for mut child in iter {
+            tree.svg_tree.nodes.append(&mut child.svg_tree.nodes);
         }
-
-        Svgr {
-            svg_tree: child_nodes,
-        }
+        tree
     }
 }
 
@@ -235,5 +235,22 @@ impl fmt::Display for Svgr<'_> {
 impl fmt::Display for Svgr<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Svgr;
+
+    #[test]
+    fn collecting_an_empty_tree_stops_at_the_first_none() {
+        let mut calls = 0;
+        let nodes = std::iter::from_fn(|| {
+            calls += 1;
+            assert_eq!(calls, 1);
+            None::<Svgr<'_>>
+        });
+        let _: Svgr<'_> = nodes.collect();
+        assert_eq!(calls, 1);
     }
 }

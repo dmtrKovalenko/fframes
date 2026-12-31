@@ -122,7 +122,7 @@ impl Image {
     }
 
     /// Adds `coarse`, upsampled with a 3x3 tent filter, times `weight`.
-    fn add_upsampled(&mut self, coarse: &Image, weight: f32) {
+    pub(super) fn add_upsampled(&mut self, coarse: &Image, weight: f32) {
         let (width, height) = (self.width, self.height);
         let (du, dv) = (1.0 / coarse.width as f32, 1.0 / coarse.height as f32);
         self.data

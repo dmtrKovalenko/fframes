@@ -197,6 +197,20 @@ A minimal shader clip built to make banding and motion artifacts easy to spot.
   <img alt="Watch neon-triangle" src="examples/_previews/neon-triangle.jpg" width="640" />
 </a>
 
+#### [paper-light](examples/paper-light)
+
+A folded paper boat moves on water. Geometry, texture, lighting and the sky are built in Rust.
+Render a still with the CPU path tracer from the workspace root.
+
+```sh
+cargo run --release -p paper-light -- --renderer cpu --scale 0.5 --denoise frame 2s
+```
+
+`--renderer gpu` traces in compute shaders. For native Metal or Vulkan ray queries, add
+`--features ray-query` and pass `--native-rays` after `--`. On macOS, add `videotoolbox` for
+hardware H.264 output. Replace `--scale 0.5` with `--scale 3` and `frame 2s` with
+`render -o paper.mp4` for the six-second 4K clip. See the [path tracing guide](fframes-three-d/src/raytracing/README.md).
+
 #### [arm](examples/arm)
 
 In this 37-second GPU-rendered 3D short, a robot spells fframes, drops a letter and picks it up again.
@@ -404,6 +418,44 @@ To inspect a frame without the preview window, run:
 cargo fframes new my-cpu-video --backend cpu --yes
 cd my-cpu-video && cargo run --release -- frame 1s
 ```
+
+### Keeping 3D and SVG textures on the GPU
+
+Enable `["3d", "wgpu"]` on `fframes` and select the matching `fframes_skia_renderer` feature.
+
+| Backend | Renderer feature | Context |
+| --- | --- | --- |
+| Metal on macOS | `metal-wgpu` | `SkiaMetalCtx::new` |
+| Vulkan | `wgpu` | `SkiaVulkanCtx::new` |
+
+Skia and wgpu then share a device and queue. Skia can draw a 3D frame directly from its
+texture, and a 3D material can sample an SVG rendered by `ctx.render_svgr`. See
+[svg-in-3d](examples/svg-in-3d) for nested layers. A caller-supplied Metal queue or
+an unavailable shared device uses pixel readback.
+
+Exports, CLI frame previews and native playback select their backend's device on each worker.
+GPU windows use that device for nested SVGs and for filmstrip thumbnails with images
+or effects. Plain vector thumbnails draw directly into a small raster surface to avoid
+a GPU wait. CPU windows keep the pixel fallback.
+When using `Previewer` directly, pass `.with_svgr_rasterizer(backend.svgr_rasterizer())`
+so nested SVGs and 3D layers use the same device, even during concurrent renders.
+
+For 2D video, the ordinary `metal` feature already supports direct rendering into
+VideoToolbox frames. On supported Apple GPUs it also writes packed YUV planes into
+shared buffers for software encoders such as x264. These paths are selected automatically.
+If VideoToolbox omits a frame, the renderer retries that segment once with the same
+settings. A second incomplete result stops the export before the segments are joined.
+
+GPU previews of transparent artwork convert premultiplied pixels to straight RGBA on an
+exact-size render target. Small or mostly empty thumbnails can use the CPU conversion
+to avoid an extra GPU pass. Opaque backgrounds skip the conversion. Metal previews
+on unified memory also support padded rows, including odd widths and portrait sizes.
+
+The renderer preserves the selected codec and quality settings. When libx264 is selected
+and `codec_params` is `None`, fframes uses its ultrafast preset. At 4K the scheduler
+can run more of these encoders in parallel. If memory is limited, lower
+`SkiaPipelineConfig::encoder_threads` or set `FFRAMES_NUM_THREADS` when using the default
+configuration. This keeps the same segment boundaries and codec settings.
 
 ## Requirements
 

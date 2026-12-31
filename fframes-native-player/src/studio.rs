@@ -130,7 +130,11 @@ impl Studio {
 }
 
 /// Rasterize only the small overview image on the frame worker that owns the decoder.
-pub(crate) fn thumbnail(tree: &fframes::usvgr::Tree, bg: fframes::Color) -> Option<Image> {
+pub(crate) fn thumbnail(
+    tree: &fframes::usvgr::Tree,
+    bg: fframes::Color,
+    renderer: Option<&mut dyn fframes::FrameRenderer>,
+) -> Option<Image> {
     let video = tree.size();
     // A larger bottom strip reuses these same frames, even while resizing.
     let scale = if video.width() >= video.height() {
@@ -142,6 +146,21 @@ pub(crate) fn thumbnail(tree: &fframes::usvgr::Tree, bg: fframes::Color) -> Opti
         (video.width() * scale).ceil() as i32,
         (video.height() * scale).ceil() as i32,
     );
+    // Scale images and effects on the window's GPU before reading any layers
+    // back. For a thumbnail of plain vectors the GPU wait costs more than
+    // drawing directly into the small raster surface.
+    if let Some(renderer) = renderer
+        && thumbnail_needs_gpu(tree)
+        && let Ok(frame) = renderer.render_tree(tree, bg, size.0 as u32, size.1 as u32)
+    {
+        use fframes_skia_renderer::skia_safe::{AlphaType, ColorType, Data, images};
+        let info = ImageInfo::new(size, ColorType::RGBA8888, AlphaType::Unpremul, None);
+        return images::raster_from_data(
+            &info,
+            Data::new_copy(&frame.pixels),
+            info.min_row_bytes(),
+        );
+    }
     let mut surface = surfaces::raster_n32_premul(size)?;
     let canvas = surface.canvas();
     canvas.clear(Color::from_argb(bg.a, bg.r, bg.g, bg.b));
@@ -152,6 +171,24 @@ pub(crate) fn thumbnail(tree: &fframes::usvgr::Tree, bg: fframes::Color) -> Opti
         &mut fframes_skia_renderer::render::RenderCache::new(),
     );
     Some(surface.image_snapshot())
+}
+
+fn thumbnail_needs_gpu(tree: &fframes::usvgr::Tree) -> bool {
+    use fframes::usvgr::{Group, Node};
+
+    fn has_image(group: &Group) -> bool {
+        group.children().iter().any(|child| match child {
+            Node::Image(_) => true,
+            Node::Group(group) => has_image(group),
+            _ => false,
+        })
+    }
+
+    // A mask, pattern or filter may itself reference a layer.
+    !tree.filters().is_empty()
+        || !tree.masks().is_empty()
+        || !tree.patterns().is_empty()
+        || has_image(tree.root())
 }
 
 // A source envelope in unit coordinates, computed once per clip. Include both channels
@@ -1523,6 +1560,51 @@ mod tests {
         TimelineTracks {
             audio,
             scenes: true,
+        }
+    }
+
+    #[cfg(feature = "metal")]
+    #[test]
+    fn filmstrip_images_keep_their_pixels_after_the_gpu_worker_exits() {
+        use fframes::usvgr;
+        use fframes_skia_renderer::{SkiaFrameRenderer, metal::SkiaMetalCtx};
+
+        let Ok(gpu) = SkiaMetalCtx::new(16, 16) else {
+            eprintln!("no Metal device, skipped");
+            return;
+        };
+        let mut renderer = SkiaFrameRenderer::new(&gpu);
+        let fonts = usvgr::fontdb::Database::new();
+        let options = usvgr::Options::default();
+        let plain = usvgr::Tree::from_str(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080">
+              <rect width="960" height="1080" fill="red" opacity=".5" />
+            </svg>"#,
+            &options,
+            &fonts,
+        )
+        .unwrap();
+        assert!(!thumbnail_needs_gpu(&plain));
+        let red = fframes::rendered_image(8, 9, [255, 0, 0, 255].repeat(8 * 9));
+        let tree = fframes::svgr!(<svg width="1920" height="1080">
+            <g opacity=".5"><image width="960" height="1080" href={red.href()} /></g>
+        </svg>)
+        .into_svg_tree(&options, &mut usvgr::Cache::default(), &fonts)
+        .unwrap();
+        assert!(thumbnail_needs_gpu(&tree));
+        let gpu_image = thumbnail(&tree, fframes::Color::TRANSPARENT, Some(&mut renderer)).unwrap();
+        assert_eq!(
+            gpu_image.alpha_type(),
+            fframes_skia_renderer::skia_safe::AlphaType::Unpremul
+        );
+        drop(renderer);
+        drop(gpu);
+        let raster = thumbnail(&tree, fframes::Color::TRANSPARENT, None).unwrap();
+        assert_eq!(gpu_image.dimensions(), raster.dimensions());
+        let pixels = gpu_image.peek_pixels().unwrap();
+        let reference = raster.peek_pixels().unwrap();
+        for x in [0, 159, 160, 319] {
+            assert_eq!(pixels.get_color((x, 90)), reference.get_color((x, 90)));
         }
     }
 
