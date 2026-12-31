@@ -305,6 +305,9 @@ impl<'g> Loader<'_, 'g> {
             let inverse_bind_matrices = reader
                 .read_inverse_bind_matrices()
                 .map_or_default(|m| m.map(|m| Mat4::from_cols_array_2d(&m)).collect());
+            // without a skeleton, the scene finds the common ancestor of the joints
+            let skeleton = skin.skeleton();
+            let root = skeleton.and_then(|node| self.node_ids.get(&node.index()).copied());
             let joints = skin
                 .joints()
                 .map(|j| self.node_ids.get(&j.index()).copied().unwrap_or(NodeId(0)))
@@ -318,6 +321,7 @@ impl<'g> Loader<'_, 'g> {
                     && mesh.geometry.skin.is_some()
                 {
                     mesh.skin = Some(skin.clone());
+                    self.scene[target].skeleton = root;
                 }
             }
         }
