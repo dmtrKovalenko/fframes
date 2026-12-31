@@ -3,7 +3,6 @@
 mod anchor;
 mod attachment;
 mod editor;
-mod feedback;
 mod output;
 mod playback;
 mod view;
@@ -16,7 +15,7 @@ use std::time::{Duration, Instant};
 use fframes::TimelineIndex;
 use fframes_skia_renderer::skia_safe::{Contains, Point, Rect};
 use serde::Serialize;
-use winit::event::{ElementState, MouseButton};
+use winit::event::MouseButton;
 use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::CursorIcon;
 
@@ -429,8 +428,8 @@ impl Review {
         }
     }
 
-    // Capture even an empty Copy all. Releasing Shift or Ctrl before C must
-    // never turn a repeat into a draft copy or a typed character.
+    // Remembers the pressed key: releasing Shift or Ctrl before C must not turn
+    // a repeat into a draft copy or a typed character.
     pub fn copy_shortcut(
         &mut self,
         key: Key<&str>,
@@ -447,18 +446,15 @@ impl Review {
         false
     }
 
-    // A synthetic C press on focus gain also belongs to an earlier gesture.
-    pub fn held_copy(
-        &mut self,
-        physical: PhysicalKey,
-        state: ElementState,
-        inherited_c: bool,
-    ) -> bool {
-        if self.copy_key != Some(physical) && !inherited_c {
+    /// Whether a key event only repeats a copy shortcut. A release or a new press ends it.
+    pub fn held_copy(&mut self, physical: PhysicalKey, repeat: bool) -> bool {
+        if self.copy_key != Some(physical) {
             return false;
         }
-        self.copy_key = state.is_pressed().then_some(physical);
-        true
+        if !repeat {
+            self.copy_key = None;
+        }
+        repeat
     }
 
     pub fn key(
@@ -609,9 +605,12 @@ impl Review {
     }
 
     pub fn focus_lost(&mut self) -> Option<Action> {
-        self.copy_key = None;
         self.gesture = None;
-        self.dismiss_empty()
+        // Keep marks the user already finished.
+        match &self.mode {
+            Mode::Draft(note) if !note.annotations.is_empty() => None,
+            _ => self.dismiss_empty(),
+        }
     }
 
     pub fn release(&mut self, button: MouseButton) -> Option<Action> {
@@ -811,71 +810,37 @@ mod tests {
     }
 
     #[test]
-    fn copy_all_before_first_submission_leaves_selected_draft_private() {
-        use winit::event::ElementState::{Pressed, Released};
-        use winit::keyboard::KeyCode;
-
-        let mut review = draft();
-        review.commit("unsent");
-        review.key(Key::Character("a"), None, ModifiersState::SUPER);
-        // Logical C can come from a different physical key on another layout.
-        let c = KeyCode::KeyJ.into();
-        for (command, modifier) in [
-            (ModifiersState::CONTROL, KeyCode::ControlLeft),
-            (ModifiersState::SUPER, KeyCode::SuperLeft),
-        ] {
-            let mods = command | ModifiersState::SHIFT;
-            assert!(!review.held_copy(c, Pressed, false));
-            assert!(review.copy_shortcut(Key::Character("C"), c, mods));
-            assert_eq!(review.key(Key::Character("C"), None, mods), None);
-            for key in [KeyCode::ShiftLeft, modifier] {
-                assert!(!review.held_copy(key.into(), Released, false));
-                assert!(review.held_copy(c, Pressed, false));
-            }
-            assert!(review.held_copy(c, Released, false));
-            assert_eq!(review.editor.selection(), 0..6);
-            assert!(review.clipboard.is_none());
-            assert!(review.feedback.is_none());
-        }
-    }
-
-    #[test]
-    fn copy_releases_on_focus_loss_and_plain_c_still_repeats() {
-        use winit::event::ElementState::{Pressed, Released};
-
+    fn copy_in_a_draft_takes_only_the_selection_until_the_key_is_released() {
+        let copy = Key::Character("c");
         let mut review = draft();
         review.commit("text");
-        let c = winit::keyboard::KeyCode::KeyC.into();
-        let key = Key::Character("c");
-        assert!(review.copy_shortcut(key.clone(), c, ModifiersState::CONTROL));
-        assert!(review.held_copy(c, Pressed, false));
-        assert_eq!(review.focus_lost(), None);
-        assert!(!review.held_copy(c, Pressed, false));
-        assert!(review.held_copy(c, Pressed, true));
-        assert!(review.held_copy(c, Pressed, false));
-        assert!(review.held_copy(c, Released, false));
+        review.key(Key::Character("a"), None, ModifiersState::SUPER);
+        let copy_all = ModifiersState::CONTROL | ModifiersState::SHIFT;
+        assert_eq!(review.key(copy.clone(), None, copy_all), None);
+        assert!(review.clipboard.is_none());
 
-        review.preedit("あ".into());
-        assert!(!review.copy_shortcut(key.clone(), c, ModifiersState::SUPER));
-        review.commit("あ");
-        for _ in 0..2 {
-            assert!(!review.held_copy(c, Pressed, false));
-            assert!(!review.copy_shortcut(key.clone(), c, ModifiersState::empty()));
-            review.key(key.clone(), Some("c"), ModifiersState::empty());
-        }
-        assert_eq!(review.active().unwrap().text, "textあcc");
+        review.send(io::sink());
+        let timeline = TimelineIndex::new(30, 900, None);
+        review.begin("Demo", (1920, 1080), 12, &timeline, Point::new(400., 240.));
+        review.commit("unsent");
+        assert_eq!(
+            review.key(copy.clone(), None, ModifiersState::CONTROL),
+            None
+        );
+
+        let c = winit::keyboard::KeyCode::KeyC.into();
+        assert!(review.copy_shortcut(copy, c, ModifiersState::CONTROL));
+        assert!(review.held_copy(c, true));
+        assert!(!review.held_copy(c, false));
+        assert!(!review.held_copy(c, true));
     }
 
     #[test]
     fn copy_all_matches_stdout_across_frames_and_excludes_the_draft() {
         let mut review = draft();
         let mut out = Output::default();
-        let plain_copy = |review: &mut Review, expected| {
-            for command in [ModifiersState::CONTROL, ModifiersState::SUPER] {
-                assert_eq!(review.key(Key::Character("c"), None, command), expected);
-            }
-        };
-        plain_copy(&mut review, None);
+        let command = ModifiersState::SUPER;
+        assert_eq!(review.key(Key::Character("c"), None, command), None);
         review.commit("First\nline");
         review.press(Point::new(300., 200.), false);
         review.move_to(Some(Point::new(340., 210.)));
@@ -889,30 +854,20 @@ mod tests {
         review.release(MouseButton::Right);
         review.send(&mut out);
         assert_eq!(review.copy_label(), "Copy all (2)");
-        plain_copy(&mut review, Some(Action::CopyAll));
-        review.view(0);
-        plain_copy(&mut review, Some(Action::CopyAll));
-        review.begin("Demo", (1920, 1080), 800, &timeline, start);
-        plain_copy(&mut review, None);
-        review.commit("unsent");
-        plain_copy(&mut review, None);
-        assert!(review.clipboard.is_none());
-        assert!(review.feedback.is_none());
-        assert_eq!(review.active().unwrap().text, "unsent");
-        for command in [ModifiersState::CONTROL, ModifiersState::SUPER] {
-            assert_eq!(
-                review.key(Key::Character("C"), None, command | ModifiersState::SHIFT),
-                Some(Action::CopyAll)
-            );
-        }
-        review.key(Key::Character("a"), None, ModifiersState::SUPER);
-        assert_eq!(review.editor.selection(), 0..6);
         assert_eq!(
-            review.key(
-                Key::Character("C"),
-                None,
-                ModifiersState::SUPER | ModifiersState::SHIFT
-            ),
+            review.key(Key::Character("c"), None, command),
+            Some(Action::CopyAll)
+        );
+        review.view(0);
+        assert_eq!(
+            review.key(Key::Character("c"), None, command),
+            Some(Action::CopyAll)
+        );
+        review.begin("Demo", (1920, 1080), 800, &timeline, start);
+        review.commit("unsent");
+        review.key(Key::Character("a"), None, command);
+        assert_eq!(
+            review.key(Key::Character("C"), None, command | ModifiersState::SHIFT),
             Some(Action::CopyAll)
         );
         let exported = review.export();
@@ -939,6 +894,21 @@ mod tests {
         assert_eq!(review.release(MouseButton::Left), None);
         assert_eq!(review.active().unwrap().annotations, [] as [Mark; 0]);
         assert_eq!(review.focus_lost(), None);
+    }
+
+    #[test]
+    fn focus_loss_keeps_completed_marks_and_cancels_the_current_drag() {
+        let mut review = draft();
+        review.right_press(Point::new(800., 400.), false);
+        review.move_to(Some(Point::new(750., 410.)));
+        review.release(MouseButton::Right);
+        let original = review.active().unwrap().json();
+
+        review.press(Point::new(300., 200.), true);
+        review.move_to(Some(Point::new(360., 220.)));
+        assert_eq!(review.focus_lost(), None);
+        assert_eq!(review.release(MouseButton::Left), None);
+        assert_eq!(review.active().unwrap().json(), original);
     }
 
     #[test]

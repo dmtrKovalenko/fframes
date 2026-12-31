@@ -294,9 +294,7 @@ impl Presenter {
                 if studio > 0. {
                     let (dx, dy) = ui.closed_offset();
                     let offset = (dx * (1. - studio), dy * (1. - studio));
-                    if review.feedback_until().is_some() {
-                        copy_button = ui.copy_button(review).map(|rect| rect.with_offset(offset));
-                    }
+                    copy_button = ui.copy_button(review).map(|rect| rect.with_offset(offset));
                     canvas.save();
                     canvas.translate(offset);
                     ui.draw(canvas, bar, controls, model, scroll, review);
