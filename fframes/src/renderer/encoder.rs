@@ -26,7 +26,7 @@ pub const fn FFMPEG_AVERROR(e: std::os::raw::c_int) -> std::os::raw::c_int {
     -e
 }
 
-/// Writes the container header.  With `faststart`, mp4/mov/3gp files get the
+/// Writes the container header. With `faststart`, MP4, M4V, MOV and 3GP files get the
 /// `moov` atom moved to the front (`movflags +faststart`, a second pass over
 /// the file when the trailer is written) so browsers and NLEs can start
 /// playback before the whole file is downloaded.
@@ -44,8 +44,9 @@ pub(crate) unsafe fn write_header(
         };
 
         let mut opts: *mut AVDictionary = std::ptr::null_mut();
+        // "ipod" is the muxer of .m4v files.
         if faststart
-            && ["mp4", "mov", "3gp"]
+            && ["mp4", "mov", "3gp", "ipod"]
                 .iter()
                 .any(|container| format_name.contains(container))
         {
@@ -780,6 +781,33 @@ mod tests {
             assert_eq!(frames, 4);
         }
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn m4v_index_is_ahead_of_the_media() {
+        let path = std::env::temp_dir().join(format!("fframes-{}.m4v", uuid::Uuid::new_v4()));
+        let options = RenderOptions::default();
+        unsafe {
+            let encoder = Encoder::new(
+                EncoderOutput::Final { with_audio: false },
+                64,
+                48,
+                30,
+                &path,
+                &options,
+                &make_logger(FFramesLoggerVariant::Silent),
+            )
+            .unwrap();
+            let mut frame = EncoderFrame::new(&encoder.video_stream).unwrap();
+            frame.fill_from_rgba_pixmap(&[128; 64 * 48 * 4]);
+            frame.set_pts(0);
+            encoder.send_frame(&encoder.video_stream, &frame).unwrap();
+            encoder.flush_stream(&encoder.video_stream).unwrap();
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let atom = |name| bytes.windows(4).position(|window| window == name).unwrap();
+        assert!(atom(b"moov") < atom(b"mdat"));
     }
 
     #[test]
