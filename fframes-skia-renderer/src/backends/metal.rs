@@ -20,6 +20,8 @@ pub struct SkiaMetalCtx {
     width: usize,
     height: usize,
     backend: mtl::BackendContext,
+    #[cfg(feature = "metal-wgpu")]
+    shared_gpu: Option<fframes::SharedGpu>,
 }
 
 unsafe impl Send for SkiaMetalCtx {}
@@ -27,6 +29,14 @@ unsafe impl Sync for SkiaMetalCtx {}
 
 impl SkiaMetalCtx {
     pub fn new(width: usize, height: usize) -> FFramesRendererResult<Self> {
+        #[cfg(feature = "metal-wgpu")]
+        if let Some((gpu, queue)) = pollster::block_on(shared_metal_queue()) {
+            let mut ctx = Self::new_with_device(queue.device().to_owned(), queue, width, height)?;
+            fframes::register_shared_gpu(&gpu);
+            ctx.shared_gpu = Some(gpu);
+            return Ok(ctx);
+        }
+
         let device = Device::system_default().ok_or_else(|| {
             FFramesRendererError::Skia("Failed to create Metal device".to_string())
         })?;
@@ -54,7 +64,16 @@ impl SkiaMetalCtx {
             width,
             height,
             backend,
+            #[cfg(feature = "metal-wgpu")]
+            shared_gpu: None,
         })
+    }
+
+    /// The wgpu device on the same Metal queue. Caller-supplied queues and devices
+    /// that wgpu cannot open keep the ordinary pixel readback path.
+    #[cfg(feature = "metal-wgpu")]
+    pub fn shared_gpu(&self) -> Option<&fframes::SharedGpu> {
+        self.shared_gpu.as_ref()
     }
 
     /// Create skia context for the existing texture, make sure
@@ -100,6 +119,46 @@ impl SkiaMetalCtx {
         }?;
 
         Ok((ctx, surface, gpu_context))
+    }
+}
+
+/// Metal tracks texture hazards across command buffers submitted to the same
+/// queue. Use wgpu's queue for Skia too so sampling and reuse are ordered.
+#[cfg(feature = "metal-wgpu")]
+async fn shared_metal_queue() -> Option<(fframes::SharedGpu, metal_rs::CommandQueue)> {
+    use foreign_types_shared::ForeignTypeRef;
+
+    let mut opts = wgpu::InstanceDescriptor::new_without_display_handle();
+    opts.backends = wgpu::Backends::METAL;
+    let instance = wgpu::Instance::new(opts);
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        })
+        .await
+        .ok()?;
+    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor::default())
+        .await
+        .ok()?;
+    let metal_queue = {
+        // SAFETY: The HAL guard keeps the MTLCommandQueue alive. to_owned
+        // retains it before the guard is released, without taking wgpu's ref.
+        let hal = unsafe { queue.as_hal::<wgpu::hal::api::Metal>() }?;
+        let ptr = std::ptr::from_ref(hal.as_raw()).cast_mut().cast();
+        unsafe { metal_rs::CommandQueueRef::from_ptr(ptr) }.to_owned()
+    };
+    let shared = fframes::SharedGpu::new(device, queue, std::sync::Arc::default());
+    Some((shared, metal_queue))
+}
+
+#[cfg(feature = "metal-wgpu")]
+impl Drop for SkiaMetalCtx {
+    fn drop(&mut self) {
+        if let Some(gpu) = &self.shared_gpu {
+            fframes::release_wgpu_layers(gpu);
+        }
     }
 }
 
@@ -199,6 +258,11 @@ impl SkiaMetalCtx {
 impl SkiaBackend for SkiaMetalCtx {
     fn metal_backend(&self) -> Option<&Self> {
         Some(self)
+    }
+
+    #[cfg(feature = "metal-wgpu")]
+    fn shared_gpu(&self) -> Option<&fframes::SharedGpu> {
+        self.shared_gpu.as_ref()
     }
 
     #[cfg(target_os = "macos")]

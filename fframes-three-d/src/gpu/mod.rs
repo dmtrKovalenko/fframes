@@ -1,8 +1,8 @@
 //! The GPU renderer (feature `gpu`). It draws the same scenes, materials and lights as the
 //! software rasterizer, with wgpu on Vulkan, Metal or DX12.
 //!
-//! The rendering backend can share its GPU (`fframes::shared_gpu`). The Skia Vulkan backend
-//! does this with its `wgpu` feature. Then a frame renders on that device into a texture.
+//! The rendering backend can share its GPU (`fframes::shared_gpu`). Enable Skia's
+//! `metal-wgpu` or `wgpu` feature to render into a texture on its Metal or Vulkan device.
 //! The backend samples this texture in place (`fframes::wgpu_layer`). The renderer reads
 //! nothing back. The frame stays on the GPU through Skia to the encoder. Without a shared
 //! GPU, frames render on a device of their own. Then the renderer reads the pixels back.

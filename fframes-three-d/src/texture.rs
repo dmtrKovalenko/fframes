@@ -109,11 +109,10 @@ impl Texture {
     /// rendered frame of another video, an svgr tree from `ctx.render_svgr`, or a 3D render.
     /// Use a new texture for each frame of a video, so a screen in the scene plays it.
     ///
-    /// The texture makes its mipmap levels on the CPU, once for each image: a texture of
-    /// the same image again (a static svgr tree, a media file) reuses them. Resize large
-    /// video frames first (`into_resized_image`). An image that stays on the GPU (an svgr
-    /// image or a 3D render on the Skia Vulkan backend with the `wgpu` feature) gets its
-    /// levels on the GPU with the `gpu` feature and does not leave the GPU.
+    /// Textures of the same image reuse its mipmap levels. With the `gpu`
+    /// feature, a layer on a shared Metal or Vulkan device gets its levels
+    /// on that GPU. Other images get their levels on the CPU. Resize large
+    /// video frames first (`into_resized_image`).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn from_image(image: &fframes_media::ImageData<'_>) -> Self {
         let source = &image.image;

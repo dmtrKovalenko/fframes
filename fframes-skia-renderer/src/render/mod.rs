@@ -15,7 +15,7 @@ mod image;
 mod occlusion;
 mod resources;
 mod shader;
-#[cfg(feature = "wgpu")]
+#[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
 pub(crate) mod wgpu_layer;
 
 pub use shader::compile_shader;
@@ -164,7 +164,7 @@ pub struct RenderCache {
     static_has_filters: AHashMap<u64, bool>,
     /// The `fframes::SharedGpu` the context of this cache draws on: wgpu layers rendered
     /// there are sampled in place, all others are read back.
-    #[cfg_attr(not(feature = "wgpu"), allow(dead_code))]
+    #[cfg_attr(not(any(feature = "wgpu", feature = "metal-wgpu")), allow(dead_code))]
     shared_gpu: Option<u64>,
     /// Defer the first failure until the tree traversal has balanced its canvas saves.
     video_error: Option<fframes::media::FFramesMediaError>,
@@ -1296,7 +1296,7 @@ fn render_raster_image(
         return;
     }
 
-    #[cfg(feature = "wgpu")]
+    #[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
     if let Some(layer) = fframes::resolve_wgpu_layer(img) {
         if let Some(image) = wgpu_layer::image(&layer, canvas, cache.shared_gpu) {
             draw_raster_image(&image, None, view_box, rendering_mode, canvas, alpha, None);
