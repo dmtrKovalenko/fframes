@@ -903,7 +903,11 @@ impl StudioLayout {
         state: &ControlsState,
         review: &Review,
     ) {
-        const TIP: &str = "Right-click to comment";
+        let tip = if self.transport.width() < 480. {
+            "C to comment"
+        } else {
+            "C or right-click to comment"
+        };
         let canvas = ui.canvas;
         ui.fill(self.transport, TOOLBAR);
         let hover = state.motion.hover(Control::ResizeTimeline);
@@ -964,9 +968,9 @@ impl StudioLayout {
         let frame_y = if compact { center + 10. } else { center };
         let show_total = frame_x + 42. + 2. * frame_width < left + room;
         if tip_under_clock {
-            let size = 12. * (room / frame_font.measure_str(TIP, None).0).min(1.);
+            let size = 12. * (room / frame_font.measure_str(tip, None).0).min(1.);
             canvas.draw_str(
-                TIP,
+                tip,
                 (left, center + 14.),
                 &frame_font.with_size(size).unwrap(),
                 &Ink::paint(QUIET),
@@ -1007,7 +1011,7 @@ impl StudioLayout {
             };
             let backend = if state.cpu { "CPU" } else { "GPU" };
             let status = if show_tip {
-                TIP.to_owned()
+                tip.to_owned()
             } else {
                 format!("{backend}   {fps}")
             };

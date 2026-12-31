@@ -5,7 +5,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{CursorIcon, Fullscreen, Window, WindowId};
 
 use crate::controls::{Control, ControlsState};
@@ -149,6 +149,8 @@ pub(crate) struct App<'s> {
     hovered: Option<Control>,
     /// The button under a held pointer.
     pressed: Option<Control>,
+    /// Ignore the key that opened a draft until release so repeats cannot type into it.
+    comment_key: Option<PhysicalKey>,
     drag: Option<Control>,
     scene_press_axis: f32,
     divider: TimelineDivider,
@@ -216,6 +218,7 @@ impl<'s> App<'s> {
             last_pointer_activity: now,
             hovered: None,
             pressed: None,
+            comment_key: None,
             drag: None,
             scene_press_axis: 0.,
             divider: TimelineDivider::default(),
@@ -401,6 +404,10 @@ impl<'s> App<'s> {
     }
 
     fn review_action(&mut self, action: Action) {
+        self.review_action_at(action, self.pointer());
+    }
+
+    fn review_action_at(&mut self, action: Action, anchor: Point) {
         let editing = self.review.editing();
         match action {
             Action::New => {
@@ -415,7 +422,7 @@ impl<'s> App<'s> {
                     self.config.video_size,
                     frame,
                     &self.config.studio.index,
-                    self.pointer(),
+                    anchor,
                 );
             }
             Action::View(index) => {
@@ -505,6 +512,7 @@ impl<'s> App<'s> {
                 let tenth = i64::from(digit.as_bytes()[0] - b'0');
                 self.seek_to_frame(self.config.duration_in_frames as i64 * tenth / 10);
             }
+            Key::Character("c" | "C") if !event.repeat => self.comment_shortcut(event.physical_key),
             _ => {}
         }
     }
@@ -779,6 +787,21 @@ impl<'s> App<'s> {
         }
     }
 
+    fn comment_shortcut(&mut self, key: PhysicalKey) {
+        if self.drag.is_some() || self.pressed.is_some() {
+            return;
+        }
+        if self.modifiers.is_empty() && self.presented.is_some() && !self.review.picture.is_empty()
+        {
+            self.comment_key = Some(key);
+            self.review_action_at(Action::New, self.review.picture.center());
+        } else if self.modifiers == ModifiersState::SHIFT
+            && let Some(index) = self.review.sent_count().checked_sub(1)
+        {
+            self.review_action(Action::View(index));
+        }
+    }
+
     fn on_right_pressed(&mut self) {
         let point = self.pointer();
         if self.drag == Some(Control::ResizeTimeline)
@@ -1034,6 +1057,16 @@ impl ApplicationHandler<FrameReady> for App<'_> {
                     self.fail(event_loop, err);
                 }
             }
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } if self.comment_key == Some(event.physical_key)
+                || (is_synthetic
+                    && matches!(event.logical_key.as_ref(), Key::Character("c" | "C"))) =>
+            {
+                self.comment_key = event.state.is_pressed().then_some(event.physical_key);
+            }
             WindowEvent::ModifiersChanged(mods) => self.modifiers = mods.state(),
             WindowEvent::Ime(event) if self.review.editing() => {
                 match event {
@@ -1079,6 +1112,7 @@ impl ApplicationHandler<FrameReady> for App<'_> {
                     self.review_action(action);
                 }
                 self.needs_redraw = true;
+                self.comment_key = None;
                 self.modifiers = ModifiersState::default();
             }
             WindowEvent::CursorLeft { .. } => {
@@ -1210,6 +1244,89 @@ mod tests {
         app.set_studio(true);
         assert!(app.intent().studio);
         assert!(!app.intent().dock);
+    }
+
+    #[test]
+    fn keyboard_comment_pins_the_presented_picture_center_without_a_pointer() {
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        let key = PhysicalKey::Code(winit::keyboard::KeyCode::KeyC);
+        app.seek_to(52, true);
+        app.comment_shortcut(key);
+        assert!(!app.review.is_open());
+        assert!(app.clock.is_playing());
+
+        app.presented = Some(37);
+        app.review.picture =
+            fframes_skia_renderer::skia_safe::Rect::from_xywh(60., 35., 480., 270.);
+        app.comment_shortcut(key);
+        assert!(app.review.editing());
+        assert!(!app.clock.is_playing());
+        assert_eq!(app.clock.position(), 37);
+        assert_eq!(app.comment_key, Some(key));
+        app.review.commit("Check the cut");
+        let mut line = Vec::new();
+        app.review.send(&mut line);
+        let note: serde_json::Value = serde_json::from_slice(&line).unwrap();
+        assert_eq!(note["frame"], 37);
+        assert_eq!(note["anchor"], serde_json::json!([960, 540]));
+        assert_eq!(note["annotations"], serde_json::json!([]));
+        assert!(note.get("image_path").is_none());
+    }
+
+    #[test]
+    fn shift_c_opens_the_latest_submission_and_arrows_browse_in_order() {
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        let key = PhysicalKey::Code(winit::keyboard::KeyCode::KeyC);
+        app.review.picture = fframes_skia_renderer::skia_safe::Rect::from_wh(640., 360.);
+        app.presented = Some(80);
+        app.modifiers = ModifiersState::SHIFT;
+        app.comment_shortcut(key);
+        assert!(!app.review.is_open());
+        for frame in [80, 12] {
+            app.presented = Some(frame);
+            app.review_action(Action::New);
+            app.review.commit("Check timing");
+            app.review.send(std::io::sink());
+        }
+        app.seek_to(40, true);
+        for modifier in [
+            ModifiersState::CONTROL,
+            ModifiersState::SUPER,
+            ModifiersState::ALT,
+        ] {
+            app.modifiers = modifier | ModifiersState::SHIFT;
+            app.comment_shortcut(key);
+            assert!(!app.review.is_open());
+            assert!(app.clock.is_playing());
+        }
+        app.modifiers = ModifiersState::SHIFT;
+        app.comment_shortcut(key);
+        assert!(app.review.is_open() && !app.review.editing());
+        assert!(!app.clock.is_playing());
+        assert_eq!(app.clock.position(), 12);
+        for (arrow, frame) in [(NamedKey::ArrowLeft, 80), (NamedKey::ArrowRight, 12)] {
+            let action = app
+                .review
+                .key(Key::Named(arrow), None, ModifiersState::empty())
+                .unwrap();
+            app.review_action(action);
+            assert_eq!(app.clock.position(), frame);
+        }
+
+        // Space can arrive before the picture for the selected note.
+        let tree = fframes::usvgr::Tree::from_str(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>"#,
+            &fframes::usvgr::Options::default(),
+            &fframes::usvgr::fontdb::Database::new(),
+        )
+        .unwrap();
+        app.current = Some((40, tree));
+        app.review_action(Action::Close);
+        app.toggle_play();
+        assert!(app.clock.is_playing());
+        assert_eq!(app.clock.anchor_position, 12.);
     }
 
     #[test]

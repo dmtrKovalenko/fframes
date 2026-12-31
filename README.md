@@ -359,15 +359,18 @@ the start of the displayed line and `Ctrl+U` deletes to the previous line break.
 Use `Shift+Enter` or `Option+Enter` for a new line. Press `Enter`
 or click the arrow to send. The picture stays paused. Press `Esc` to discard a draft.
 
-The JSON field `anchor` holds the original right-click position as `[x, y]` in video
-pixels. Drawing and undoing marks leave the anchor in place.
+With the comment panel closed, press `C` to pause and comment at the picture center.
+The JSON field `anchor` holds that center or the original right-click position as
+`[x, y]` in video pixels. Drawing and undoing marks leave the anchor in place.
 
 During playback and scrubbing, comments and their marks fade in and out within five
 seconds on either side of the annotated frame. The window ends at scene boundaries.
 A comment made during a crossfade appears only while both scenes overlap. Click a
 comment card or an orange timeline marker to open the full note and jump to its frame.
-The left and right arrow keys browse sent comments, including multiple comments on
-the same frame. Press `Space` to resume playback.
+With the panel closed, press `Shift+C` to open the latest comment. The left and right
+arrow keys browse comments in submission order, including multiple comments on the
+same frame. Use the up and down arrows to scroll within a long comment. Press `Esc`
+to close a comment or `Space` to resume playback.
 
 In a terminal, each send shows the note and frame first, followed by the video,
 scene, timecode, pin and any annotated PNG. Set `NO_COLOR=1` for plain text. Pipe stdout or use
