@@ -12,6 +12,10 @@ build = "build.rs"
 name = "yuv420_conversion"
 harness = false
 
+[[bench]]
+name = "animation_sampling"
+harness = false
+
 [lib]
 doctest = false
 

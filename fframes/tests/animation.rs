@@ -434,6 +434,33 @@ fn nested_tweens_use_the_outer_end_and_resume_on_the_original_clock() {
 }
 
 #[test]
+fn a_loop_period_edit_does_not_move_the_last_keyframe_end() {
+    let mut animation = timeline!(
+        at -1.0 => 3.0, animate -10.0_f32 => 30.0, Easing::Linear,
+        at 0.5 => 1.0, animate 50.0 => 100.0, Easing::Linear,
+    );
+    animation.total_duration = 0.5;
+    animation.final_value = 77.0;
+    // Seek back from the hold, first into the outer tween and then the inner one.
+    for (index, expected) in [(12, 77.0), (8, 20.0), (3, 75.0)] {
+        assert_eq!(Frame::new(index, index, 4).animate(&animation), expected);
+    }
+    animation.total_duration = 4.0;
+    assert_eq!(Frame::new(13, 13, 4).animate_loop(&animation), 77.0);
+    assert_eq!(Frame::new(16, 16, 4).animate_loop(&animation), 0.0);
+}
+
+#[test]
+fn a_final_cut_preserves_the_hold_until_its_start() {
+    let animation = timeline!(
+        at 0.0 => 1.0, animate 0_i32 => 10, Easing::Linear,
+        at 3.0 => 3.0, animate 10 => 20, Easing::Linear,
+    );
+    assert_eq!(Frame::new(6, 6, 2).animate(&animation), 20);
+    assert_eq!(Frame::new(5, 5, 2).animate(&animation), 10);
+}
+
+#[test]
 fn negative_damping_is_undamped() {
     let undamped = SpringRuntime::new(1.0, 100.0, 0.0);
     for damping in [-0.0, -0.5, -20.0, -40.0] {

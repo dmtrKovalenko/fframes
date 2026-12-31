@@ -265,6 +265,9 @@ pub struct KeyFramesAnimation<T: Animatable + Copy + Default> {
     /// Interpolated endpoint of the last keyframe to finish.
     pub final_value: T,
     pub(crate) keyframes: Vec<Tween<T>>,
+    // The last start need not have the latest end. Keep it separate from
+    // total_duration, which callers can edit to change the loop period.
+    pub(crate) latest_end: f32,
     // Most animations never loop. Recover the source clock only on first use.
     loop_period: OnceLock<(f32, Option<Ratio<u32>>)>,
 }
@@ -279,6 +282,7 @@ impl<T: Animatable + Copy + Default> KeyFramesAnimation<T> {
 
             return KeyFramesAnimation {
                 keyframes: vec![],
+                latest_end: 0.0,
                 total_duration: 0.,
                 final_value: T::default(),
                 loop_period: OnceLock::new(),
@@ -352,6 +356,7 @@ impl<T: Animatable + Copy + Default> KeyFramesAnimation<T> {
 
         Self {
             keyframes,
+            latest_end: total_duration,
             total_duration: total_duration.max(0.0),
             final_value,
             loop_period: OnceLock::new(),

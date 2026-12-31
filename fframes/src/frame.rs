@@ -137,6 +137,10 @@ impl Frame {
         animation: &animation::KeyFramesAnimation<T>,
         second: f32,
     ) -> T {
+        // Once the entire track has ended, every range in the reverse scan would miss.
+        if second >= animation.latest_end {
+            return animation.final_value;
+        }
         let started = animation
             .keyframes
             .partition_point(|k| k.seconds_range.start <= second);
