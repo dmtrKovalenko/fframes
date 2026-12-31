@@ -1,0 +1,88 @@
+use fframes_three_d::*;
+
+#[test]
+fn two_insets_track_the_same_nested_mesh() {
+    let mut scene = Scene::new();
+    let parent = scene.add(Node::group().at(0.1, 0.2, 0.0).rotate_z(0.4).scaled(1.2));
+    let local = vec3(0.25, -0.125, 0.0);
+    let mesh = scene.add_to(
+        parent,
+        Node::mesh(
+            Geometry::plane(0.4, 0.25).translate(local.x, local.y, local.z),
+            Material::unlit(Rgb::WHITE),
+        )
+        .at(0.35, -0.1, 0.0),
+    );
+    let anchor = scene.local_to_world(mesh, local);
+    // Both 120x80 images are displayed at half size in different parts of the SVG.
+    let renderer = Renderer::new(120, 80).cpu();
+    for (mut camera, origin) in [
+        (Camera::perspective(32.0).roll(0.4), vec2(12.0, 20.0)),
+        (Camera::orthographic(3.0).roll(-0.33), vec2(102.0, 50.0)),
+    ] {
+        camera.shift = vec2(0.1, -0.15);
+        let image = renderer.render_pixels(&scene, &camera);
+        let mut center = Vec2::ZERO;
+        let mut weight = 0.0;
+        for y in 0..image.height {
+            for x in 0..image.width {
+                let alpha = f32::from(image.get(x, y)[3]);
+                center += vec2(x as f32 + 0.5, y as f32 + 0.5) * alpha;
+                weight += alpha;
+            }
+        }
+        assert!(weight > 0.0);
+        let expected = origin + center / weight * 0.5;
+        let point = camera
+            .project_in_view(anchor, origin, vec2(60.0, 40.0))
+            .unwrap();
+        assert!(
+            point.truncate().distance(expected) < 0.1,
+            "{point} vs {expected}"
+        );
+        assert_eq!(point.z, 5.0);
+    }
+}
+
+#[test]
+fn only_the_inset_projection_clips_to_the_view() {
+    let size = vec2(160.0, 90.0);
+    let origin = vec2(40.0, 15.0);
+    for camera in [Camera::perspective(45.0), Camera::orthographic(2.0)] {
+        let camera = camera.clip(1.0, 8.0);
+        for point in [
+            -Vec3::X * 10.0,
+            Vec3::X * 10.0,
+            -Vec3::Y * 10.0,
+            Vec3::Y * 10.0,
+            Vec3::Z * 4.5,
+            -Vec3::Z * 5.0,
+        ] {
+            assert!(camera.project(point, size.x, size.y).is_some());
+            assert_eq!(camera.project_in_view(point, origin, size), None);
+        }
+        assert_eq!(camera.project_in_view(Vec3::Z * 6.0, origin, size), None);
+    }
+}
+
+#[test]
+fn orthographic_clip_planes_include_their_boundaries() {
+    // A negative near plane deliberately includes anchors behind the camera.
+    let camera = Camera::orthographic(2.0).clip(-2.0, 6.0);
+    let project = |point| camera.project_in_view(point, vec2(40.0, 15.0), vec2(160.0, 80.0));
+    assert_eq!(project(vec3(-2.0, 1.0, 7.0)), Some(vec3(40.0, 15.0, -2.0)));
+    assert_eq!(project(vec3(2.0, -1.0, -1.0)), Some(vec3(200.0, 95.0, 6.0)));
+    assert_eq!(project(Vec3::Z * 7.125), None);
+    assert_eq!(project(Vec3::Z * -1.125), None);
+}
+
+#[test]
+fn invalid_anchors_and_viewports_are_skipped() {
+    let camera = Camera::default();
+    let project = |point, origin, size| camera.project_in_view(point, origin, size);
+    for size in [Vec2::ZERO, vec2(5.0, -1.0), Vec2::INFINITY, Vec2::NAN] {
+        assert_eq!(project(Vec3::ZERO, Vec2::ZERO, size), None);
+    }
+    assert_eq!(project(Vec3::ZERO, Vec2::INFINITY, Vec2::ONE), None);
+    assert_eq!(project(Vec3::NAN, Vec2::ZERO, Vec2::ONE), None);
+}
