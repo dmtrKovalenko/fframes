@@ -73,7 +73,9 @@ impl Scene for Intro<'_> {
   a previous overlap.
 - `ctx.render_scenes(&frame)` in the video's `render_frame` renders the active scene(s).
 - `frame.index` / `frame.seconds()` are scene relative inside a scene; `frame.global_index`
-  is the video frame. `ctx.get_scene_info(&self.intro)` gives a scene's resolved range.
+  is the video frame. `frame.scene_info(ctx)` gives the resolved range and index of the scene
+  being rendered. `ctx.get_scene_info(&self.intro)` finds a scene by its address: for a scene
+  that is used twice, or a zero-sized one, it can give the info of another entry.
 - `ctx.current_video_size` is the output size (scaled by `--scale`); trees drawn at
   `WIDTH`x`HEIGHT` are scaled automatically.
 
