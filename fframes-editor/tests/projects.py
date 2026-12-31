@@ -1,9 +1,14 @@
-"""Exercise real Rust projects through the public browser SDK. Run with just e2e-web."""
+"""Exercise real Rust projects through the public browser SDK. Run with just e2e-web.
 
+Pass project names to check only those: python tests/projects.py hello-world shaders
+"""
+
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 from subprocess import check_output, run
+import sys
 from tempfile import TemporaryDirectory
 import tomllib
 from urllib.parse import urlsplit
@@ -27,26 +32,24 @@ projects = {
 
 def build(site):
     target = Path(os.getenv("CARGO_TARGET_DIR", root / "target")).resolve()
-    for name in (*projects, "beta"):
-        manifest = root / "examples" / name / "editor/editor-bridge/Cargo.toml"
-        crate = tomllib.loads(manifest.read_text())
-        lib = crate["lib"].get("name", crate["package"]["name"].replace("-", "_"))
-        run(
-            [
-                "cargo",
-                "build",
-                "--manifest-path",
-                manifest,
-                "--lib",
-                "--release",
-                "--target",
-                "wasm32-unknown-unknown",
-                "--target-dir",
-                target,
-            ],
-            cwd=root,
-            check=True,
+    names = (*projects, "beta")
+    crates = [
+        tomllib.loads(
+            (root / "examples" / name / "editor/editor-bridge/Cargo.toml").read_text()
         )
+        for name in names
+    ]
+    # One invocation compiles the shared dependencies and the bridges in parallel.
+    run(
+        ["cargo", "build", "--lib", "--release", "--target", "wasm32-unknown-unknown"]
+        + [arg for crate in crates for arg in ("-p", crate["package"]["name"])],
+        cwd=root,
+        env={**os.environ, "CARGO_TARGET_DIR": str(target)},
+        check=True,
+    )
+
+    def bind(name, crate):
+        lib = crate["lib"].get("name", crate["package"]["name"].replace("-", "_"))
         run(
             [
                 os.getenv("WASM_BINDGEN", "wasm-bindgen"),
@@ -60,6 +63,9 @@ def build(site):
             ],
             check=True,
         )
+
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(bind, names, crates))
     run(
         [
             "node_modules/.bin/esbuild",
@@ -114,6 +120,81 @@ def compare(reference, actual):
     # Different font rasterizers, preview resolution and lossy VP9 compression.
     assert error < 8, f"Mean absolute RGB difference from native is {error:.2f}/255"
     return round(error, 2)
+
+
+def compare_exact(reference, actual):
+    """Reject one wrong letter or a few pixels of layout. The mean alone passes a different heading."""
+    compare(reference, actual)
+
+    def cells(image):
+        # Averages of 24 px squares hide edges, chroma subsampling and subpixel offsets.
+        return [
+            sum(
+                image[3 * (320 * (y + dy) + x + dx) + channel]
+                for dy in range(4)
+                for dx in range(4)
+            )
+            / 16
+            for y in range(0, 180, 4)
+            for x in range(0, 320, 4)
+            for channel in range(3)
+        ]
+
+    wrong = sum(abs(x - y) > 24 for x, y in zip(cells(reference), cells(actual)))
+    assert wrong < 4, f"{wrong} areas differ from the native frame"
+
+
+def check_host(page, site):
+    """Edit parameters through <Player> and expect the native frames of the same inputs."""
+    edited = json.loads((root / "e2e/params/hello-world.json").read_text())
+    native = root / "e2e/snapshots/hello-world-edited"
+    page.set_default_timeout(10000)
+    page.evaluate("mountHost", fps)
+    picture = page.locator(".host .ff-preview > svg")
+    picture.get_by_text("Hello Renderer!").wait_for()
+    assert page.locator(".host").get_by_text("Loading").count() == 0
+
+    # Typing stays intact while every accepted edit returns through the host's state.
+    field = page.locator(".host .ff-project").get_by_role("textbox").first
+    field.fill("")
+    field.press_sequentially("Typed quickly")
+    page.wait_for_function("host.inputs.slug === 'Typed quickly'")
+    assert field.input_value() == "Typed quickly"
+    accent = "getComputedStyle(document.querySelector('.host .ff-studio')).getPropertyValue('--ff-orange')"
+    assert page.evaluate(accent) == "rgb(1, 2, 3)"
+
+    # An omitted field returns to its Rust default.
+    page.evaluate("host.setInputs({ size: 100 })")
+    picture.get_by_text("Hello Renderer!").wait_for()
+    assert page.evaluate("host.handle.current.getValues().size") == 100
+
+    def check_still():
+        page.wait_for_function("host.handle.current")
+        page.evaluate("host.handle.current.ready")
+        page.evaluate("host.handle.current.seek", 5 * fps)
+        page.wait_for_function(
+            "document.querySelector('.host #square')?.getAttribute('x') === '1013'"
+        )
+        picture.get_by_text("<Ben>").wait_for()
+        picture.screenshot(path=site / "host.png")
+        still = pixels(site / "host.png", aspect=16 / 9)
+        compare_exact(pixels(native / "5s.png"), still)
+
+    page.evaluate("inputs => host.setInputs(inputs)", edited)
+    check_still()
+    page.evaluate("host.setUi('none')")
+    page.locator(".host button").first.wait_for(state="detached")
+    check_still()
+    with page.expect_download(timeout=180000) as download:
+        page.evaluate("host.save()")
+    path = site / "edited.webm"
+    download.value.save_as(path)
+    for key, second in {"5s": 5, "20s": 20}.items():
+        compare_exact(pixels(native / f"{key}.png"), pixels(path, second))
+    assert page.evaluate("host.errors") == []
+    page.evaluate("host.close()")
+    page.set_default_timeout(30000)
+    print("hello-world with edited inputs passed in a React host")
 
 
 def verify(path, meta, duration):
@@ -209,7 +290,7 @@ def check(page, site, name, frames, duration):
     print(f"{name} passed, mean RGB error in WebM {exported}")
 
 
-def test(site):
+def test(site, selected):
     build(site)
     files = {"/" + str(f.relative_to(site)): f for f in site.rglob("*") if f.is_file()}
     beta = {
@@ -224,7 +305,13 @@ def test(site):
     with sync_playwright() as p:
         browser = p.chromium.launch(
             executable_path=os.getenv("CHROMIUM_PATH"),
-            args=["--enable-unsafe-swiftshader", "--mute-audio"],
+            # Headless Chromium has WebGL 2 on macOS only through Metal.
+            args=["--mute-audio"]
+            + (
+                ["--use-angle=metal"]
+                if sys.platform == "darwin"
+                else ["--enable-unsafe-swiftshader"]
+            ),
         )
         page = browser.new_page()
         errors = []
@@ -246,12 +333,15 @@ def test(site):
         )
         assert image.get_attribute("href") == url
         page.evaluate("closeProject()")
-        for name, (frames, duration) in projects.items():
+        for name in selected:
+            frames, duration = projects[name]
             check(page, site, name, frames, duration)
+            if name == "hello-world":
+                check_host(page, site)
             assert not errors, errors
         browser.close()
 
 
 if __name__ == "__main__":
     with TemporaryDirectory() as folder:
-        test(Path(folder))
+        test(Path(folder), sys.argv[1:] or list(projects))

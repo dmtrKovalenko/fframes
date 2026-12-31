@@ -49,6 +49,13 @@ export type {
   StudioOptions,
 } from "./Studio.js";
 
+export {
+  Player,
+  type ParameterizedPlayerProps,
+  type PlayerHandle,
+  type PlayerProps,
+} from "./react.js";
+
 const { mountedHosts, mountedBridges } = registry;
 
 /** @deprecated Only needed by bridges that request durations from JavaScript. */
@@ -461,6 +468,7 @@ function mountEditor<T extends object>(
         <StudioContext.Provider
           value={{
             mount,
+            ui: settings.ui ?? "studio",
             title: name,
             logo,
             embedded: !!host,

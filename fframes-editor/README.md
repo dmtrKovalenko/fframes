@@ -22,7 +22,9 @@ Install `@fframes/editor` and [build the project’s WASM bridge](#load-a-projec
 import { loadRenderer } from "@fframes/editor/renderer";
 import type { HelloWorldData } from "./renderer";
 
-const renderer = await loadRenderer<HelloWorldData>(import("./editor-bridge/pkg"));
+const renderer = await loadRenderer<HelloWorldData>(
+  import("./editor-bridge/pkg")
+);
 const mp4 = await renderer.render({ slug: "Ada!" });
 const webm = await renderer.render({ square: "#03b5b0" }, { format: "webm" });
 ```
@@ -37,7 +39,38 @@ Enable `params` on `fframes` and `fframes-editor-controller`. Derive `clap::Args
 
 ## Add a player
 
-Install `react@19` and `react-dom@19`. Call `renderEditor(renderer)` to fill `#root` with a player and controls generated from the Rust schema. To embed multiple players, give each a separate renderer and a container with a defined height. They can share an imported WASM module.
+Install `react@19` and `react-dom@19`. In a React app, render `<Player>`.
+
+```tsx
+import * as React from "react";
+import { Player, type ParameterOverrides } from "@fframes/editor";
+import { loadRenderer } from "@fframes/editor/renderer";
+import "@fframes/editor/dist/fframes-editor.css";
+
+// Once per page, outside the component. It stays usable after the player unmounts.
+const renderer = loadRenderer<HelloWorldData>(import("./editor-bridge/pkg"));
+
+export function VideoEditor() {
+  const [inputs, setInputs] = React.useState<
+    ParameterOverrides<HelloWorldData>
+  >({
+    slug: "Ada!",
+  });
+  return (
+    <Player
+      renderer={renderer}
+      values={inputs}
+      onChange={setInputs}
+      fallback="Loading…"
+      style={{ height: 600 }}
+    />
+  );
+}
+```
+
+`values` and event callbacks follow the props. Other options apply on mount, so change `key` to apply new ones. A `ref` receives the handle described below. With server rendering, create the renderer in the browser only.
+
+Without React in your app, or for full control over mounting, call `renderEditor(renderer)` to fill `#root` with a player and controls generated from the Rust schema. To embed multiple players, give each a separate renderer and a container with a defined height. They can share an imported WASM module.
 
 ```tsx
 import * as React from "react";
@@ -70,21 +103,53 @@ player.update({ size: 120 });
 const edited = await player.render();
 ```
 
-| Task | API |
-| --- | --- |
-| Edit | `update(patch)` merges fields. Pass `undefined` to restore a Rust default. An empty string is a value. |
-| Start from a preset | Pass its `values` object as `initialValues`. Selecting a preset replaces prior edits. `reset()` restores the initial inputs. |
-| Save edits | Persist accepted overrides from `onChange`. `getValues()` includes defaults and unvalidated edits. Invalid inputs keep the last valid preview and block rendering. |
-| Control playback | Call `play()`, `pause()` or `seek(frame)` after `ready`. Frames start at zero. While `buffering` is true, the previous picture may remain visible. |
-| Customize the panel | Use `ff-parameters` for built-in field styles. Set `logo` to a React element or `false`. Press `⌘B` to toggle the panel and `?` for shortcuts. |
-| Close the player | `await player.dispose()` cancels its jobs. A renderer you supplied stays usable. |
+| Task                | API                                                                                                                                                                |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Edit                | `update(patch)` merges fields. Pass `undefined` to restore a Rust default. An empty string is a value.                                                             |
+| Start from a preset | Pass its `values` object as `initialValues`. Selecting a preset replaces prior edits. `reset()` restores the initial inputs.                                       |
+| Save edits          | Persist accepted overrides from `onChange`. `getValues()` includes defaults and unvalidated edits. Invalid inputs keep the last valid preview and block rendering. |
+| Control playback    | Call `play()`, `pause()` or `seek(frame)` after `ready`. Frames start at zero. While `buffering` is true, the previous picture may remain visible.                 |
+| Customize the panel | Use `ff-parameters` for built-in field styles. Set `logo` to a React element or `false`. Press `⌘B` to toggle the panel and `?` for shortcuts.                     |
+| Close the player    | `await player.dispose()` cancels its jobs. A renderer you supplied stays usable.                                                                                   |
 
-See [player options and callbacks](src/Studio.tsx). To isolate styles and SVG IDs, mount in a shadow root and load the stylesheet there. With Vite you can import the CSS inline.
+See [player options and callbacks](src/Studio.tsx).
+
+### Match your product
+
+Set colors on the player's container or any ancestor. They apply live, so your own light and dark variables work as values.
+
+```css
+.video-editor {
+  --fframes-accent: var(--brand);
+  --fframes-on-accent: white;
+  --fframes-background: #101114;
+  --fframes-panel: #181a1f;
+  --fframes-border: #2b2e36;
+  --fframes-text: #f4f4f5;
+  --fframes-muted: #a1a1aa;
+  --fframes-hover: #ffffff14;
+}
+```
+
+For your own interface, pass `ui: "none"`. The player then shows only the picture, without buttons, panels or shortcuts. Drive it through the handle and follow it with `onFrame`, `onPlay` and `onPause`. `await player.ready` returns the size, frame rate and duration.
+
+```tsx
+const player = React.useRef<PlayerHandle<HelloWorldData>>(null);
+
+<Player ref={player} renderer={renderer} ui="none" onFrame={setFrame} style={{ aspectRatio: "16 / 9" }} />
+<button onClick={() => player.current?.play()}>Play</button>
+```
+
+### Isolate styles
+
+To isolate styles and SVG IDs, mount in a shadow root and load the stylesheet there. With Vite you can import the CSS inline.
 
 ```ts
 import css from "@fframes/editor/dist/fframes-editor.css?inline";
 
-const container = document.querySelector("#preview")!.attachShadow({ mode: "open" });
+const container = document
+  .querySelector("#preview")!
+  .attachShadow({ mode: "open" });
 const style = document.createElement("style");
 style.textContent = css;
 container.append(style);
@@ -121,8 +186,9 @@ import {
 import type { HelloWorldData } from "./renderer";
 
 const url = "/videos/hello/v1/index.js";
-const project: Promise<VideoModule<ParameterizedController>> =
-  import(/* @vite-ignore */ url);
+const project: Promise<VideoModule<ParameterizedController>> = import(
+  /* @vite-ignore */ url
+);
 const renderer = await loadRenderer<HelloWorldData>(project);
 ```
 
@@ -186,10 +252,11 @@ import CanvasKitInit from "canvaskit-wasm";
 import wasmUrl from "canvaskit-wasm/bin/canvaskit.wasm?url";
 
 const kit = await CanvasKitInit({ locateFile: () => wasmUrl });
-const video = await loadRenderer<{ title: string; speed: number; tint: string }>(
-  import("./editor-bridge/pkg"),
-  { shaders: skiaShaders(kit) }
-);
+const video = await loadRenderer<{
+  title: string;
+  speed: number;
+  tint: string;
+}>(import("./editor-bridge/pkg"), { shaders: skiaShaders(kit) });
 const mp4 = await video.render({ tint: "#007fff", speed: 1.5 });
 await video.dispose();
 ```
@@ -200,4 +267,4 @@ The [adapter](src/skia.ts) draws shader layers with Rust's frame timing and unif
 
 ## Verification
 
-Run `pnpm --dir fframes-editor test:types` and `pnpm --dir fframes-editor test:browser` after building. `just e2e-web` compares real WebM renders with native snapshots. Install the Rust WASM target, matching `wasm-bindgen-cli` from Cargo.lock, Python 3.11+, Playwright, Chromium, FFmpeg and ffprobe. Set `CHROMIUM_PATH` to choose a browser.
+Run `pnpm --dir fframes-editor test:types` and `pnpm --dir fframes-editor test:browser` after building. `just e2e-web` compares real WebM renders with native snapshots. It also edits Hello World through `<Player>` and expects the frames that `just e2e` renders natively from the [same inputs](../e2e/params/hello-world.json). Install the Rust WASM target, matching `wasm-bindgen-cli` from Cargo.lock, Python 3.11+, Playwright, Chromium, FFmpeg and ffprobe. Set `CHROMIUM_PATH` to choose a browser.

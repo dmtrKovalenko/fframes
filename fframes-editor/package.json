@@ -16,6 +16,7 @@
     "dist/*.js",
     "dist/*.css",
     "dist/fframes-editor.d.ts",
+    "dist/react.d.ts",
     "dist/renderer.d.ts",
     "dist/Studio.d.ts",
     "dist/skia.d.ts"

@@ -1,5 +1,7 @@
 // A single host application loads independently compiled video projects.
-import { loadRenderer, renderEditor } from "@fframes/editor";
+import * as React from "react";
+import { createRoot } from "react-dom/client";
+import { loadRenderer, Player, renderEditor } from "@fframes/editor";
 import { skiaShaders } from "@fframes/editor/skia";
 import "@fframes/editor/dist/fframes-editor.css";
 import CanvasKitInit from "canvaskit-wasm";
@@ -128,4 +130,50 @@ window.renderProject = async () => {
   } finally {
     renderer.dispose();
   }
+};
+
+// A React application that keeps the inputs in its own state.
+window.mountHost = async fps => {
+  const url = "/hello-world/index.js";
+  const project = loadRenderer(import(url), { lockFps: fps });
+  const handle = React.createRef();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  function Host() {
+    const [inputs, setInputs] = React.useState({});
+    const [ui, setUi] = React.useState("studio");
+    Object.assign(window.host, { inputs, setInputs, setUi });
+    return React.createElement(Player, {
+      key: ui,
+      ref: handle,
+      renderer: project,
+      ui,
+      values: inputs,
+      onChange: setInputs,
+      onError: error => window.host.errors.push(error.message),
+      className: "host",
+      fallback: "Loading",
+      style: { height: 720, "--fframes-accent": "rgb(1, 2, 3)" },
+    });
+  }
+  window.host = {
+    errors: [],
+    handle,
+    async save() {
+      const blob = await handle.current.render({ format: "webm" });
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = "render.webm";
+      link.click();
+    },
+    async close() {
+      root.unmount();
+      await (await project).dispose();
+      host.remove();
+    },
+  };
+  root.render(
+    React.createElement(React.StrictMode, null, React.createElement(Host))
+  );
 };

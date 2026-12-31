@@ -90,6 +90,8 @@ export interface PlayerOptions<T extends object> {
   initialValues: T;
   /** Named variants shown above custom controls. Selecting one replaces all values. */
   presets?: readonly Preset<T>[];
+  /** Pass "none" to show just the picture and drive it with your own controls. Defaults to "studio". */
+  ui?: "studio" | "none";
   /** Left panel component. Omit to generate controls from the Rust parameter schema. */
   Controls?: React.ComponentType<ControlsProps<T>>;
   /** Show the left panel initially. Defaults to true for controls, parameters or presets. */
@@ -169,6 +171,7 @@ export type EditorOptions = MediaOptions &
 
 interface Studio {
   mount: HTMLElement;
+  ui: "studio" | "none";
   embedded: boolean;
   title: string;
   logo: PlayerOptions<object>["logo"];

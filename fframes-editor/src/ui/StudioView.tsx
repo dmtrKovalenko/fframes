@@ -17,6 +17,7 @@ import { clamp, packAudio, visibleScenes } from "./Timeline/time";
 import { ProjectPanel } from "./ProjectPanel";
 import { PlaybackTools } from "./PlaybackTools";
 import { useSize } from "./useSize";
+import type { VideoMeta } from "../renderer";
 import { Picture } from "./Picture";
 
 interface Props extends Playback {
@@ -77,7 +78,77 @@ function layout(
   return { panel, min, max, lane, rows, sidebar, vertical };
 }
 
+/** Validate host input and expose the transport to the player handle. */
+function useTransport(props: Props): Playback {
+  const { playback } = useStudio();
+  const { frame, playing, seek, play, pause, setLoop, setMuted } = props;
+  const transport: Playback = {
+    frame,
+    playing,
+    seek,
+    play,
+    pause,
+    setLoop,
+    setMuted,
+    setVolume: value => props.setVolume(volumePercent(value)),
+    setPlaybackRate: value => props.setPlaybackRate(playbackRate(value)),
+  };
+  React.useLayoutEffect(() => {
+    playback.current = transport;
+    return () => {
+      playback.current = null;
+    };
+  });
+  return transport;
+}
+
+/** Contain the frame in the surrounding .ff-preview size container. */
+function fitPicture(children: React.ReactNode, video: VideoMeta) {
+  if (!React.isValidElement<React.SVGProps<SVGSVGElement>>(children))
+    return children;
+  const ratio = video.width / video.height;
+  return React.cloneElement(children, {
+    viewBox: children.props.viewBox || `0 0 ${video.width} ${video.height}`,
+    style: {
+      backgroundColor: video.backgroundColor ?? "black",
+      ...children.props.style,
+      width: `min(100%, ${100 * ratio}cqh)`,
+      height: `min(100%, ${100 / ratio}cqw)`,
+    },
+  });
+}
+
+/** The picture alone. The host draws its own controls around it. */
+function PictureView(props: Props) {
+  const { video, onError } = useStudio();
+  const { pause } = useTransport(props);
+  return (
+    <div
+      className="ff-preview"
+      style={{ width: "100%", height: "100%", cursor: "auto" }}
+    >
+      <Picture
+        source={props.children}
+        onError={error => {
+          pause();
+          onError(error);
+        }}
+      >
+        {fitPicture(props.children, video)}
+      </Picture>
+    </div>
+  );
+}
+
 export function StudioView(props: Props) {
+  return useStudio().ui === "none" ? (
+    <PictureView {...props} />
+  ) : (
+    <FullStudio {...props} />
+  );
+}
+
+function FullStudio(props: Props) {
   const studio = useStudio();
   const { options, video } = studio;
   const scenes = visibleScenes(video);
@@ -122,24 +193,8 @@ export function StudioView(props: Props) {
     customHeight
   );
   const visible = timeline && height >= 218;
-  const transport: Playback = {
-    frame,
-    playing,
-    seek,
-    play,
-    pause,
-    setLoop,
-    setMuted,
-    setVolume: value => setVolume(volumePercent(value)),
-    setPlaybackRate: value => props.setPlaybackRate(playbackRate(value)),
-  };
+  const transport = useTransport(props);
 
-  React.useLayoutEffect(() => {
-    studio.playback.current = transport;
-    return () => {
-      studio.playback.current = null;
-    };
-  });
   React.useEffect(() => {
     function sync() {
       setFullscreen(isFullscreen());
@@ -334,20 +389,6 @@ export function StudioView(props: Props) {
     return () => window.removeEventListener("keydown", keydown);
   });
 
-  let picture = children;
-  if (React.isValidElement<React.SVGProps<SVGSVGElement>>(children)) {
-    const ratio = video.width / video.height;
-    picture = React.cloneElement(children, {
-      viewBox: children.props.viewBox || `0 0 ${video.width} ${video.height}`,
-      style: {
-        backgroundColor: video.backgroundColor ?? "black",
-        ...children.props.style,
-        width: `min(100%, ${100 * ratio}cqh)`,
-        height: `min(100%, ${100 / ratio}cqw)`,
-      },
-    });
-  }
-
   return (
     <div
       id={studio.embedded ? undefined : "fframes-editor"}
@@ -406,7 +447,7 @@ export function StudioView(props: Props) {
                   studio.onError(error);
                 }}
               >
-                {picture}
+                {fitPicture(children, video)}
               </Picture>
               {flash && (
                 <span className="ff-flash" key={flash}>

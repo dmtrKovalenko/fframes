@@ -1,12 +1,13 @@
-/* Match fframes-native-player/src/studio.rs. All selectors belong to the editor host. */
+/* Match fframes-native-player/src/studio.rs. All selectors belong to the editor host.
+   Hosts set the public --fframes-* colors on the container or any of its ancestors. */
 .ff-studio {
-  --ff-base: #17181c;
-  --ff-panel: #1f2025;
-  --ff-line: #37383f;
-  --ff-text: #f9f9fa;
-  --ff-quiet: #a8abb7;
-  --ff-orange: #ff7430;
-  --ff-hover: #ffffff12;
+  --ff-base: var(--fframes-background, #17181c);
+  --ff-panel: var(--fframes-panel, #1f2025);
+  --ff-line: var(--fframes-border, #37383f);
+  --ff-text: var(--fframes-text, #f9f9fa);
+  --ff-quiet: var(--fframes-muted, #a8abb7);
+  --ff-orange: var(--fframes-accent, #ff7430);
+  --ff-hover: var(--fframes-hover, #ffffff12);
   --ff-gutter: 56px;
   --ff-margin: 18px;
   width: 100%;
@@ -20,13 +21,13 @@
   isolation: isolate;
 }
 .ff-studio[data-theme="light"] {
-  --ff-base: #f5f6f8;
-  --ff-panel: white;
-  --ff-line: #d6d7df;
-  --ff-text: #17181c;
-  --ff-quiet: #626577;
-  --ff-hover: #00000010;
-  --ff-orange: #ce4b00;
+  --ff-base: var(--fframes-background, #f5f6f8);
+  --ff-panel: var(--fframes-panel, white);
+  --ff-line: var(--fframes-border, #d6d7df);
+  --ff-text: var(--fframes-text, #17181c);
+  --ff-quiet: var(--fframes-muted, #626577);
+  --ff-hover: var(--fframes-hover, #00000010);
+  --ff-orange: var(--fframes-accent, #ce4b00);
   color-scheme: light;
 }
 .ff-studio[data-embedded="true"] {

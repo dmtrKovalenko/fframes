@@ -6,10 +6,10 @@
 
 @theme {
   /* fframes orange ties the player and render actions together. */
-  --color-brand: #fb6a22;
-  --color-brand-hover: #e25507;
-  --color-brand-active: #c94a05;
-  --color-on-brand: #ffffff;
+  --color-brand: var(--fframes-accent, #fb6a22);
+  --color-brand-hover: var(--fframes-accent, #e25507);
+  --color-brand-active: var(--fframes-accent, #c94a05);
+  --color-on-brand: var(--fframes-on-accent, #ffffff);
 
   --animate-tooltip-in: tooltipIn 150ms var(--cubic-enter);
 

@@ -2,6 +2,7 @@
 import {
   createRenderer,
   loadRenderer,
+  type ParameterOverrides,
   type ParameterizedController,
   type ParameterizedRenderer,
   type ParameterValues,
@@ -12,6 +13,8 @@ import {
   type WasmController,
 } from "@fframes/editor/renderer";
 import {
+  Player,
+  type PlayerHandle,
   renderEditor,
   type ControlsProps,
   type ParameterizedPlayerOptions,
@@ -259,3 +262,22 @@ showSeconds(renderEditor(dictionary).getValues());
 const loadedTimer: typeof timer = await loadRenderer<Seconds, DurationInput>(
   videoModule
 );
+
+// The component takes the same options. A renderer promise can be passed as is.
+Player({
+  renderer: loadRenderer<Data>(videoModule),
+  values: { size: 12 },
+  onChange: overrides => overrides.title?.toUpperCase(),
+  ui: "none",
+  ref: handle => handle?.update({ title: undefined }),
+});
+declare const handle: { current: PlayerHandle<Data> | null };
+declare function setInputs(inputs: ParameterOverrides<Data>): void;
+Player({ renderer: rust, ref: handle, onChange: setInputs });
+Player({ renderer, values: defaults, style: { height: 400 } });
+// @ts-expect-error Plain projects need complete data.
+Player({ renderer, values: { size: 12 } });
+// @ts-expect-error Overrides keep the declared input types.
+Player({ renderer: rust, values: { size: "12" } });
+// @ts-expect-error The component owns its container.
+Player({ renderer: rust, container: document.body });
