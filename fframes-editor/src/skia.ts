@@ -137,13 +137,14 @@ function openSurface(kit: CanvasKit): ShaderRenderer & { lost(): boolean } {
           }
           const source = typeof url === "string" && images.get(url);
           if (!source) throw new Error("Missing shader image: " + name);
+          const sampler = layer.samplers?.find(([key]) => key === name)?.[1];
           const image = kit.MakeImageFromCanvasImageSource(source);
           try {
             inputs.push(
               image.makeShaderOptions(
-                kit.TileMode.Clamp,
-                kit.TileMode.Clamp,
-                kit.FilterMode.Linear,
+                kit.TileMode[sampler?.tile_x ?? "Clamp"],
+                kit.TileMode[sampler?.tile_y ?? "Clamp"],
+                kit.FilterMode[sampler?.filter ?? "Linear"],
                 kit.MipmapMode.None
               )
             );

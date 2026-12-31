@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 
 use fframes::usvgr::ahash::AHashMap;
-use fframes::{ShaderDraw, ShaderUniformValue, usvgr};
+use fframes::{ShaderDraw, ShaderFilter, ShaderTileMode, ShaderUniformValue, usvgr};
 use skia_safe::runtime_effect::{ChildPtr, ChildType, uniform};
-use skia_safe::{Canvas, Data, Paint, Rect, RuntimeEffect};
+use skia_safe::{Canvas, Data, FilterMode, Paint, Rect, RuntimeEffect, TileMode};
 
 use super::RenderCache;
 
@@ -154,6 +154,15 @@ fn pack_uniforms(
     data
 }
 
+fn tile_mode(mode: ShaderTileMode) -> TileMode {
+    match mode {
+        ShaderTileMode::Clamp => TileMode::Clamp,
+        ShaderTileMode::Repeat => TileMode::Repeat,
+        ShaderTileMode::Mirror => TileMode::Mirror,
+        ShaderTileMode::Decal => TileMode::Decal,
+    }
+}
+
 fn f32_bytes(values: &[f32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_ne_bytes()).collect()
 }
@@ -218,13 +227,15 @@ fn bind_children(
             None => None,
         };
         let image_shader = downloaded.as_ref().or(pixels).and_then(|pixels| {
+            let sampler = draw.shader.sampler(child.name());
+            let filter = match sampler.filter {
+                ShaderFilter::Linear => FilterMode::Linear,
+                ShaderFilter::Nearest => FilterMode::Nearest,
+            };
             cache.image(pixels).and_then(|image| {
                 image.image().to_shader(
-                    (skia_safe::TileMode::Clamp, skia_safe::TileMode::Clamp),
-                    skia_safe::SamplingOptions::new(
-                        skia_safe::FilterMode::Linear,
-                        skia_safe::MipmapMode::None,
-                    ),
+                    (tile_mode(sampler.tile_x), tile_mode(sampler.tile_y)),
+                    skia_safe::SamplingOptions::from(filter),
                     None,
                 )
             })

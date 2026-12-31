@@ -181,6 +181,66 @@ fn image_children_are_sampled() {
 }
 
 #[test]
+fn each_image_child_has_its_own_filter_and_tile_modes() {
+    use fframes::ShaderTileMode::{Clamp, Decal, Mirror, Repeat};
+    use fframes::{ShaderFilter, ShaderSampler};
+
+    let red = [255, 0, 0, 255];
+    let blue = [0, 0, 255, 255];
+    let green = [0, 255, 0, 255];
+    let yellow = [255, 255, 0, 255];
+    let image = fframes::rendered_image(2, 2, [red, blue, green, yellow].concat());
+    let sampler = |tile_x, tile_y| ShaderSampler {
+        filter: ShaderFilter::Nearest,
+        tile_x,
+        tile_y,
+    };
+    let shader = Shader::sksl(
+        "uniform shader photo, pattern, reflection, cutout;
+         half4 main(float2 p) {
+             float2 uv = float2(floor(p.x / 20.0) - 0.75, 0.5);
+             if (p.y < 20) return photo.eval(uv);
+             if (p.y < 40) return pattern.eval(uv);
+             if (p.y < 60) return reflection.eval(uv);
+             if (p.y < 80) return cutout.eval(uv);
+             return pattern.eval(uv + float2(0, 2));
+         }",
+    )
+    .with_sampler("pattern", sampler(Repeat, Clamp))
+    .with_sampler("reflection", sampler(Mirror, Mirror))
+    .with_sampler("cutout", sampler(Decal, Decal));
+    let layer = shader.draw(
+        &Frame::new(0, 0, 30),
+        ShaderUniforms::new()
+            .image("photo", &image)
+            .image("pattern", &image)
+            .image("reflection", &image)
+            .image("cutout", &image),
+    );
+    let mut canvas = Canvas::new();
+    canvas.render(fframes::svgr!(
+        <svg width="100" height="100">
+            <image href={layer.href()} width="100" height="100" />
+        </svg>
+    ));
+
+    // Sample x = -0.75, 0.25, 1.25, 2.25, 3.25. Decal reveals the white canvas.
+    let white = [255; 4];
+    let expected = [
+        [red, red, [64, 0, 191, 255], blue, blue],
+        [blue, red, blue, red, blue],
+        [red, red, blue, blue, red],
+        [white, red, blue, white, white],
+        [yellow, green, yellow, green, yellow],
+    ];
+    for (y, row) in (10..100).step_by(20).zip(expected) {
+        for (x, pixel) in (10..100).step_by(20).zip(row) {
+            assert_near(canvas.pixel(x, y), pixel);
+        }
+    }
+}
+
+#[test]
 fn backdrop_child_samples_what_is_painted_underneath() {
     // Reads the backdrop 50 units to the left, in the element's own coordinates.
     let shader = Shader::sksl(

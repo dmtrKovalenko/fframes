@@ -87,6 +87,40 @@ window.checkUniforms = () => {
       if (ctx.getImageData(0, 0, 1, 1).data[1] < 245)
         throw Error("WebGL context did not recover");
     }
+    // Bind one image twice. The first input clamps, the second repeats
+    // and picks a single pixel at a fractional position.
+    canvas.width = 2;
+    canvas.height = 1;
+    ctx.fillStyle = "red";
+    ctx.fillRect(0, 0, 1, 1);
+    ctx.fillStyle = "blue";
+    ctx.fillRect(1, 0, 1, 1);
+    const sampled = backend.draw(
+      {
+        ...draw,
+        shader: `uniform shader photo, pattern;
+          half4 main(float2 p) {
+            float2 uv = float2(2.75, 0.5);
+            return p.x < 1.0 ? photo.eval(uv) : pattern.eval(uv);
+          }`,
+        uniforms: [
+          ["photo", "source"],
+          ["pattern", "source"],
+        ],
+        samplers: [
+          ["pattern", { filter: "Nearest", tile_x: "Repeat", tile_y: "Clamp" }],
+        ],
+      },
+      2,
+      1,
+      1,
+      images
+    );
+    ctx.drawImage(sampled, 0, 0);
+    const pair = ctx.getImageData(0, 0, 2, 1).data;
+    const expected = [0, 0, 255, 255, 255, 0, 0, 255];
+    if (pair.some((v, i) => v !== expected[i]))
+      throw Error("Expected clamped blue and repeated red, got " + pair);
   } finally {
     backend.dispose();
   }
