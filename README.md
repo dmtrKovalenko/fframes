@@ -119,6 +119,12 @@ Select a poster to watch the video or a project name to browse the source.
 
 From the repository root, use `just preview podcast` for the native player or `just render podcast` to export. For projects with an `editor/editor-bridge` directory, `just run podcast` opens the web editor. Replace `podcast` with a project name below.
 
+Run `just preview-web` to open [Hello World](examples/hello-world/editor/main.tsx) in your browser.
+Use `just preview-web shaders` or `just preview-web arm` to try another project.
+Its [typed renderer](examples/hello-world/editor/renderer.ts) makes MP4 and WebM directly
+from the same [Rust parameters](examples/hello-world/README.md) as the CLI.
+The [web SDK guide](fframes-editor/README.md) covers generated forms, custom controls, presets and streaming.
+
 <!-- Keep previews stacked so the gallery fits narrow screens on GitHub. -->
 
 ### Motion and launch videos

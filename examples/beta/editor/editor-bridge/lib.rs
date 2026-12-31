@@ -21,17 +21,17 @@ pub fn create_wasm_bridge() -> WasmBridge {
 
     WasmBridge::new(BetaVideo {
         iphone_scene: IphoneScene {
-            hours: 14,
+            hours: 12,
             minutes: 4,
         },
         beta_examples: BetaExamples {
             tiktok_video: Arc::new(GooseVideo {
                 media: &TIKTOK_MEDIA,
             }),
-            hello_world_video: Arc::new(HelloWorldVideo {
-                slug: "Hello, Beta!",
-                media: &HELLO_WORLD_MEDIA,
-            }),
+            hello_world_video: Arc::new(HelloWorldVideo::with_slug(
+                &HELLO_WORLD_MEDIA,
+                "Hello, Beta!",
+            )),
             marketing_video: Arc::new(MarketingVideo {
                 audio_track: "beta.mp3",
                 media: &MARKETING_MEDIA,

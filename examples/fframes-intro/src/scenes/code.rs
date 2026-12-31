@@ -108,7 +108,7 @@ impl Scene for CodeScene {
                     let x = CODE_X + (col + lead) as f32 * ADV;
                     if !part.is_empty() {
                         spans.push(fframes::svgr!(
-                            <text x={x} y={y} font-family={MONO} font-weight="500" font-size={CODE_SIZE} fill={*color}>{part}</text>
+                            <text x={x} y={y} font-family={MONO} font-weight="500" font-size={CODE_SIZE} fill={*color}>{Svgr::text(part)}</text>
                         ));
                     }
                 }

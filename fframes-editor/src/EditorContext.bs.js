@@ -4,11 +4,7 @@ import * as Curry from "rescript/lib/es6/curry.js";
 import * as React from "react";
 import * as Player from "./Player.bs.js";
 import * as Pervasives from "rescript/lib/es6/pervasives.js";
-import * as MediaLoader from "./services/mediaLoader.bs.js";
-import * as Webapi__Dom__Window from "bs-webapi/src/Webapi/Dom/Webapi__Dom__Window.bs.js";
-import * as Webapi__Dom__EventTarget from "bs-webapi/src/Webapi/Dom/Webapi__Dom__EventTarget.bs.js";
-
-var DocumentEvent = Webapi__Dom__EventTarget.Impl({});
+import * as Belt_MapString from "rescript/lib/es6/belt_MapString.js";
 
 var editorContext = React.createContext(undefined);
 
@@ -27,18 +23,8 @@ function MakeEditorContext(Wasm) {
   var PlayerObserver = Player.MakePlayer(Wasm);
   var EditorContext$MakeEditorContext = function (Props) {
     var children = Props.children;
-    React.useLayoutEffect((function () {
-            return Curry._1(MediaLoader.MediaLoaderObserver.subscribe, (function (state) {
-                          var player = Curry._1(PlayerObserver.get, undefined);
-                          if (state.allMediaLoaded && player.playState === /* CantPlay */3) {
-                            Curry._1(PlayerObserver.dispatch, /* AllowPlay */0);
-                            return Curry._1(PlayerObserver.dispatch, {
-                                        TAG: /* NewFrame */1,
-                                        _0: player.frame
-                                      });
-                          }
-                          
-                        }));
+    React.useEffect((function () {
+            return PlayerObserver.AudioRuntime.dispose;
           }), []);
     var usePlayer = function (param) {
       return [
@@ -48,9 +34,8 @@ function MakeEditorContext(Wasm) {
     };
     return React.createElement(providerElement, {
                 value: {
-                  wasmController: Wasm.controller,
-                  videoMeta: Wasm.videoMeta,
                   options: Wasm.options,
+                  media: Wasm.media,
                   usePlayer: usePlayer
                 },
                 children: children
@@ -62,27 +47,21 @@ function MakeEditorContext(Wasm) {
         };
 }
 
-function makeEditorContextComponent(wasmController, videoMeta, options) {
+function makeEditorContextComponent(renderFrame, videoMeta, options, entries, notify, onError) {
+  var media = Belt_MapString.fromArray(entries);
   var Wasm = {
     videoMeta: videoMeta,
-    controller: wasmController,
-    options: options
+    renderFrame: renderFrame,
+    options: options,
+    media: media,
+    notify: notify,
+    onError: onError
   };
   var PlayerObserver = Player.MakePlayer(Wasm);
   var EditorContext$MakeEditorContext = function (Props) {
     var children = Props.children;
-    React.useLayoutEffect((function () {
-            return Curry._1(MediaLoader.MediaLoaderObserver.subscribe, (function (state) {
-                          var player = Curry._1(PlayerObserver.get, undefined);
-                          if (state.allMediaLoaded && player.playState === /* CantPlay */3) {
-                            Curry._1(PlayerObserver.dispatch, /* AllowPlay */0);
-                            return Curry._1(PlayerObserver.dispatch, {
-                                        TAG: /* NewFrame */1,
-                                        _0: player.frame
-                                      });
-                          }
-                          
-                        }));
+    React.useEffect((function () {
+            return PlayerObserver.AudioRuntime.dispose;
           }), []);
     var usePlayer = function (param) {
       return [
@@ -92,9 +71,8 @@ function makeEditorContextComponent(wasmController, videoMeta, options) {
     };
     return React.createElement(providerElement, {
                 value: {
-                  wasmController: wasmController,
-                  videoMeta: videoMeta,
                   options: options,
+                  media: media,
                   usePlayer: usePlayer
                 },
                 children: children
@@ -108,7 +86,6 @@ function makeEditorContextComponent(wasmController, videoMeta, options) {
 }
 
 export {
-  DocumentEvent ,
   editorContext ,
   providerElement ,
   useEditorContext ,
@@ -116,4 +93,4 @@ export {
   makeEditorContextComponent ,
   
 }
-/* DocumentEvent Not a pure module */
+/* editorContext Not a pure module */

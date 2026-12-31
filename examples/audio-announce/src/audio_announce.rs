@@ -127,6 +127,7 @@ impl Video for AudioAnnounce<'_> {
                     <image
                      filter="url(#glow)"
                      id="avatar"
+                     preserveAspectRatio="none"
                      x={AVATAR_X}
                      y={AVATAR_Y}
                      width={AVATAR_SIZE}
