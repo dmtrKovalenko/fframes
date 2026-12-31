@@ -8,7 +8,7 @@ pub use crate::ffmpeg_action;
 use crate::{AudioTimelineSamples, FFramesContext, ResolvedAudioMap};
 use crate::{RenderOptions, ffmpeg_sys_fframes::*};
 use std::{
-    ffi::{CStr, CString},
+    ffi::CString,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -191,6 +191,8 @@ unsafe fn allocate_output(
 // WebM can reject a codec after writing part of its header. Its query uses the
 // same codec table. Other muxers can accept codecs that their query rejects.
 unsafe fn check_webm_codecs(encoder: &Encoder) -> RenderEncodingResult<()> {
+    use std::ffi::CStr;
+
     unsafe {
         let oc = &*encoder.oc;
         let name = (*oc.oformat).name;
