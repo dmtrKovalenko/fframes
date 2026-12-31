@@ -323,8 +323,6 @@ impl<'a> AudioTrack<'a> {
         self
     }
 
-    /// Pan from hard left (`-1.0`) to hard right (`1.0`). At either end the opposite
-    /// channel is silent.
     pub fn pan(mut self, pan: f32) -> Self {
         self.mix.pan = pan.clamp(-1., 1.);
         self
