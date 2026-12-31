@@ -45,6 +45,8 @@ pub enum Diagnostic {
     MissingFont { message: String },
     /// None of the loaded fonts has a glyph for a character, it is not drawn.
     MissingGlyph { message: String },
+    /// A shape has a size of zero, it is not drawn (fine while it grows or shrinks).
+    EmptyShape { message: String },
     /// Any other warning of the SVG converter.
     RendererWarning { message: String },
     /// Text is partially outside the canvas, it is cut off in the video.
@@ -80,7 +82,7 @@ impl Diagnostic {
             | Diagnostic::TextClipped { .. }
             | Diagnostic::EmptyFrame
             | Diagnostic::RendererWarning { .. } => Severity::Warning,
-            Diagnostic::TextOffCanvas { .. } => Severity::Info,
+            Diagnostic::TextOffCanvas { .. } | Diagnostic::EmptyShape { .. } => Severity::Info,
         }
     }
 }
@@ -99,6 +101,7 @@ impl std::fmt::Display for Diagnostic {
             Diagnostic::MissingFont { message }
             | Diagnostic::CaptionError { message }
             | Diagnostic::MissingGlyph { message }
+            | Diagnostic::EmptyShape { message }
             | Diagnostic::RendererWarning { message } => write!(f, "{message}"),
             Diagnostic::TextClipped { text, .. } => write!(
                 f,
@@ -181,6 +184,11 @@ fn from_renderer_warning(message: String) -> Diagnostic {
         Diagnostic::MissingFont { message }
     } else if message.starts_with("No fonts with a") {
         Diagnostic::MissingGlyph { message }
+    } else if ["r", "rx", "ry", "width", "height"]
+        .iter()
+        .any(|size| message.ends_with(&format!("has an invalid '{size}' value. Skipped.")))
+    {
+        Diagnostic::EmptyShape { message }
     } else {
         Diagnostic::RendererWarning { message }
     }
@@ -367,6 +375,10 @@ mod tests {
         assert!(matches!(
             from_renderer_warning("No fonts with a x/U+78 character were found.".into()),
             Diagnostic::MissingGlyph { .. }
+        ));
+        assert!(matches!(
+            from_renderer_warning("Circle '' has an invalid 'r' value. Skipped.".into()),
+            Diagnostic::EmptyShape { .. }
         ));
     }
 

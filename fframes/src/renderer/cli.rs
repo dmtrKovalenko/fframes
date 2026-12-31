@@ -22,7 +22,7 @@ use super::{
     fframes_logger::FFramesLoggerVariant,
     sheet,
 };
-use crate::diagnostics::Severity;
+use crate::diagnostics::{Diagnostic, Severity};
 use crate::{AudioMixer, AudioTimelineSamples, AudioTimelineUnit, RenderOptions, Video};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
@@ -1415,7 +1415,7 @@ fn inspect<'a, 'm: 'a, V: Video>(
     frames.dedup();
 
     let mut findings: Vec<Finding> = Vec::new();
-    let glyphs = audit::GlyphBounds::default();
+    let glyphs = audit::GlyphOutlines::default();
     let mut audit = audit::Audit::default();
     previewer
         .inspect_with(
@@ -1434,6 +1434,10 @@ fn inspect<'a, 'm: 'a, V: Video>(
                     audit.check(snapshot, &report, cut, &mut findings);
                 }
                 for diagnostic in report.diagnostics {
+                    // the audit reports text that stays cut off
+                    if matches!(diagnostic.diagnostic, Diagnostic::TextClipped { .. }) {
+                        continue;
+                    }
                     if diagnostic.severity == Severity::Info && !args.info {
                         continue;
                     }

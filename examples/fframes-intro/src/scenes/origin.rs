@@ -223,7 +223,8 @@ fn history(lb: f32) -> Svgr<'static> {
             let dist = ((y - center_y) / 480.0).abs();
             let o = (1.0 - dist).clamp(0.0, 1.0).powf(1.5);
             let is_current = i as usize == current;
-            let msg: String = c.message.chars().filter(char::is_ascii).take(48).collect();
+            // ends before the year
+            let msg: String = c.message.chars().filter(char::is_ascii).take(31).collect();
             let text_color = if is_current { BONE } else { "#8f8a82" };
             fframes::svgr!(
                 <g opacity={o}>
@@ -241,7 +242,7 @@ fn history(lb: f32) -> Svgr<'static> {
 
     fframes::svgr!(
         <g opacity={enter * (1.0 - exit)} transform={format!("translate(0 {})", (1.0 - enter) * 80.0 - exit * 80.0)}>
-            <rect x="140" y={center_y - 34.0} width="1060" height="48" fill={ORANGE} fill-opacity="0.12" />
+            <rect x="140" y={center_y - 34.0} width="860" height="48" fill={ORANGE} fill-opacity="0.12" />
             <rect x="140" y={center_y - 34.0} width="4" height="48" fill={ORANGE} />
             {rows}
             <text x="1770" y="600" text-anchor="end" font-family={DISPLAY} font-size="300" letter-spacing="-10" fill={ORANGE}>{year}</text>

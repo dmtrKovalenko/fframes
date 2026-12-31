@@ -206,10 +206,12 @@ times with commas.
 | `audio render [RANGE] -o a.wav` | the mix as a WAV file |
 
 Run `F inspect Intro --json` to check each frame in a range. A repeated warning is one
-finding with the first frame's boxes in pixels. Low contrast is one finding per color pair.
-A solid rectangle that covers part of a word in the same color is reported too. Check flagged frames
-with `F frame TIME --ids`. Overlapping word boxes can be intentional. Contrast checks need
-opaque text on a solid background. They skip images, gradients and masked groups.
+finding with the first frame's boxes in pixels. Low contrast (below 3:1) is one finding per
+color pair. Look at every warning with `F frame TIME --ids` and fix it: a finding means that
+letters share painted pixels, a shape merges with a letter of its color, or text is cut off,
+in one place for 0.2 seconds or more. Slides, scrolling text, transitions, shadows, faded
+backdrops and tight lettering are not reported. Contrast checks need opaque text on a solid
+background. Content of clipped, masked, filtered and blended groups is not checked.
 
 Use stable SVG IDs to catch position jumps, sudden opacity changes and one-frame jitter.
 Motion checks reset at scene boundaries. Use `--pops` as well for objects that disappear
