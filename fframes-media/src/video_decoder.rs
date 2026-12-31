@@ -619,7 +619,23 @@ impl FFmpegFrameBuf {
         let source = downloaded.as_ref().map_or(self.latest_av_frame, |f| f.0);
         unsafe { scaler.convert(options, source, &mut pixels)? };
         if scaler.source_has_alpha {
-            premultiply_alpha(&mut pixels);
+            // FFmpeg 9.1 and later read it from the graphics mode of QuickTime files.
+            #[cfg(not(fframes_docsrs))]
+            let premultiplied =
+                unsafe { (*source).alpha_mode == AVAlphaMode::AVALPHA_MODE_PREMULTIPLIED };
+            // The FFmpeg headers of docs.rs are older than `alpha_mode`.
+            #[cfg(fframes_docsrs)]
+            let premultiplied = false;
+            if premultiplied {
+                // Scaling can leave a color above its alpha, which the renderer does not allow.
+                for [r, g, b, a] in pixels.as_chunks_mut::<4>().0 {
+                    *r = (*r).min(*a);
+                    *g = (*g).min(*a);
+                    *b = (*b).min(*a);
+                }
+            } else {
+                premultiply_alpha(&mut pixels);
+            }
         }
         let image = Arc::new(PreloadedImageData {
             id: encode_video_resource(&self.resource_name, pts),
