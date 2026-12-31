@@ -1,5 +1,8 @@
 use crate::{FFramesContext, Svgr, media::ImageData};
 
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "cpu_renderer"))]
+mod tests;
+
 impl FFramesContext<'_, '_> {
     /// Renders a moving SVG layer with motion blur. Use the result like an image
     /// from [`render_svgr`](Self::render_svgr), for example inside a sharp overlay.
@@ -11,8 +14,8 @@ impl FFramesContext<'_, '_> {
     /// the offset changes. The frame index, media playback and audio keep their
     /// original timing.
     ///
-    /// Like `render_svgr`, placing the image with `href` on native targets
-    /// requires the `compile-time-svgtree` feature.
+    /// Enable `compile-time-svgtree` to use `href` across native renderers.
+    /// See [`render_svgr`](Self::render_svgr) for backend-specific requirements.
     ///
     /// ```
     /// # pub use fframes::*;
