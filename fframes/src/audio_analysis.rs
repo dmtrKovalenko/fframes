@@ -209,6 +209,7 @@ impl LoudnessAnalysis {
     }
 
     /// Integrated (gated) loudness of a part of the signal in LUFS.
+    /// The range is rounded down to 100 ms hops.
     pub fn integrated(&self, samples: Range<usize>) -> f64 {
         let blocks = self.windows(self.hop_range(samples), 4);
         let absolute = 10f64.powf((-70. + 0.691) / 10.);
@@ -291,7 +292,7 @@ pub struct SectionLoudness {
     pub name: String,
     pub start_seconds: f64,
     pub end_seconds: f64,
-    /// Integrated loudness in LUFS, `null` for silence.
+    /// Integrated loudness in LUFS, `null` for silence or less than one 400 ms block.
     pub integrated_lufs: Option<f64>,
     pub true_peak_dbtp: Option<f64>,
 }
@@ -316,6 +317,7 @@ pub struct AudioReport {
 }
 
 /// Analyzes a stereo mix. `sections` are named sample ranges (usually the scenes).
+/// A section is measured on its own, the sound around it does not count.
 pub fn analyze_audio(
     left: &[f32],
     right: &[f32],
@@ -324,10 +326,8 @@ pub fn analyze_audio(
 ) -> AudioReport {
     let loudness = LoudnessAnalysis::new(left, right, sample_rate);
     let sample_peak = f64::from(left.iter().chain(right).fold(0f32, |m, s| m.max(s.abs())));
-    let peak_of = |range: Range<usize>| {
-        let range = range.start.min(left.len())..range.end.min(left.len());
-        true_peak(&left[range.clone()]).max(true_peak(&right[range]))
-    };
+    let peak_db =
+        |left: &[f32], right: &[f32]| finite(to_db(true_peak(left).max(true_peak(right))));
     let max = |values: Vec<f64>| values.into_iter().fold(f64::NEG_INFINITY, f64::max);
 
     AudioReport {
@@ -338,7 +338,7 @@ pub fn analyze_audio(
         max_momentary_lufs: finite(max(loudness.momentary())),
         max_short_term_lufs: finite(max(loudness.short_term())),
         sample_peak_dbfs: finite(to_db(sample_peak)),
-        true_peak_dbtp: finite(to_db(peak_of(0..left.len()))),
+        true_peak_dbtp: peak_db(left, right),
         clipped_samples: left.iter().chain(right).filter(|s| s.abs() > 1.).count(),
         silent_ranges: loudness
             .quiet_ranges(-60., 1.)
@@ -352,12 +352,18 @@ pub fn analyze_audio(
             .collect(),
         sections: sections
             .iter()
-            .map(|(name, range)| SectionLoudness {
-                name: name.clone(),
-                start_seconds: range.start as f64 / sample_rate as f64,
-                end_seconds: range.end as f64 / sample_rate as f64,
-                integrated_lufs: finite(loudness.integrated(range.clone())),
-                true_peak_dbtp: finite(to_db(peak_of(range.clone()))),
+            .map(|(name, range)| {
+                let end = range.end.min(left.len());
+                let start = range.start.min(end);
+                let (left, right) = (&left[start..end], &right[start..end]);
+                let loudness = LoudnessAnalysis::new(left, right, sample_rate);
+                SectionLoudness {
+                    name: name.clone(),
+                    start_seconds: range.start as f64 / sample_rate as f64,
+                    end_seconds: range.end as f64 / sample_rate as f64,
+                    integrated_lufs: finite(loudness.integrated(0..left.len())),
+                    true_peak_dbtp: peak_db(left, right),
+                }
             })
             .collect(),
     }
@@ -524,6 +530,25 @@ mod tests {
         );
         assert_eq!(report.silent_ranges.len(), 1);
         assert!(report.silent_ranges[0][0] < 0.1 && report.silent_ranges[0][1] > 2.9);
+        assert_eq!(report.sections[0].integrated_lufs, None);
+        assert!(report.sections[1].integrated_lufs.is_some());
+    }
+
+    #[test]
+    fn sections_do_not_hear_the_sound_around_them() {
+        let rate = 48000;
+        let frame = rate / 30;
+        let mut mix = sine(997., 0.5, 2. / 30., rate);
+        mix.resize(24 * frame, 0.);
+        mix.extend(sine(997., 0.5, 2. / 30., rate));
+        mix.resize(26 * frame, 0.);
+
+        // 400 ms scenes that start between the 100 ms hops of the mix.
+        let sections = [
+            ("silent".into(), 2 * frame..14 * frame),
+            ("tone at the end".into(), 14 * frame..26 * frame),
+        ];
+        let report = analyze_audio(&mix, &mix, rate, &sections);
         assert_eq!(report.sections[0].integrated_lufs, None);
         assert!(report.sections[1].integrated_lufs.is_some());
     }
