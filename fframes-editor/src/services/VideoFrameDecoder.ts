@@ -110,8 +110,13 @@ export class VideoFrameDecoder {
     if (!this.ticks) return Math.round(pts * 1e6) / 1e6;
     // Normalize on the source clock. Rounding project frames first can
     // turn an exact half tick into a value just below the FFmpeg boundary.
-    const ticks = (pts * this.ticks) / fps;
-    return Math.round(Math.round(ticks * 1e6) / 1e6);
+    const ticks = (pts / fps) * this.ticks;
+    // The same rounding as video_frame_tick in fframes-media.
+    const whole = Math.trunc(ticks);
+    const fraction = ticks - whole;
+    return Math.abs(fraction) >= 0.5 - 0.5e-6
+      ? whole + Math.sign(fraction)
+      : whole;
   }
 
   private async sample(pts: number, fps: number, slot: number) {

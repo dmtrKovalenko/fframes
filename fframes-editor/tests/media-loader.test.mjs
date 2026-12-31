@@ -9,6 +9,7 @@ const bundle = await build({
     contents: `
       export { createRenderer } from "./src/renderer";
       export { assets } from "./src/services/FrameRenderer";
+      export { VideoFrameDecoder } from "./src/services/VideoFrameDecoder";
     `,
     resolveDir: fileURLToPath(new URL("../", import.meta.url)),
   },
@@ -17,9 +18,22 @@ const bundle = await build({
   format: "esm",
   write: false,
 });
-const { createRenderer, assets } = await import(
+const { createRenderer, assets, VideoFrameDecoder } = await import(
   `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString("base64")}`
 );
+
+test("video seeks resolve to the same source tick as native playback", () => {
+  const decoder = new VideoFrameDecoder();
+  // The Rust editor bridge supplies positions in project frames.
+  for (const [seconds, ticks, expected] of [
+    [2 / 30, 10_000_000, 666_667],
+    [1.001 / 60, 90_000, 1502],
+    [288.2500000005, 1_000_000_000, 288_250_000_001],
+  ]) {
+    decoder.ticks = ticks;
+    assert.equal(decoder.frameKey(seconds * 30, 30), expected);
+  }
+});
 
 function bridge() {
   return {
@@ -191,4 +205,19 @@ test("slow shader frames advance and a seek discards only pending draws", t => {
   loads.get(600)();
   loads.get(601)();
   assert.equal(show(505), "502");
+});
+
+test("only a bridge with a mixer loads display-only audio", async t => {
+  for (const mixer of [false, true]) {
+    const controller = bridge();
+    const reads = [];
+    controller.get_static_audio_data_by_index = () => void reads.push("pcm");
+    controller.get_static_audio_waveform_by_index = () =>
+      void reads.push("waveform");
+    if (mixer) controller.create_audio_mixer = () => {};
+    const renderer = createRenderer(controller);
+    t.after(() => renderer.dispose());
+    await renderer.ready;
+    assert.deepEqual(reads, [mixer ? "waveform" : "pcm"]);
+  }
 });

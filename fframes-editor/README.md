@@ -265,6 +265,11 @@ await video.dispose();
 
 The [adapter](src/skia.ts) draws shader layers with Rust's frame timing and uniforms. Bind images or video with `ShaderUniforms::image`. Unbound inputs are transparent. Automatic `uBackdrop` sampling requires the native renderer.
 
+The adapter uses the same `Shader::with_sampler` settings as native Skia. Each image
+defaults to linear filtering and clamped edges. Use `ShaderFilter::Nearest` for pixel
+art or lookup tables. Set `tile_x` and `tile_y` independently to `Clamp`, `Repeat`,
+`Mirror` or `Decal` (transparent outside the image).
+
 [Arm](../examples/arm) and [SVG in 3D](../examples/svg-in-3d) use the Rust CPU rasterizer in browsers. Playback and thumbnails reduce detail. Pause for a sharper still. Renders use full resolution and shutter sampling.
 
 ## Verification

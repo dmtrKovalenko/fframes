@@ -129,6 +129,52 @@ fn silence_is_measured_from_the_video_that_is_shown() {
 }
 
 #[test]
+fn chapter_thumbnails_do_not_replace_the_video_or_shift_its_audio() {
+    let fixtures = Fixtures::new("thumbnails");
+    let path = fixtures.0.join("chapters.mov");
+    // The blue thumbnails are the default track and start half a second after the red video,
+    // together with the tone.
+    ffmpeg(
+        &[
+            &["-itsoffset", "0.5"][..],
+            &["-f", "lavfi", "-i", "color=blue:size=32x32:r=2:d=1"],
+            &["-f", "lavfi", "-i", "color=red:size=32x32:r=12:d=2"],
+            &["-itsoffset", "0.5"],
+            &["-f", "lavfi", "-i", "sine=sample_rate=48000:duration=1"],
+            &["-map", "0:v", "-map", "1:v", "-map", "2:a"],
+            &["-c:v:0", "mjpeg", "-fps_mode:v:0", "passthrough"],
+            &["-c:v:1", "libx264", "-bf:v:1", "0", "-c:a", "pcm_s16le"],
+            &["-disposition:v:0", "default", "-disposition:v:1", "0"],
+            &["-metadata:s:v:1", "timecode=00:00:00:00"],
+        ]
+        .concat(),
+        &path,
+    );
+    // The muxer can't write a chapter reference: turn the timecode reference into one to
+    // the thumbnails (track 1).
+    let mut mov = std::fs::read(&path).unwrap();
+    let timecode = b"tref\0\0\0\x0ctmcd\0\0\0\x04";
+    let start = mov
+        .windows(timecode.len())
+        .position(|bytes| bytes == timecode)
+        .expect("timecode track reference");
+    mov[start..start + timecode.len()].copy_from_slice(b"tref\0\0\0\x0cchap\0\0\0\x01");
+    std::fs::write(&path, mov).unwrap();
+
+    assert_eq!(FFmpegDecoder::probe_duration(&path).unwrap(), 2.0);
+    unsafe {
+        let mut decoder = FFmpegDecoder::new(&path, 12, 1).unwrap();
+        assert!(decoder.decode_up_to(0).unwrap());
+        let image = decoder
+            .get_raw_frame()
+            .convert_last_decoded_frame_into_svg_image(None)
+            .unwrap();
+        assert!(image.data[0] > 240 && image.data[2] < 10);
+    }
+    assert_tone_starts_at(&path, 0.5);
+}
+
+#[test]
 fn a_cover_image_adds_no_silence_to_a_music_file() {
     let fixtures = Fixtures::new("cover");
     let cover = fixtures.0.join("cover.png");

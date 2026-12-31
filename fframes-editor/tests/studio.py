@@ -199,6 +199,7 @@ with sync_playwright() as playwright:
     page.evaluate("other.player.dispose()")
     page.wait_for_function("other.released === 1 && clocks[1].state === 'closed'")
     page.evaluate("other.shadow.host.remove()")
+    page.evaluate("testStaticAudio()")
     page.evaluate("testMix()")
     page.evaluate("mix.player.play()")
     page.wait_for_function("mix.peak > 0.4")
@@ -406,6 +407,7 @@ with sync_playwright() as playwright:
     assert page.get_by_role("alert").count() == 0
     assert align.input_value() == "RIGHT"
     page.evaluate("parameterProject.dispose()")
+    page.evaluate("testWaveform()")
     page.evaluate("testEarlyAbort()")
     print(
         "Concurrent inputs, renderer reuse, reset and independent player disposal verified"
