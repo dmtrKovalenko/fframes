@@ -1,5 +1,4 @@
-use fframes::usvgr;
-use std::collections::HashMap;
+use fframes::usvgr::{self, ahash::AHashMap};
 
 struct Entry<T> {
     value: T,
@@ -9,8 +8,8 @@ struct Entry<T> {
 /// Two generations, each bounded by entry count and estimated bytes.
 /// Callers must check source equality on cache hits.
 pub(super) struct ResourceCache<T, const BUDGET: usize> {
-    current: HashMap<u64, Entry<T>>,
-    previous: HashMap<u64, Entry<T>>,
+    current: AHashMap<u64, Entry<T>>,
+    previous: AHashMap<u64, Entry<T>>,
     bytes: usize,
     capacity: usize,
     budget: usize,
@@ -19,8 +18,8 @@ pub(super) struct ResourceCache<T, const BUDGET: usize> {
 impl<T, const BUDGET: usize> Default for ResourceCache<T, BUDGET> {
     fn default() -> Self {
         Self {
-            current: HashMap::new(),
-            previous: HashMap::new(),
+            current: AHashMap::new(),
+            previous: AHashMap::new(),
             bytes: 0,
             capacity: usize::MAX,
             budget: BUDGET,

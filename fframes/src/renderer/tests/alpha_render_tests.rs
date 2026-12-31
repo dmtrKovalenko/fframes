@@ -170,7 +170,8 @@ fn joined_webm_preserves_alpha_and_the_frame_clock() {
     let path = CString::new(output.to_str().unwrap()).unwrap();
     let mut input = ptr::null_mut();
     unsafe {
-        let status = avformat_open_input(&mut input, path.as_ptr(), ptr::null(), ptr::null_mut());
+        let status =
+            avformat_open_input(&raw mut input, path.as_ptr(), ptr::null(), ptr::null_mut());
         assert_eq!(status, 0);
         assert!((*input).nb_streams > 0);
         let video = *(*input).streams;
@@ -189,7 +190,7 @@ fn joined_webm_preserves_alpha_and_the_frame_clock() {
             }
             av_packet_unref(packets.get());
         }
-        avformat_close_input(&mut input);
+        avformat_close_input(&raw mut input);
         assert!(has_alpha);
         assert_eq!(timestamps, [0, 1]);
     }
