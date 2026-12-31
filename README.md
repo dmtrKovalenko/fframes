@@ -349,8 +349,9 @@ Fullscreen keeps the timeline visible. In a window, press `Shift+T` to hide the 
 
 Right-click the picture to pause and comment, or hold the right button and drag to
 draw freehand. Release to type at the starting point. Drag with either button to add
-more strokes. Hold Shift while dragging for a rectangle. Click outside the input
-before typing to discard the draft and its marks.
+more strokes. Hold Shift while dragging for a rectangle. Switching windows cancels
+any drag in progress and keeps completed marks, even in a draft with no text.
+To discard the draft and its marks before typing, click outside the input in the preview.
 Use `Cmd/Ctrl+Z` to undo text edits and marks in order, and `Cmd/Ctrl+Shift+Z` to redo.
 On macOS, use Option with the arrow keys to move by word or paragraph and Command
 to move to the ends of lines or the draft. Hold Shift to select as you move.
