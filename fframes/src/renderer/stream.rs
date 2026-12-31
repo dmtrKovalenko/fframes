@@ -490,11 +490,36 @@ impl Stream {
         encoder_options: &EncoderOptions,
     ) -> RenderEncodingResult<Self> {
         unsafe {
+            let requested = encoder_options.codec;
             let (codec, st, mut context) = Self::prepare_stream_codec(
                 encoder_options.preferred_encoder,
-                (*(*oc).oformat).audio_codec,
+                requested.unwrap_or((*(*oc).oformat).audio_codec),
                 oc,
-            )?;
+            )
+            .map_err(|error| match (error, requested) {
+                (RenderEncodingError::CannotLocateCodec, Some(id)) => {
+                    RenderEncodingError::InvalidArgument(format!(
+                        "audio codec {id:?} (no encoder available)"
+                    ))
+                }
+                (error, _) => error,
+            })?;
+            if let Some(id) = requested
+                && (*codec).id != id
+            {
+                return Err(RenderEncodingError::InvalidArgument(format!(
+                    "audio encoder '{}' ({:?}) for codec {id:?}",
+                    encoder_name(codec),
+                    (*codec).id,
+                )));
+            }
+            if (*codec).type_ != AVMediaType::AVMEDIA_TYPE_AUDIO {
+                return Err(RenderEncodingError::InvalidArgument(format!(
+                    "audio encoder '{}' (media type {:?})",
+                    encoder_name(codec),
+                    (*codec).type_,
+                )));
+            }
             let c = context.0;
 
             let sample_rate = encoder_options.sample_rate as i32;
@@ -546,6 +571,14 @@ mod tests {
 
     #[test]
     fn make_audio_preserves_codec_tag_after_copying_context_parameters() {
+        let options = EncoderOptions {
+            tag: Some(0x6134_706d), // "mp4a"
+            ..Default::default()
+        };
+        assert_eq!(audio_parameters(&options).unwrap().1, 0x6134_706d);
+    }
+
+    fn audio_parameters(options: &EncoderOptions) -> RenderEncodingResult<(AVCodecID, u32)> {
         unsafe {
             let mut oc: *mut AVFormatContext = std::ptr::null_mut();
             let ret = avformat_alloc_output_context2(
@@ -556,16 +589,49 @@ mod tests {
             );
             assert!(ret >= 0 && !oc.is_null());
 
+            let result = Stream::make_audio(oc, options).map(|mut stream| {
+                let parameters = &*(*stream.st).codecpar;
+                let result = (parameters.codec_id, parameters.codec_tag);
+                stream.free();
+                result
+            });
+            avformat_free_context(oc);
+            result
+        }
+    }
+
+    #[test]
+    fn audio_codec_selection_uses_the_requested_codec_before_the_muxer_default() {
+        use AVCodecID::{AV_CODEC_ID_AAC, AV_CODEC_ID_PCM_F32LE};
+        let pcm = Some(AV_CODEC_ID_PCM_F32LE);
+        for (codec, preferred_encoder, expected) in [
+            (None, None, AV_CODEC_ID_AAC),
+            (None, Some("missing_encoder"), AV_CODEC_ID_AAC),
+            (None, Some("pcm_f32le"), AV_CODEC_ID_PCM_F32LE),
+            (pcm, None, AV_CODEC_ID_PCM_F32LE),
+            (pcm, Some("pcm_f32le"), AV_CODEC_ID_PCM_F32LE),
+            (pcm, Some("missing_encoder"), AV_CODEC_ID_PCM_F32LE),
+        ] {
             let options = EncoderOptions {
-                tag: Some(0x6134_706d), // "mp4a"
+                codec,
+                preferred_encoder,
                 ..Default::default()
             };
-            let mut stream = Stream::make_audio(oc, &options).expect("audio stream opens");
-            assert_eq!((*(*stream.st).codecpar).codec_tag, 0x6134_706d);
-
-            stream.free();
-            avformat_free_context(oc);
+            assert_eq!(
+                audio_parameters(&options).unwrap().0,
+                expected,
+                "{options:?}"
+            );
         }
+    }
+
+    #[test]
+    fn audio_codec_selection_rejects_an_unavailable_codec() {
+        let options = EncoderOptions {
+            codec: Some(AVCodecID::AV_CODEC_ID_NONE),
+            ..Default::default()
+        };
+        assert!(audio_parameters(&options).is_err());
     }
 }
 

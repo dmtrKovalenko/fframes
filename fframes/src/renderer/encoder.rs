@@ -119,12 +119,12 @@ unsafe fn tag_frame_colors(enc: *const AVCodecContext, frame: *mut AVFrame) {
 
 #[derive(Debug, Clone)]
 pub struct EncoderOptions<'a> {
-    /// Force the codec to be used for encoding audio/video stream. If not provided the codec will
-    /// be inferred from the output file extensions + preferred encoder (if specified).
+    /// Require a specific audio codec. An available `preferred_encoder` must encode this
+    /// codec. If the named encoder is unavailable, another encoder for this codec is used.
+    /// Without a codec, audio uses the named encoder or the container's default.
+    /// Video uses `preferred_encoder` or the container default regardless of this field.
     pub codec: Option<AVCodecID>,
-    /// If several encoders available for the specified codec and/or container format here you can
-    /// specify the ffmpeg-compatible name of the encoder that should be used. If nothing provided
-    /// fallback toe the first available encoder for the specified output format.
+    /// The `FFmpeg` encoder name for the audio or video stream.
     pub preferred_encoder: Option<&'a str>,
     /// Pixel format used to store encoded frame. By default equals to `AVPixelFormat::AV_PIX_FMT_YUV420P`
     /// If not supported by the encoder the first supported pixel format will be used (which may
@@ -413,17 +413,17 @@ impl Encoder {
                 oc,
                 header_written: false,
             };
-            ffmpeg_action!(
-                avio_open(&raw mut (*oc).pb, c_filename.as_ptr(), AVIO_FLAG_WRITE),
-                RenderEncodingError::CantOpenFile(filename.to_owned())
-            );
-
+            // Select and open both encoders before avio_open truncates the destination.
             if matches!(output, EncoderOutput::Final { with_audio: true }) {
                 encoder.audio_stream = Some(Stream::make_audio(
                     oc,
                     &render_options.audio_encoder_options,
                 )?);
             }
+            ffmpeg_action!(
+                avio_open(&raw mut (*oc).pb, c_filename.as_ptr(), AVIO_FLAG_WRITE),
+                RenderEncodingError::CantOpenFile(filename.to_owned())
+            );
             write_header(&mut encoder, matches!(output, EncoderOutput::Final { .. }))?;
             Ok(encoder)
         }
@@ -617,6 +617,40 @@ unsafe impl Sync for Encoder {}
 mod tests {
     use super::*;
     use crate::{FFramesLoggerVariant, renderer::fframes_logger::make_logger};
+
+    #[test]
+    fn invalid_audio_codec_selection_preserves_the_existing_output() {
+        let path = std::env::temp_dir().join(format!("fframes-audio-{}.mkv", uuid::Uuid::new_v4()));
+        std::fs::write(&path, b"existing output").unwrap();
+        let logger = make_logger(FFramesLoggerVariant::Silent);
+        let mut options = RenderOptions::default();
+        options.video_encoder_options.preferred_encoder = Some("libx264");
+        for (codec, name) in [
+            (Some(AVCodecID::AV_CODEC_ID_PCM_F32LE), Some("aac")),
+            (Some(AVCodecID::AV_CODEC_ID_H264), None),
+            (None, Some("libx264")),
+        ] {
+            options.audio_encoder_options.codec = codec;
+            options.audio_encoder_options.preferred_encoder = name;
+            let result = unsafe {
+                Encoder::new(
+                    EncoderOutput::Final { with_audio: true },
+                    64,
+                    64,
+                    30,
+                    &path,
+                    &options,
+                    &logger,
+                )
+            };
+            assert!(matches!(
+                result,
+                Err(RenderEncodingError::InvalidArgument(_))
+            ));
+            assert_eq!(std::fs::read(&path).unwrap(), b"existing output");
+        }
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn mp4_preserves_final_frame_duration() {
