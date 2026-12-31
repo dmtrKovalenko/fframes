@@ -2,6 +2,7 @@ use crate::AudioTimelineFrames;
 use crate::AudioTimelineUnit;
 use crate::audio_map::AudioMap;
 use crate::diagnostics::MediaKind;
+use crate::error::FFramesError;
 use std::ops::Add;
 use std::ops::Sub;
 use std::rc::Rc;
@@ -12,7 +13,8 @@ pub enum Duration<'a> {
     FromAudio(&'a str),
     /// Resolves duration from the video file metadata.
     FromVideo(&'a str),
-    /// Duration in seconds
+    /// Duration in seconds. The frame count must fit in `usize`. When using
+    /// an open-ended animation, give it an explicit end before using its length.
     Seconds(f32),
     /// Duration in pure frames, not recommended to use because the value must keep in sync with FPS.
     Frames(usize),
@@ -25,6 +27,18 @@ pub enum Duration<'a> {
     /// Subtraction of two durations.
     /// Do not use directly, use the `-` operator instead.
     __Subtract(Rc<(Duration<'a>, Duration<'a>)>),
+}
+
+fn frames_from_seconds(seconds: f64, fps: usize) -> crate::error::Result<usize> {
+    // The general timestamp converter saturates. For a duration that would turn
+    // an unbounded animation into a request to render usize::MAX frames.
+    // Use the first unrepresentable count, since usize::MAX rounds up in f64 on 64-bit.
+    if seconds * fps as f64 >= (1_u128 << usize::BITS) as f64 {
+        return Err(FFramesError::UserError(format!(
+            "Duration {seconds:e} s at {fps} fps exceeds the frame count limit. Set a shorter, finite duration."
+        )));
+    }
+    Ok(crate::time_base::seconds_to_frames(seconds, fps))
 }
 
 impl<'a> Add for Duration<'a> {
@@ -89,18 +103,13 @@ impl<'a> Duration<'a> {
         resolve_duration: &'a TFun,
     ) -> crate::error::Result<usize> {
         match self {
-            Duration::FromAudio(file) => Ok(crate::time_base::seconds_to_frames(
-                resolve_duration(MediaKind::Audio, file)?,
-                fps,
-            )),
-            Duration::FromVideo(file) => Ok(crate::time_base::seconds_to_frames(
-                resolve_duration(MediaKind::Video, file)?,
-                fps,
-            )),
-            Duration::Seconds(seconds) => Ok(crate::time_base::seconds_to_frames(
-                f64::from(*seconds),
-                fps,
-            )),
+            Duration::FromAudio(file) => {
+                frames_from_seconds(resolve_duration(MediaKind::Audio, file)?, fps)
+            }
+            Duration::FromVideo(file) => {
+                frames_from_seconds(resolve_duration(MediaKind::Video, file)?, fps)
+            }
+            Duration::Seconds(seconds) => frames_from_seconds(f64::from(*seconds), fps),
             Duration::Frames(frames) => Ok(*frames),
             Duration::Auto => {
                 let resolved_audio_map = related_audio_map
