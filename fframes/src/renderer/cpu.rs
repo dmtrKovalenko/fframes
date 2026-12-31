@@ -1,7 +1,7 @@
 use super::{
     EncoderFrameRenderer, EncoderInput, FrameRenderer, FrameScheduler, RgbaFrameConverter,
-    SegmentWriter, VideoFrame, get_thread_count, render_backend::FFramesRenderBackend,
-    renderer_error::RenderEncodingError,
+    SegmentWriter, VideoEncoderInfo, VideoFrame, get_thread_count,
+    render_backend::FFramesRenderBackend, renderer_error::RenderEncodingError,
 };
 use crate::{
     AbortSignal, AudioTimelineSamples, Frame, RenderOptions, ResolvedRenderingTimeline, SvgrImages,
@@ -56,6 +56,32 @@ impl Default for CpuRenderingBackend {
             concurrency: get_thread_count(),
         }
     }
+}
+
+// x265 starts a pool of row workers per segment, independently of FFmpeg's
+// frame threads. With many encoders this can start thousands of threads.
+// Four workers preserve the automatic pool's coding decisions on long GOP
+// sequences in our benchmarks. Smaller pools changed the encoded pictures.
+// Leave explicit thread and x265 settings alone.
+fn parallel_x265<'a>(
+    codec: &str,
+    segments: usize,
+    params: Option<&[(&'a str, &'a str)]>,
+) -> Option<Vec<(&'a str, &'a str)>> {
+    if segments < 8 || codec != "libx265" {
+        return None;
+    }
+    let params = params.or_else(|| super::stream::default_codec_options(codec))?;
+    if params.iter().any(|(key, _)| *key == "threads") {
+        return None;
+    }
+    let mut params = params.to_vec();
+    match params.iter_mut().find(|(key, _)| *key == "x265-params") {
+        Some((_, value)) if *value == "log-level=none" => *value = "log-level=none:pools=4",
+        Some(_) => return None,
+        None => params.push(("x265-params", "pools=4")),
+    }
+    Some(params)
 }
 
 /// The CPU rasterizer as an [`EncoderFrameRenderer`]: tiny-skia draws premultiplied RGBA
@@ -194,27 +220,39 @@ impl FFramesRenderBackend for CpuRenderingBackend {
         let video_size = &ctx.current_video_size;
         let scheduler = FrameScheduler::new(
             frame_range.len(),
-            self.concurrency,
+            self.concurrency.min(frame_range.len()),
             render_options
                 .video_encoder_options
                 .min_segment_frames(ctx.time_base.fps),
         );
+        let size = (
+            video_size.width as i32,
+            video_size.height as i32,
+            ctx.time_base.fps as i32,
+        );
+        let encoder =
+            VideoEncoderInfo::for_output(output, size, &render_options.video_encoder_options)
+                .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
+        let encoder_input = self
+            .negotiate_encoder_input(&encoder)
+            .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
+        let params = parallel_x265(
+            encoder.name(),
+            scheduler.initial_runs(),
+            encoder.options.codec_params,
+        );
+        let mut segment_options = render_options.clone();
+        if let Some(params) = &params {
+            segment_options.video_encoder_options.codec_params = Some(params);
+        }
         let writer = SegmentWriter::new(
             directory,
             extension.to_string_lossy().as_ref(),
-            (
-                video_size.width as i32,
-                video_size.height as i32,
-                ctx.time_base.fps as i32,
-            ),
-            render_options,
+            size,
+            &segment_options,
             &logger,
-        );
-        let encoder_input = writer
-            .encoder_info()
-            .and_then(|encoder| self.negotiate_encoder_input(&encoder))
-            .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
-        let writer = writer.with_encoder_input(encoder_input);
+        )
+        .with_encoder_input(encoder_input);
         let failed = AtomicBool::new(false);
         let svgr_images = SvgrImages::new(self.svgr_rasterizer());
         // When there are more workers than segments, let helpers share a segment's
@@ -366,10 +404,27 @@ impl FFramesRenderBackend for CpuRenderingBackend {
     }
 }
 
-#[cfg(all(test, feature = "cli"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn parallel_x265_respects_the_preset_and_explicit_thread_settings() {
+        assert!(parallel_x265("libx264", 8, None).is_none());
+        assert!(parallel_x265("libx265", 7, None).is_none());
+        let defaults = parallel_x265("libx265", 8, None).unwrap();
+        assert!(defaults.contains(&("x265-params", "log-level=none:pools=4")));
+        assert!(defaults.contains(&("crf", "23")));
+        assert_eq!(
+            parallel_x265("libx265", 8, Some(&[("preset", "slow")])).unwrap(),
+            [("preset", "slow"), ("x265-params", "pools=4")]
+        );
+        for explicit in [("x265-params", "pools=none"), ("threads", "0")] {
+            assert!(parallel_x265("libx265", 8, Some(&[explicit])).is_none());
+        }
+    }
+
+    #[cfg(feature = "cli")]
     #[test]
     fn explicit_cpu_selection_keeps_worker_and_cache_settings() {
         let backend = CpuRenderingBackend {
