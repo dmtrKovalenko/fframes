@@ -1,3 +1,6 @@
+# Optional per-checkout settings, e.g. local renderer forks and native CPU flags.
+include = [{ path = "local.toml", optional = true }]
+
 [env]
 MACOSX_DEPLOYMENT_TARGET = "15.0"
 

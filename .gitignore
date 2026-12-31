@@ -1,4 +1,6 @@
 target/
+/.cargo/local.toml
+/.cargo/local/
 node_modules/
 bin/out
 .DS_Store
