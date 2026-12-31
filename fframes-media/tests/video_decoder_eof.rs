@@ -786,3 +786,49 @@ fn a_track_that_is_not_played_does_not_delay_the_video() {
     assert!(unsafe { decoder.decode_up_to(15) }.unwrap());
     assert_eq!(late_video_frame(&decoder), 15);
 }
+
+#[test]
+fn a_container_duration_ends_where_the_file_ends() {
+    let fixture = VideoFixture::with_rate(0, FPS, 8);
+    let assert_probed = |file: &std::path::Path, seconds: f64| {
+        let probed = FFmpegDecoder::probe_duration(file).unwrap();
+        assert!(
+            (probed - seconds).abs() < 0.001,
+            "{}: probed {probed}s, not {seconds}s",
+            file.display()
+        );
+    };
+    let without_tags = |file: &std::path::Path| {
+        let mut bytes = std::fs::read(file).unwrap();
+        while let Some(at) = bytes.windows(8).position(|window| window == b"DURATION") {
+            bytes[at..at + 8].copy_from_slice(b"DURATIOX");
+        }
+        std::fs::write(file, bytes).unwrap();
+    };
+
+    // Three seconds from 1.4 s. FFmpeg stores 4.4 s in Matroska and 3 s in FLV.
+    let mkv = matroska_with_statistics_tags(&fixture, false);
+    without_tags(&mkv);
+    assert_probed(&mkv, 3.0);
+    let flv = fixture.path().with_extension("flv");
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi"])
+        .args(["-i", "testsrc2=size=32x32:rate=30:duration=3"])
+        .args(["-c:v", "flv1", "-output_ts_offset", "1.4"])
+        .arg(&flv)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_probed(&flv, 3.0);
+
+    // Playback starts with the video at 0.5 s and the audio ends at 4 s. The file starts at 0
+    // with a tone that is not played.
+    let extra = video_starting_late(&fixture, "extra.mkv", &["1", "0"]);
+    without_tags(&extra);
+    let probed = FFmpegDecoder::probe_duration(&extra).unwrap();
+    assert!((probed - 3.5).abs() < 0.03, "extra.mkv: probed {probed}s");
+}
