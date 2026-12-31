@@ -277,7 +277,9 @@ pub struct VideoEncoderInfo<'a> {
 }
 
 impl<'a> VideoEncoderInfo<'a> {
-    /// The encoder that will be opened for `output` (only the extension matters).
+    /// Resolve the video encoder for `output`. An explicit [`EncoderOptions::codec`]
+    /// overrides the container default. A preferred encoder must implement the requested
+    /// codec. If the name is unavailable, try another encoder for that codec.
     pub fn for_output(
         output: &Path,
         (width, height, fps): (i32, i32, i32),
@@ -293,7 +295,7 @@ impl<'a> VideoEncoderInfo<'a> {
             }
 
             (
-                stream::find_encoder(options.preferred_encoder, (*format).video_codec, false)?,
+                stream::find_video_encoder(options, (*format).video_codec, false)?,
                 (*format).flags & AVFMT_GLOBALHEADER != 0,
             )
         };

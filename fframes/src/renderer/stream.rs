@@ -296,6 +296,47 @@ pub(crate) unsafe fn find_encoder(
     }
 }
 
+/// Resolve video negotiation and stream creation identically, including fallback
+/// when a preferred implementation is missing.
+pub(crate) unsafe fn find_video_encoder(
+    options: &EncoderOptions,
+    default: AVCodecID,
+    warn_about_fallback: bool,
+) -> RenderEncodingResult<*const AVCodec> {
+    unsafe {
+        let codec = find_encoder(
+            options.preferred_encoder,
+            options.codec.unwrap_or(default),
+            warn_about_fallback,
+        )
+        .map_err(|error| match (error, options.codec) {
+            (RenderEncodingError::CannotLocateCodec, Some(id)) => {
+                RenderEncodingError::InvalidArgument(format!(
+                    "video codec {id:?} (no encoder available)"
+                ))
+            }
+            (error, _) => error,
+        })?;
+        if (*codec).type_ != AVMediaType::AVMEDIA_TYPE_VIDEO {
+            return Err(RenderEncodingError::InvalidArgument(format!(
+                "encoder {} ({:?}) for the video stream",
+                encoder_name(codec),
+                (*codec).id
+            )));
+        }
+        if let Some(id) = options.codec
+            && (*codec).id != id
+        {
+            return Err(RenderEncodingError::InvalidArgument(format!(
+                "video encoder {} ({:?}) for codec {id:?}",
+                encoder_name(codec),
+                (*codec).id
+            )));
+        }
+        Ok(codec)
+    }
+}
+
 /// Configures the context of a video encoder for `input` and opens it.
 pub(crate) unsafe fn open_video_encoder(
     c: *mut AVCodecContext,
@@ -425,7 +466,16 @@ impl Stream {
     ) -> RenderEncodingResult<(*const AVCodec, *mut AVStream, PendingCodec)> {
         unsafe {
             let codec = find_encoder(preferred_encoder, codec_id, true)?;
+            let (st, context) = Self::allocate_stream(oc, codec)?;
+            Ok((codec, st, context))
+        }
+    }
 
+    unsafe fn allocate_stream(
+        oc: *mut AVFormatContext,
+        codec: *const AVCodec,
+    ) -> RenderEncodingResult<(*mut AVStream, PendingCodec)> {
+        unsafe {
             let st = avformat_new_stream(oc, std::ptr::null_mut());
             if st.is_null() {
                 return Err(RenderEncodingError::CantAllocate(
@@ -440,7 +490,7 @@ impl Stream {
                 ));
             }
 
-            Ok((codec, st, PendingCodec(c)))
+            Ok((st, PendingCodec(c)))
         }
     }
 
@@ -454,11 +504,8 @@ impl Stream {
         thread_count: i32,
     ) -> RenderEncodingResult<Self> {
         unsafe {
-            let (codec, st, mut context) = Self::prepare_stream_codec(
-                encoder_options.preferred_encoder,
-                (*(*oc).oformat).video_codec,
-                oc,
-            )?;
+            let codec = find_video_encoder(encoder_options, (*(*oc).oformat).video_codec, true)?;
+            let (st, mut context) = Self::allocate_stream(oc, codec)?;
             let c = context.0;
 
             (*st).time_base = AVRational { num: 1, den: fps };
@@ -565,6 +612,73 @@ mod tests {
 
             stream.free();
             avformat_free_context(oc);
+        }
+    }
+}
+
+#[cfg(test)]
+mod video_selection_tests {
+    use super::*;
+    use crate::{Encoder, EncoderOutput, FFramesLoggerVariant, RenderOptions, VideoEncoderInfo};
+
+    #[test]
+    fn explicit_video_codec_reaches_negotiation_and_stream_creation() {
+        let path = std::env::temp_dir().join(format!("fframes-codec-{}.mkv", uuid::Uuid::new_v4()));
+        for preferred_encoder in [None, Some("ffv1"), Some("missing_ffv1_encoder")] {
+            let options = RenderOptions {
+                video_encoder_options: EncoderOptions {
+                    codec: Some(AVCodecID::AV_CODEC_ID_FFV1),
+                    preferred_encoder,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let info =
+                VideoEncoderInfo::for_output(&path, (64, 48, 30), &options.video_encoder_options)
+                    .unwrap();
+            assert_eq!(info.name(), "ffv1");
+            unsafe {
+                let encoder = Encoder::new(
+                    EncoderOutput::Final { with_audio: false },
+                    64,
+                    48,
+                    30,
+                    &path,
+                    &options,
+                    &crate::make_logger(FFramesLoggerVariant::Silent),
+                )
+                .unwrap();
+                assert_eq!(
+                    (*encoder.video_stream.enc).codec_id,
+                    AVCodecID::AV_CODEC_ID_FFV1
+                );
+            }
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+
+    #[test]
+    fn incompatible_video_requests_fail_negotiation() {
+        for (codec, preferred_encoder) in [
+            (Some(AVCodecID::AV_CODEC_ID_FFV1), Some("mpeg4")),
+            (Some(AVCodecID::AV_CODEC_ID_AAC), None),
+            (Some(AVCodecID::AV_CODEC_ID_NONE), None),
+            (None, Some("aac")),
+        ] {
+            let options = EncoderOptions {
+                codec,
+                preferred_encoder,
+                ..Default::default()
+            };
+            let result = VideoEncoderInfo::for_output(
+                std::path::Path::new("video.mkv"),
+                (64, 48, 30),
+                &options,
+            );
+            assert!(
+                matches!(result, Err(RenderEncodingError::InvalidArgument(_))),
+                "{codec:?} with {preferred_encoder:?}"
+            );
         }
     }
 }
