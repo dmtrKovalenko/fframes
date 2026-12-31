@@ -128,9 +128,20 @@ static MISSING_MEDIA: Mutex<BTreeSet<(MediaKind, String)>> = Mutex::new(BTreeSet
 /// Runs `f` and returns everything reported on this thread while it ran. Nested calls report
 /// to the innermost collector.
 pub fn collect<R>(f: impl FnOnce() -> R) -> (R, Vec<Diagnostic>) {
+    /// Puts the previous collector back, also when `f` panics.
+    struct Restore(Option<Option<Vec<Diagnostic>>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Some(previous) = self.0.take() {
+                COLLECTOR.with(|c| *c.borrow_mut() = previous);
+            }
+        }
+    }
+
     install_log_capture();
-    let previous = COLLECTOR.with(|c| c.borrow_mut().replace(Vec::new()));
+    let mut restore = Restore(Some(COLLECTOR.with(|c| c.borrow_mut().replace(Vec::new()))));
     let result = f();
+    let previous = restore.0.take().flatten();
     let collected = COLLECTOR.with(|c| std::mem::replace(&mut *c.borrow_mut(), previous));
 
     (result, dedup(collected.unwrap_or_default()))
@@ -356,6 +367,32 @@ mod tests {
 
         let ((), nothing) = collect(|| ());
         assert_eq!(nothing, Vec::<Diagnostic>::new());
+    }
+
+    #[test]
+    fn restores_the_collector_after_a_panic() {
+        let result = std::panic::catch_unwind(|| {
+            collect(|| {
+                report(Diagnostic::EmptyFrame);
+                panic!("boom");
+            });
+        });
+        assert!(result.is_err());
+        assert!(COLLECTOR.with(|c| c.borrow().is_none()));
+
+        let ((), outer) = collect(|| {
+            report(Diagnostic::EmptyFrame);
+            let nested = std::panic::catch_unwind(|| {
+                collect(|| {
+                    report(Diagnostic::Panic {
+                        message: "inner".into(),
+                    });
+                    panic!("inner boom");
+                });
+            });
+            assert!(nested.is_err());
+        });
+        assert_eq!(outer, vec![Diagnostic::EmptyFrame]);
     }
 
     #[test]
