@@ -321,6 +321,12 @@ impl Presenter {
                 review.draw_copy_feedback(canvas, bar, bounds, copy_button);
                 canvas.restore();
             }
+            if let Some(page) = controls.shortcuts {
+                canvas.save();
+                canvas.scale((pixel_scale, pixel_scale));
+                page.draw(canvas, bar, bounds);
+                canvas.restore();
+            }
         })
     }
 }

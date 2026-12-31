@@ -15,6 +15,9 @@
 //! }
 //! ```
 //!
+//! With the comment panel closed, press `?` or `F1` to see common shortcuts.
+//! Press `Tab` to switch pages and `Esc` to close the sheet.
+//!
 //! Controls (vim keys or arrows):
 //! - `Space` (or click the video): play/pause
 //! - `h`/`l` or `←`/`→`: seek one second back/forward
