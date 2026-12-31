@@ -13,8 +13,9 @@ use crate::{
     AudioData, AudioTimelineSamples, AudioTimelineUnit, Ducking, Effect, MediaProvider,
     ResolvedAudioMap, TrackMix,
 };
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
+use std::sync::Arc;
 
 /// Master bus settings.
 #[derive(Debug, Clone, Copy)]
@@ -80,10 +81,11 @@ fn bessel_i0(x: f64) -> f64 {
 
 /// Polyphase table of a Kaiser-windowed sinc low-pass. When downsampling the cutoff drops to
 /// the output Nyquist so nothing above it aliases.
+#[derive(Clone)]
 struct SincResampler {
     half: usize,
     phases: usize,
-    table: Vec<f32>,
+    table: Arc<[f32]>,
 }
 
 impl SincResampler {
@@ -91,8 +93,17 @@ impl SincResampler {
     const PHASES: usize = 256;
     const KAISER_BETA: f64 = 8.6;
 
-    fn new(source_rate: f64, output_rate: f64) -> Self {
+    // The kernel depends only on the cutoff. All upsamplers use the same one,
+    // even when their source positions advance at different rates.
+    fn for_rates(tables: &mut HashMap<u64, Self>, source_rate: f64, output_rate: f64) -> Self {
         let cutoff = (output_rate / source_rate).min(1.) * 0.95;
+        tables
+            .entry(cutoff.to_bits())
+            .or_insert_with(|| Self::new(cutoff))
+            .clone()
+    }
+
+    fn new(cutoff: f64) -> Self {
         let half = (Self::ZERO_CROSSINGS / cutoff).ceil() as usize;
         let taps = 2 * half;
         let phases = Self::PHASES;
@@ -130,7 +141,7 @@ impl SincResampler {
         Self {
             half,
             phases,
-            table,
+            table: table.into(),
         }
     }
 
@@ -421,6 +432,8 @@ impl<'m> AudioMixer<'m> {
         options: AudioMixOptions,
     ) -> Self {
         let mut missing = Vec::new();
+        // Only the tracks keep the shared tables alive after this mixer is prepared.
+        let mut tables = HashMap::new();
         let resolved = audio_map.map_or_default(super::audio_map::ResolvedAudioMap::tracks);
         let rate = sample_rate as f64;
         let rescale = sample_rate as f64 / map_sample_rate.max(1) as f64;
@@ -458,7 +471,8 @@ impl<'m> AudioMixer<'m> {
                 clippy::float_cmp,
                 reason = "1.0 means the file is read sample by sample"
             )]
-            let resampler = (ratio != 1.).then(|| SincResampler::new(source_rate * speed, rate));
+            let resampler = (ratio != 1.)
+                .then(|| SincResampler::for_rates(&mut tables, source_rate * speed, rate));
 
             let mut normalize_db = 0.;
             let processed = (!track.mix.effects.is_empty()).then(|| {
@@ -746,7 +760,6 @@ mod tests {
     use super::*;
     use crate::{AudioMap, AudioTimestamp::*, AudioTrack, TimeBase};
     use std::borrow::Cow;
-    use std::collections::HashMap;
 
     #[derive(Debug)]
     struct Media(HashMap<String, AudioData<'static>>);
@@ -935,6 +948,23 @@ mod tests {
         );
         assert!((left[3 * RATE + RATE / 5] - 0.5).abs() < 1e-6, "released");
         assert_eq!(mixer.missing_files(), ["missing"]);
+    }
+
+    #[test]
+    fn repeated_cues_share_only_matching_resampling_tables() {
+        let mut tables = HashMap::new();
+        let mut resampler = |rate| SincResampler::for_rates(&mut tables, rate, 44100.);
+        let first = resampler(48000.);
+        let repeat = resampler(48000.);
+        let other = resampler(50000.);
+        assert!(Arc::ptr_eq(&first.table, &repeat.table));
+        // The number of taps alone does not identify the low-pass cutoff.
+        assert_eq!(first.half, other.half);
+        assert!(!Arc::ptr_eq(&first.table, &other.table));
+        let up = resampler(22050.);
+        let faster = resampler(24000.);
+        assert!(Arc::ptr_eq(&up.table, &faster.table));
+        assert_eq!(tables.len(), 3);
     }
 
     #[test]
