@@ -101,19 +101,12 @@ fn assert_near(actual: [u8; 4], expected: [u8; 4]) {
     assert!(close, "expected {expected:?}, got {actual:?}");
 }
 
-#[test]
-fn layers_are_sampled_in_place_and_reused() {
-    let _turn = take_turn();
-    let Ok(ctx) = GpuCtx::new(SIZE as usize, SIZE as usize) else {
-        eprintln!("no GPU device, skipped");
-        return;
-    };
-    let gpu = ctx.shared_gpu().expect("wgpu opens the device").clone();
-    let texture = gpu.device().create_texture(&wgpu::TextureDescriptor {
+fn layer_texture(gpu: &fframes::SharedGpu, side: u32) -> wgpu::Texture {
+    gpu.device().create_texture(&wgpu::TextureDescriptor {
         label: Some("test layer"),
         size: wgpu::Extent3d {
-            width: SIZE,
-            height: SIZE,
+            width: side,
+            height: side,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
@@ -122,7 +115,70 @@ fn layers_are_sampled_in_place_and_reused() {
         format: fframes::WGPU_LAYER_FORMAT,
         usage: fframes::WGPU_LAYER_USAGE | wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
-    });
+    })
+}
+
+#[test]
+fn reduced_layers_filter_thin_stripes_after_each_update() {
+    use wgpu::util::DeviceExt;
+
+    let _turn = take_turn();
+    let Ok(ctx) = GpuCtx::new(SIZE as usize, SIZE as usize) else {
+        eprintln!("no GPU device, skipped");
+        return;
+    };
+    let gpu = ctx.shared_gpu().expect("wgpu opens the device").clone();
+    let side = 4 * SIZE;
+    let texture = layer_texture(&gpu, side);
+    let mut cache = RenderCache::new().for_backend(&ctx);
+    // Each output pixel covers four columns. Bilinear sampling alone would
+    // read the two colored columns in the middle and miss both outer ones.
+    for color in [[255, 0, 0, 255], [0, 255, 0, 255]] {
+        let black = [0, 0, 0, 255];
+        let pixels = [black, color, color, black]
+            .concat()
+            .repeat((side * side / 4) as usize);
+        let buffer = gpu
+            .device()
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: &pixels,
+                usage: wgpu::BufferUsages::COPY_SRC,
+            });
+        let mut encoder = gpu
+            .device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(side * 4),
+                    rows_per_image: None,
+                },
+            },
+            texture.as_image_copy(),
+            texture.size(),
+        );
+        fframes::finish_wgpu_layer(&mut encoder, &texture);
+        gpu.submit([encoder.finish()]);
+        let layer = fframes::wgpu_layer(&gpu, &texture);
+        assert_near(
+            draw(&ctx, &layer, &mut cache),
+            [color[0] / 2, color[1] / 2, 0, 255],
+        );
+    }
+}
+
+#[test]
+fn layers_are_sampled_in_place_and_reused() {
+    let _turn = take_turn();
+    let Ok(ctx) = GpuCtx::new(SIZE as usize, SIZE as usize) else {
+        eprintln!("no GPU device, skipped");
+        return;
+    };
+    let gpu = ctx.shared_gpu().expect("wgpu opens the device").clone();
+    let texture = layer_texture(&gpu, SIZE);
     let mut cache = RenderCache::new().for_backend(&ctx);
 
     // opaque orange, then the same texture with half transparent blue: Skia draws the

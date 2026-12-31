@@ -7,8 +7,10 @@
 use std::collections::BTreeMap;
 use std::sync::{Condvar, Mutex, MutexGuard};
 
+use fframes::{FFramesContext, FrameRenderer, TextCache, Video, VideoDecodersWorker, usvgr};
+use fframes_skia_renderer::{SkiaBackend, SkiaFrameRenderer};
+
 use crate::{app::FrameReady, studio::thumbnail};
-use fframes::{FFramesContext, TextCache, Video, VideoDecodersWorker, usvgr};
 
 pub(crate) const MAX_STAGED_TREES: usize = 4;
 
@@ -51,9 +53,9 @@ enum JobKind {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum WorkerKind {
+pub(crate) enum WorkerKind<'a> {
     Playback,
-    Thumbnails,
+    Thumbnails(Option<&'a dyn SkiaBackend>),
 }
 
 impl Scheduler {
@@ -282,7 +284,7 @@ impl Scheduler {
         ctx: &FFramesContext<'a, 'media>,
         usvg_options: &usvgr::Options<'_>,
         font_db: &usvgr::fontdb::Database,
-        kind: WorkerKind,
+        kind: WorkerKind<'_>,
         on_frame_ready: &(dyn Fn(FrameReady) + Sync),
     ) {
         // Text caches are `Rc` based and therefore owned by the worker. The entries are
@@ -291,14 +293,20 @@ impl Scheduler {
         const TEXT_CACHE_ENTRIES: usize = 100;
         let text_cache = TextCache::new(TEXT_CACHE_ENTRIES);
         let mut converter_cache = usvgr::Cache::new_with_text_cache(TEXT_CACHE_ENTRIES);
+        // Only the filmstrip worker needs a readback surface. Keep its
+        // context and cache across tiles, separate from the window's canvas.
+        let mut preview = match kind {
+            WorkerKind::Thumbnails(Some(backend)) => Some(SkiaFrameRenderer::new(backend)),
+            _ => None,
+        };
         let video_decoders = match kind {
             WorkerKind::Playback => self.playback_decoders.clone(),
-            WorkerKind::Thumbnails => VideoDecodersWorker::for_preview(self.software_decode),
+            WorkerKind::Thumbnails(_) => VideoDecodersWorker::for_preview(self.software_decode),
         };
 
         while let Some(job) = match kind {
             WorkerKind::Playback => self.next_job(),
-            WorkerKind::Thumbnails => self.next_thumbnail_job(),
+            WorkerKind::Thumbnails(_) => self.next_thumbnail_job(),
         } {
             let frame = fframes::Frame::__internal_make_for_renderer(
                 job.frame,
@@ -317,12 +325,13 @@ impl Scheduler {
 
             let concurrent_jobs = match kind {
                 WorkerKind::Playback => self.lock().in_flight,
-                WorkerKind::Thumbnails => 1,
+                WorkerKind::Thumbnails(_) => 1,
             };
             video_decoders.finish_preview_frame(concurrent_jobs);
             match (tree, job.kind) {
                 (Ok(tree), JobKind::Thumbnail(slot)) => {
-                    if let Some(image) = thumbnail(&tree, TVideo::BACKGROUND_COLOR) {
+                    let renderer = preview.as_mut().map(|p| p as &mut dyn FrameRenderer);
+                    if let Some(image) = thumbnail(&tree, TVideo::BACKGROUND_COLOR, renderer) {
                         on_frame_ready(FrameReady::Thumbnail(slot, image));
                     }
                 }

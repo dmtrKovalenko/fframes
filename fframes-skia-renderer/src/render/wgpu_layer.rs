@@ -32,6 +32,35 @@ pub(super) fn image(
     )
 }
 
+/// Average 2x2 texels into the first reduced level. Skia owns this smaller
+/// mipmapped surface. Sampling the borrowed image keeps it in the shader-read
+/// layout that wgpu expects on Vulkan when it reuses the texture.
+pub(super) fn half_size(image: &Image, canvas: &Canvas) -> Option<Image> {
+    let mut context = canvas.recording_context()?;
+    let width = (image.width() + 1) / 2;
+    let height = (image.height() + 1) / 2;
+    let mut surface = gpu::surfaces::render_target(
+        &mut context,
+        gpu::Budgeted::Yes,
+        &image.image_info().with_dimensions((width, height)),
+        None,
+        SurfaceOrigin::TopLeft,
+        None,
+        true,
+        None,
+    )?;
+    let mut paint = skia_safe::Paint::default();
+    paint.set_blend_mode(skia_safe::BlendMode::Src);
+    surface.canvas().draw_image_rect_with_sampling_options(
+        image,
+        None,
+        skia_safe::Rect::from_wh(width as f32, height as f32),
+        skia_safe::SamplingOptions::from(skia_safe::FilterMode::Linear),
+        &paint,
+    );
+    Some(surface.image_snapshot())
+}
+
 pub(crate) enum TextureUse {
     Sample,
     Render,

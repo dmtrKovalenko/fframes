@@ -1278,7 +1278,7 @@ fn render_raster_image(
                 rendering_mode,
                 canvas,
                 alpha,
-                None,
+                Mipmaps::None,
             );
         } else if let Some(pixels) = cache.video_pixels(video.pixels())
             && let Some(image) = cache.image(&pixels)
@@ -1290,7 +1290,7 @@ fn render_raster_image(
                 rendering_mode,
                 canvas,
                 alpha,
-                Some(image),
+                Mipmaps::Cached(image),
             );
         }
         return;
@@ -1299,7 +1299,15 @@ fn render_raster_image(
     #[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
     if let Some(layer) = fframes::resolve_wgpu_layer(img) {
         if let Some(image) = wgpu_layer::image(&layer, canvas, cache.shared_gpu) {
-            draw_raster_image(&image, None, view_box, rendering_mode, canvas, alpha, None);
+            draw_raster_image(
+                &image,
+                None,
+                view_box,
+                rendering_mode,
+                canvas,
+                alpha,
+                Mipmaps::SharedLayer,
+            );
         } else if let Some(pixels) = layer.pixels()
             && let Some(image) = SkiaImage::new(&pixels)
         {
@@ -1310,7 +1318,7 @@ fn render_raster_image(
                 rendering_mode,
                 canvas,
                 alpha,
-                None,
+                Mipmaps::None,
             );
         }
         return;
@@ -1326,7 +1334,7 @@ fn render_raster_image(
         rendering_mode,
         canvas,
         alpha,
-        Some(image),
+        Mipmaps::Cached(image),
     );
 }
 
@@ -1375,14 +1383,20 @@ fn raster_transform((width, height): (u32, u32), view_box: usvgr::ViewBox) -> Op
     )))
 }
 
+enum Mipmaps<'a> {
+    None,
+    Cached(&'a SkiaImage),
+    #[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
+    SharedLayer,
+}
+
 /// Draws `sk_image` into the `view_box` of an `<image>` element. `size` is the size the image
 /// is laid out at when that is not its own (a video frame on the GPU is scaled to the size its
 /// pixels would have had).
 ///
-/// An image drawn below half its size is sampled from the mipmaps of `mipmaps`, the cached
-/// image `sk_image` belongs to. Bilinear filtering alone reads 2x2 source pixels per sample
-/// and skips the rest, which shows as moire and shimmer. Pass `None` for an image backed by a
-/// texture without mipmaps: Skia would copy it into a new texture on every draw.
+/// Below half size, bilinear filtering alone skips source pixels and causes shimmer.
+/// Static images keep their mipmaps. Shared layers change each frame, so only
+/// reduced draws build a transient mipmap chain on the GPU.
 fn draw_raster_image(
     sk_image: &skia_safe::Image,
     size: Option<(u32, u32)>,
@@ -1390,7 +1404,7 @@ fn draw_raster_image(
     rendering_mode: usvgr::ImageRendering,
     canvas: &Canvas,
     alpha: f32,
-    mipmaps: Option<&SkiaImage>,
+    mipmaps: Mipmaps<'_>,
 ) {
     let (width, height) = size.unwrap_or((sk_image.width() as u32, sk_image.height() as u32));
     let Some(transform) = raster_transform((width, height), view_box) else {
@@ -1408,12 +1422,26 @@ fn draw_raster_image(
     canvas.concat(&transform);
 
     // The less reduced axis decides, like in the CPU renderer.
-    let mipmaps = mipmaps.filter(|_| {
-        rendering_mode == usvgr::ImageRendering::OptimizeQuality
-            && canvas.local_to_device_as_3x3().max_scale() < MIPMAP_SCALE
-    });
-    let minified = mipmaps.is_some();
-    let sk_image = mipmaps.map_or(sk_image, SkiaImage::mipmapped);
+    #[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
+    let reduced;
+    let filtered = if rendering_mode == usvgr::ImageRendering::OptimizeQuality
+        && !matches!(mipmaps, Mipmaps::None)
+        && canvas.local_to_device_as_3x3().max_scale() < MIPMAP_SCALE
+    {
+        match mipmaps {
+            Mipmaps::None => None,
+            Mipmaps::Cached(image) => Some(image.mipmapped()),
+            #[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
+            Mipmaps::SharedLayer => {
+                reduced = wgpu_layer::half_size(sk_image, canvas);
+                reduced.as_ref()
+            }
+        }
+    } else {
+        None
+    };
+    let minified = filtered.is_some();
+    let sk_image = filtered.unwrap_or(sk_image);
     let mipmap_mode = if !minified {
         skia_safe::MipmapMode::None
     } else if canvas.recording_context().is_some() {
