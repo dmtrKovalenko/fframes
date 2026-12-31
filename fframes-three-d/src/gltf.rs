@@ -18,7 +18,7 @@ use gltf::animation::util::ReadOutputs;
 use crate::animation::{AnimationClip, Channel, Interpolation, Keyframes};
 use crate::geometry::{MorphTarget, SkinWeights};
 use crate::math::Aabb;
-use crate::scene::{Skin, SkinRoot};
+use crate::scene::Skin;
 use crate::{Geometry, Light, Material, Node, NodeId, Rgb, Scene, Shading, Side, Texture};
 
 /// The reason why a model does not load.
@@ -235,8 +235,8 @@ struct Loader<'a, 'g> {
     scene: Scene,
     /// The scene ids of the glTF nodes, by glTF node index.
     node_ids: HashMap<usize, NodeId>,
-    /// The scene node range of each skinned mesh, excluding its glTF children.
-    mesh_nodes: Vec<(std::ops::Range<u32>, gltf::Skin<'g>)>,
+    /// The glTF nodes with meshes, for [`Loader::add_skins`].
+    mesh_nodes: Vec<(NodeId, gltf::Node<'g>)>,
 }
 
 impl<'g> Loader<'_, 'g> {
@@ -284,8 +284,8 @@ impl<'g> Loader<'_, 'g> {
         for mesh in meshes {
             self.scene.add_to(id, mesh);
         }
-        if let Some(skin) = gltf_node.skin() {
-            self.mesh_nodes.push((id.0..self.scene.len() as u32, skin));
+        if gltf_node.mesh().is_some() {
+            self.mesh_nodes.push((id, gltf_node.clone()));
         }
 
         for child in gltf_node.children() {
@@ -297,40 +297,31 @@ impl<'g> Loader<'_, 'g> {
     /// skin refers to its joints by id.
     fn add_skins(&mut self) {
         let buffers = self.buffers;
-        for (targets, skin) in std::mem::take(&mut self.mesh_nodes) {
+        for (id, gltf_node) in std::mem::take(&mut self.mesh_nodes) {
+            let Some(skin) = gltf_node.skin() else {
+                continue;
+            };
             let reader = skin.reader(|b| buffers.get(b.index()).map(Vec::as_slice));
             let inverse_bind_matrices = reader
                 .read_inverse_bind_matrices()
                 .map_or_default(|m| m.map(|m| Mat4::from_cols_array_2d(&m)).collect());
-            // A valid skin's joints belong to the active scene. A missing
-            // joint must not bind the primitive to an unrelated scene root.
-            let Some(joints) = skin
+            // without a skeleton, the scene finds the common ancestor of the joints
+            let skeleton = skin.skeleton();
+            let root = skeleton.and_then(|node| self.node_ids.get(&node.index()).copied());
+            let joints = skin
                 .joints()
-                .map(|j| self.node_ids.get(&j.index()).copied())
-                .collect::<Option<Vec<_>>>()
-            else {
-                continue;
-            };
-            let root = skin
-                .skeleton()
-                .and_then(|node| self.node_ids.get(&node.index()).copied())
-                .or_else(|| self.scene.common_ancestor(&joints));
+                .map(|j| self.node_ids.get(&j.index()).copied().unwrap_or(NodeId(0)))
+                .collect();
             let skin = Skin {
                 joints,
                 inverse_bind_matrices: Arc::new(inverse_bind_matrices),
             };
-            let root = root.map(|node| {
-                Arc::new(SkinRoot {
-                    node,
-                    joints: skin.joints.clone(),
-                })
-            });
-            for target in targets.map(NodeId) {
+            for target in self.scene.descendants(id) {
                 if let Some(mesh) = self.scene[target].mesh_mut()
                     && mesh.geometry.skin.is_some()
                 {
                     mesh.skin = Some(skin.clone());
-                    self.scene[target].skin_root.clone_from(&root);
+                    self.scene[target].skeleton = root;
                 }
             }
         }

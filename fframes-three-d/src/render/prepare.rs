@@ -2,7 +2,7 @@
 //! world space once per frame. Then each view projects them into screen triangles and
 //! screen particles.
 
-use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
+use glam::{DMat3, DVec3, Mat3, Mat4, Vec2, Vec3, Vec4};
 
 use crate::scene::{Mesh, Object};
 use crate::{Blending, Camera, Light, Material, NodeId, Scene, Side};
@@ -249,7 +249,7 @@ fn push_mesh<'s>(
             s.col.extend(std::iter::repeat_n(tint, count));
         }
 
-        let mirrored = scene.mesh_mirrored(node, mesh, &m, worlds);
+        let mirrored = scene.mirrored(node, mesh, &m, worlds);
         let tris = g.indices.as_chunks::<3>().0.iter();
         world.tris.extend(
             tris.filter(|t| t.iter().all(|&i| (i as usize) < count))
@@ -317,7 +317,7 @@ pub(crate) fn deformed(mesh: &Mesh, m: &Mat4, worlds: &[Mat4]) -> Option<(Vec<Ve
                 }
             }
             pos[i] = skin_m.transform_point3(pos[i]);
-            nrm[i] = (Mat3::from_mat4(skin_m) * nrm[i]).normalize_or(Vec3::Y);
+            nrm[i] = skinned_normal(Mat3::from_mat4(skin_m), nrm[i]);
         }
     } else {
         let normal_matrix = Mat3::from_mat4(*m).inverse().transpose();
@@ -327,6 +327,20 @@ pub(crate) fn deformed(mesh: &Mesh, m: &Mat4, worlds: &[Mat4]) -> Option<(Vec<Ve
         }
     }
     Some((pos, nrm))
+}
+
+/// Applies the inverse transpose of a blended joint matrix to a normal. The cofactor matrix
+/// is the inverse transpose times the determinant and exists for a flattened axis too.
+/// Blended joints can nearly cancel out, so the products need `f64`.
+fn skinned_normal(joint: Mat3, normal: Vec3) -> Vec3 {
+    let (joint, normal) = (joint.as_dmat3(), normal.as_dvec3());
+    let (x, y, z) = (joint.x_axis, joint.y_axis, joint.z_axis);
+    let cofactors = DMat3::from_cols(y.cross(z), z.cross(x), x.cross(y));
+    let sign = if joint.determinant() < 0.0 { -1.0 } else { 1.0 };
+    (cofactors * normal * sign)
+        .try_normalize()
+        .unwrap_or_else(|| (joint * normal).normalize_or(DVec3::Y))
+        .as_vec3()
 }
 
 /// Pixel bounds, half open: `x0..x1` and `y0..y1`.

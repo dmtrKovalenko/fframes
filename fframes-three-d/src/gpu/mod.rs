@@ -1758,7 +1758,7 @@ impl Gpu {
                         cast_shadow: mesh.cast_shadow
                             && !material.is_blended()
                             && material.shading != Shading::ShadowCatcher,
-                        mirrored: scene.mesh_mirrored(id, mesh, &world, &worlds),
+                        mirrored: scene.mirrored(id, mesh, &world, &worlds),
                         depth: -view.transform_point3(bounds.center()).z,
                         bounds,
                         variant: Variant::new(material, !g.uvs.is_empty(), scene),
