@@ -62,6 +62,45 @@ fn assert_near(actual: [u8; 4], expected: [u8; 4]) {
 }
 
 #[test]
+fn channel_resolution_is_the_size_of_the_bound_images() {
+    let shader = Shader::shadertoy(
+        "uniform vec3 iChannelResolution[4];
+         uniform shader iChannel2, iChannel0;
+         void mainImage(out vec4 color, in vec2 p) {
+             if (p.x < 30.) color = vec4(iChannelResolution[0] / vec3(8., 4., 1.), 1.);
+             else if (p.x < 60.) color = vec4(iChannelResolution[1], 1.);
+             else color = vec4(iChannelResolution[2] / vec3(4., 8., 1.), 1.);
+         }",
+    );
+    let wide = fframes::rendered_image(6, 2, vec![255; 6 * 2 * 4]);
+    let tall = fframes::rendered_image(1, 6, vec![255; 6 * 4]);
+    let uniforms = ShaderUniforms::new()
+        .image("iChannel0", &wide)
+        .image("iChannel2", &tall);
+    let frame = Frame::new(0, 0, 30);
+    let layer = shader.draw(&frame, uniforms.clone());
+    let mut canvas = Canvas::new();
+    canvas.render(fframes::svgr!(
+        <svg width="100" height="100">
+            <image href={layer.href()} width="100" height="100" />
+        </svg>
+    ));
+    assert_near(canvas.pixel(15, 50), [191, 128, 255, 255]);
+    assert_near(canvas.pixel(45, 50), [0, 0, 0, 255]);
+    assert_near(canvas.pixel(75, 50), [64, 191, 255, 255]);
+
+    // an explicit value wins
+    let layer = shader.draw(&frame, uniforms.float3("iChannelResolution", 8., 0., 0.));
+    canvas.render(fframes::svgr!(
+        <svg width="100" height="100">
+            <image href={layer.href()} width="100" height="100" />
+        </svg>
+    ));
+    assert_near(canvas.pixel(15, 50), [255, 0, 0, 255]);
+    assert_near(canvas.pixel(75, 50), [0, 0, 0, 255]);
+}
+
+#[test]
 fn sksl_gradient_uses_element_resolution() {
     let shader = Shader::sksl(
         "uniform float3 iResolution;
