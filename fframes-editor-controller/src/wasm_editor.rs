@@ -1,5 +1,13 @@
-use fframes::{FFramesContext, FFramesMode, Frame, StaticMediaProvider, Video, VideoSize};
-use std::{cell::RefCell, marker::PhantomPinned, pin::Pin, sync::Mutex};
+use std::{
+    cell::{OnceCell, RefCell, RefMut},
+    pin::Pin,
+    rc::Rc,
+};
+
+use fframes::{
+    AudioTimelineSamples, AudioTimelineUnit, DynamicMediaProvider, FFramesContext, FFramesMode,
+    Frame, ResolvedAudioMap, StaticMediaProvider, Video, VideoSize,
+};
 use wasm_bindgen::prelude::*;
 
 use crate::{video_metadata, wasm_audio, wasm_font_source};
@@ -14,9 +22,9 @@ extern "C" {
     ) -> Result<JsValue, JsValue>;
 }
 
-fn resolve_video_frame(filename: &str, pts: i64, preview: bool) -> Option<fframes::VideoFrameData> {
+fn resolve_video_frame(filename: &str, pts: f64, preview: bool) -> Option<fframes::VideoFrameData> {
     // A JS exception must not unwind through the editor's `RefCell` borrows.
-    let result = __fframes_get_video_frame(filename, pts as f64, preview).ok()?;
+    let result = __fframes_get_video_frame(filename, pts, preview).ok()?;
     if result.is_null() || result.is_undefined() {
         return None;
     }
@@ -44,53 +52,42 @@ fn resolve_video_frame(filename: &str, pts: i64, preview: bool) -> Option<fframe
 }
 
 struct VideoCtx<T: Video> {
-    video: T,
-    raw_scenes: fframes::Scenes<'static>,
-    _marker: PhantomPinned,
-}
-
-impl<T: Video> VideoCtx<T> {
-    fn new(video: T) -> Pin<Box<Self>> {
-        let inner = VideoCtx {
-            video,
-            raw_scenes: fframes::Scenes::empty(),
-            _marker: PhantomPinned,
-        };
-
-        let mut pinned = Box::pin(inner);
-
-        // SAFETY: We're creating a self-reference, but we ensure the struct
-        // cannot be moved by pinning it and using PhantomPinned
-        unsafe {
-            let self_ptr: &T = &pinned.as_ref().video;
-            let scenes = self_ptr.define_scenes();
-            let scenes =
-                std::mem::transmute::<fframes::Scenes<'_>, fframes::Scenes<'static>>(scenes);
-
-            Pin::get_unchecked_mut(Pin::as_mut(&mut pinned)).raw_scenes = scenes;
-        }
-
-        pinned
-    }
+    // Drop the borrowed scene references before their pinned owner.
+    scenes: Option<fframes::ResolvedScenesTimeline<'static>>,
+    video: Pin<Rc<T>>,
+    time_base: Option<fframes::TimeBase>,
+    duration_in_frames: usize,
+    audio_map: Option<ResolvedAudioMap<AudioTimelineSamples>>,
+    missing_audio: Option<String>,
 }
 
 pub struct WasmEditor<T: Video, TMedia: StaticMediaProvider<'static> + 'static> {
-    video_ctx: RefCell<Pin<Box<VideoCtx<T>>>>,
+    video_ctx: RefCell<Rc<VideoCtx<T>>>,
     static_media: &'static TMedia,
-    duration_in_frames: Mutex<usize>,
     break_lines_cache: fframes::TextCache,
-    fonts: Mutex<wasm_font_source::WasmFontSource>,
-    scenes: Mutex<Option<fframes::ResolvedScenesTimeline<'static>>>,
-    time_base: Mutex<Option<fframes::TimeBase>>,
-    media_provider: Mutex<fframes::DynamicMediaProvider<'static>>,
+    fonts: RefCell<Rc<wasm_font_source::WasmFontSource>>,
+    media_provider: RefCell<Rc<DynamicMediaProvider<'static>>>,
     video_decoders: fframes::VideoDecodersWorker,
+    #[cfg(feature = "params")]
+    #[doc(hidden)]
+    pub parameter_values: RefCell<Option<fframes::params::EditorValues>>,
+    shader_draws: RefCell<Vec<fframes::ShaderDraw>>,
 }
 
 impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<TVideo, TMedia> {
     pub fn new(video: TVideo, static_media: &'static TMedia) -> Self {
-        fframes::set_video_frame_resolver(resolve_video_frame);
-        let media_provider = fframes::DynamicMediaProvider::default();
-        // `render_frame` reads media from this provider. The static animations go into it too.
+        // Image and audio lookups through the context must also see embedded
+        // media. Dynamic files added later override these entries by name.
+        let media_provider = static_media.get_all_image_data().into_iter().fold(
+            fframes::DynamicMediaProvider::default(),
+            |provider, (image, name)| provider.with_image(name, image.clone()),
+        );
+        let media_provider = static_media
+            .get_all_audio_data()
+            .into_iter()
+            .fold(media_provider, |provider, (audio, name)| {
+                provider.with_audio(name, audio.clone())
+            });
         #[cfg(feature = "lottie")]
         let media_provider = static_media
             .get_all_lottie_data()
@@ -105,84 +102,210 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
                 provider.with_subtitles(name, subtitles.clone())
             });
 
-        Self {
-            video_ctx: RefCell::new(VideoCtx::new(video)),
+        Self::with_media(
+            video,
             static_media,
-            duration_in_frames: Mutex::new(0),
+            Rc::new(wasm_font_source::WasmFontSource::new()),
+            Rc::new(media_provider),
+        )
+    }
+
+    /// Each render owns its video, scenes and timeline. Registered media and fonts
+    /// stay shared so a live edit cannot change an in-flight render's parameters.
+    #[cfg(feature = "params")]
+    pub fn fork_video(&self, video: TVideo) -> Self {
+        Self::with_media(
+            video,
+            self.static_media,
+            Rc::clone(&self.fonts.borrow()),
+            Rc::clone(&self.media_provider.borrow()),
+        )
+    }
+
+    fn with_media(
+        video: TVideo,
+        static_media: &'static TMedia,
+        fonts: Rc<wasm_font_source::WasmFontSource>,
+        media_provider: Rc<DynamicMediaProvider<'static>>,
+    ) -> Self {
+        Self {
+            video_ctx: RefCell::new(Rc::new(VideoCtx {
+                scenes: None,
+                video: Rc::pin(video),
+                duration_in_frames: 0,
+                time_base: None,
+                audio_map: None,
+                missing_audio: None,
+            })),
+            static_media,
             break_lines_cache: fframes::TextCache::new(20).unwrap(),
-            fonts: Mutex::new(wasm_font_source::WasmFontSource::new()),
-            scenes: Mutex::new(None),
-            time_base: Mutex::new(None),
-            media_provider: Mutex::new(media_provider),
+            fonts: RefCell::new(fonts),
+            media_provider: RefCell::new(media_provider),
             video_decoders: fframes::VideoDecodersWorker::default(),
+            #[cfg(feature = "params")]
+            parameter_values: RefCell::default(),
+            shader_draws: RefCell::default(),
         }
     }
 
-    pub async fn replace(&self, video: TVideo) -> Result<video_metadata::VideoMetadata, JsValue> {
-        let fps = { self.time_base.lock().unwrap().as_ref().map(|tb| tb.fps) };
-
-        self.video_ctx.replace(VideoCtx::new(video));
-        self.prepare(fps).await
+    /// Replace the preview only after resolving the candidate's timeline.
+    pub fn replace(
+        &self,
+        video: TVideo,
+    ) -> std::future::Ready<Result<video_metadata::VideoMetadata, JsValue>> {
+        std::future::ready(self.replace_at_fps(video, None))
     }
 
-    pub async fn prepare(
+    /// Apply initial parameters and the player's frame rate together, before
+    /// the default video has a timeline. Later edits retain the current rate.
+    pub fn replace_at_fps(
+        &self,
+        video: TVideo,
+        fps: Option<usize>,
+    ) -> Result<video_metadata::VideoMetadata, JsValue> {
+        let fps = fps.or_else(|| self.video_ctx.borrow().time_base.map(|tb| tb.fps));
+        self.prepare_metadata(fps, Rc::pin(video))
+    }
+
+    /// Resolve the timeline from this bridge's registered media. The future is
+    /// ready immediately, preserving the async interface of existing bridges.
+    pub fn prepare(
         &self,
         fps: Option<usize>,
+    ) -> std::future::Ready<Result<video_metadata::VideoMetadata, JsValue>> {
+        let video = self.video_ctx.borrow().video.clone();
+        std::future::ready(self.prepare_metadata(fps, video))
+    }
+
+    fn prepare_metadata(
+        &self,
+        fps: Option<usize>,
+        video: Pin<Rc<TVideo>>,
     ) -> Result<video_metadata::VideoMetadata, JsValue> {
         let tb = fframes::TimeBase {
             fps: fps.unwrap_or(TVideo::FPS),
-            sample_rate: 44100,
+            sample_rate: 48_000,
         };
 
-        self.time_base.lock().unwrap().replace(tb);
-        let video_ctx = self.video_ctx.borrow();
-
-        let (duration, scenes, audio_map) = wasm_audio::prepare_video_with_audio(
-            &video_ctx.video,
+        if tb.fps == 0 {
+            return Err(JsValue::from_str("Frame rate must be positive"));
+        }
+        // Web renderers register all dynamic media before prepare(). Resolve against
+        // this bridge's own files so two projects can prepare concurrently without
+        // importing a UI or asking JavaScript to fetch and decode audio again.
+        let media = Rc::clone(&self.media_provider.borrow());
+        let duration = video.duration();
+        let audio = video.audio();
+        let timeline = fframes::ScenesWithAudio::new(&video.define_scenes());
+        let missing_audio = OnceCell::new();
+        let fframes::ResolvedRenderingTimeline {
+            duration_in_frames: duration,
+            scenes,
+            audio_map,
+        } = fframes::resolve_media_timeline::<AudioTimelineSamples>(
+            &duration,
+            &timeline,
             &tb,
-            self.static_media,
-            &video_ctx.raw_scenes,
+            &audio,
+            Some(media.as_ref()),
             |file| {
-                self.media_provider
-                    .lock()
-                    .unwrap()
-                    .videos
-                    .get(file)
-                    .and_then(|video| video.metadata.as_ref())
-                    .map(|metadata| metadata.duration)
+                // Keep preview available and reject incomplete mixes during export.
+                missing_audio.get_or_init(|| file.to_owned());
+                Ok(0.)
             },
         )
-        .await;
-
-        let mut duration_mutex_ref = self.duration_in_frames.lock().unwrap();
-        *duration_mutex_ref = duration;
+        .map_err(|error| JsValue::from_str(&error.to_string()))?;
+        if duration == 0 || duration > i32::MAX as usize {
+            return Err(JsValue::from_str(
+                "Video duration must fit a positive frame count",
+            ));
+        }
+        // On wasm32 a late track can saturate at the sample limit and disappear
+        // from the resolved map. Check the original tracks for overlong projects.
+        if duration as u64 * tb.sample_rate as u64 / tb.fps as u64 > usize::MAX as u64
+            && audio
+                .unstable_flatten_with_scenes(&timeline)
+                .0
+                .is_some_and(|tracks| !tracks.is_empty())
+        {
+            return Err(JsValue::from_str(
+                "Audio timeline exceeds the browser mixer's sample limit",
+            ));
+        }
 
         let video_metadata = video_metadata::VideoMetadata::new::<TVideo>(
             duration as i32,
-            tb.fps,
-            audio_map,
+            tb,
+            audio_map.as_ref(),
             scenes.as_ref(),
         );
 
-        if let Some(scenes_data) = scenes {
-            self.scenes.lock().unwrap().replace(scenes_data.clone());
-        }
+        // SAFETY: The scenes borrow only the pinned video. They never leave
+        // this private context, which owns the video and drops the scenes first.
+        let scenes = unsafe {
+            std::mem::transmute::<
+                Option<fframes::ResolvedScenesTimeline<'_>>,
+                Option<fframes::ResolvedScenesTimeline<'static>>,
+            >(scenes)
+        };
+        self.video_ctx.replace(Rc::new(VideoCtx {
+            scenes,
+            video,
+            time_base: Some(tb),
+            duration_in_frames: duration,
+            audio_map,
+            missing_audio: missing_audio.into_inner(),
+        }));
 
         Ok(video_metadata)
     }
 
-    pub fn add_audio_source(&self, file: String, sample_rate: i32, input: &[f32]) {
-        let audio_data = fframes::media::PreloadedAudioData {
-            sample_rate: sample_rate as u32,
-            // Can't guarantee the lifetime of the input slice
-            samples: std::borrow::Cow::Owned(input.to_vec()),
-            right: None,
-        };
+    fn media_mut(&self) -> RefMut<'_, DynamicMediaProvider<'static>> {
+        RefMut::map(self.media_provider.borrow_mut(), Rc::make_mut)
+    }
 
-        let mut media_provider = self.media_provider.lock().unwrap();
-        media_provider
+    /// A rendering job and the live player can advance their mixers independently.
+    /// A preview can skip files that failed to load. A render must not.
+    pub fn create_audio_mixer(
+        &self,
+        skip_missing: bool,
+    ) -> Result<wasm_audio::WebAudioMixer, JsValue> {
+        let ctx = Rc::clone(&self.video_ctx.borrow());
+        if !skip_missing && let Some(file) = &ctx.missing_audio {
+            return Err(JsValue::from_str(&format!("Missing audio: {file}")));
+        }
+        let tb = ctx
+            .time_base
+            .ok_or_else(|| JsValue::from_str("Prepare the video before mixing audio"))?;
+        let samples = AudioTimelineSamples::from_frames(ctx.duration_in_frames, &tb).as_usize();
+        let map = ctx
+            .audio_map
+            .as_ref()
+            .ok_or_else(|| JsValue::from_str("No audio timeline"))?;
+        wasm_audio::WebAudioMixer::new(
+            Rc::clone(&self.media_provider.borrow()),
+            map,
+            tb.sample_rate,
+            samples,
+            skip_missing,
+        )
+    }
+
+    pub fn add_audio_source(
+        &self,
+        file: String,
+        sample_rate: u32,
+        input: Vec<f32>,
+        right: Option<Vec<f32>>,
+    ) {
+        let audio_data = fframes::media::PreloadedAudioData {
+            sample_rate,
+            samples: input.into(),
+            right: right.map(Into::into),
+        };
+        self.media_mut()
             .audio
-            .insert(file.clone(), fframes::AudioData::Preloaded(audio_data));
+            .insert(file, fframes::AudioData::Preloaded(audio_data));
     }
 
     /// Parse VTT or JSON through the shared subtitle parser and register the owned result.
@@ -191,13 +314,9 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
 
         let parsed_subtitle = fframes::media::CaptionTrack::parse(&content)
             .map_err(|error| JsValue::from_str(&format!("{file}: {error}")))?;
-        let phrases_count = (&parsed_subtitle).cues_count();
+        let phrases_count = parsed_subtitle.cues_count();
 
-        self.media_provider
-            .lock()
-            .unwrap()
-            .subtitles
-            .insert(file, parsed_subtitle);
+        self.media_mut().subtitles.insert(file, parsed_subtitle);
 
         Ok(phrases_count)
     }
@@ -228,11 +347,7 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
             return Ok(None);
         };
         let count = track.cues().len();
-        self.media_provider
-            .lock()
-            .unwrap()
-            .subtitles
-            .insert(file, track);
+        self.media_mut().subtitles.insert(file, track);
         Ok(Some(count))
     }
 
@@ -245,11 +360,7 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
                 .map_err(|error| fframes::log::warn!("{file} is not a Lottie file: {error}"))
                 .ok()?;
             let seconds = lottie.seconds();
-            self.media_provider
-                .lock()
-                .unwrap()
-                .lottie
-                .insert(file, lottie);
+            self.media_mut().lottie.insert(file, lottie);
             Some(seconds)
         }
 
@@ -270,24 +381,23 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
         width: u32,
         height: u32,
         base64_data: Option<String>,
+        bytes: Option<Vec<u8>>,
     ) {
-        let mut media_provider = self.media_provider.lock().unwrap();
+        // An existing href can resolve to different bytes after registration.
+        Rc::make_mut(&mut self.fonts.borrow_mut()).svg_cache.take();
+        let mut media_provider = self.media_mut();
         let base64_data = fframes::media::OwnedSharedString::new_owned(
             base64_data.unwrap_or_else(|| url.clone()),
         );
 
-        media_provider.images.insert(
+        let mut image = fframes::media::ImageData::new_from_web_source(
+            base64_data,
+            url,
             file.clone(),
-            fframes::media::ImageData::new_from_web_source(
-                base64_data,
-                url,
-                file,
-                fframes::media::ImageMetadata {
-                    width: width as u32,
-                    height: height as u32,
-                },
-            ),
+            fframes::media::ImageMetadata { width, height },
         );
+        image.web_bytes = bytes.map(Into::into);
+        media_provider.images.insert(file, image);
     }
 
     pub fn add_video_source_placeholder(
@@ -296,118 +406,119 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
         url: String,
         width: u32,
         height: u32,
-        duration: f32,
+        duration: f64,
+        ticks_per_second: Option<f64>,
     ) {
-        let mut media_provider = self.media_provider.lock().unwrap();
+        let mut media_provider = self.media_mut();
+        let path = std::path::PathBuf::from(url);
+        if let Some(previous) = media_provider.videos.remove(&file) {
+            // A silent replacement must not inherit the previous movie's PCM.
+            // On first registration the caller may have supplied audio first.
+            media_provider.audio.remove(&file);
+            media_provider.editor_sources.remove(&previous.path);
+        }
+        media_provider.editor_sources.insert(
+            path.clone(),
+            fframes::EditorVideoSource {
+                duration,
+                ticks_per_second: ticks_per_second.filter(|v| v.is_finite() && *v > 0.0),
+                resolve: resolve_video_frame,
+            },
+        );
         let metadata = fframes::media::GeneralVideoFileMetadata {
-            width: width as u32,
-            height: height as u32,
-            duration,
+            width,
+            height,
+            duration: duration as f32,
             fps: 30.0, // hardcoding for user convenience
         };
 
         media_provider.videos.insert(
-            file.clone(),
+            file,
             fframes::media::VideoMedia {
                 metadata: Some(metadata),
-                path: std::path::PathBuf::from(url),
+                path,
             },
         );
     }
 
     pub fn render_frame(&self, frame: i64) -> String {
-        use std::ops::Deref;
-        let time_base = self
-            .time_base
-            .lock()
-            .unwrap()
-            .expect("TimeBase must be set up before rendering.");
+        self.frame(frame, FFramesMode::Renderer, 1)
+    }
 
-        self.video_ctx
-            .borrow()
-            .video
-            .render_frame(
-                Frame::__internal_make_for_renderer(
-                    frame as usize,
-                    frame as usize,
-                    time_base.fps,
-                    Some(self.break_lines_cache.clone()),
-                    self.video_decoders.clone(),
-                ),
-                &FFramesContext {
-                    duration_in_frames: *self.duration_in_frames.lock().unwrap(),
-                    current_video_size: VideoSize {
-                        width: TVideo::WIDTH,
-                        height: TVideo::HEIGHT,
-                    },
-                    mode: FFramesMode::Editor,
-                    time_base,
-                    font_source: Some(self.fonts.lock().unwrap().deref()),
-                    scenes: self.scenes.lock().unwrap().as_ref(),
-                    media_source: Some(self.media_provider.lock().unwrap().deref()),
-                    abort_signal: None,
-                },
-            )
-            .to_string()
+    pub fn render_player_frame(&self, frame: i64, playing: bool) -> String {
+        self.frame(frame, FFramesMode::Editor, if playing { 5 } else { 2 })
     }
 
     pub fn render_preview_frame(&self, frame: i64) -> String {
-        use std::ops::Deref;
-        let time_base = self
+        self.frame(frame, FFramesMode::EditorTimelinePreview, 8)
+    }
+
+    /// Consume this bridge's shader layers before requesting another frame.
+    pub fn take_shader_draws(&self) -> Result<JsValue, JsValue> {
+        serde_wasm_bindgen::to_value(&self.shader_draws.take()).map_err(Into::into)
+    }
+
+    fn frame(&self, frame: i64, mode: FFramesMode, divisor: u32) -> String {
+        // A wasm trap skips destructors. No lock or RefCell borrow may cross
+        // the call into a project's render_frame, including on shared fonts.
+        let ctx = Rc::clone(&self.video_ctx.borrow());
+        let fonts = Rc::clone(&self.fonts.borrow());
+        let media = Rc::clone(&self.media_provider.borrow());
+        let time_base = ctx
             .time_base
-            .lock()
-            .unwrap()
             .expect("TimeBase must be set up before rendering.");
 
-        #[cfg(target_arch = "wasm32")]
-        fframes::media::IS_PREVIEW_RENDERING.with(|force_base64| {
-            force_base64.store(true, std::sync::atomic::Ordering::Relaxed);
-        });
-
-        let result = self
-            .video_ctx
-            .borrow()
-            .video
-            .render_frame(
-                Frame::__internal_make_for_renderer(
-                    frame as usize,
-                    frame as usize,
-                    time_base.fps as usize,
-                    Some(self.break_lines_cache.clone()),
-                    self.video_decoders.clone(),
-                ),
-                &FFramesContext {
-                    time_base,
-                    current_video_size: VideoSize {
-                        width: TVideo::WIDTH,
-                        height: TVideo::HEIGHT,
+        let previous_divisor = fframes::media::WEB_IMAGE_DIVISOR.replace(divisor);
+        let preview = matches!(mode, FFramesMode::EditorTimelinePreview);
+        let previous = fframes::media::IS_PREVIEW_RENDERING
+            .with(|flag| flag.swap(preview, std::sync::atomic::Ordering::Relaxed));
+        let (svg, draws) = fframes::collect_shader_draws(|| {
+            ctx.video
+                .render_frame(
+                    Frame::__internal_make_for_renderer(
+                        frame as usize,
+                        frame as usize,
+                        time_base.fps,
+                        Some(self.break_lines_cache.clone()),
+                        self.video_decoders.clone(),
+                    ),
+                    &FFramesContext {
+                        duration_in_frames: ctx.duration_in_frames,
+                        current_video_size: VideoSize {
+                            width: TVideo::WIDTH,
+                            height: TVideo::HEIGHT,
+                        },
+                        mode,
+                        time_base,
+                        font_source: Some(fonts.as_ref()),
+                        scenes: ctx.scenes.as_ref(),
+                        media_source: Some(media.as_ref()),
+                        abort_signal: None,
                     },
-                    duration_in_frames: *self.duration_in_frames.lock().unwrap(),
-                    mode: FFramesMode::EditorTimelinePreview,
-                    scenes: self.scenes.lock().unwrap().as_ref(),
-                    media_source: Some(self.media_provider.lock().unwrap().deref()),
-                    font_source: Some(self.fonts.lock().unwrap().deref()),
-                    abort_signal: None,
-                },
-            )
-            .to_string();
-
-        fframes::media::IS_PREVIEW_RENDERING.with(|force_base64| {
-            force_base64.store(false, std::sync::atomic::Ordering::Relaxed);
+                )
+                .to_string()
         });
-
-        result
+        self.shader_draws.replace(draws);
+        fframes::media::WEB_IMAGE_DIVISOR.set(previous_divisor);
+        fframes::media::IS_PREVIEW_RENDERING.with(|flag| {
+            flag.store(previous, std::sync::atomic::Ordering::Relaxed);
+        });
+        svg
     }
 
     pub fn ingest_font(&self, slice: &[u8]) -> JsValue {
-        let mut fonts = self.fonts.lock().unwrap();
-        let face_info = fonts.insert_font(slice.to_vec().into(), None);
+        let face_info =
+            Rc::make_mut(&mut self.fonts.borrow_mut()).insert_font(slice.to_vec().into(), None);
 
         serde_wasm_bindgen::to_value(&face_info).unwrap()
     }
 
     pub fn populate_static_fonts_db_with_static_fonts(&self) {
-        let mut font_wasm_db = self.fonts.lock().unwrap();
+        let mut fonts = self.fonts.borrow_mut();
+        let font_wasm_db = Rc::make_mut(&mut fonts);
+        if !font_wasm_db.static_fonts.is_empty() {
+            return;
+        }
 
         for (font_data, filename) in self.static_media.get_all_font_data() {
             font_wasm_db.insert_font(std::borrow::Cow::Borrowed(font_data), Some(filename));
@@ -418,7 +529,7 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
         &self,
         index: usize,
     ) -> Option<wasm_font_source::StaticFontFace> {
-        let fonts = self.fonts.lock().unwrap();
+        let fonts = self.fonts.borrow();
         fonts.static_fonts.get(index).cloned()
     }
 
@@ -427,6 +538,6 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
 
         audios
             .get(index)
-            .map(|(static_audio, filename)| wasm_audio::AudioData::new(*static_audio, filename))
+            .map(|(static_audio, filename)| wasm_audio::AudioData::new(static_audio, filename))
     }
 }

@@ -97,6 +97,14 @@ impl ShadowMap {
         }
 
         let size = settings.map_size.clamp(64, 8192) as usize;
+        let softness = settings.softness.max(0.0);
+        // Match the shadow map to the preview resolution. Keep the same
+        // world-space penumbra when the map has fewer texels.
+        #[cfg(target_arch = "wasm32")]
+        let (size, softness) = {
+            let reduced = (size / fframes_media::WEB_IMAGE_DIVISOR.get() as usize).max(64);
+            (reduced, softness * (reduced as f32 / size as f32))
+        };
         let fit = fit(direction, &bounds, size);
 
         // the casters in map space
@@ -199,7 +207,7 @@ impl ShadowMap {
             size,
             depth,
             fit,
-            softness: settings.softness.max(0.0),
+            softness,
             strength: settings.strength.clamp(0.0, 1.0),
             bias: settings.bias,
         })

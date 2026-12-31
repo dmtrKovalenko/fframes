@@ -1,14 +1,10 @@
-import initWasm, { create_wasm_bridge } from "./editor-bridge/pkg";
-import { renderEditor } from "@fframes/editor";
+import { loadRenderer, renderEditor } from "@fframes/editor";
 import "@fframes/editor/dist/fframes-editor.css";
 
-await initWasm();
-const wasmBridge = create_wasm_bridge();
-
-renderEditor(wasmBridge, {
-  dynamicMediaFolder: import.meta.glob("../media/*", {
+loadRenderer(import("./editor-bridge/pkg"), {
+  dynamicMediaFolder: import.meta.glob<string>("../media/*", {
     query: "url",
     import: "default",
     eager: true,
   }),
-});
+}).then(renderer => renderEditor(renderer));

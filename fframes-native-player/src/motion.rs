@@ -159,9 +159,7 @@ impl Timing {
 }
 
 /// The buttons that have a hover and a press of their own.
-const BUTTONS: [Control; 11] = [
-    Control::PreviousFrame,
-    Control::NextFrame,
+const BUTTONS: [Control; 9] = [
     Control::Back,
     Control::PlayPause,
     Control::Forward,

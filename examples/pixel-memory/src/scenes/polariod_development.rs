@@ -392,7 +392,7 @@ impl<'a> PolaroidDevelopment<'a> {
     }
 
     pub fn generate(rng: &mut impl Rng, tempo: f32, images: &mut RandomPhotos<'a>) -> Self {
-        let photo_count = rng.gen_range(4..=8);
+        let photo_count = rng.gen_range(4_u64..=8) as usize;
         let photos = images.choose(photo_count);
         Self::create(&photos, tempo, rng)
     }

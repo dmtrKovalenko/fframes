@@ -10,7 +10,22 @@ fn literal_braces_and_dynamic_values_keep_their_order() {
     );
     assert_eq!(
         text.value,
-        r#"<text id="{literal}" x="42">é{}{{nested}{x}</text>"#
+        r#"<text id="{literal}" x="42" xml:space="preserve">é{}{{nested}{x}</text>"#
+    );
+}
+
+#[cfg(not(feature = "compile-time-svgtree"))]
+#[test]
+fn literal_and_dynamic_values_are_escaped_alike() {
+    let value = "<b> & \"{x}\"";
+    let escaped = "&lt;b&gt; &amp; &quot;{x}&quot;";
+    assert_eq!(
+        svgr!(<g id="<b> & \"{x}\"">"<b> & \"{x}\""</g>).value,
+        format!(r#"<g id="{escaped}">{escaped}</g>"#)
+    );
+    assert_eq!(
+        svgr!(<g id={value}>{value}</g>).value,
+        format!(r#"<g id="{escaped}">{escaped}</g>"#)
     );
 }
 
