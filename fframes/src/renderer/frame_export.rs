@@ -7,7 +7,7 @@ use super::{FrameRenderer, encoder::av_error_to_string, stream};
 use crate::media::ffmpeg_sys_fframes::SwsFlags::SWS_BICUBIC;
 use crate::media::ffmpeg_sys_fframes::*;
 use crate::{Color, usvgr};
-use std::ffi::{CStr, CString};
+use std::ffi::{CStr, CString, c_void};
 use std::path::Path;
 use std::ptr::NonNull;
 
@@ -34,17 +34,25 @@ impl AvBuffer {
     pub unsafe fn from_external(
         data: *mut u8,
         size: usize,
-        free: unsafe extern "C" fn(*mut std::ffi::c_void, *mut u8),
+        free: unsafe extern "C" fn(*mut c_void, *mut u8),
     ) -> Option<Self> {
-        unsafe {
-            Self::from_raw(av_buffer_create(
-                data,
-                size,
-                Some(free),
-                std::ptr::null_mut(),
-                0,
-            ))
-        }
+        unsafe { Self::from_external_with_opaque(data, size, std::ptr::null_mut(), free) }
+    }
+
+    /// Like [`Self::from_external`], passing the storage owner to `free`.
+    /// On failure the caller retains ownership of both pointers.
+    ///
+    /// # Safety
+    /// `data` must remain valid for `size` bytes. The storage and `opaque`
+    /// must remain valid until `free` runs, potentially on another thread.
+    #[inline(never)]
+    pub unsafe fn from_external_with_opaque(
+        data: *mut u8,
+        size: usize,
+        opaque: *mut c_void,
+        free: unsafe extern "C" fn(*mut c_void, *mut u8),
+    ) -> Option<Self> {
+        unsafe { Self::from_raw(av_buffer_create(data, size, Some(free), opaque, 0)) }
     }
 
     /// Transfers this reference to a libav owner, such as an `AVFrame::buf` slot.
@@ -133,6 +141,16 @@ impl VideoFrame {
     /// `frame` must come from `av_frame_alloc` and must not be freed by anything else.
     pub unsafe fn from_raw(frame: *mut AVFrame) -> Option<Self> {
         NonNull::new(frame).map(Self)
+    }
+
+    /// An independent header (in particular, PTS) referencing the same pixel
+    /// buffers. Only used with immutable software frames on their way to the encoder.
+    #[cfg(feature = "cpu_renderer")]
+    #[inline(never)]
+    pub(super) fn share_pixels(&self) -> Option<Self> {
+        // SAFETY: The live frame owns its buffers. av_frame_clone returns
+        // either a new owned AVFrame referencing them or null on failure.
+        unsafe { Self::from_raw(av_frame_clone(self.as_ptr())) }
     }
 
     /// A frame of a hardware frames pool (`av_hwframe_get_buffer`). What its `data` points
@@ -517,6 +535,51 @@ pub struct FrameLayout {
 }
 
 impl FrameLayout {
+    /// Check every byte range before handing plane pointers to libav. A
+    /// packed layout can have two planes side by side in the same rows.
+    fn validate(&self, format: AVPixelFormat, width: i32, height: i32) -> RenderEncodingResult<()> {
+        let invalid = || RenderEncodingError::Internal("invalid video frame layout".into());
+        if width <= 0 || height <= 0 || self.size > isize::MAX as usize {
+            return Err(invalid());
+        }
+        let mut widths = [0; 4];
+        let mut sizes = [0; 4];
+        // SAFETY: Both libav functions fill arrays of four entries.
+        unsafe {
+            let status = av_image_fill_linesizes(widths.as_mut_ptr(), format, width);
+            if status < 0 {
+                return Err(ffmpeg_error(status));
+            }
+            let strides = widths.map(|w| w as isize);
+            let status =
+                av_image_fill_plane_sizes(sizes.as_mut_ptr(), format, height, strides.as_ptr());
+            if status < 0 {
+                return Err(ffmpeg_error(status));
+            }
+        }
+        for (i, plane) in self.planes.iter().enumerate() {
+            let Some((offset, stride)) = *plane else {
+                if sizes[i] != 0 {
+                    return Err(invalid());
+                }
+                continue;
+            };
+            if sizes[i] == 0 || stride < widths[i] || offset >= self.size {
+                return Err(invalid());
+            }
+            // Palette data has a size but no row stride.
+            let rows = sizes[i].checked_div(widths[i] as usize).unwrap_or(1);
+            let padding = (stride - widths[i]) as usize;
+            let extent = (rows - 1)
+                .checked_mul(padding)
+                .and_then(|n| sizes[i].checked_add(n));
+            if extent.is_none_or(|n| n > self.size - offset) {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
+
     /// The layout libav uses for frames of `format`: lines padded for SIMD access.
     pub fn of(format: AVPixelFormat, width: i32, height: i32) -> RenderEncodingResult<Self> {
         const ALIGN: i32 = 64;
@@ -559,6 +622,59 @@ impl FrameLayout {
     }
 }
 
+#[test]
+fn pool_checks_the_last_byte_of_side_by_side_planes() {
+    let format = AVPixelFormat::AV_PIX_FMT_YUV420P;
+    let mut layout = FrameLayout {
+        size: 96,
+        planes: [Some((0, 8)), Some((64, 8)), Some((68, 8)), None],
+    };
+    assert!(FramePool::with_layout(format, 8, 8, layout).is_ok());
+    layout.size -= 1;
+    assert!(FramePool::with_layout(format, 8, 8, layout).is_err());
+    layout.size += 1;
+    for invalid in [None, Some((usize::MAX, 8)), Some((68, 3)), Some((68, -8))] {
+        layout.planes[2] = invalid;
+        assert!(FramePool::with_layout(format, 8, 8, layout).is_err());
+    }
+}
+
+#[test]
+fn external_allocator_lives_until_the_last_pooled_frame_is_released() {
+    use std::sync::Arc;
+
+    unsafe extern "C" fn allocate(_: *mut c_void, size: usize) -> *mut AVBufferRef {
+        unsafe { av_buffer_alloc(size) }
+    }
+
+    unsafe extern "C" fn release(opaque: *mut c_void) {
+        drop(unsafe { Arc::from_raw(opaque.cast::<u8>()) });
+    }
+
+    let owner = Arc::new(0_u8);
+    let format = AVPixelFormat::AV_PIX_FMT_YUV420P;
+    let layout = FrameLayout::of(format, 8, 8).unwrap();
+    let create = |layout| unsafe {
+        FramePool::with_allocator(
+            format,
+            8,
+            8,
+            layout,
+            Arc::into_raw(owner.clone()).cast_mut().cast(),
+            allocate,
+            release,
+        )
+    };
+    assert!(create(FrameLayout { size: 1, ..layout }).is_err());
+    assert_eq!(Arc::strong_count(&owner), 1);
+    let pool = create(layout).unwrap();
+    let (frame, _) = pool.get_with_opaque().unwrap();
+    drop(pool);
+    assert_eq!(Arc::strong_count(&owner), 2);
+    drop(frame);
+    assert_eq!(Arc::strong_count(&owner), 1);
+}
+
 /// Hands out software [`VideoFrame`]s of one format and size. The pixel buffers go back to
 /// the pool once the encoder is done with a frame, so a render does not allocate per frame.
 pub struct FramePool {
@@ -583,6 +699,7 @@ impl FramePool {
     }
 
     /// A pool with a custom plane layout, for sources that produce all planes in one buffer.
+    /// Rejects missing planes, undersized strides and planes extending beyond the buffer.
     pub fn with_layout(
         format: AVPixelFormat,
         width: i32,
@@ -590,21 +707,71 @@ impl FramePool {
         layout: FrameLayout,
     ) -> RenderEncodingResult<Self> {
         let pool = unsafe { av_buffer_pool_init(layout.size, None) };
+        unsafe { Self::from_raw(pool, format, width, height, layout) }
+    }
+
+    /// Uses a custom allocator, for example to share the buffers with a GPU.
+    /// Takes ownership of `opaque` even on failure. On success, `release` runs
+    /// once the pool and all outstanding buffers have been released.
+    ///
+    /// # Safety
+    /// `allocate` must return an owned, writable libav buffer of at least the
+    /// requested size or null. The callbacks, buffers and allocator state must
+    /// be safe to use from any thread. `opaque` must be valid until released.
+    #[inline(never)]
+    pub unsafe fn with_allocator(
+        format: AVPixelFormat,
+        width: i32,
+        height: i32,
+        layout: FrameLayout,
+        opaque: *mut c_void,
+        allocate: unsafe extern "C" fn(*mut c_void, usize) -> *mut AVBufferRef,
+        release: unsafe extern "C" fn(*mut c_void),
+    ) -> RenderEncodingResult<Self> {
+        // Keep the libav calls in fframes when a renderer links the shared engine.
+        unsafe {
+            let pool = av_buffer_pool_init2(layout.size, opaque, Some(allocate), Some(release));
+            if pool.is_null() {
+                release(opaque);
+            }
+            Self::from_raw(pool, format, width, height, layout)
+        }
+    }
+
+    unsafe fn from_raw(
+        pool: *mut AVBufferPool,
+        format: AVPixelFormat,
+        width: i32,
+        height: i32,
+        layout: FrameLayout,
+    ) -> RenderEncodingResult<Self> {
         if pool.is_null() {
             return Err(RenderEncodingError::CantAllocate("frame pool".to_owned()));
         }
 
-        Ok(Self {
+        let frames = Self {
             pool,
             format,
             width,
             height,
             layout,
-        })
+        };
+        frames.layout.validate(format, width, height)?;
+        Ok(frames)
     }
 
     pub fn layout(&self) -> &FrameLayout {
         &self.layout
+    }
+
+    /// Get a frame and the original opaque pointer supplied by its allocator.
+    /// The caller borrows the storage owner for the lifetime of the frame.
+    #[inline(never)]
+    pub fn get_with_opaque(&self) -> RenderEncodingResult<(VideoFrame, *mut c_void)> {
+        let frame = self.get()?;
+        // SAFETY: get() puts a reference from this pool in the first buffer slot.
+        let opaque = unsafe { av_buffer_pool_buffer_get_opaque((*frame.as_ptr()).buf[0]) };
+        Ok((frame, opaque))
     }
 
     /// A writable frame. Its pixels are whatever the previous user of the buffer left.

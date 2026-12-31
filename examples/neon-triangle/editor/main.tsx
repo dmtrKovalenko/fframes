@@ -1,8 +1,11 @@
-import initWasm, { create_wasm_bridge } from "./editor-bridge/pkg";
-import { renderEditor } from "@fframes/editor";
+import { loadRenderer, renderEditor } from "@fframes/editor";
+import { skiaShaders } from "@fframes/editor/skia";
 import "@fframes/editor/dist/fframes-editor.css";
+import CanvasKitInit from "canvaskit-wasm";
+import wasmUrl from "canvaskit-wasm/bin/canvaskit.wasm?url";
 
-await initWasm();
-const bridge = create_wasm_bridge();
-
-renderEditor(bridge, {});
+const kit = await CanvasKitInit({ locateFile: () => wasmUrl });
+const renderer = await loadRenderer(import("./editor-bridge/pkg"), {
+  shaders: skiaShaders(kit),
+});
+renderEditor(renderer, { title: "Neon Triangle" });

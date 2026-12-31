@@ -13,21 +13,21 @@ use crate::{QueueLock, SkiaBackend, SkiaCacheConfig, lock_queue};
 /// Renders the svgr trees of `FFramesContext::render_svgr` with Skia, on the GPU or the
 /// CPU of a backend. The threads of a render share it.
 ///
-/// On a backend that shares its GPU with wgpu (the Vulkan backend with the `wgpu` feature)
-/// the image is a texture on that GPU (`fframes::wgpu_layer`). Skia draws the tree into
+/// On a shared Metal or Vulkan device the image is a texture on that GPU
+/// (`fframes::wgpu_layer`). Skia draws the tree into
 /// it, and 3D materials and frames sample it in place. On every other backend the image
 /// holds the pixels.
 ///
 /// Each call takes a Skia context from a pool of at most `contexts` contexts. A call waits
 /// while all of them are in use. A context is never held while user code runs, so a
 /// waiting call always gets one.
-pub struct SkiaSvgrRasterizer<'a, B: SkiaBackend> {
+pub struct SkiaSvgrRasterizer<'a, B: SkiaBackend + ?Sized> {
     backend: &'a B,
     cache_config: SkiaCacheConfig,
     pool: Mutex<Pool>,
     /// Signals that a context is free again.
     available: Condvar,
-    #[cfg(feature = "wgpu")]
+    #[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
     targets: Mutex<Vec<Target>>,
 }
 
@@ -37,6 +37,28 @@ struct Pool {
     /// The contexts that exist, free or in use.
     created: usize,
     max: usize,
+}
+
+/// Reserve before constructing the context. A failed allocation or a panic
+/// while drawing must release the slot, or other generators can wait forever.
+struct ContextLease<'a> {
+    pool: &'a Mutex<Pool>,
+    available: &'a Condvar,
+    context: Option<Context>,
+}
+
+impl Drop for ContextLease<'_> {
+    fn drop(&mut self) {
+        let mut pool = lock(self.pool);
+        if !std::thread::panicking()
+            && let Some(context) = self.context.take()
+        {
+            pool.free.push(context);
+        } else {
+            pool.created -= 1;
+        }
+        self.available.notify_one();
+    }
 }
 
 /// A Skia context of the pool with its caches.
@@ -61,7 +83,7 @@ impl Drop for Context {
 
 /// A texture that Skia draws an svgr tree into. It is free again when its image is
 /// dropped. At that time the frames that sample it are submitted.
-#[cfg(feature = "wgpu")]
+#[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
 struct Target {
     texture: fframes::wgpu::Texture,
     image: std::sync::Weak<usvgr::PreloadedImageData>,
@@ -71,7 +93,35 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-impl<'a, B: SkiaBackend> SkiaSvgrRasterizer<'a, B> {
+#[test]
+fn failed_context_creation_and_drawing_release_the_reservation() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Backend(AtomicBool);
+    impl SkiaBackend for Backend {
+        fn create_skia_surface(
+            &self,
+        ) -> fframes::FFramesRendererResult<(skia_safe::Surface, Option<DirectContext>)> {
+            assert!(self.0.swap(true, Ordering::Relaxed), "allocation failed");
+            crate::SkiaCpuCtx::new(4, 4).create_skia_surface()
+        }
+    }
+
+    let backend = Backend(AtomicBool::new(false));
+    let images = SkiaSvgrRasterizer::new(&backend, SkiaCacheConfig::default(), 1);
+    for _ in 0..2 {
+        let attempt = std::panic::catch_unwind(|| {
+            let _lease = images.take().unwrap();
+            panic!("drawing failed");
+        });
+        assert!(attempt.is_err());
+        assert_eq!(lock(&images.pool).created, 0);
+    }
+    drop(images.take().unwrap());
+    assert_eq!(lock(&images.pool).free.len(), 1);
+}
+
+impl<'a, B: SkiaBackend + ?Sized> SkiaSvgrRasterizer<'a, B> {
     /// `contexts` is the maximum number of Skia contexts that render trees at the same
     /// time (at least one).
     pub fn new(backend: &'a B, cache_config: SkiaCacheConfig, contexts: usize) -> Self {
@@ -83,46 +133,48 @@ impl<'a, B: SkiaBackend> SkiaSvgrRasterizer<'a, B> {
                 ..Pool::default()
             }),
             available: Condvar::new(),
-            #[cfg(feature = "wgpu")]
+            #[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
             targets: Mutex::new(Vec::new()),
         }
     }
 
     /// A free context, or a new one. Waits while all contexts are in use.
-    fn take(&self) -> Option<Context> {
+    fn take(&self) -> Option<ContextLease<'_>> {
         let mut pool = lock(&self.pool);
-        loop {
+        let context = loop {
             if let Some(context) = pool.free.pop() {
-                return Some(context);
+                break Some(context);
             }
             if pool.created < pool.max {
                 pool.created += 1;
-                break;
+                break None;
             }
             pool = self
                 .available
                 .wait(pool)
                 .unwrap_or_else(PoisonError::into_inner);
-        }
+        };
         drop(pool);
-        match self.backend.create_offscreen_context() {
-            Ok((gpu, queue_lock)) => Some(Context {
+        let mut lease = ContextLease {
+            pool: &self.pool,
+            available: &self.available,
+            context,
+        };
+        if lease.context.is_none() {
+            let (gpu, queue_lock) = self
+                .backend
+                .create_offscreen_context()
+                .inspect_err(|e| {
+                    fframes::log::warn!("render_svgr can not create a Skia context: {e}");
+                })
+                .ok()?;
+            lease.context = Some(Context {
                 gpu,
                 queue_lock,
                 cache: RenderCache::with_config(self.cache_config).for_backend(self.backend),
-            }),
-            Err(e) => {
-                fframes::log::warn!("render_svgr can not create a Skia context: {e}");
-                lock(&self.pool).created -= 1;
-                self.available.notify_one();
-                None
-            }
+            });
         }
-    }
-
-    fn give_back(&self, context: Context) {
-        lock(&self.pool).free.push(context);
-        self.available.notify_one();
+        Some(lease)
     }
 
     /// Renders into a new surface and reads the pixels back.
@@ -181,27 +233,48 @@ fn draw(
         .ok()
 }
 
-impl<B: SkiaBackend> fframes::SvgrRasterizer for SkiaSvgrRasterizer<'_, B> {
+impl<B: SkiaBackend + ?Sized> fframes::SvgrRasterizer for SkiaSvgrRasterizer<'_, B> {
+    #[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
+    fn shared_gpu(&self) -> Option<fframes::SharedGpu> {
+        self.layer_gpu()
+    }
+
     fn rasterize(&self, tree: &usvgr::Tree, width: u32, height: u32) -> Option<ImageData<'static>> {
-        let mut context = self.take()?;
-        #[cfg(feature = "wgpu")]
-        let image = match self.shared_gpu() {
-            Some(shared) if context.gpu.is_some() => {
-                self.texture(&shared, &mut context, tree, width, height)
-            }
-            _ => self.pixels(&mut context, tree, width, height),
-        };
-        #[cfg(not(feature = "wgpu"))]
-        let image = self.pixels(&mut context, tree, width, height);
-        self.give_back(context);
-        image
+        crate::with_autorelease_pool(|| self.render_image(tree, width, height))
     }
 }
 
-#[cfg(feature = "wgpu")]
-impl<B: SkiaBackend> SkiaSvgrRasterizer<'_, B> {
+impl<B: SkiaBackend + ?Sized> SkiaSvgrRasterizer<'_, B> {
+    fn render_image(
+        &self,
+        tree: &usvgr::Tree,
+        width: u32,
+        height: u32,
+    ) -> Option<ImageData<'static>> {
+        if width.min(height) == 0 || width.max(height) > i32::MAX as u32 {
+            return None;
+        }
+        let mut lease = self.take()?;
+        let context = lease.context.as_mut()?;
+        #[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
+        if let Some(shared) = self.layer_gpu()
+            && context.gpu.is_some()
+            && width.max(height) <= shared.device().limits().max_texture_dimension_2d
+        {
+            return self.texture(&shared, context, tree, width, height);
+        }
+        self.pixels(context, tree, width, height)
+    }
+}
+
+#[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
+impl<B: SkiaBackend + ?Sized> SkiaSvgrRasterizer<'_, B> {
     /// The GPU that the contexts of the backend draw on, when it is shared with wgpu.
-    fn shared_gpu(&self) -> Option<fframes::SharedGpu> {
+    fn layer_gpu(&self) -> Option<fframes::SharedGpu> {
+        if let Some(gpu) = self.backend.shared_gpu() {
+            return Some(gpu.clone());
+        }
+        // Older backends may expose only an id and register their device globally.
         let id = self.backend.shared_gpu_id()?;
         fframes::shared_gpu().filter(|gpu| gpu.id() == id)
     }
@@ -212,7 +285,7 @@ impl<B: SkiaBackend> SkiaSvgrRasterizer<'_, B> {
         shared: &fframes::SharedGpu,
         width: u32,
         height: u32,
-    ) -> (fframes::wgpu::Texture, ImageData<'static>) {
+    ) -> (fframes::wgpu::Texture, ImageData<'static>, bool) {
         use fframes::wgpu;
 
         let mut targets = lock(&self.targets);
@@ -245,15 +318,14 @@ impl<B: SkiaBackend> SkiaSvgrRasterizer<'_, B> {
         let texture = targets[slot].texture.clone();
         let image = fframes::wgpu_layer(shared, &texture);
         targets[slot].image = std::sync::Arc::downgrade(&image.href());
-        (texture, image)
+        (texture, image, found.is_none())
     }
 
     /// Draws `tree` into a texture on the shared GPU. The pixels stay on the GPU.
     ///
-    /// wgpu tracks the state of the texture, so wgpu makes every transition: a clear pass
-    /// leaves the texture as a color target, Skia draws and leaves it in that layout, and
-    /// [`fframes::finish_wgpu_layer`] makes it sampled. Each step is a submission to the
-    /// one queue of the shared GPU, so the queue orders them.
+    /// Both backends initialize the texture through wgpu. Vulkan also
+    /// transitions between render and sample layouts on each use. On Metal,
+    /// tracked resources on the shared queue need no explicit transitions.
     fn texture(
         &self,
         shared: &fframes::SharedGpu,
@@ -262,34 +334,53 @@ impl<B: SkiaBackend> SkiaSvgrRasterizer<'_, B> {
         width: u32,
         height: u32,
     ) -> Option<ImageData<'static>> {
+        use crate::render::wgpu_layer::{TextureUse, backend_texture};
         use fframes::wgpu;
-        use skia_safe::gpu::vk::ImageLayout;
-
-        let (texture, image) = self.target(shared, width, height);
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = shared
-            .device()
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("fframes svgr image clear"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-        shared.submit([encoder.finish()]);
 
         let gpu_context = context.gpu.as_mut()?;
-        let backend_texture = crate::render::wgpu_layer::backend_texture(
-            &texture,
-            ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-        )?;
+        let (texture, image, fresh) = self.target(shared, width, height);
+        let backend_texture = backend_texture(&texture, TextureUse::Render)?;
+        let metal = backend_texture.backend() == gpu::ganesh::BackendApi::Metal;
+        // wgpu must see the first write or it will clear away Skia's work on
+        // first use. On Metal there is no layout to transition on reuse.
+        if fresh {
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let mut encoder = shared
+                .device()
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("fframes svgr image clear"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            if metal {
+                fframes::finish_wgpu_layer(&mut encoder, &texture);
+            }
+            shared.submit([encoder.finish()]);
+        } else if !metal {
+            // On reuse only the Vulkan image layout needs to change. Skia
+            // clears the attachment when it draws the tree.
+            let mut encoder = shared
+                .device()
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            encoder.transition_resources(
+                std::iter::empty(),
+                std::iter::once(wgpu::TextureTransition {
+                    texture: &texture,
+                    selector: None,
+                    state: wgpu::TextureUses::COLOR_TARGET,
+                }),
+            );
+            shared.submit([encoder.finish()]);
+        }
         let mut surface = gpu::surfaces::wrap_backend_texture(
             gpu_context,
             &backend_texture,
@@ -300,26 +391,36 @@ impl<B: SkiaBackend> SkiaSvgrRasterizer<'_, B> {
             None,
         )?;
         draw(surface.canvas(), tree, width, height, &mut context.cache)?;
-        let state = gpu::vk::mutable_texture_states::new_vulkan(
-            ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-            ash::vk::QUEUE_FAMILY_IGNORED,
-        );
-        {
-            let _queue = lock_queue(context.queue_lock.as_ref());
-            gpu_context.flush_surface_with_texture_state(
-                &mut surface,
-                &gpu::FlushInfo::default(),
-                Some(&state),
-            );
-            gpu_context.submit(gpu::SyncCpu::No);
+        #[cfg(feature = "metal-wgpu")]
+        if metal {
+            gpu_context.flush_and_submit_surface(&mut surface, gpu::SyncCpu::No);
+            return Some(image);
         }
-        drop(surface);
+        #[cfg(feature = "wgpu")]
+        {
+            let state = gpu::vk::mutable_texture_states::new_vulkan(
+                gpu::vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                ash::vk::QUEUE_FAMILY_IGNORED,
+            );
+            {
+                let _queue = lock_queue(context.queue_lock.as_ref());
+                gpu_context.flush_surface_with_texture_state(
+                    &mut surface,
+                    &gpu::FlushInfo::default(),
+                    Some(&state),
+                );
+                gpu_context.submit(gpu::SyncCpu::No);
+            }
+            drop(surface);
 
-        let mut encoder = shared
-            .device()
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        fframes::finish_wgpu_layer(&mut encoder, &texture);
-        shared.submit([encoder.finish()]);
-        Some(image)
+            let mut encoder = shared
+                .device()
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            fframes::finish_wgpu_layer(&mut encoder, &texture);
+            shared.submit([encoder.finish()]);
+            Some(image)
+        }
+        #[cfg(not(feature = "wgpu"))]
+        None
     }
 }

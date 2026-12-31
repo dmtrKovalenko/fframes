@@ -1,0 +1,5 @@
+hardware,pipeline,export_ms,mp4_bytes,width,height,fps,frames
+Apple M4 Max,fframes-gpu,4074.223,75597541,3840,2160,30,300
+Apple M4 Max,fframes,81140.6855,31442170,3840,2160,30,300
+Apple M4 Max,remotion-ffmpeg,118680.108208,73293202,3840,2160,30,300
+Apple M4 Max,remotion-mediabunny,131636.79999995232,66626599,3840,2160,30,300

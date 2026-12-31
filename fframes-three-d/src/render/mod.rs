@@ -2,11 +2,13 @@
 //! (the CPU backend, the Skia backend, the wasm editor) and gives the same pixels on all
 //! of them.
 
-mod post;
+mod film;
+mod linear;
+pub(crate) mod post;
 pub(crate) mod prepare;
 mod raster;
 pub(crate) mod reflection;
-mod shade;
+pub(crate) mod shade;
 pub(crate) mod shadow;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,6 +16,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use glam::{Vec2, Vec4};
 use rayon::prelude::*;
 
+pub use film::{Film, Halation, ToneCurve};
+pub use linear::LinearFrame;
 pub use post::{Bloom, ToneMapping};
 
 use crate::{Camera, Scene};
@@ -145,11 +149,9 @@ fn straight([r, g, b, a]: [u8; 4]) -> [u8; 4] {
 
 impl Renderer {
     /// A renderer for `width` x `height` images with antialiasing, ACES tone mapping and no
-    /// bloom. It renders on the GPU with the `wgpu` feature of fframes. In the wasm editor the
-    /// size is halved, so the previews stay interactive.
+    /// bloom. It renders on the GPU with the `wgpu` feature of fframes. The web player reduces
+    /// resolution while previewing and uses the requested dimensions for encoded output.
     pub fn new(width: u32, height: u32) -> Self {
-        #[cfg(target_arch = "wasm32")]
-        let (width, height) = ((width / 2).max(1), (height / 2).max(1));
         Self {
             width: width.max(1),
             height: height.max(1),
@@ -218,10 +220,9 @@ impl Renderer {
 
     /// Renders a frame into an image for `<image href={image.href()} .../>`.
     ///
-    /// With [`Renderer::gpu`] and a backend that shares its GPU (the Skia Vulkan backend
-    /// with its `wgpu` feature), the image is a texture on that GPU. The backend draws it
-    /// there, so the frame does not go back to the CPU. In all other cases the image holds
-    /// pixels.
+    /// With [`Renderer::gpu`] and a shared GPU, the backend samples the image
+    /// in place. Skia supports this with `metal-wgpu` on Metal and `wgpu` on
+    /// Vulkan. Otherwise the image holds pixels.
     pub fn render(&self, scene: &Scene, camera: &Camera) -> fframes_media::ImageData<'static> {
         self.image(&[(scene, camera)])
     }
@@ -229,6 +230,24 @@ impl Renderer {
     /// Renders a frame into pixels.
     pub fn render_pixels(&self, scene: &Scene, camera: &Camera) -> Pixels {
         self.pixels(&[(scene, camera)])
+    }
+
+    /// Renders linear light before bloom and tone mapping. On the GPU this
+    /// reads back the floating-point target. For display without custom
+    /// processing, [`Self::render`] can keep the image on the shared GPU.
+    pub fn render_linear(&self, scene: &Scene, camera: &Camera) -> LinearFrame {
+        #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+        if self.gpu
+            && let Some(gpu) = crate::gpu::gpu()
+            && let Some(frame) = gpu.render_linear(self, scene, camera)
+        {
+            return frame;
+        }
+        LinearFrame {
+            width: self.width,
+            height: self.height,
+            data: self.render_hdr(scene, camera),
+        }
     }
 
     /// Renders a frame with motion blur. It renders `samples` moments in the shutter time
@@ -276,6 +295,19 @@ impl Renderer {
 
     /// The average of the moments as pixels.
     fn pixels(&self, moments: &[(&Scene, &Camera)]) -> Pixels {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let divisor = fframes_media::WEB_IMAGE_DIVISOR.get();
+            if divisor > 1 {
+                return Self {
+                    width: (self.width / divisor).max(1),
+                    height: (self.height / divisor).max(1),
+                    antialias: self.antialias && divisor <= 2,
+                    ..self.clone()
+                }
+                .cpu_pixels(moments);
+            }
+        }
         #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
         if self.gpu
             && let Some(gpu) = crate::gpu::gpu()
@@ -304,15 +336,12 @@ impl Renderer {
                 *p *= scale;
             }
         }
-        let (width, height) = (self.width as usize, self.height as usize);
-        if let Some(bloom) = &self.bloom {
-            post::bloom(&mut hdr, width, height, bloom);
-        }
-        Pixels {
+        LinearFrame {
             width: self.width,
             height: self.height,
-            rgba: post::encode(&hdr, width, height, self.exposure, self.tone_mapping),
+            data: hdr,
         }
+        .develop(self)
     }
 
     /// Premultiplied linear HDR pixels, before bloom and tone mapping.
@@ -397,8 +426,16 @@ impl Renderer {
 }
 
 /// The moments of a shutter that is centered on the frame, in `-0.5..0.5`.
-fn shutter_offsets(samples: usize) -> impl Iterator<Item = f32> {
+pub(crate) fn shutter_offsets(samples: usize) -> impl Iterator<Item = f32> {
     let samples = samples.max(1);
+    // Use the middle of the exposure during playback. A paused or encoded
+    // frame still samples the whole shutter.
+    #[cfg(target_arch = "wasm32")]
+    let samples = if fframes_media::WEB_IMAGE_DIVISOR.get() > 2 {
+        1
+    } else {
+        samples
+    };
     (0..samples).map(move |i| (i as f32 + 0.5) / samples as f32 - 0.5)
 }
 

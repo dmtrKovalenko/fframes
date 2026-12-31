@@ -159,7 +159,7 @@ impl<'a> ParallaxGridPhotos<'a> {
     }
 
     pub fn generate(rng: &mut impl Rng, tempo: f32, images: &mut RandomPhotos<'a>) -> Self {
-        let main_length = rng.gen_range(2..=4);
+        let main_length = rng.gen_range(2_u64..=4) as usize;
         let main_photos = images.choose(main_length);
         let bg_photos = images.choose(main_photos.len() * 3);
         Self::create(&main_photos, &bg_photos, tempo, rng)

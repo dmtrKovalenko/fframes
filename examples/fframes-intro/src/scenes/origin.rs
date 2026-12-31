@@ -169,7 +169,7 @@ fn first_commit(frame: &mut Frame, ctx: &FFramesContext, lb: f32) -> Svgr<'stati
             <g opacity={meta}>
                 <text x="160" y="826" font-family={MONO} font-weight="600" font-size="36" fill={ORANGE}>{first.hash}</text>
                 <text x={160.0 + hash_w + 30.0} y="826" font-family={MONO} font-weight="500" font-size="36" fill={BONE}>{date_and_author}</text>
-                <text x="1030" y="832" font-family={SERIF} font-style="italic" font-size="64" fill={ORANGE}>{message}</text>
+                <text x="1030" y="832" font-family={SERIF} font-style="italic" font-size="64" fill={ORANGE}>{Svgr::text(message)}</text>
             </g>
             {callout(160.0 + hash_w / 2.0, 842.0, 160.0 + hash_w / 2.0, 980.0, "FIRST COMMIT".to_owned(), ORANGE, prog(lb, 5.0, 5.8))}
             {callout(1270.0, 520.0, 1420.0, 360.0, years_ago, BONE, prog(lb, 5.5, 6.3))}
@@ -229,7 +229,7 @@ fn history(lb: f32) -> Svgr<'static> {
                 <g opacity={o}>
                     <text x="160" y={y} font-family={MONO} font-weight="600" font-size="26" fill={if is_current { ORANGE } else { "#6d4a36" }}>{c.hash}</text>
                     <text x="310" y={y} font-family={MONO} font-weight="500" font-size="26" fill={GREY}>{c.date}</text>
-                    <text x="510" y={y} font-family={MONO} font-weight="500" font-size="26" fill={text_color}>{msg}</text>
+                    <text x="510" y={y} font-family={MONO} font-weight="500" font-size="26" fill={text_color}>{Svgr::text(msg)}</text>
                 </g>
             )
         })

@@ -1,6 +1,7 @@
 use crate::AudioTimelineFrames;
 use crate::AudioTimelineUnit;
 use crate::audio_map::AudioMap;
+use crate::diagnostics::MediaKind;
 use std::ops::Add;
 use std::ops::Sub;
 use std::rc::Rc;
@@ -80,17 +81,22 @@ impl<'a> Duration<'a> {
         }
     }
 
-    /// `resolve_audio_duration` returns the duration of a media file in seconds.
-    pub(super) fn to_frames_async<TFun: Fn(&str) -> super::error::Result<f64>>(
+    /// Resolve the requested stream, since one file can contain both audio and video.
+    pub(super) fn to_frames_async<TFun: Fn(MediaKind, &str) -> super::error::Result<f64>>(
         &'a self,
         fps: usize,
         related_audio_map: &AudioMap,
-        resolve_audio_duration: &'a TFun,
+        resolve_duration: &'a TFun,
     ) -> crate::error::Result<usize> {
         match self {
-            Duration::FromAudio(audio) | Duration::FromVideo(audio) => Ok(
-                crate::time_base::seconds_to_frames(resolve_audio_duration(audio)?, fps),
-            ),
+            Duration::FromAudio(file) => Ok(crate::time_base::seconds_to_frames(
+                resolve_duration(MediaKind::Audio, file)?,
+                fps,
+            )),
+            Duration::FromVideo(file) => Ok(crate::time_base::seconds_to_frames(
+                resolve_duration(MediaKind::Video, file)?,
+                fps,
+            )),
             Duration::Seconds(seconds) => Ok(crate::time_base::seconds_to_frames(
                 f64::from(*seconds),
                 fps,
@@ -104,7 +110,8 @@ impl<'a> Duration<'a> {
                             fps,
                             sample_rate: 44100,
                         },
-                        resolve_audio_duration,
+                        usize::MAX,
+                        |file| resolve_duration(MediaKind::Audio, file),
                     )?
                     .ok_or(crate::error::FFramesError::MissingDurationOrScenes)?;
 
@@ -119,17 +126,15 @@ impl<'a> Duration<'a> {
             Duration::__Add(sum) => {
                 let (left, right) = sum.as_ref();
 
-                let left = left.to_frames_async(fps, related_audio_map, resolve_audio_duration)?;
-                let right =
-                    right.to_frames_async(fps, related_audio_map, resolve_audio_duration)?;
+                let left = left.to_frames_async(fps, related_audio_map, resolve_duration)?;
+                let right = right.to_frames_async(fps, related_audio_map, resolve_duration)?;
                 Ok(left + right)
             }
             Duration::__Subtract(sub) => {
                 let (left, right) = sub.as_ref();
 
-                let left = left.to_frames_async(fps, related_audio_map, resolve_audio_duration)?;
-                let right =
-                    right.to_frames_async(fps, related_audio_map, resolve_audio_duration)?;
+                let left = left.to_frames_async(fps, related_audio_map, resolve_duration)?;
+                let right = right.to_frames_async(fps, related_audio_map, resolve_duration)?;
 
                 Ok(left.saturating_sub(right))
             }

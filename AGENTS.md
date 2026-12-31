@@ -360,7 +360,10 @@ Rules for `render_frame`:
 
 `timeline!` builds a keyframe animation once; `frame.animate(&anim)` samples it at the frame's
 time. Keyframes are `at <start> [=> <end> | , duration <d>], animate <from> => <to>, <easing>`.
-Values can be `f32`/`f64`, `Color`, or `Transform`.
+Use `i32` or `i64` for positions that should snap to whole pixels when one SVG unit maps
+to one output pixel. For example, `animate 0_i64 => 1000` lets a final spring end once
+every remaining swing rounds to pixel 1000. Use `f32`, `f64`, or `Transform` for subpixel
+motion. Timelines also support `Color`.
 
 ```rust
 use fframes::{Transform, animation::Easing};
@@ -542,9 +545,9 @@ Two renderers draw the same picture:
 - With `fframes = { features = ["3d", "wgpu"] }` the renderer uses wgpu (Vulkan, Metal, DX12).
   A frame differs from the CPU frame by less than one 8-bit step on average. Without a GPU
   it falls back to the CPU. `Renderer::new(w, h).cpu()` forces the CPU.
-- With `fframes_skia_renderer = { features = ["vulkan", "wgpu"] }` as well, the 3D stays on
-  the GPU: Skia draws the wgpu texture in place and converts the frame for the encoder.
-  Nothing is read back. Other backends (the CPU backend, Metal, the editor) get pixels.
+- Enable the `metal-wgpu` feature of `fframes_skia_renderer` for Metal or its `wgpu` feature
+  for Vulkan. Skia then draws the 3D texture in place on the shared GPU. Without a shared
+  device, the renderer returns pixels.
 
 Without these features nothing of wgpu compiles.
 
@@ -597,8 +600,8 @@ svgr!(<image href={image.href()} x="0" y="0" width="1920" height="1080" />)
 
 ### 7e. Your own wgpu passes (`fframes::wgpu_layer`)
 
-With `fframes = { features = ["wgpu"] }` and the Skia Vulkan backend's `wgpu` feature,
-anything rendered with wgpu goes into a frame the way fframes_three_d does:
+Enable `wgpu` on `fframes` and `metal-wgpu` (Metal) or `wgpu` (Vulkan) on
+`fframes_skia_renderer` to draw a wgpu texture in a frame.
 
 ```rust
 use fframes::wgpu;
@@ -627,8 +630,9 @@ svgr!(<image href={layer.href()} x="0" y="0" width="1920" height="1080" />)
   may outlive the backend context (`SkiaVulkanCtx`); they hold the GPU memory until then.
 - Every Skia context then submits to the wgpu queue. The queue orders a layer before the
   frame that samples it. Submit only with `gpu.submit`, which holds the backend's queue lock.
-- The tiny-skia CPU backend draws no layers. Do not keep a shared `SkiaVulkanCtx` alive
-  while it renders.
+- The tiny-skia CPU backend needs pixels. Exports, the CLI and the native player select the
+  backend on each worker. For a standalone `Previewer`, pass
+  `.with_svgr_rasterizer(backend.svgr_rasterizer())` so another active device cannot take over.
 
 ### 7c. Audio mix
 

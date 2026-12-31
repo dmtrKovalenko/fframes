@@ -1,0 +1,1164 @@
+/* Match fframes-native-player/src/studio.rs. All selectors belong to the editor host.
+   Hosts set the public --fframes-* colors on the container or any of its ancestors. */
+.ff-studio {
+  --ff-base: var(--fframes-background, #17181c);
+  --ff-panel: var(--fframes-panel, #1f2025);
+  --ff-line: var(--fframes-border, #37383f);
+  --ff-text: var(--fframes-text, #f9f9fa);
+  --ff-quiet: var(--fframes-muted, #a8abb7);
+  --ff-orange: var(--fframes-accent, #ff7430);
+  --ff-hover: var(--fframes-hover, #ffffff12);
+  --ff-gutter: 56px;
+  --ff-margin: 18px;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  background: var(--ff-base);
+  color: var(--ff-text);
+  color-scheme: dark;
+  container: studio / size;
+  outline: none;
+  isolation: isolate;
+}
+.ff-studio[data-theme="light"] {
+  --ff-base: var(--fframes-background, #f5f6f8);
+  --ff-panel: var(--fframes-panel, white);
+  --ff-line: var(--fframes-border, #d6d7df);
+  --ff-text: var(--fframes-text, #17181c);
+  --ff-quiet: var(--fframes-muted, #626577);
+  --ff-hover: var(--fframes-hover, #00000010);
+  --ff-orange: var(--fframes-accent, #ce4b00);
+  color-scheme: light;
+}
+.ff-studio[data-embedded="true"] {
+  height: 100%;
+}
+.ff-studio[data-fullscreen="true"] {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 2147483640;
+}
+.ff-studio button,
+.ff-studio select {
+  cursor: pointer;
+}
+.ff-studio button:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+.ff-studio :is(button, select, textarea, input, [tabindex]):focus-visible {
+  outline: 2px solid var(--ff-orange);
+  outline-offset: -2px;
+}
+.ff-quiet {
+  color: var(--ff-quiet);
+}
+.ff-divider {
+  flex: none;
+  background: var(--ff-line);
+  height: 18px;
+  width: 1px;
+  margin: 0 4px;
+}
+.ff-shell {
+  display: flex;
+  width: 100%;
+  height: 100%;
+}
+.ff-project:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: clamp(268px, 22%, 318px);
+  border-right: 1px solid var(--ff-line);
+  background: var(--ff-panel);
+  overflow: auto;
+  font-size: 13px;
+}
+.ff-panel-body {
+  flex: 1;
+  overflow: auto;
+  min-height: 90px;
+  scrollbar-width: thin;
+}
+.ff-panel-title,
+.ff-zoom,
+.ff-render {
+  display: flex;
+  align-items: center;
+}
+.ff-panel-title {
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--ff-line);
+}
+.ff-panel-title h1 {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+.ff-project-logo {
+  flex: none;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  width: 34px;
+  height: 34px;
+}
+.ff-project-logo > :is(img, svg) {
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.ff-project-logo .ff-brand {
+  padding: 6px;
+  background: #111216;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px #ffffff0f;
+}
+.ff-meta {
+  display: block;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ff-quiet);
+  font-variant-numeric: tabular-nums;
+}
+.ff-panel-footer button,
+.ff-parameters button,
+.ff-presets button,
+.ff-panel-title button,
+.ff-restore {
+  display: inline-flex;
+  height: 28px;
+  min-width: 28px;
+  gap: 5px;
+  align-items: center;
+  justify-content: center;
+  color: var(--ff-quiet);
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+:is(.ff-panel-footer, .ff-panel-title, .ff-presets, .ff-parameters)
+  button:not(:disabled):hover {
+  color: var(--ff-text);
+  background: var(--ff-hover);
+}
+.ff-panel-footer svg,
+.ff-reset svg,
+.ff-restore svg {
+  width: 17px;
+  height: 17px;
+}
+.ff-panel-title button {
+  width: 36px;
+  height: 36px;
+}
+.ff-panel-title button svg {
+  width: 19px;
+  height: 19px;
+}
+.ff-presets {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 36px;
+  gap: 8px;
+  padding: 16px 16px 0;
+}
+.ff-presets label {
+  grid-column: 1 / -1;
+}
+.ff-parameters
+  :where(.ff-select, select, input[type="text"], input[type="number"]) {
+  margin-top: 4px;
+  width: 100%;
+}
+.ff-select {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.ff-select select,
+.ff-presets .ff-reset,
+.ff-parameters :where(select, input[type="text"], input[type="number"]) {
+  height: 36px;
+  padding: 0 10px;
+  background: var(--ff-base);
+  border-radius: 7px;
+  border: 1px solid var(--ff-line);
+}
+.ff-presets .ff-reset {
+  padding: 0;
+}
+.ff-select select {
+  width: 100%;
+  margin-top: 0;
+  padding-inline-end: 34px;
+  appearance: none;
+  color: inherit;
+  text-overflow: ellipsis;
+}
+.ff-select > svg {
+  position: absolute;
+  inset-inline-end: 10px;
+  width: 16px;
+  height: 16px;
+  pointer-events: none;
+}
+.ff-presets:last-child {
+  padding-bottom: 16px;
+}
+.ff-parameters {
+  display: grid;
+  gap: 14px;
+  font-size: 13px;
+  accent-color: var(--ff-orange);
+}
+.ff-parameters > :is(label, div) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ff-parameters > label {
+  justify-content: space-between;
+}
+.ff-parameters > div > label {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.ff-parameters > div > label::first-letter {
+  text-transform: uppercase;
+}
+.ff-parameters output {
+  color: var(--ff-quiet);
+  font-variant-numeric: tabular-nums;
+}
+.ff-parameters input[type="range"] {
+  width: 100%;
+  height: 18px;
+}
+.ff-parameters input[type="color"] {
+  width: 42px;
+  height: 28px;
+  border: 1px solid var(--ff-line);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.ff-parameters input[type="color"]::-webkit-color-swatch-wrapper {
+  padding: 2px;
+}
+.ff-parameters input[type="color"]::-webkit-color-swatch {
+  border: none;
+  border-radius: 4px;
+}
+.ff-parameter-error {
+  color: var(--ff-orange);
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-size: 12px;
+}
+.ff-panel-footer {
+  background: var(--ff-panel);
+  border-top: 1px solid var(--ff-line);
+  padding: 10px 16px 16px;
+  position: relative;
+  flex: none;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ff-render {
+  min-width: 0;
+  gap: 8px;
+}
+.ff-panel-footer .ff-render-button {
+  color: var(--fframes-on-accent, #211409);
+  height: 36px;
+  border-radius: 8px;
+  background: var(--fframes-accent, #ff7939);
+  padding: 0 10px;
+  gap: 7px;
+  font-weight: 600;
+  font-size: 13px;
+  flex: 1;
+}
+.ff-panel-footer .ff-render-button:not(:disabled):hover {
+  background: color-mix(in srgb, var(--fframes-accent, #ff7939) 82%, white);
+  color: var(--fframes-on-accent, #211409);
+}
+.ff-panel-footer .ff-render-button:focus-visible {
+  outline-offset: 2px;
+}
+.ff-panel-footer .ff-cancel-render {
+  width: 36px;
+  height: 36px;
+  color: var(--ff-text);
+  background: var(--ff-base);
+  border: 1px solid var(--ff-line);
+  border-radius: 8px;
+}
+.ff-render-progress {
+  flex: 1;
+  min-width: 0;
+  margin-right: 4px;
+}
+.ff-render-label {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 5px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.ff-render-label span:last-child {
+  color: var(--ff-orange);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.ff-render-track {
+  height: 10px;
+  border-radius: 3px;
+  background: var(--ff-line);
+  overflow: hidden;
+  /* The cuts follow the angle of the two strokes in the fframes mark. */
+  mask-image: repeating-linear-gradient(
+    103deg,
+    #000 0 6px,
+    transparent 6px 8px
+  );
+}
+.ff-render-fill {
+  height: 100%;
+  overflow: hidden;
+  background: linear-gradient(
+    to right,
+    var(--fframes-accent, #f65e11),
+    var(--fframes-accent, #ff873e) 85%,
+    color-mix(in srgb, var(--fframes-accent, #ff9a43) 80%, white)
+  );
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ff-render-fill::after {
+    content: "";
+    display: block;
+    height: 100%;
+    background: linear-gradient(
+      103deg,
+      transparent 30%,
+      #fff8 50%,
+      transparent 70%
+    );
+    animation: ff-render-shine 1.5s ease-in-out infinite;
+  }
+}
+@keyframes ff-render-shine {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+.ff-panel-footer [role="alert"] {
+  position: absolute;
+  bottom: 100%;
+  left: 10px;
+  right: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background: var(--ff-panel);
+  color: var(--ff-text);
+  padding: 12px;
+  border: 1px solid var(--ff-line);
+  box-shadow: 0 6px 18px #0005;
+  border-radius: 8px;
+}
+.ff-workspace {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  flex-direction: column;
+}
+.ff-picture {
+  position: relative;
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+  flex: 1;
+  background: #0d0e11;
+}
+.ff-preview {
+  container-type: size;
+  font-synthesis: none;
+  text-rendering: geometricPrecision;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  overflow: hidden;
+  user-select: none;
+  cursor: pointer;
+  padding: 0;
+  border: none;
+  background: none;
+}
+.ff-preview > svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+:where(.ff-preview [data-ff-font]) {
+  font-family: var(--ff-family);
+}
+.ff-flash {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  pointer-events: none;
+  background: #16161bbd;
+  color: white;
+  width: 62px;
+  height: 62px;
+  border-radius: 50%;
+  animation: ff-flash 0.36s ease-out forwards;
+}
+.ff-flash svg {
+  width: 30px;
+  height: 30px;
+}
+@keyframes ff-flash {
+  0% {
+    opacity: 1;
+    transform: scale(0.84);
+  }
+  50% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.14);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ff-flash {
+    display: none;
+  }
+}
+.ff-custom:not(:empty) {
+  border-bottom: 1px solid var(--ff-line);
+}
+/* Give SDK controls usable browser defaults after the UI reset. */
+.ff-custom
+  :where(
+    input[type="range"],
+    input[type="checkbox"],
+    input[type="radio"],
+    select
+  ) {
+  appearance: auto;
+  accent-color: var(--ff-orange);
+  cursor: pointer;
+}
+.ff-custom :where(input[type="checkbox"], input[type="radio"]) {
+  width: 16px;
+  height: 16px;
+}
+.ff-overlay {
+  position: fixed;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  inset: 0;
+  color: var(--ff-text);
+  background: transparent;
+}
+.ff-overlay::backdrop {
+  background: #0008;
+}
+.ff-overlay[open] {
+  display: grid;
+  place-items: center;
+}
+.ff-dialog {
+  border: 1px solid var(--ff-line);
+  border-radius: 12px;
+  overflow: auto;
+  box-shadow: 0 12px 48px #0005;
+  background: var(--ff-panel);
+  font-size: 13px;
+  width: min(390px, 95%);
+  max-height: 95%;
+}
+.ff-dialog dl {
+  padding: 12px 16px;
+}
+.ff-dialog dl div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 0;
+}
+.ff-dialog dd {
+  display: flex;
+  gap: 4px;
+}
+.ff-dialog kbd {
+  font:
+    500 12px ui-monospace,
+    monospace;
+  padding: 2px 5px;
+  background: var(--ff-hover);
+  border-radius: 4px;
+}
+.ff-controls {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  height: var(--panel);
+  user-select: none;
+  container: controls / inline-size;
+}
+.ff-resize {
+  position: absolute;
+  top: -4px;
+  width: 100%;
+  height: 8px;
+  z-index: 3;
+  touch-action: none;
+  cursor: ns-resize;
+}
+.ff-resize:hover:after,
+.ff-resize:focus-visible:after {
+  content: "";
+  position: absolute;
+  inset: 3px 0;
+  background: var(--ff-orange);
+}
+.ff-transport {
+  height: 56px;
+  flex: none;
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  column-gap: 6px;
+  padding: 0 17px 0 18px;
+  background: var(--ff-panel);
+  border-block: 1px solid var(--ff-line);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+.ff-time,
+.ff-counter,
+.ff-buttons,
+.ff-actions,
+.ff-volume {
+  display: flex;
+  align-items: center;
+}
+.ff-time {
+  justify-self: start;
+  gap: 16px;
+  font-size: 17px;
+  font-weight: 550;
+  letter-spacing: -0.02em;
+}
+.ff-counter {
+  gap: 6px;
+  font-size: 12px;
+  letter-spacing: 0;
+}
+.ff-counter img {
+  width: 12px;
+  height: 14px;
+}
+.ff-buttons {
+  gap: 6px;
+}
+.ff-actions {
+  justify-self: end;
+  gap: 6px;
+  margin-right: -6px;
+}
+.ff-fps {
+  margin-right: 4px;
+  padding-right: 14px;
+  line-height: 16px;
+  border-right: 1px solid var(--ff-line);
+  color: var(--ff-quiet);
+}
+.ff-fps strong {
+  font-weight: 550;
+  color: var(--ff-text);
+}
+.ff-transport button:where(:not(.ff-play)) {
+  width: 34px;
+  height: 34px;
+  color: color-mix(in srgb, var(--ff-text) 85%, transparent);
+}
+.ff-transport button:not(.ff-play, :disabled):hover {
+  background: var(--ff-hover);
+  color: var(--ff-text);
+}
+.ff-transport button[aria-pressed="true"] {
+  color: var(--ff-orange);
+  background: color-mix(in srgb, var(--ff-orange) 13%, transparent);
+}
+.ff-transport .ff-play {
+  width: 40px;
+  height: 40px;
+  color: var(--fframes-on-accent, white);
+  background: var(--fframes-accent, #fb6a22);
+}
+.ff-play:hover {
+  background: color-mix(in srgb, var(--fframes-accent, #fb6a22) 86%, white);
+}
+.ff-play svg {
+  width: 22px;
+  height: 22px;
+}
+.ff-transport .ff-jump {
+  position: relative;
+}
+.ff-transport .ff-jump svg {
+  width: 23px;
+  height: 23px;
+}
+.ff-jump span {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  font-size: 10px;
+}
+.ff-zoom {
+  font-variant-numeric: tabular-nums;
+  border-radius: 8px;
+  background: var(--ff-base);
+}
+.ff-zoom button,
+.ff-keys,
+.ff-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+}
+.ff-transport .ff-zoom button {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+}
+.ff-zoom svg {
+  width: 14px;
+  height: 14px;
+}
+.ff-zoom button:nth-child(2) {
+  width: 46px;
+}
+.ff-keys svg,
+.ff-more svg {
+  width: 19px;
+  height: 19px;
+}
+.ff-player-options {
+  color: var(--ff-text);
+  background: var(--ff-panel);
+  border: 1px solid var(--ff-line);
+  border-radius: 12px;
+  padding: 6px;
+  box-shadow: 0 4px 18px #0005;
+  margin: auto;
+  @supports (position-area: top) {
+    position-area: top span-left;
+    position-try-fallbacks: flip-block;
+    margin: 6px 0;
+    inset: auto;
+  }
+}
+.ff-player-options .ff-zoom {
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+.ff-player-options .ff-keys {
+  width: auto;
+  gap: 8px;
+  padding: 0 8px;
+  border-radius: 7px;
+}
+.ff-counter .ff-pin {
+  opacity: 0;
+}
+.ff-counter:hover .ff-pin,
+.ff-pin:focus-visible,
+.ff-pin[aria-pressed="true"] {
+  opacity: 1;
+}
+.ff-counter .ff-pin svg {
+  width: 16px;
+  height: 16px;
+}
+.ff-volume {
+  position: relative;
+}
+.ff-level {
+  position: absolute;
+  z-index: 4;
+  bottom: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  border-radius: 8px;
+  padding: 12px;
+  background: var(--ff-panel);
+  box-shadow: 0 3px 10px #0004;
+}
+.ff-volume:not(:hover, :focus-within) .ff-level {
+  display: none;
+}
+.ff-restore {
+  background: #1f2025df;
+  color: white;
+  position: absolute;
+  z-index: 3;
+  right: 10px;
+  top: 10px;
+  padding: 0 12px;
+  border-radius: 18px;
+  font-size: 12px;
+}
+.ff-workspace[data-timeline="false"] .ff-controls {
+  position: absolute;
+  inset: auto 0 16px;
+  width: min(900px, 96%);
+  margin: auto;
+  height: auto;
+  border-radius: 28px;
+  box-shadow: 0 4px 18px #0007;
+}
+.ff-workspace[data-timeline="false"] .ff-transport {
+  border-radius: inherit;
+}
+
+.ff-timeline {
+  flex: 1;
+  min-height: 0;
+  padding: 0 var(--ff-margin) 10px var(--ff-gutter);
+  color: var(--ff-quiet);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 14px;
+}
+.ff-tracks {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: none;
+}
+.ff-scrub {
+  position: absolute;
+  inset: 0;
+}
+.ff-ruler {
+  height: 32px;
+  flex: none;
+  position: relative;
+  font-variant-numeric: tabular-nums;
+  background-image: linear-gradient(to right, #535660 1px, transparent 1px);
+  background-repeat: repeat-x;
+}
+.ff-tick {
+  position: absolute;
+  top: 4px;
+  bottom: 0;
+}
+.ff-tick:before {
+  content: "";
+  position: absolute;
+  width: 1px;
+  height: 9px;
+  bottom: 0;
+  background: var(--ff-quiet);
+}
+.ff-tick span {
+  display: block;
+  white-space: nowrap;
+}
+.ff-scenes,
+.ff-strip,
+.ff-lane {
+  position: relative;
+  flex: none;
+}
+.ff-gutter {
+  position: absolute;
+  width: var(--ff-gutter);
+  right: 100%;
+  top: 50%;
+  transform: translateY(-50%);
+  text-align: center;
+  pointer-events: none;
+}
+.ff-scenes {
+  height: 30px;
+}
+.ff-scene,
+.ff-clip {
+  position: absolute;
+  text-align: left;
+  overflow: hidden;
+  padding: 0;
+}
+.ff-scene {
+  height: 25px;
+  top: 2px;
+  font-size: 12px;
+  font-weight: 550;
+  border-right: 2px solid var(--ff-base);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  border-radius: 5px;
+}
+.ff-scene[aria-current="true"],
+.ff-scene:hover {
+  background: color-mix(in srgb, currentColor 24%, transparent);
+}
+.ff-scene span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 6px 0 15px;
+}
+.ff-scene:before {
+  content: "";
+  width: 3px;
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  left: 6px;
+  border-radius: 2px;
+  background: currentColor;
+}
+.ff-strip {
+  flex: 1;
+  min-height: 0;
+  margin: 2px 0 4px;
+}
+.ff-film,
+.ff-clip canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  border-radius: 4px;
+  background: #0d0e11;
+}
+.ff-audio {
+  height: calc(var(--lane) * var(--rows));
+  overflow: auto;
+  margin-left: calc(-1 * var(--ff-gutter));
+  padding-left: var(--ff-gutter);
+  scrollbar-width: thin;
+  touch-action: pan-y;
+}
+.ff-lane {
+  height: var(--lane);
+  color: #60bea5;
+}
+.ff-clip {
+  top: 2px;
+  bottom: 2px;
+  border-radius: 4px;
+  border-right: 1px solid var(--ff-base);
+  container-type: inline-size;
+}
+.ff-clip canvas {
+  background: #1d3735;
+}
+.ff-clip span {
+  position: absolute;
+  left: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  border-radius: 3px;
+  color: white;
+  background: #0d1013dc;
+  padding: 3px 5px;
+  max-width: calc(100% - 8px);
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+@container (width < 84px) {
+  .ff-clip span {
+    display: none;
+  }
+}
+.ff-playhead,
+.ff-hover {
+  position: absolute;
+  pointer-events: none;
+  top: 4px;
+  bottom: -5px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--ff-orange);
+  box-shadow: 0 0 0 1px #0007;
+}
+.ff-playhead:after {
+  position: absolute;
+  content: "";
+  width: 12px;
+  height: 14px;
+  left: -5px;
+  clip-path: polygon(0 0, 100% 0, 100% 57%, 50% 100%, 0 57%);
+  background: var(--ff-orange);
+}
+.ff-hover {
+  width: 1px;
+  background: #c0c6d7aa;
+  box-shadow: none;
+}
+.ff-hover span {
+  position: absolute;
+  top: -32px;
+  background: #101115ec;
+  color: white;
+  white-space: nowrap;
+  padding: 5px 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.ff-marker {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  transform: translateX(-50%);
+  width: 11px;
+  height: 11px;
+  border: 1px solid var(--ff-base);
+  border-radius: 2px;
+  background: #60bea5;
+}
+
+.ff-workspace[data-vertical="true"][data-timeline="true"] {
+  flex-direction: row-reverse;
+}
+[data-vertical="true"][data-timeline="true"] .ff-controls {
+  width: var(--sidebar);
+  height: 100%;
+  border-right: 1px solid var(--ff-line);
+}
+[data-vertical="true"] .ff-timeline {
+  padding: 14px 12px 12px;
+}
+[data-vertical="true"] .ff-tracks {
+  flex-direction: row;
+  gap: 6px;
+}
+[data-vertical="true"] .ff-ruler {
+  width: 50px;
+  height: 100%;
+  background-image: linear-gradient(to bottom, #535660 1px, transparent 1px);
+  background-repeat: repeat-y;
+}
+[data-vertical="true"] .ff-tick {
+  inset: auto 0 auto 0;
+}
+[data-vertical="true"] .ff-tick:before {
+  width: 7px;
+  height: 1px;
+  right: 0;
+}
+[data-vertical="true"] .ff-gutter {
+  display: none;
+}
+[data-vertical="true"] .ff-strip {
+  flex: none;
+  width: 25%;
+  margin: 0;
+  order: 1;
+}
+[data-vertical="true"] [data-scenes="false"] .ff-strip {
+  flex: 1;
+  min-width: 0;
+}
+[data-vertical="true"] .ff-scenes {
+  flex: 1;
+  height: 100%;
+  order: 2;
+}
+[data-vertical="true"] .ff-scene {
+  width: 100%;
+  border-right: 0;
+  border-bottom: 2px solid var(--ff-base);
+}
+[data-vertical="true"] .ff-audio {
+  order: 3;
+  display: flex;
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  max-width: 54px;
+}
+[data-vertical="true"] .ff-lane {
+  width: 18px;
+  height: 100%;
+}
+[data-vertical="true"] .ff-clip {
+  width: 100%;
+}
+[data-vertical="true"] :is(.ff-hover, .ff-playhead) {
+  height: 2px;
+  width: auto;
+  left: 0;
+  right: -5px;
+  bottom: auto;
+  margin: -1px 0 0;
+}
+[data-vertical="true"] .ff-playhead:after {
+  transform: rotate(-90deg);
+  top: -6px;
+  left: 0;
+}
+[data-vertical="true"] .ff-hover span {
+  left: 50%;
+  top: 0;
+}
+[data-vertical="true"] .ff-marker {
+  left: 51px;
+}
+
+@container controls (width < 940px) {
+  .ff-actions .ff-divider {
+    display: none;
+  }
+}
+@container controls (width < 800px) {
+  .ff-transport {
+    padding: 0 12px;
+  }
+  .ff-counter {
+    display: none;
+  }
+  .ff-time {
+    font-size: 15px;
+    transform: translateY(-8px);
+  }
+  .ff-fps {
+    position: absolute;
+    left: 12px;
+    bottom: 7px;
+    margin: 0;
+    border: none;
+    padding: 0;
+    font-size: 11px;
+  }
+  .ff-buttons,
+  .ff-actions {
+    gap: 2px;
+  }
+}
+@container controls (width < 570px) {
+  .ff-time {
+    font-size: 13px;
+  }
+  .ff-transport button:where(:not(.ff-play)) {
+    width: 29px;
+    height: 32px;
+  }
+  .ff-transport .ff-play {
+    height: 34px;
+    width: 34px;
+  }
+  .ff-actions {
+    margin-right: -4px;
+    gap: 0;
+  }
+  .ff-timeline {
+    --ff-margin: 11px;
+    --ff-gutter: 46px;
+    font-size: 10px;
+  }
+}
+@container controls (width < 408px) {
+  .ff-transport {
+    padding: 0 8px;
+  }
+  .ff-time {
+    font-size: 12px;
+  }
+  .ff-fps {
+    left: 8px;
+    font-size: 10px;
+  }
+  .ff-transport .ff-play {
+    height: 30px;
+    width: 30px;
+  }
+  .ff-time .ff-quiet {
+    display: none;
+  }
+}
+@container controls (width < 358px) {
+  .ff-volume {
+    display: none;
+  }
+}
+@container controls (width < 310px) {
+  .ff-jump,
+  .ff-loop {
+    display: none;
+  }
+}
+@container studio (width < 720px) and (height >= 480px) {
+  .ff-shell {
+    flex-direction: column-reverse;
+  }
+  .ff-project:not([hidden]) {
+    width: 100%;
+    height: 46%;
+    border-right: 0;
+    border-top: 1px solid var(--ff-line);
+  }
+  .ff-panel-footer {
+    padding: 10px 12px;
+  }
+}
+@container studio (width < 580px) and (height < 480px) {
+  .ff-project:not([hidden]) {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: min(290px, 92%);
+    z-index: 6;
+    box-shadow: 8px 0 24px #0004;
+  }
+}
+@container studio (height < 320px) {
+  .ff-panel-footer {
+    padding-block: 8px;
+  }
+}

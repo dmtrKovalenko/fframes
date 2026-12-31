@@ -15,7 +15,7 @@ mod image;
 mod occlusion;
 mod resources;
 mod shader;
-#[cfg(feature = "wgpu")]
+#[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
 pub(crate) mod wgpu_layer;
 
 pub use shader::compile_shader;
@@ -140,6 +140,8 @@ pub struct RenderCache {
     path_converter: PathConverter,
     // Bounded reuse for dynamic paths and styles on both raster and GPU surfaces.
     geometry: resources::ResourceCache<resources::Geometry, { 4 * 1024 * 1024 }>,
+    /// Solid fills differ only in color and antialiasing.
+    solid_fill: skia_safe::Paint,
     fills: resources::ResourceCache<resources::Fill, { 256 * 1024 }>,
     strokes: resources::ResourceCache<resources::Stroke, { 256 * 1024 }>,
     /// `static_hash` → recorded `skia_safe::Picture` of an entire static
@@ -162,7 +164,7 @@ pub struct RenderCache {
     static_has_filters: AHashMap<u64, bool>,
     /// The `fframes::SharedGpu` the context of this cache draws on: wgpu layers rendered
     /// there are sampled in place, all others are read back.
-    #[cfg_attr(not(feature = "wgpu"), allow(dead_code))]
+    #[cfg_attr(not(any(feature = "wgpu", feature = "metal-wgpu")), allow(dead_code))]
     shared_gpu: Option<u64>,
     /// Defer the first failure until the tree traversal has balanced its canvas saves.
     video_error: Option<fframes::media::FFramesMediaError>,
@@ -960,6 +962,7 @@ fn draw_path_with_alpha(
 /// building a Skia path.
 enum Geometry {
     Path(skia_safe::Path),
+    Rect(skia_safe::Rect),
     Oval(skia_safe::Rect),
     RRect(skia_safe::RRect),
 }
@@ -968,10 +971,29 @@ impl Geometry {
     fn draw(&self, canvas: &Canvas, paint: &skia_safe::Paint) {
         match self {
             Geometry::Path(path) => canvas.draw_path(path, paint),
+            Geometry::Rect(rect) => canvas.draw_rect(rect, paint),
             Geometry::Oval(rect) => canvas.draw_oval(rect, paint),
             Geometry::RRect(rrect) => canvas.draw_rrect(rrect, paint),
         };
     }
+}
+
+/// usvgr emits a plain rectangle as a closed four-corner path, even
+/// when fast shapes are enabled. Check the contour, never just its bounds.
+fn plain_rect(path: &usvgr::Path) -> Option<skia_safe::Rect> {
+    use usvgr::tiny_skia_path::PathVerb::{Close, Line, Move};
+    let data = path.data();
+    let [a, b, c, d] = data.points() else {
+        return None;
+    };
+    (matches!(data.verbs(), [Move, Line, Line, Line, Close])
+        && a.y == b.y
+        && b.x == c.x
+        && c.y == d.y
+        && d.x == a.x
+        && a.x < c.x
+        && a.y < c.y)
+        .then(|| skia_safe::Rect::from_ltrb(a.x, a.y, c.x, c.y))
 }
 
 /// [`geometry_path`] for drawing. Dashed strokes keep the path: Skia dashes an oval or rounded
@@ -984,6 +1006,10 @@ fn geometry(
     cache: &mut RenderCache,
 ) -> Geometry {
     match fast_shape {
+        None if !dashed => match plain_rect(path) {
+            Some(rect) => Geometry::Rect(rect),
+            None => Geometry::Path(cache.convert_path(path)),
+        },
         Some(usvgr::FastShapeKind::Ellipse(rect)) if !dashed => Geometry::Oval(to_rect(rect)),
         Some(usvgr::FastShapeKind::RoundRect { rect, rx, ry }) if !dashed => {
             Geometry::RRect(skia_safe::RRect::new_rect_xy(to_rect(rect), rx, ry))
@@ -1044,6 +1070,23 @@ fn fill_path(
     }
 
     let anti_alias = path.rendering_mode().use_shape_antialiasing();
+    if let usvgr::Paint::Color(c) = fill.paint() {
+        // A canvas records the paint by value. Reuse one fill paint without
+        // hashing, caching, or allocating one for each animated color.
+        let paint = &mut cache.solid_fill;
+        paint.set_anti_alias(anti_alias);
+        paint.set_color(skia_safe::Color::from_argb(
+            fill.opacity().to_u8(),
+            c.red,
+            c.green,
+            c.blue,
+        ));
+        if alpha < 1.0 {
+            paint.set_alpha_f(paint.alpha_f() * alpha);
+        }
+        sk_path.draw(canvas, paint);
+        return;
+    }
     let cache_key = path
         .static_hash()
         .map(|hash| (hash, fill_fingerprint(fill, anti_alias)));
@@ -1235,20 +1278,36 @@ fn render_raster_image(
                 rendering_mode,
                 canvas,
                 alpha,
-                false,
+                Mipmaps::None,
             );
         } else if let Some(pixels) = cache.video_pixels(video.pixels())
-            && let Some(image) = cache.image(&pixels).map(SkiaImage::image)
+            && let Some(image) = cache.image(&pixels)
         {
-            draw_raster_image(image, None, view_box, rendering_mode, canvas, alpha, true);
+            draw_raster_image(
+                image.image(),
+                None,
+                view_box,
+                rendering_mode,
+                canvas,
+                alpha,
+                Mipmaps::Cached(image),
+            );
         }
         return;
     }
 
-    #[cfg(feature = "wgpu")]
+    #[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
     if let Some(layer) = fframes::resolve_wgpu_layer(img) {
         if let Some(image) = wgpu_layer::image(&layer, canvas, cache.shared_gpu) {
-            draw_raster_image(&image, None, view_box, rendering_mode, canvas, alpha, false);
+            draw_raster_image(
+                &image,
+                None,
+                view_box,
+                rendering_mode,
+                canvas,
+                alpha,
+                Mipmaps::SharedLayer,
+            );
         } else if let Some(pixels) = layer.pixels()
             && let Some(image) = SkiaImage::new(&pixels)
         {
@@ -1259,23 +1318,23 @@ fn render_raster_image(
                 rendering_mode,
                 canvas,
                 alpha,
-                false,
+                Mipmaps::None,
             );
         }
         return;
     }
 
-    let Some(sk_image) = cache.image(img).map(SkiaImage::image) else {
+    let Some(image) = cache.image(img) else {
         return;
     };
     draw_raster_image(
-        sk_image,
+        image.image(),
         None,
         view_box,
         rendering_mode,
         canvas,
         alpha,
-        true,
+        Mipmaps::Cached(image),
     );
 }
 
@@ -1324,15 +1383,20 @@ fn raster_transform((width, height): (u32, u32), view_box: usvgr::ViewBox) -> Op
     )))
 }
 
+enum Mipmaps<'a> {
+    None,
+    Cached(&'a SkiaImage),
+    #[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
+    SharedLayer,
+}
+
 /// Draws `sk_image` into the `view_box` of an `<image>` element. `size` is the size the image
 /// is laid out at when that is not its own (a video frame on the GPU is scaled to the size its
 /// pixels would have had).
 ///
-/// With `mipmaps` an image drawn below half its size is sampled from mipmaps, which Skia
-/// builds when the image is first drawn like this. Bilinear filtering alone reads 2x2
-/// source pixels per sample and skips the rest, which shows as moire and shimmer. Pass
-/// `false` for an image backed by a texture without mipmaps: Skia would copy it into a
-/// new texture on every draw.
+/// Below half size, bilinear filtering alone skips source pixels and causes shimmer.
+/// Static images keep their mipmaps. Shared layers change each frame, so only
+/// reduced draws build a transient mipmap chain on the GPU.
 fn draw_raster_image(
     sk_image: &skia_safe::Image,
     size: Option<(u32, u32)>,
@@ -1340,7 +1404,7 @@ fn draw_raster_image(
     rendering_mode: usvgr::ImageRendering,
     canvas: &Canvas,
     alpha: f32,
-    mipmaps: bool,
+    mipmaps: Mipmaps<'_>,
 ) {
     let (width, height) = size.unwrap_or((sk_image.width() as u32, sk_image.height() as u32));
     let Some(transform) = raster_transform((width, height), view_box) else {
@@ -1358,9 +1422,26 @@ fn draw_raster_image(
     canvas.concat(&transform);
 
     // The less reduced axis decides, like in the CPU renderer.
-    let minified = mipmaps
-        && rendering_mode == usvgr::ImageRendering::OptimizeQuality
-        && canvas.local_to_device_as_3x3().max_scale() < MIPMAP_SCALE;
+    #[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
+    let reduced;
+    let filtered = if rendering_mode == usvgr::ImageRendering::OptimizeQuality
+        && !matches!(mipmaps, Mipmaps::None)
+        && canvas.local_to_device_as_3x3().max_scale() < MIPMAP_SCALE
+    {
+        match mipmaps {
+            Mipmaps::None => None,
+            Mipmaps::Cached(image) => Some(image.mipmapped()),
+            #[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
+            Mipmaps::SharedLayer => {
+                reduced = wgpu_layer::half_size(sk_image, canvas);
+                reduced.as_ref()
+            }
+        }
+    } else {
+        None
+    };
+    let minified = filtered.is_some();
+    let sk_image = filtered.unwrap_or(sk_image);
     let mipmap_mode = if !minified {
         skia_safe::MipmapMode::None
     } else if canvas.recording_context().is_some() {

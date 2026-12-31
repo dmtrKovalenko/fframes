@@ -23,7 +23,10 @@ use super::{
     sheet,
 };
 use crate::diagnostics::Severity;
-use crate::{AudioMixer, AudioTimelineSamples, AudioTimelineUnit, RenderOptions, Video};
+use crate::{
+    AudioMixer, AudioTimelineSamples, AudioTimelineUnit, FFramesRendererRuntime, RenderOptions,
+    Video,
+};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use std::collections::HashSet;
@@ -34,6 +37,8 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 pub use clap;
+mod params;
+pub use crate::params::ArgExt;
 
 const TIME_SPECS: &str = "\
 TIME SPECS (for --at, ranges and positional times):
@@ -94,9 +99,7 @@ impl<A: Args> Cli<A> {
     /// Parses the command line and sets the log up from `-v` and `--json`, so what the
     /// application does before `run` (reading media, creating a GPU context) logs with them.
     pub fn parse() -> Self {
-        let cli = <Self as Parser>::parse();
-        cli.init_log();
-        cli
+        params::parse()
     }
 
     fn init_log(&self) {
@@ -109,6 +112,8 @@ impl<A: Args> Cli<A> {
 
 /// Parses the command line with application specific flags `A` (available as `.app`). Needed
 /// only when the video is built from those flags; pass the result to `Runner::args`.
+/// Run `--params --json` to list scalar application flags and `--set name=value` to override
+/// one. See [`ArgExt`] for sliders and color pickers. Load presets with `--params-json FILE`.
 pub fn parse<A: Args>() -> Cli<A> {
     Cli::<A>::parse()
 }
@@ -538,9 +543,10 @@ impl<'r, 'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend, A: Arg
         };
         match renderer {
             None => runner.execute(),
-            Some(Renderer::Cpu) => runner
-                .backend(crate::cpu::CpuRenderingBackend::default())
-                .execute(),
+            Some(Renderer::Cpu) => {
+                let cpu = runner.backend.cpu_backend();
+                runner.backend(cpu).execute()
+            }
             Some(renderer) => self.renderers.run(renderer, runner),
         }
     }
@@ -653,26 +659,10 @@ fn preview<'a, 'media: 'a, V: Video>(
             window use `strip`, `frame` or `render --draft`."
             .to_owned());
     };
-    let start_frame = {
-        let time_base = crate::TimeBase {
-            fps: V::FPS,
-            sample_rate: options.audio_encoder_options.sample_rate,
-        };
-        let timeline = crate::FFramesRendererRuntime::resolve_video_timeline(
-            time_base,
-            video,
-            &video.define_scenes(),
-            options.media,
-        )
-        .map_err(err)?;
-        crate::TimelineIndex::new(
-            V::FPS,
-            timeline.duration_in_frames,
-            timeline.scenes.as_ref(),
-        )
-        .resolve_frame(&args.at)
+    let start_frame = FFramesRendererRuntime::timeline_index(video, options, V::FPS)
         .map_err(err)?
-    };
+        .resolve_frame(&args.at)
+        .map_err(err)?;
     let request = super::PreviewRequest {
         start_frame,
         autoplay: !args.paused,
@@ -791,9 +781,8 @@ fn render<'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend>(
     backend: B,
 ) -> CliResult {
     let started = Instant::now();
-    let previewer = Previewer::new(video, &options).map_err(err)?;
-    let timeline = previewer.timeline().clone();
-    drop(previewer);
+    let fps = options.fps(V::FPS).map_err(err)?;
+    let timeline = FFramesRendererRuntime::timeline_index(video, &options, fps).map_err(err)?;
 
     let range = match &args.range {
         Some(spec) => timeline.resolve_range(spec).map_err(err)?,

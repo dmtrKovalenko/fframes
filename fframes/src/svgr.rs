@@ -12,9 +12,27 @@ pub struct Svgr<'a> {
 }
 
 impl<'a> Svgr<'a> {
-    #[cfg(all(feature = "compile-time-svgtree", not(target_arch = "wasm32")))]
+    /// Insert literal SVG text, including `<` and `&`, like a string in `svgr!` braces.
+    /// Use this inside a `<text>` or `<tspan>` element.
+    pub fn text(value: impl Into<std::borrow::Cow<'a, str>>) -> Self {
+        match value.into() {
+            std::borrow::Cow::Borrowed(s) => s.into(),
+            std::borrow::Cow::Owned(s) => s.into(),
+        }
+    }
+
     pub fn into_svg_tree(
         self,
+        opt: &usvgr::Options,
+        cache: &mut usvgr::Cache,
+        fontdb: &usvgr::fontdb::Database,
+    ) -> Result<usvgr::Tree> {
+        self.to_svg_tree(opt, cache, fontdb)
+    }
+
+    #[cfg(all(feature = "compile-time-svgtree", not(target_arch = "wasm32")))]
+    pub(crate) fn to_svg_tree(
+        &self,
         opt: &usvgr::Options,
         cache: &mut usvgr::Cache,
         fontdb: &usvgr::fontdb::Database,
@@ -24,8 +42,8 @@ impl<'a> Svgr<'a> {
     }
 
     #[cfg(any(not(feature = "compile-time-svgtree"), target_arch = "wasm32"))]
-    pub fn into_svg_tree(
-        self,
+    pub(crate) fn to_svg_tree(
+        &self,
         opt: &usvgr::Options,
         _cache: &mut usvgr::Cache,
         fontdb: &usvgr::fontdb::Database,
@@ -80,6 +98,36 @@ impl<'a> Svgr<'a> {
     }
 }
 
+/// Writes a value of `svgr!` as XML text or as a double quoted attribute. The compile-time
+/// tree stores the same values without a round trip through markup.
+#[doc(hidden)]
+pub struct Escaped<T>(pub T);
+
+impl<T: fmt::Display> fmt::Display for Escaped<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        struct Writer<'a, 'b>(&'a mut fmt::Formatter<'b>);
+
+        impl fmt::Write for Writer<'_, '_> {
+            fn write_str(&mut self, text: &str) -> fmt::Result {
+                for part in text.split_inclusive(['&', '<', '>', '"']) {
+                    let (plain, escape) = match part.as_bytes().last() {
+                        Some(b'&') => (&part[..part.len() - 1], "&amp;"),
+                        Some(b'<') => (&part[..part.len() - 1], "&lt;"),
+                        Some(b'>') => (&part[..part.len() - 1], "&gt;"),
+                        Some(b'"') => (&part[..part.len() - 1], "&quot;"),
+                        _ => (part, ""),
+                    };
+                    self.0.write_str(plain)?;
+                    self.0.write_str(escape)?;
+                }
+                Ok(())
+            }
+        }
+
+        fmt::Write::write_fmt(&mut Writer(f), format_args!("{}", self.0))
+    }
+}
+
 /// `None` is nothing, so `{clip.image(&frame, ctx).map(|image| svgr!(...))}` draws the
 /// element only while there is an image.
 impl<'a> From<Option<Svgr<'a>>> for Svgr<'a> {
@@ -92,7 +140,7 @@ impl<'a> From<Option<Svgr<'a>>> for Svgr<'a> {
 impl From<String> for Svgr<'_> {
     fn from(value: String) -> Self {
         Svgr {
-            value,
+            value: Escaped(value).to_string(),
             marker: std::marker::PhantomData,
         }
     }
@@ -134,17 +182,17 @@ impl<'a> FromIterator<Svgr<'a>> for Svgr<'a> {
 #[cfg(all(feature = "compile-time-svgtree", not(target_arch = "wasm32")))]
 impl<'a> FromIterator<Svgr<'a>> for Svgr<'a> {
     fn from_iter<T: IntoIterator<Item = Svgr<'a>>>(iter: T) -> Self {
-        let mut child_nodes = usvgr::svgtree::NestedSvgDocument::from_nodes(vec![]);
-
-        for sub_tree in iter {
-            let mut nested_tree = sub_tree.svg_tree;
-
-            child_nodes.nodes.append(&mut nested_tree.nodes);
+        let mut iter = iter.into_iter();
+        let Some(mut tree) = iter.next() else {
+            return Self::default();
+        };
+        // Most iterators produce one node per element. Reuse the first
+        // subtree and avoid repeated growth while appending its siblings.
+        tree.svg_tree.nodes.reserve(iter.size_hint().0);
+        for mut child in iter {
+            tree.svg_tree.nodes.append(&mut child.svg_tree.nodes);
         }
-
-        Svgr {
-            svg_tree: child_nodes,
-        }
+        tree
     }
 }
 
@@ -152,7 +200,7 @@ impl<'a> FromIterator<Svgr<'a>> for Svgr<'a> {
 impl<'a> From<&'a str> for Svgr<'a> {
     fn from(val: &'a str) -> Self {
         Svgr {
-            value: val.to_string(),
+            value: Escaped(val).to_string(),
             marker: std::marker::PhantomData,
         }
     }
@@ -196,5 +244,22 @@ impl fmt::Display for Svgr<'_> {
 impl fmt::Display for Svgr<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Svgr;
+
+    #[test]
+    fn collecting_an_empty_tree_stops_at_the_first_none() {
+        let mut calls = 0;
+        let nodes = std::iter::from_fn(|| {
+            calls += 1;
+            assert_eq!(calls, 1);
+            None::<Svgr<'_>>
+        });
+        let _: Svgr<'_> = nodes.collect();
+        assert_eq!(calls, 1);
     }
 }

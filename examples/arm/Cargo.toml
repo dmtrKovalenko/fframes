@@ -7,12 +7,12 @@ publish = false
 
 [dependencies]
 # `3d`: `fframes::three_d`; `wgpu`: the 3D renders on the GPU
-fframes = { workspace = true, features = ["3d", "wgpu"] }
+fframes = { workspace = true, features = ["3d"] }
 
 # Skia on Metal on macOS, on Vulkan everywhere else.
 # `preview`: real-time GPU window
 [target.'cfg(target_os = "macos")'.dependencies]
-fframes_skia_renderer = { workspace = true, features = ["metal"] }
+fframes_skia_renderer = { workspace = true, features = ["metal-wgpu"] }
 fframes_native_player = { workspace = true, features = ["metal", "audio"] }
 
 [target.'cfg(not(any(target_os = "macos", target_arch = "wasm32")))'.dependencies]
@@ -20,16 +20,13 @@ fframes_native_player = { workspace = true, features = ["metal", "audio"] }
 fframes_skia_renderer = { workspace = true, features = ["vulkan", "wgpu"] }
 fframes_native_player = { workspace = true, features = ["vulkan", "audio"] }
 
-[target.'cfg(not(windows))'.dependencies]
-fframes = { workspace = true, features = ["h264", "libav-agree-gpl"] }
-
 # Keep FFmpeg source fallbacks portable across CI runner CPUs (see README).
 [target.'cfg(not(any(target_arch = "wasm32", windows)))'.dependencies]
-fframes = { workspace = true, features = ["build-portable"] }
+fframes = { workspace = true, features = ["h264", "libav-agree-gpl", "build-portable"] }
 
 [features]
 default = ["renderer"]
-renderer = ["fframes/compile-time-svgtree", "fframes/cli"]
+renderer = ["fframes/compile-time-svgtree", "fframes/cli", "fframes/wgpu"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]

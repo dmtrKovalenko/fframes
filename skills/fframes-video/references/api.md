@@ -108,7 +108,7 @@ fframes::svgr!(
 ```
 
 - The optimizer recognizes an attribute block whose sole expression is
-  `frame.animate(timeline!(...))` (also with `&timeline!(...)`). Use `f32` literals or
+  `frame.animate(timeline!(...))` (also with `&timeline!(...)`). Use `i32`, `i64`, or `f32` literals or
   imported `Color` / `Transform` constructors for the animated values; the cached timeline
   cannot capture locals such as `self`, a loop index, or a runtime start time.
 - This caching belongs to `svgr!`, not `timeline!` alone. Calls outside the macro, nested
@@ -118,6 +118,12 @@ fframes::svgr!(
   staggering can also build one timeline per item in the constructor. Camera parameters,
   shader uniforms and custom projection can consume these cached animations.
 - Before the first keyframe the value is `from`, after the last it stays at `to`.
+- Prefer integer timelines when a coordinate should snap to whole pixels. Start with
+  `animate 0_i64 => 1000` or `animate -24_i32 => 0`. An open final spring ends once the
+  remaining motion always rounds to the target integer. This can shorten a loop without
+  dropping a later bounce. One unit must map to one output pixel for pixel alignment.
+  Keep floating-point values for subpixel motion, opacity, or scaled coordinates. Casting
+  a sampled float to an integer leaves the timeline duration unchanged.
 - Stored timelines also support `f64` and other types implementing `Animatable` with the
   required bounds; the inline optimizer supports the built-in forms listed above.
 - When a start time changes after construction, use `frame.animate_runtime(AnimateRuntimeInput {

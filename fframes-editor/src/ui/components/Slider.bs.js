@@ -45,9 +45,10 @@ function Slider(Props) {
                         className: "absolute h-full rounded-2xs bg-[var(--color-text)]"
                       }),
                   className: "relative h-1 grow rounded-2xs bg-primary-soft-alpha"
-                }), React.createElement(ReactSlider.Thumb, {
-                  className: "block size-3.5 cursor-grab rounded-full bg-gray-0 shadow-[inset_0_0_0_2px_var(--color-text)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] active:cursor-grabbing",
-                  ariaLabel: label
+                }), React.cloneElement(React.createElement(ReactSlider.Thumb, {
+                      className: "block size-3.5 cursor-grab rounded-full bg-gray-0 shadow-[inset_0_0_0_2px_var(--color-text)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] active:cursor-grabbing"
+                    }), {
+                  "aria-label": label
                 }));
 }
 

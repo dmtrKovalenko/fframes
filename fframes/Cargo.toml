@@ -23,6 +23,8 @@ num = "0.4.1"
 konst = "0.3.16"
 rangemap = "1.0.3"
 ttf-parser = "0.25.1"
+# Thai words for line wrapping, see the `thai` feature.
+charabia = { version = "0.10", default-features = false, features = ["thai"], optional = true }
 lru = "0.18.5"
 serde = { version = "1.0", features = ["derive"] }
 parking_lot = "0.12.1"
@@ -31,9 +33,11 @@ velato = { version = "0.12", default-features = false, optional = true }
 kurbo = { version = "0.13", optional = true }
 peniko = { version = "0.6", optional = true }
 serde_json = { version = "1.0", optional = true }
+clap = { version = "4.5", features = ["derive", "unstable-ext"], optional = true }
 
 # fframes dependencies
 usvgr.workspace = true
+svgr = { workspace = true, optional = true }
 svgr-macro.workspace = true
 fframes-media.workspace = true
 fframes-media-dir-macro.workspace = true
@@ -42,7 +46,6 @@ fframes_three_d = { workspace = true, optional = true }
 
 # these are renderer/encoder specific dependnecies
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-svgr = { workspace = true, optional = true }
 rayon = "1.5.1"
 colored = "2"
 futures = "0.3.24"
@@ -50,7 +53,6 @@ image = "0.25.0"
 indicatif = "0.18"
 once_cell = "1.10.0"
 uuid = { version = "1.8.0", features = ["v4"] }
-clap = { version = "4.5", features = ["derive"], optional = true }
 
 # Font files are memory mapped (see `renderer_font_source::font_file_data`).
 [target.'cfg(unix)'.dependencies]
@@ -62,7 +64,10 @@ rand = "0.9.1"
 criterion = "0.5"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+# usvgr uses ahash in standalone WebAssembly builds too.
+getrandom = { version = "0.2.15", features = ["js"] }
 wasm-bindgen = "0.2.100"
+image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg", "webp"] }
 # The capture of converter warnings for `diagnostics`. Native targets use `fframes::log`.
 log = "0.4"
 
@@ -70,11 +75,15 @@ log = "0.4"
 # by default we enable only platform specific encoders that 
 # would be always populated by the platform sysroot itself
 default = ["cpu_renderer"]
-cpu_renderer = ["svgr"]
+cpu_renderer = ["svgr", "dep:image"]
 # `fframes::cli`: a ready made command line (render, frames, contact sheets, inspect, audio)
-cli = ["cpu_renderer", "dep:clap", "dep:serde_json"]
+cli = ["cpu_renderer", "params"]
+# Shared clap controls for native binaries and the WASM editor.
+params = ["dep:clap", "dep:serde_json"]
 # Declarative SVG caption rendering. Subtitle data/parsing is part of fframes-media.
 captions = []
+# Lines of text and captions also break between Thai words. Adds 1.4 MB to the binary.
+thai = ["dep:charabia"]
 exif = ["fframes-media/exif", "fframes-media-dir-macro/exif"]
 compile-time-svgtree = ["svgr-macro/compile-time-svgtree"]
 # `fframes::Lottie` and `frame.play_lottie`: Lottie `.json` files in the media folder
@@ -84,6 +93,8 @@ lottie = ["dep:velato", "dep:kurbo", "dep:peniko", "dep:serde_json", "fframes-me
 # `fframes::wgpu_layer`: textures rendered with wgpu on the GPU of the rendering backend go
 # into frames without leaving the GPU. With `3d`, the 3D renders with wgpu.
 wgpu = ["fframes-media/wgpu", "fframes_three_d?/gpu"]
+# Native Metal and Vulkan acceleration structures for the optional 3D path tracer.
+ray-query = ["3d", "wgpu", "fframes_three_d/ray-query"]
 # `fframes::log` (the log of fframes and of libav) goes to the `tracing` crate, not to `log`.
 # With a subscriber fframes prints nothing: the subscriber gets the events.
 tracing = ["fframes-media/tracing"]

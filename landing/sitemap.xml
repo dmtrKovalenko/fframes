@@ -2,6 +2,7 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
         xmlns:video="http://www.google.com/schemas/sitemap-video/1.1">
   <url><loc>https://fframes.studio/</loc></url>
+  <url><loc>https://fframes.studio/fframes-vs-remotion/</loc></url>
   <url>
     <loc>https://fframes.studio/the-why/</loc>
     <video:video>

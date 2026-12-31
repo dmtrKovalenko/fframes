@@ -24,7 +24,9 @@ impl Video for SmokeVideo {
     const BACKGROUND_COLOR: Color = Color::BLACK;
 
     fn duration(&self) -> Duration<'_> {
-        Duration::Seconds(SECONDS)
+        // The second pass must read the silent movie's duration without preloaded metadata.
+        self.source
+            .map_or(Duration::Seconds(SECONDS), Duration::FromVideo)
     }
 
     fn audio(&self) -> AudioMap<'_> {

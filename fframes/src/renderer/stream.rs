@@ -164,7 +164,9 @@ unsafe fn is_pixel_format_supported(codec: *const AVCodec, pixel_format: AVPixel
 }
 
 /// The options of the encoders fframes knows, when `EncoderOptions::codec_params` is not set.
-fn default_codec_options(encoder: &str) -> Option<&'static [(&'static str, &'static str)]> {
+pub(super) fn default_codec_options(
+    encoder: &str,
+) -> Option<&'static [(&'static str, &'static str)]> {
     match encoder {
         "libx264" => Some(&[
             ("preset", "ultrafast"),
@@ -181,6 +183,8 @@ fn default_codec_options(encoder: &str) -> Option<&'static [(&'static str, &'sta
             ("crf", "23"),
             ("x265-params", "log-level=none"),
         ]),
+        // libvpx is tuned for size by default. Without a bitrate or `crf` it uses CRF 32.
+        "libvpx-vp9" => Some(&[("deadline", "realtime"), ("cpu-used", "5")]),
         _ => None,
     }
 }

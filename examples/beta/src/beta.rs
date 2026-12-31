@@ -23,7 +23,7 @@ impl Scene for HeadingScene {
                 font-family="DM Sans"
                 font-weight="700"
                 x={frame.animate(&fframes::timeline!(
-                    at 0., animate -400. => 260., Easing::Spring { mass: 1.0, stiffness: 100., damping: 16. }
+                    at 0., animate -400_i64 => 260, Easing::Spring { mass: 1.0, stiffness: 100., damping: 16. }
                 ))}
                 y="40%"
                 font-size="150"
@@ -37,7 +37,7 @@ impl Scene for HeadingScene {
                 font-weight="700"
                 fill="#000"
                 x={frame.animate(&fframes::timeline!(
-                    at 0., animate 1000. => 660., Easing::Spring { mass: 1.0, stiffness: 100., damping: 16. }
+                    at 0., animate 1000_i64 => 660, Easing::Spring { mass: 1.0, stiffness: 100., damping: 16. }
                 ))}
                 y="60%"
                 font-size="150"

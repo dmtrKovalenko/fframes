@@ -21,7 +21,9 @@ https://github.com/user-attachments/assets/9fdfd7b6-121b-4b49-bbf4-6f34d240f3a5
 
 ## What is it for 
 
-fframes is a framework for rendering videos from code. Assuming you are not going to write the thousands lines of code for a video yourself our goal is **quick and efficient** iteration speed for your AI agent, **great and useful real time preview for you**, and **fastest in industry rendering speed** (we are over 30x faster than remotion).
+[fframes](https://fframes.studio/) is a Rust framework for rendering videos from code. You can work with an AI agent, preview changes in real time and export the finished video on the GPU.
+
+In our [4K SVG export benchmark](https://fframes.studio/fframes-vs-remotion/), fframes with Skia GPU exported a 10-second animation in 4.07 seconds. Remotion with FFmpeg took 118.68 seconds on the same M4 Max. Each pipeline ran once on this scene.
 
 ## Get started 
 
@@ -117,6 +119,12 @@ Select a poster to watch the video or a project name to browse the source.
 
 From the repository root, use `just preview podcast` for the native player or `just render podcast` to export. For projects with an `editor/editor-bridge` directory, `just run podcast` opens the web editor. Replace `podcast` with a project name below.
 
+Run `just preview-web` to open [Hello World](examples/hello-world/editor/main.tsx) in your browser.
+Use `just preview-web shaders` or `just preview-web arm` to try another project.
+Its [typed renderer](examples/hello-world/editor/renderer.ts) makes MP4 and WebM directly
+from the same [Rust parameters](examples/hello-world/README.md) as the CLI.
+The [web SDK guide](fframes-editor/README.md) covers generated forms, custom controls, presets and streaming.
+
 <!-- Keep previews stacked so the gallery fits narrow screens on GitHub. -->
 
 ### Motion and launch videos
@@ -188,6 +196,20 @@ A minimal shader clip built to make banding and motion artifacts easy to spot.
 <a href="https://github.com/user-attachments/assets/8f15791f-0dc4-4589-bec4-c63e4ec0f912">
   <img alt="Watch neon-triangle" src="examples/_previews/neon-triangle.jpg" width="640" />
 </a>
+
+#### [paper-light](examples/paper-light)
+
+A folded paper boat moves on water. Geometry, texture, lighting and the sky are built in Rust.
+Render a still with the CPU path tracer from the workspace root.
+
+```sh
+cargo run --release -p paper-light -- --renderer cpu --scale 0.5 --denoise frame 2s
+```
+
+`--renderer gpu` traces in compute shaders. For native Metal or Vulkan ray queries, add
+`--features ray-query` and pass `--native-rays` after `--`. On macOS, add `videotoolbox` for
+hardware H.264 output. Replace `--scale 0.5` with `--scale 3` and `frame 2s` with
+`render -o paper.mp4` for the six-second 4K clip. See the [path tracing guide](fframes-three-d/src/raytracing/README.md).
 
 #### [arm](examples/arm)
 
@@ -397,11 +419,50 @@ cargo fframes new my-cpu-video --backend cpu --yes
 cd my-cpu-video && cargo run --release -- frame 1s
 ```
 
+### Keeping 3D and SVG textures on the GPU
+
+Enable `["3d", "wgpu"]` on `fframes` and select the matching `fframes_skia_renderer` feature.
+
+| Backend | Renderer feature | Context |
+| --- | --- | --- |
+| Metal on macOS | `metal-wgpu` | `SkiaMetalCtx::new` |
+| Vulkan | `wgpu` | `SkiaVulkanCtx::new` |
+
+Skia and wgpu then share a device and queue. Skia can draw a 3D frame directly from its
+texture, and a 3D material can sample an SVG rendered by `ctx.render_svgr`. See
+[svg-in-3d](examples/svg-in-3d) for nested layers. A caller-supplied Metal queue or
+an unavailable shared device uses pixel readback.
+
+Exports, CLI frame previews and native playback select their backend's device on each worker.
+GPU windows use that device for nested SVGs and for filmstrip thumbnails with images
+or effects. Plain vector thumbnails draw directly into a small raster surface to avoid
+a GPU wait. CPU windows keep the pixel fallback.
+When using `Previewer` directly, pass `.with_svgr_rasterizer(backend.svgr_rasterizer())`
+so nested SVGs and 3D layers use the same device, even during concurrent renders.
+
+For 2D video, the ordinary `metal` feature already supports direct rendering into
+VideoToolbox frames. On supported Apple GPUs it also writes packed YUV planes into
+shared buffers for software encoders such as x264. These paths are selected automatically.
+If VideoToolbox omits a frame, the renderer retries that segment once with the same
+settings. A second incomplete result stops the export before the segments are joined.
+
+GPU previews of transparent artwork convert premultiplied pixels to straight RGBA on an
+exact-size render target. Small or mostly empty thumbnails can use the CPU conversion
+to avoid an extra GPU pass. Opaque backgrounds skip the conversion. Metal previews
+on unified memory also support padded rows, including odd widths and portrait sizes.
+
+The renderer preserves the selected codec and quality settings. When libx264 is selected
+and `codec_params` is `None`, fframes uses its ultrafast preset. At 4K the scheduler
+can run more of these encoders in parallel. If memory is limited, lower
+`SkiaPipelineConfig::encoder_threads` or set `FFRAMES_NUM_THREADS` when using the default
+configuration. This keeps the same segment boundaries and codec settings.
+
 ## Requirements
 
 [Rust](https://www.rust-lang.org/learn/get-started) and, for working on the editor, [NodeJS](https://nodejs.org/en/download/).
-fframes links ffmpeg's libav libraries statically. A prebuilt build is downloaded for macOS and Linux (arm64 and x86_64) and
-compiled from source for other targets or `FFMPEG_FORCE_BUILD=1`; either way the system encoders they link against have to be installed.
+fframes links ffmpeg's libav libraries statically. A prebuilt build that includes x264 and x265 is downloaded for macOS and Linux
+(arm64 and x86_64) and Windows (x86_64). Other targets, other codec features and `FFMPEG_FORCE_BUILD=1` compile FFmpeg from source,
+which needs the encoders to be installed.
 
 The examples enable `fframes/build-portable` on native non-Windows targets. CI builds the
 whole workspace, combining the examples' x264, x265, VPX and Opus features; no published
@@ -420,7 +481,7 @@ fframes = { workspace = true, features = ["build-portable"] }
 ```
 
 `build-portable` also enables FFmpeg's source-build support, so the examples exclude Windows
-(which links a shared FFmpeg installation) and browser targets. Setting `FFMPEG_MARCH` or
+(where FFmpeg can't be compiled from source) and browser targets. Setting `FFMPEG_MARCH` or
 `FFMPEG_MTUNE`, even to an empty string, bypasses prebuilt downloads; prefer the feature when
 you want portable source fallbacks and prebuilt downloads.
 
@@ -456,22 +517,22 @@ nix-shell
 <details>
 <summary><b>Windows</b></summary>
 
-On Windows ffmpeg is not compiled from source. Instead fframes links a prebuilt **FFmpeg 9.0** shared build
-(for example [`ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0.zip`](https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59/ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0.zip)
-from the month-end [BtbN/FFmpeg-Builds `autobuild-2026-10-31-12-59` release](https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-10-31-12-59), the same archive Windows CI uses; the `latest` release no longer has FFmpeg 9.0 builds)
-and needs LLVM for bindgen:
+Install the MSVC build tools and LLVM (for bindgen). A static FFmpeg with the `h264` and `h265` features is downloaded:
 
 ```powershell
 winget install LLVM.LLVM
-# unzip the ffmpeg build somewhere, then point the build to it:
-$env:FFMPEG_DIR = "C:\ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0"
 $env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"
+```
+
+There are no prebuilt binaries with other codec or hardware features, and compiling FFmpeg from source is not supported on Windows.
+For those, point `FFMPEG_DIR` to an FFmpeg 9 shared build, for example from
+[BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases), and leave the codec features off:
+
+```powershell
+$env:FFMPEG_DIR = "C:\ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0"
 # the ffmpeg DLLs must be reachable when building (proc macros load them) and running
 $env:PATH = "$env:FFMPEG_DIR\bin;$env:PATH"
 ```
-
-`vcpkg install ffmpeg` works as well instead of `FFMPEG_DIR`. Codecs come from the prebuilt build, so leave the
-codec features (`h264`, `h265`, ...) off: they request a from-source ffmpeg build which is not supported on Windows.
 
 </details>
 
