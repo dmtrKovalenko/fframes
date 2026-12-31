@@ -94,7 +94,7 @@ fframes::svgr!(
     transform={frame.animate(fframes::timeline!(
         at 0.0, animate Transform::translate(0, 60) => Transform::translate(0, 0),
             Easing::Spring { mass: 1.0, stiffness: 180.0, damping: 20.0 },
-        at 2.5 => 2.8, animate Transform::translate(0, 0) => Transform::translate(0, -40),
+        at 2.5, duration 0.3, animate Transform::translate(0, 0) => Transform::translate(0, -40),
             Easing::EaseIn,
     ))}>
         <rect x="160" y="240" width="600" height="120" rx="24"
@@ -107,6 +107,8 @@ fframes::svgr!(
 )
 ```
 
+- Each keyframe can use an end time or a duration. Omit both to use the next
+  keyframe's start or to let a final spring settle naturally.
 - The optimizer recognizes an attribute block whose sole expression is
   `frame.animate(timeline!(...))` (also with `&timeline!(...)`). Use `i32`, `i64`, or `f32` literals or
   imported `Color` / `Transform` constructors for the animated values; the cached timeline

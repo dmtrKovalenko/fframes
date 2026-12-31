@@ -421,54 +421,62 @@ pub fn duration_end(start: f32, duration: f32) -> f32 {
     }
 }
 
+/// Build a timeline. Each keyframe can specify an exclusive end with `=> end`,
+/// a length with `, duration seconds`, or neither. An omitted end uses the next
+/// start or, for a final spring, its natural settling time.
 #[macro_export]
 macro_rules! timeline {
-    ($(at $start:expr $(=> $end:expr)?, animate $from:expr => $to:expr, $easing:expr),+ $(,)?) => {
-        fframes::animation::KeyFramesAnimation::new(vec![
+    ($(
+        at $start:expr $(=> $end:expr)? $(, duration $duration:expr)?,
+        animate $from:expr => $to:expr, $easing:expr
+    ),+ $(,)?) => {
+        $crate::animation::KeyFramesAnimation::new(vec![
             $(
-                fframes::animation::KeyFrame {
-                    start: $start,
-                    end: $crate::option_literal!($($end)?),
-                    from: $from,
-                    to: $to,
-                    easing: &$easing,
-                },
-            )+
+                // Keep temporary easing values alive through the call to new.
+                match (
+                    $crate::timeline!(@timing $start $(=> $end)? $(, duration $duration)?),
+                    $from, $to, &$easing,
+                ) {
+                    (__fframes_time, __fframes_from, __fframes_to, __fframes_easing) => $crate::animation::KeyFrame {
+                        start: __fframes_time.0,
+                        end: __fframes_time.1,
+                        from: __fframes_from,
+                        to: __fframes_to,
+                        easing: __fframes_easing,
+                    },
+                }
+            ),+
         ])
     };
-
-    ($(at $start:expr $(, duration $duration:expr)?, animate $from:expr => $to:expr, $easing:expr),+ $(,)?) => {
-        fframes::animation::KeyFramesAnimation::new(vec![
-            $(
-                fframes::animation::KeyFrame {
-                    start: $start,
-                    end: $crate::option_duration!($start, $($duration)?),
-                    from: $from,
-                    to: $to,
-                    easing: &$easing,
-                },
-            )+
-        ])
+    (@timing $start:expr, duration $duration:expr) => {{
+        let __fframes_start = $start;
+        (__fframes_start, $crate::option_duration!(__fframes_start, $duration))
+    }};
+    (@timing $start:expr $(=> $end:expr)?) => {
+        ($start, $crate::option_literal!($($end)?))
+    };
+    (@timing $start:expr => $end:expr, duration $duration:expr) => {
+        compile_error!("choose either an end time or a duration for each keyframe")
     };
 }
 
 #[macro_export]
 macro_rules! option_duration {
     ($start: expr) => {
-        None
+        ::core::option::Option::None
     };
     ($start: expr, $duration:expr) => {
-        Some($crate::animation::duration_end($start, $duration))
+        ::core::option::Option::Some($crate::animation::duration_end($start, $duration))
     };
 }
 
 #[macro_export]
 macro_rules! option_literal {
     () => {
-        None
+        ::core::option::Option::None
     };
     ($e:expr) => {
-        Some($e)
+        ::core::option::Option::Some($e)
     };
 }
 
