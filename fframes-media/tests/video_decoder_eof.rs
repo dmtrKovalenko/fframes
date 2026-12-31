@@ -426,6 +426,69 @@ fn frames_can_be_requested_at_a_larger_size_than_before() {
 }
 
 #[test]
+fn changing_source_resolution_keeps_the_whole_picture_at_the_requested_size() {
+    use fframes_media::DecodeMode;
+
+    // Join three one-second segments without transcoding, like a recording
+    // that switches resolution while keeping the same display aspect ratio.
+    let segment = FPS as i64;
+    let small = VideoFixture::with_rate(0, FPS, segment);
+    let large = VideoFixture::with_size(0, FPS, segment, (64, 64));
+    std::fs::copy(large.path(), small.0.join("large.mp4")).unwrap();
+    std::fs::write(
+        small.0.join("segments.txt"),
+        "file video.mp4\nfile large.mp4\nfile video.mp4\n",
+    )
+    .unwrap();
+    let output = Command::new("ffmpeg")
+        .current_dir(&small.0)
+        .args(["-v", "error", "-y", "-f", "concat", "-i", "segments.txt"])
+        .args(["-c", "copy", "mixed.mkv"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let open = |path: &std::path::Path| unsafe {
+        FFmpegDecoder::new_with_mode(path, FPS, 1, DecodeMode::Software).unwrap()
+    };
+    let mut reference = open(&large.path());
+    let mut decoder = open(&small.0.join("mixed.mkv"));
+    let first = convert_frame(&mut decoder, 0, None);
+    let middle = convert_frame(&mut decoder, segment, None);
+    assert!(
+        middle == convert_frame(&mut reference, 0, Some((32, 32))),
+        "the full 64x64 frame must be scaled into the stream's 32x32 display size"
+    );
+    let held = decoder.retained_frame().unwrap();
+    assert!(first == convert_frame(&mut decoder, 2 * segment, None));
+
+    // The retained frame shares its scaler with the cursor, now back at 32x32.
+    let resize = FrameConvertOptions {
+        resize: ResizeVideoFrame {
+            width: 16,
+            height: 16,
+        },
+    };
+    let thumbnail =
+        unsafe { held.convert_last_decoded_frame_into_svg_image(Some(&resize)) }.unwrap();
+    assert_eq!((thumbnail.width, thumbnail.height), (16, 16));
+    assert!(thumbnail.data.as_ref() == convert_frame(&mut reference, 0, Some((16, 16))));
+
+    // Step across the boundary in both directions using the recent-frame cache.
+    let seeks = decoder.seeks();
+    assert!(
+        convert_frame(&mut decoder, 2 * segment - 1, None)
+            == convert_frame(&mut reference, segment - 1, Some((32, 32)))
+    );
+    assert!(first == convert_frame(&mut decoder, 2 * segment, None));
+    assert_eq!(decoder.seeks(), seeks);
+}
+
+#[test]
 fn frames_can_be_converted_at_widths_that_are_not_a_multiple_of_16() {
     // At their own size, swscale's x86 YUV to RGB converter writes these rows in whole blocks
     // of 16 pixels, from 56 bytes (2 px wide) to 8 bytes (46 px) past the last one

@@ -332,6 +332,17 @@ impl SwsScaler {
         source_frame: *mut AVFrame,
         rgba_dst: &mut Vec<u8>,
     ) -> Result<()> {
+        // A recording can switch resolution mid-stream. Read the whole decoded
+        // frame while keeping the stream's display size as the default output.
+        // Retained frames share this scaler and can revisit either resolution.
+        let (width, height) = ((*source_frame).width, (*source_frame).height);
+        if (width, height) != (self.video_stream_info.width, self.video_stream_info.height) {
+            *self = Self::new(VideoStreamInfo {
+                width,
+                height,
+                ..self.video_stream_info
+            });
+        }
         let source_pix_fmt: AVPixelFormat = std::mem::transmute((*source_frame).format);
         // Decoded frame metadata takes precedence over the stream defaults and
         // survives hardware transfers through av_frame_copy_props.
@@ -433,8 +444,6 @@ pub struct FFmpegDecoder {
     recent: VecDeque<*mut AVFrame>,
     recent_capacity: usize,
     seeks: u64,
-    /// Whether the stream's frames can be kept on the GPU, known after the first frame.
-    gpu_stream_ok: Option<bool>,
 }
 
 /// Frames the preview keeps for out-of-order requests, see `FFmpegDecoder::recent`.
@@ -570,6 +579,8 @@ impl FFmpegFrameBuf {
     }
 
     /// Converts the current frame to an immutable, premultiplied RGBA image.
+    /// Without an explicit resize, each picture fills the initial display size
+    /// of the stream, even if the recording changes resolution.
     /// # Safety
     /// The decoder must not replace the underlying `AVFrame` during conversion.
     pub unsafe fn convert_last_decoded_frame_into_svg_image(
@@ -910,7 +921,6 @@ impl FFmpegDecoder {
                     RECENT_FRAMES
                 },
                 seeks: 0,
-                gpu_stream_ok: None,
             };
 
             decoder.pkt = av_packet_alloc();
@@ -1146,21 +1156,16 @@ impl FFmpegDecoder {
     /// Whether `frame` (a frame of the hardware pool) stays on the GPU: the decoder keeps
     /// frames there ([`DecodeMode::GpuFrames`]), has room for one more, and the frame is
     /// one a rendering backend can draw from the GPU, see [`gpu_frame_is_drawable`].
-    unsafe fn keeps_on_gpu(&mut self, frame: *mut AVFrame) -> bool {
+    unsafe fn keeps_on_gpu(&self, frame: *mut AVFrame) -> bool {
         let Some(gpu_frames) = &self.frame_buf.gpu_frames else {
             return false;
         };
-        if !gpu_frames.has_room() {
-            return false;
-        }
         unsafe {
-            let info = self.video_stream_info;
-            // what the stream says does not change from frame to frame
-            let stream_ok = *self.gpu_stream_ok.get_or_insert_with(|| {
-                (info.display_width, info.display_height) == (info.width, info.height)
-                    && gpu_stream_is_drawable(frame)
-            });
-            stream_ok && gpu_frame_is_drawable(frame)
+            let size = ((*frame).width, (*frame).height);
+            gpu_frame_size_matches(&self.video_stream_info, size)
+                && gpu_frames.has_room()
+                && gpu_pool_is_drawable(frame)
+                && gpu_frame_is_drawable(frame)
         }
     }
 
@@ -1193,9 +1198,11 @@ impl FFmpegDecoder {
                     av_frame_unref(output);
                     self.map_videotoolbox = false;
                 }
-                // copy_props appends side data and merges dictionaries. Retire those
-                // along with the pixels if this destination already has frame metadata.
+                // A transfer can reuse writable planes only at the same size.
+                // copy_props appends side data and merges dictionaries.
                 if (!(*output).buf[0].is_null() && av_frame_is_writable(output) == 0)
+                    || (*output).width != (*target_frame).width
+                    || (*output).height != (*target_frame).height
                     || (*output).format == hw_pix_fmt as i32
                     || (*output).nb_side_data != 0
                     || !(*output).metadata.is_null()
@@ -1638,12 +1645,18 @@ impl Drop for HostFrame {
     }
 }
 
-/// What a backend needs to draw the frames of a Vulkan stream from the GPU, the same for all
-/// of its frames: NV12 in a pool of images it can copy from.
+// The GPU reservation uses the initial dimensions and the renderer expects
+// the display dimensions. Download frames that need scaling between them.
+fn gpu_frame_size_matches(info: &VideoStreamInfo, size: (i32, i32)) -> bool {
+    size == (info.width, info.height) && size == (info.display_width, info.display_height)
+}
+
+/// The current pool must hold NV12 images the renderer can copy from. A
+/// resolution change or a seek can replace the pool during decoding.
 #[cfg(feature = "vulkan")]
 // `data` of a frames context is the `AVHWFramesContext` libav allocated.
 #[allow(clippy::cast_ptr_alignment)]
-unsafe fn gpu_stream_is_drawable(frame: *mut AVFrame) -> bool {
+unsafe fn gpu_pool_is_drawable(frame: *mut AVFrame) -> bool {
     /// `VK_IMAGE_USAGE_TRANSFER_SRC_BIT`
     const TRANSFER_SRC: i32 = 0x1;
     unsafe {
@@ -1658,7 +1671,7 @@ unsafe fn gpu_stream_is_drawable(frame: *mut AVFrame) -> bool {
 }
 
 #[cfg(not(feature = "vulkan"))]
-unsafe fn gpu_stream_is_drawable(_frame: *mut AVFrame) -> bool {
+unsafe fn gpu_pool_is_drawable(_frame: *mut AVFrame) -> bool {
     false
 }
 
@@ -1874,6 +1887,20 @@ mod color_tests {
             frame_rate: AVRational { num: 30, den: 1 },
             duration: 1,
         })
+    }
+
+    #[test]
+    fn direct_gpu_frames_must_match_both_reserved_and_display_dimensions() {
+        let mut info = scaler(
+            AVColorSpace::AVCOL_SPC_UNSPECIFIED,
+            AVColorRange::AVCOL_RANGE_UNSPECIFIED,
+        )
+        .video_stream_info;
+        assert!(gpu_frame_size_matches(&info, (WIDTH, HEIGHT)));
+        assert!(!gpu_frame_size_matches(&info, (WIDTH * 2, HEIGHT * 2)));
+        info.display_width *= 2;
+        assert!(!gpu_frame_size_matches(&info, (WIDTH, HEIGHT)));
+        assert!(!gpu_frame_size_matches(&info, (WIDTH * 2, HEIGHT)));
     }
 
     // Independent Y'CbCr equations; tolerate libswscale's integer rounding.
