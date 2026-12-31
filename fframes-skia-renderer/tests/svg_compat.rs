@@ -626,6 +626,65 @@ fn fe_drop_shadow_renders() {
 }
 
 #[test]
+fn colored_shadows_preserve_srgb_and_opacity() {
+    // Midtones reveal a missing conversion that black shadows cannot.
+    for space in ["", r#"color-interpolation-filters="sRGB""#] {
+        let tree = parse(&format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+                <filter id="shadow" filterUnits="userSpaceOnUse" x="0" y="0" width="200" height="200">
+                    <feDropShadow dx="80" dy="0" stdDeviation="0.01" flood-color="#4080c0"
+                                  flood-opacity="0.5" {space} result="tinted"/>
+                    <feOffset in="tinted" dx="0" dy="0" color-interpolation-filters="sRGB"/>
+                </filter>
+                <rect x="10" y="10" width="60" height="60" fill="red" filter="url(#shadow)"/>
+            </svg>"##
+        ));
+        let (mut surface, info) = new_surface();
+        surface.canvas().clear(skia_safe::Color::TRANSPARENT);
+        render_tree(&tree, surface.canvas(), &mut RenderCache::new());
+        let pixels = read_pixels(&mut surface, &info);
+        assert_px_near(&pixels, 40, 40, [255, 0, 0, 255], 1, "source");
+        assert_px_near(
+            &pixels,
+            120,
+            40,
+            [32, 64, 96, 128],
+            2,
+            "half-opacity shadow",
+        );
+        assert_px_near(&pixels, 180, 40, [0; 4], 0, "outside");
+    }
+}
+
+#[test]
+fn colored_lights_use_the_primitive_working_space() {
+    // On a flat surface facing the light, diffuseConstant halves each
+    // working-space channel. Specular alpha is the brightest channel.
+    for (space, diffuse, specular) in [
+        ("linearRGB", [46, 93, 140, 255], [167, 211, 255, 255]),
+        ("sRGB", [32, 64, 96, 255], [127, 191, 255, 255]),
+    ] {
+        for (tag, attrs, expected) in [
+            ("feDiffuseLighting", r#"diffuseConstant="0.5""#, diffuse),
+            ("feSpecularLighting", "", specular),
+        ] {
+            let tree = parse(&format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+                    <filter id="light" color-interpolation-filters="sRGB">
+                        <{tag} {attrs} lighting-color="#4080c0" color-interpolation-filters="{space}">
+                            <feDistantLight azimuth="0" elevation="90"/>
+                        </{tag}>
+                    </filter>
+                    <rect x="10" y="10" width="60" height="60" filter="url(#light)"/>
+                </svg>"##
+            ));
+            let pixels = render_direct(&tree);
+            assert_px_near(&pixels, 40, 40, expected, 2, tag);
+        }
+    }
+}
+
+#[test]
 fn fe_tile_repeats_input_subregion() {
     let tree = parse(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">
