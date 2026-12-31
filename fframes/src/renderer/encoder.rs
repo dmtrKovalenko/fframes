@@ -188,6 +188,11 @@ pub struct EncoderOptions<'a> {
     /// to four row workers per encoder. An explicit `threads` or `x265-params`
     /// setting for the pool takes precedence.
     ///
+    /// `prores_ks` ignores [`EncoderOptions::bitrate`] for rate control.
+    /// `("bits_per_mb", "1024")` targets 1024 bits per macroblock.
+    /// This target cannot guarantee a particular bitrate or file size.
+    /// A fixed quantizer set with `global_quality` takes precedence.
+    ///
     /// You can pass this set of options like:
     /// ```rust
     /// let encoder_options = fframes_renderer::EncoderOptions { codec_params: Some(&[("crf", "23"), ("tune", "animation"), ("preset", "ultrafast")]),

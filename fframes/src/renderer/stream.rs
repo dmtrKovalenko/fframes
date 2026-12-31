@@ -256,6 +256,45 @@ unsafe fn log_encoder(codec: *const AVCodec, options: impl FnOnce() -> String) {
     crate::log::debug!("{message}");
 }
 
+// prores_ks accepts libav's generic bitrate without using it for rate control.
+// Leave explicit codec options to the caller.
+fn ignored_prores_bitrate(encoder: &str, options: &EncoderOptions) -> Option<i64> {
+    let rate = options.bitrate?;
+    if encoder != "prores_ks" || rate <= 0 {
+        return None;
+    }
+    let explicit = options
+        .codec_params
+        .unwrap_or_default()
+        .iter()
+        .any(|(key, _)| matches!(*key, "bits_per_mb" | "global_quality" | "b"));
+    (!explicit).then_some(rate)
+}
+
+#[test]
+fn prores_bitrate_warning_respects_explicit_rate_control() {
+    let ignored = |options: &EncoderOptions| ignored_prores_bitrate("prores_ks", options);
+    let mut options = EncoderOptions::default();
+    for bitrate in [None, Some(0), Some(-1)] {
+        options.bitrate = bitrate;
+        assert_eq!(ignored(&options), None);
+    }
+
+    options.bitrate = Some(9_000);
+    assert_eq!(ignored(&options), options.bitrate);
+    assert_eq!(ignored_prores_bitrate("prores_aw", &options), None);
+    options.codec_params = Some(&[("profile", "hq")]);
+    assert_eq!(ignored(&options), options.bitrate);
+    for params in [
+        &[("bits_per_mb", "1024")],
+        &[("global_quality", "472")],
+        &[("b", "0")],
+    ] {
+        options.codec_params = Some(params);
+        assert_eq!(ignored(&options), None);
+    }
+}
+
 /// The encoder named `preferred_encoder`, otherwise the default encoder of `codec_id`.
 pub(crate) unsafe fn find_encoder(
     preferred_encoder: Option<&str>,
@@ -475,6 +514,12 @@ impl Stream {
 
             if let Some((tag, options)) = encoder_options.tag.zip((*st).codecpar.as_mut()) {
                 options.codec_tag = tag as u32;
+            }
+
+            if let Some(rate) = ignored_prores_bitrate(&encoder_name(codec), encoder_options) {
+                crate::log::warn!(
+                    "prores_ks ignores the requested bitrate of {rate} bits/s for rate control. Set bits_per_mb in codec_params to adjust the target bits per macroblock."
+                );
             }
 
             Ok(Stream {
