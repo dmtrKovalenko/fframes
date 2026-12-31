@@ -13,6 +13,9 @@ use std::ptr;
 use std::sync::{Arc, Mutex};
 use usvgr::PreloadedImageData;
 
+mod verify;
+pub use verify::VideoVerification;
+
 /// The video stream's duration in its own time base. Matroska and `WebM` leave the stream
 /// duration unset (`AV_NOPTS_VALUE`); their muxers write each track's length as a `DURATION`
 /// tag instead, so use that. Only when the tag is missing too fall back to the container's
@@ -426,6 +429,8 @@ pub struct FFmpegDecoder {
     last_pts: Option<i64>,
     /// A null packet has been sent; receive delayed frames until decoder EOF.
     draining: bool,
+    /// Verification must not silently play through damaged packets.
+    strict: bool,
     /// The target frame holds a frame decoded since the last seek.
     has_decoded_frame: bool,
     /// Frames received since the last seek, oldest first, at most `recent_capacity`.
@@ -860,13 +865,23 @@ impl FFmpegDecoder {
         buffer_size: usize,
         mode: DecodeMode,
     ) -> Result<Self> {
+        unsafe { Self::open(path, target_fps, buffer_size, mode, false) }
+    }
+
+    unsafe fn open(
+        path: &Path,
+        target_fps: usize,
+        buffer_size: usize,
+        mode: DecodeMode,
+        strict: bool,
+    ) -> Result<Self> {
         unsafe {
             let filename = path
                 .file_name()
                 .ok_or_else(|| FFramesMediaError::MediaDirectoryProvided)?;
             let (mut fmt_ctx, video_stream_idx) = Self::open_video_input(path)?;
             let (mut codec_ctx, video_stream_info, gpu_frames) =
-                Self::open_codec_context(fmt_ctx, video_stream_idx, mode)
+                Self::open_codec_context(fmt_ctx, video_stream_idx, mode, strict)
                     .inspect_err(|_| avformat_close_input(&raw mut fmt_ctx))?;
             let frame_buf = FFmpegFrameBuf::new(
                 filename.to_string_lossy().into_owned(),
@@ -898,6 +913,7 @@ impl FFmpegDecoder {
                 current_loop: 0,
                 last_pts: None,
                 draining: false,
+                strict,
                 has_decoded_frame: false,
                 recent: VecDeque::new(),
                 // Export workers own their decoders and read in order.
@@ -935,9 +951,16 @@ impl FFmpegDecoder {
         fmt_ctx: *mut AVFormatContext,
         video_stream_idx: i32,
         mode: DecodeMode,
+        strict: bool,
     ) -> Result<(*mut AVCodecContext, VideoStreamInfo, Option<GpuFrames>)> {
         unsafe {
             let stream = *(*fmt_ctx).streams.offset(video_stream_idx as isize);
+            if strict && (*stream).disposition & AV_DISPOSITION_ATTACHED_PIC != 0 {
+                return Err(FFramesMediaError::LibAVVideoDecodingError((
+                    AVERROR_INVALIDDATA,
+                    "Found cover art instead of a video stream".to_string(),
+                )));
+            }
             let dec = avcodec_find_decoder((*(*stream).codecpar).codec_id);
 
             if dec.is_null() {
@@ -989,6 +1012,11 @@ impl FFmpegDecoder {
                 (*video_dec_ctx).get_format = Some(get_hw_format);
             }
 
+            if strict {
+                // Keep codec diagnostics on the thread checking the file.
+                (*video_dec_ctx).thread_count = 1;
+                (*video_dec_ctx).err_recognition |= AV_EF_EXPLODE | AV_EF_CRCCHECK;
+            }
             let ret = avcodec_open2(video_dec_ctx, dec, ptr::null_mut());
             if ret < 0 {
                 avcodec_free_context(&raw mut video_dec_ctx);
@@ -1360,17 +1388,14 @@ impl FFmpegDecoder {
             };
 
             loop {
-                // A previous call may have returned with more decoded frames queued.
-                // Consume them before sending another packet (which could return EAGAIN).
-                let ret = avcodec_receive_frame(self.codec_ctx, self.recv_frame);
-                match ret {
-                    0 => {
+                match self.receive_frame() {
+                    Ok(Some(frame)) => {
                         // AVI stores no presentation times, so use libav's estimate.
-                        if (*self.recv_frame).pts == AV_NOPTS_VALUE {
-                            (*self.recv_frame).pts = (*self.recv_frame).best_effort_timestamp;
+                        if frame.pts == AV_NOPTS_VALUE {
+                            frame.pts = frame.best_effort_timestamp;
                         }
                         av_frame_unref(target_frame);
-                        av_frame_move_ref(target_frame, self.recv_frame);
+                        av_frame_move_ref(target_frame, frame);
                         self.has_decoded_frame = true;
                         let due = (*target_frame).pts >= target_pts;
                         // Skipped frames are kept too, so the recent frames stay consecutive.
@@ -1381,9 +1406,8 @@ impl FFmpegDecoder {
                         if due {
                             return Ok(true);
                         }
-                        continue;
                     }
-                    AVERROR_EOF => {
+                    Ok(None) => {
                         // The target lies after the last frame's timestamp but before the end of
                         // the stream (e.g. a 24 fps clip sampled at 30 fps): the last frame is
                         // still the one on screen, so return it instead of reporting the end.
@@ -1396,6 +1420,23 @@ impl FFmpegDecoder {
                         }
                         return Ok(shows_last_frame);
                     }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    }
+
+    /// Receive one frame, or None after draining. Verification needs each
+    /// decoded frame exactly once, before playback samples it by time.
+    unsafe fn receive_frame(&mut self) -> Result<Option<&mut AVFrame>> {
+        unsafe {
+            loop {
+                // A previous call may have returned with more decoded frames queued.
+                // Consume them before sending another packet (which could return EAGAIN).
+                let ret = avcodec_receive_frame(self.codec_ctx, self.recv_frame);
+                match ret {
+                    0 => return Ok(Some(&mut *self.recv_frame)),
+                    AVERROR_EOF if self.draining || !self.strict => return Ok(None),
                     val if val == AVERROR(EAGAIN) && !self.draining => {}
                     _ => {
                         return Err(FFramesMediaError::LibAVAudioDecodingError((
@@ -1425,6 +1466,12 @@ impl FFmpegDecoder {
                 let packet = if read_result == AVERROR_EOF {
                     ptr::null()
                 } else {
+                    if self.strict && (*self.pkt).flags & AV_PKT_FLAG_CORRUPT != 0 {
+                        return Err(FFramesMediaError::LibAVVideoDecodingError((
+                            AVERROR_INVALIDDATA,
+                            "Corrupt video packet".to_string(),
+                        )));
+                    }
                     self.pkt.cast_const()
                 };
                 let ret = avcodec_send_packet(self.codec_ctx, packet);
