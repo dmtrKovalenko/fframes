@@ -440,13 +440,29 @@ jobs:
           echo "$FFMPEG_DIR\bin" >> "$GITHUB_PATH"
           echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> "$GITHUB_ENV"
 
-      - name: Install the Vulkan loader and lavapipe
+      - name: Install the Vulkan loader
         if: runner.os == 'Windows'
         uses: jakoch/install-vulkan-sdk-action@v1.7.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           install_runtime_only: true
-          install_lavapipe: true
+
+      # The lavapipe of the action (25.2.5) compiles the path tracer wrongly for some Xeons.
+      - name: Install lavapipe
+        if: runner.os == 'Windows'
+        env:
+          LAVAPIPE_URL: https://github.com/jakoch/rasterizers/releases/download/20261006/lavapipe-x64-26.2.4.zip
+          LAVAPIPE_SHA256: dd6d69c0df698bacf6633711912e8eb1cf6e70b2796d46240c7ee3708e27a438
+          MSYS_NO_PATHCONV: 1
+        run: |
+          curl -fsSL -o lavapipe.zip "$LAVAPIPE_URL"
+          echo "$LAVAPIPE_SHA256 *lavapipe.zip" | sha256sum -c
+          7z x lavapipe.zip -o'C:\Lavapipe-26' > /dev/null
+          rm lavapipe.zip
+          # The archive has no manifest. The loader reads VK_DRIVER_FILES only without admin rights.
+          echo '{"file_format_version":"1.0.0","ICD":{"library_path":"C:\\Lavapipe-26\\bin\\vulkan_lvp.dll","api_version":"1.4.0"}}' \
+            > 'C:\Lavapipe-26\lvp_icd.json'
+          reg add 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' /v 'C:\Lavapipe-26\lvp_icd.json' /t REG_DWORD /d 0 /f
 
       - name: Identify runner image
         id: runner-image
