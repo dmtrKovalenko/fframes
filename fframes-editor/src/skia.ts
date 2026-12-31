@@ -11,6 +11,24 @@ function children(source: string) {
   return names;
 }
 
+function packFloatArray(
+  slots: Float32Array,
+  name: string,
+  entries: ShaderDraw["uniforms"]
+) {
+  // Traverse in draw order so the bare name and [0] can override each other.
+  for (const [key, value] of entries) {
+    if (key === name) {
+      if (typeof value === "number") slots[0] = value;
+      else if (Array.isArray(value) && value.length === slots.length)
+        slots.set(value);
+    } else if (typeof value === "number" && key.startsWith(name)) {
+      const index = Number(/^\[(\d+)\]$/.exec(key.slice(name.length))?.[1]);
+      if (index < slots.length) slots[index] = value;
+    }
+  }
+}
+
 function uniforms(
   effect: RuntimeEffect,
   draw: ShaderDraw,
@@ -24,9 +42,15 @@ function uniforms(
   values.set("iResolution", [width, height, 1]);
   const packed = new Float32Array(effect.getUniformFloatCount());
   for (let i = 0; i < effect.getUniformCount(); i++) {
-    const value = values.get(effect.getUniformName(i));
+    const name = effect.getUniformName(i);
+    const { slot, columns, rows, isInteger } = effect.getUniform(i);
+    // CanvasKit reports a scalar array as one column with one row per element.
+    if (!isInteger && columns === 1 && rows > 1) {
+      packFloatArray(packed.subarray(slot, slot + rows), name, draw.uniforms);
+      continue;
+    }
+    const value = values.get(name);
     if (value === undefined || typeof value === "string") continue;
-    const { slot, columns, rows } = effect.getUniform(i);
     const parts = typeof value === "number" ? [value] : value;
     if (parts.length === columns * rows) packed.set(parts, slot);
   }
@@ -82,7 +106,7 @@ export function skiaShaders(kit: CanvasKit): () => ShaderRenderer {
 
 const channelNames = ["iChannel0", "iChannel1", "iChannel2", "iChannel3"];
 
-// Only the standard float3[4] shape opts in.
+// The part of `packed` to fill with the input sizes, unless the video sets them itself.
 function channelResolutions(
   effect: RuntimeEffect,
   packed: Float32Array,
@@ -145,9 +169,12 @@ function openSurface(kit: CanvasKit): ShaderRenderer & { lost(): boolean } {
       let shader: Shader | undefined;
       try {
         const values = new Map(layer.uniforms);
-        const channels = layer.shader.includes("iChannelResolution")
-          ? channelResolutions(effect, packed, values.get("iChannelResolution"))
-          : undefined;
+        const samplers = new Map(layer.samplers);
+        const channels = channelResolutions(
+          effect,
+          packed,
+          values.get("iChannelResolution")
+        );
         for (const name of children(layer.shader)) {
           const url = values.get(name);
           // Native Skia binds transparent black to optional image inputs.
@@ -160,13 +187,14 @@ function openSurface(kit: CanvasKit): ShaderRenderer & { lost(): boolean } {
           }
           const source = typeof url === "string" && images.get(url);
           if (!source) throw new Error("Missing shader image: " + name);
+          const sampler = samplers.get(name);
           const image = kit.MakeImageFromCanvasImageSource(source);
           try {
             inputs.push(
               image.makeShaderOptions(
-                kit.TileMode.Clamp,
-                kit.TileMode.Clamp,
-                kit.FilterMode.Linear,
+                kit.TileMode[sampler?.tile_x ?? "Clamp"],
+                kit.TileMode[sampler?.tile_y ?? "Clamp"],
+                kit.FilterMode[sampler?.filter ?? "Linear"],
                 kit.MipmapMode.None
               )
             );

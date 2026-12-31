@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 
 use fframes::usvgr::ahash::AHashMap;
-use fframes::{ShaderDraw, ShaderUniformValue, usvgr};
+use fframes::{ShaderDraw, ShaderFilter, ShaderTileMode, ShaderUniformValue, usvgr};
 use skia_safe::runtime_effect::{ChildPtr, ChildType, uniform};
-use skia_safe::{Canvas, Data, Paint, Rect, RuntimeEffect};
+use skia_safe::{Canvas, Data, FilterMode, Paint, Rect, RuntimeEffect, TileMode};
 
 use super::RenderCache;
 
@@ -91,6 +91,36 @@ pub(super) fn render_shader(
     canvas.restore();
 }
 
+/// Returns whether the caller supplied any in-bounds element.
+fn pack_float_array(
+    data: &mut [u8],
+    draw: &ShaderDraw,
+    name: &str,
+    cache: &mut RenderCache,
+) -> bool {
+    // Skia packs both float and half scalar uniforms as adjacent f32s.
+    let (slots, _) = data.as_chunks_mut::<4>();
+    let mut assigned = false;
+    for (index, value) in draw.array_elements(name) {
+        let Some(slot) = slots.get_mut(index) else {
+            continue;
+        };
+        assigned = true;
+        *slot = match value {
+            ShaderUniformValue::Float(v) => v.to_ne_bytes(),
+            ShaderUniformValue::Int(v) => (*v as f32).to_ne_bytes(),
+            _ => {
+                cache.shaders.warn_once(
+                    &draw.shader,
+                    format!("uniform `{name}[{index}]` expects a float"),
+                );
+                continue;
+            }
+        };
+    }
+    assigned
+}
+
 fn pack_uniforms(
     effect: &RuntimeEffect,
     draw: &ShaderDraw,
@@ -107,6 +137,14 @@ fn pack_uniforms(
             "iTime" => Some(ShaderUniformValue::Float(draw.time)),
             "iTimeDelta" => Some(ShaderUniformValue::Float(draw.time_delta)),
             "iFrame" => Some(ShaderUniformValue::Int(draw.frame as i32)),
+            _ if declared.ty() == uniform::Type::Float && declared.count() > 1 => {
+                let offset = declared.offset();
+                let slots = &mut data[offset..offset + declared.size_in_bytes()];
+                if pack_float_array(slots, draw, name, cache) {
+                    continue;
+                }
+                None
+            }
             _ => draw
                 .uniforms
                 .iter()
@@ -121,7 +159,7 @@ fn pack_uniforms(
                 && declared.count() == 4
             {
                 let offset = declared.offset();
-                let bytes = f32_bytes(&channel_resolutions(effect, draw));
+                let bytes = f32_bytes(&channel_resolutions(draw));
                 data[offset..offset + bytes.len()].copy_from_slice(&bytes);
                 continue;
             }
@@ -167,27 +205,19 @@ fn f32_bytes(values: &[f32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_ne_bytes()).collect()
 }
 
-/// Each declared image channel contributes its source size, independent of
-/// declaration order or output scale. Later bindings replace earlier ones.
-fn channel_resolutions(effect: &RuntimeEffect, draw: &ShaderDraw) -> [f32; 12] {
+/// `(width, height, 1)` in source pixels for each image bound to `iChannel0` to `iChannel3`.
+fn channel_resolutions(draw: &ShaderDraw) -> [f32; 12] {
     const CHANNELS: [&str; 4] = ["iChannel0", "iChannel1", "iChannel2", "iChannel3"];
     let mut sizes = [0.0; 12];
     for (name, value) in &draw.uniforms {
         let ShaderUniformValue::Image(image) = value else {
             continue;
         };
-        let Some(i) = CHANNELS.iter().position(|&key| key == name.as_ref()) else {
+        let Some(i) = CHANNELS.iter().position(|channel| channel == name) else {
             continue;
         };
-        if !effect
-            .children()
-            .iter()
-            .any(|child| child.name() == name.as_ref())
-        {
-            continue;
-        }
         let size = (image.width, image.height);
-        // The shared texture's marker is one pixel. Query the texture without a readback.
+        // the image that stands for a shared texture is one pixel
         #[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
         let size = fframes::resolve_wgpu_layer(image).map_or(size, |layer| {
             (layer.texture().width(), layer.texture().height())
@@ -216,6 +246,27 @@ fn backdrop_shader(canvas: &Canvas) -> Option<skia_safe::Shader> {
         (skia_safe::TileMode::Clamp, skia_safe::TileMode::Clamp),
         skia_safe::SamplingOptions::new(skia_safe::FilterMode::Linear, skia_safe::MipmapMode::None),
         Some(&device_to_local),
+    )
+}
+
+fn sample_image(
+    image: &skia_safe::Image,
+    sampler: fframes::ShaderSampler,
+) -> Option<skia_safe::Shader> {
+    let tile_mode = |mode| match mode {
+        ShaderTileMode::Clamp => TileMode::Clamp,
+        ShaderTileMode::Repeat => TileMode::Repeat,
+        ShaderTileMode::Mirror => TileMode::Mirror,
+        ShaderTileMode::Decal => TileMode::Decal,
+    };
+    let filter = match sampler.filter {
+        ShaderFilter::Linear => FilterMode::Linear,
+        ShaderFilter::Nearest => FilterMode::Nearest,
+    };
+    image.to_shader(
+        (tile_mode(sampler.tile_x), tile_mode(sampler.tile_y)),
+        skia_safe::SamplingOptions::from(filter),
+        None,
     )
 }
 
@@ -257,16 +308,17 @@ fn bind_children(
             None => None,
         };
         let image_shader = downloaded.as_ref().or(pixels).and_then(|pixels| {
-            cache.image(pixels).and_then(|image| {
-                image.image().to_shader(
-                    (skia_safe::TileMode::Clamp, skia_safe::TileMode::Clamp),
-                    skia_safe::SamplingOptions::new(
-                        skia_safe::FilterMode::Linear,
-                        skia_safe::MipmapMode::None,
-                    ),
-                    None,
-                )
-            })
+            let sampler = draw.shader.sampler(child.name());
+            #[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
+            if let Some(layer) = fframes::resolve_wgpu_layer(pixels) {
+                let texture = super::wgpu_layer::image(&layer, canvas, cache.shared_gpu);
+                return if let Some(texture) = texture {
+                    sample_image(&texture, sampler)
+                } else {
+                    sample_image(cache.image(&layer.pixels()?)?.image(), sampler)
+                };
+            }
+            sample_image(cache.image(pixels)?.image(), sampler)
         });
 
         let image_shader = image_shader.or_else(|| {
