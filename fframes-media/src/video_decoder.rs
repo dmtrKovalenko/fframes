@@ -167,6 +167,7 @@ impl SwsScaler {
     unsafe fn init_sws_context(
         video_stream_info: &VideoStreamInfo,
         source_pix_fmt: AVPixelFormat,
+        source_flags: u64,
         source_color: (AVColorSpace, AVColorRange),
         target_width: i32,
         target_height: i32,
@@ -198,6 +199,16 @@ impl SwsScaler {
             );
             if ctx.is_null() {
                 return Err(FFramesMediaError::LibAVAllocationError("scaling context"));
+            }
+
+            // swscale can route RGB through YUV for scaling or bit-depth conversion.
+            // Keep both internal matrices matched. Overriding just the YUV-to-RGB
+            // matrix with the source's tag or HD fallback would tint the result.
+            // FFmpeg also sets the RGB flag on Bayer mosaics.
+            if source_flags & AV_PIX_FMT_FLAG_RGB as u64 != 0
+                && source_flags & AV_PIX_FMT_FLAG_BAYER as u64 == 0
+            {
+                return Ok(ctx);
             }
 
             // sws_getContext defaults to BT.601, even for tagged BT.709 input.
@@ -303,9 +314,13 @@ impl SwsScaler {
             o.resize.height as i32
         });
 
+        let source_flags = av_pix_fmt_desc_get(pix_fmt)
+            .as_ref()
+            .map_or(0, |desc| desc.flags);
         let ctx = Self::init_sws_context(
             &self.video_stream_info,
             pix_fmt,
+            source_flags,
             source_color,
             new_width,
             new_height,
@@ -313,9 +328,7 @@ impl SwsScaler {
         sws_freeContext(self.sws_ctx);
         self.sws_ctx = ctx;
         self.source_format = Some(pix_fmt);
-        let desc = unsafe { av_pix_fmt_desc_get(pix_fmt) };
-        self.source_has_alpha =
-            !desc.is_null() && unsafe { (*desc).flags } & AV_PIX_FMT_FLAG_ALPHA as u64 != 0;
+        self.source_has_alpha = source_flags & AV_PIX_FMT_FLAG_ALPHA as u64 != 0;
         self.source_color = Some(source_color);
         self.width = new_width;
         self.height = new_height;
@@ -1843,6 +1856,19 @@ mod color_tests {
                 }
             }
         }
+
+        fn fill_rgb_plane(&mut self, plane: usize, sample: &[u8]) {
+            unsafe {
+                let data = (*self.0).data[plane];
+                let stride = (*self.0).linesize[plane];
+                let line = sample.repeat((*self.0).width as usize);
+                assert!(!data.is_null() && stride >= line.len() as i32);
+                for row in 0..(*self.0).height {
+                    let start = data.offset((row * stride) as isize);
+                    ptr::copy_nonoverlapping(line.as_ptr(), start, line.len());
+                }
+            }
+        }
     }
 
     impl Drop for TestFrame {
@@ -1922,11 +1948,73 @@ mod color_tests {
         let mut rgba = vec![0; width * height * 4];
         unsafe { scaler.convert(options, frame.0, &mut rgba).unwrap() };
         for pixel in rgba.as_chunks::<4>().0 {
-            for (actual, expected) in pixel.iter().zip(expected) {
-                assert!(actual.abs_diff(expected) <= 2, "{pixel:?} != {expected:?}");
+            for (actual, channel) in pixel.iter().zip(expected) {
+                assert!(actual.abs_diff(channel) <= 2, "{pixel:?} != {expected:?}");
             }
-            assert_eq!(pixel[3], 255);
+            assert_eq!(pixel[3], expected[3]);
         }
+    }
+
+    #[test]
+    fn high_depth_rgb_keeps_its_colors_with_tagged_and_inferred_matrices() {
+        // DNxHR 444 can carry a BT.709 tag even when decoded as RGB. An
+        // untagged HD CineForm frame also gets the HD fallback for YUV.
+        for (format, shift, width, space, alpha) in [
+            (
+                AVPixelFormat::AV_PIX_FMT_GBRP10LE,
+                2,
+                WIDTH,
+                AVColorSpace::AVCOL_SPC_BT709,
+                255,
+            ),
+            (
+                AVPixelFormat::AV_PIX_FMT_GBRAP12LE,
+                4,
+                1280,
+                AVColorSpace::AVCOL_SPC_UNSPECIFIED,
+                128,
+            ),
+        ] {
+            let mut frame = TestFrame::sized(format, width, HEIGHT);
+            let mut scaler =
+                sized_scaler(space, AVColorRange::AVCOL_RANGE_UNSPECIFIED, width, HEIGHT);
+            unsafe { (*frame.0).colorspace = space };
+            for (plane, value) in [85u16, 213, 120].into_iter().enumerate() {
+                frame.fill_rgb_plane(plane, &(value << shift).to_le_bytes());
+            }
+            if alpha != 255 {
+                frame.fill_rgb_plane(3, &(u16::from(alpha) << shift).to_le_bytes());
+            }
+            for options in [
+                None,
+                Some(FrameConvertOptions {
+                    resize: ResizeVideoFrame {
+                        width: (width / 2) as u32,
+                        height: (HEIGHT / 2) as u32,
+                    },
+                }),
+            ] {
+                assert_conversion(&mut scaler, &frame, options, [120, 85, 213, alpha]);
+                assert_eq!(scaler.source_has_alpha, alpha != 255);
+            }
+        }
+    }
+
+    #[test]
+    fn resizing_packed_rgb_ignores_yuv_matrix_tags() {
+        let mut frame = TestFrame::new(AVPixelFormat::AV_PIX_FMT_RGB24);
+        let mut scaler = scaler(
+            AVColorSpace::AVCOL_SPC_BT2020_NCL,
+            AVColorRange::AVCOL_RANGE_JPEG,
+        );
+        frame.fill_rgb_plane(0, &[55, 193, 91]);
+        let half = FrameConvertOptions {
+            resize: ResizeVideoFrame {
+                width: 16,
+                height: 8,
+            },
+        };
+        assert_conversion(&mut scaler, &frame, Some(half), [55, 193, 91, 255]);
     }
 
     #[test]
