@@ -870,9 +870,89 @@ window.testCanvasText = async () => {
   }
 };
 
+// One decoded frame, filtered twice in separate SVG layers. The inset is
+// another position of the same clip and can go straight to Canvas in auto.
+async function checkRepeatedFrame() {
+  const source = {
+    ...bridge,
+    get_static_audio_data_by_index: () => null,
+    prepare: async () => ({
+      ...meta,
+      width: 192,
+      height: 64,
+      durationInFrames: 2,
+      hasAudio: false,
+      audioMap: [],
+    }),
+    render_frame: index => {
+      const sample = pts =>
+        window.__fframes_get_video_frame(source.clipName, pts, false).url;
+      const frame = sample(6 + Number(index));
+      const inset = sample(14 + Number(index));
+      return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="192" height="64">
+        <defs><filter id="blur"><feGaussianBlur stdDeviation="1"/></filter></defs>
+        <image href="${frame}" width="64" height="64" filter="url(#blur)"/>
+        <g transform="translate(64 0)"><image xlink:href="${frame}" width="64" height="64" filter="url(#blur)"/></g>
+        <image href="${inset}" x="128" width="64" height="64"/>
+      </svg>`;
+    },
+  };
+  const project = createRenderer(source, {
+    dynamicMediaFolder: { "./clip.webm": clipUrl },
+  });
+  const { toDataURL } = HTMLCanvasElement.prototype;
+  const { warn } = console;
+  try {
+    for (const renderer of ["auto", "svg"]) {
+      let encoded = 0;
+      const warnings = [];
+      console.warn = message => warnings.push(message);
+      HTMLCanvasElement.prototype.toDataURL = function (...options) {
+        encoded++;
+        return toDataURL.apply(this, options);
+      };
+      const blob = await project.render({}, { format: "webm", renderer });
+      HTMLCanvasElement.prototype.toDataURL = toDataURL;
+      console.warn = warn;
+      if (warnings.length !== Number(renderer === "auto"))
+        throw Error(`Unexpected ${renderer} fallback warnings: ${warnings}`);
+      const input = new Input({
+        source: new BlobSource(blob),
+        formats: ALL_FORMATS,
+      });
+      try {
+        const track = await input.getPrimaryVideoTrack();
+        let i = 0;
+        for await (const { canvas } of new CanvasSink(track).canvases()) {
+          const ctx = canvas.getContext("2d");
+          for (const x of [32, 96, 160]) {
+            const [red, green, blue] = ctx.getImageData(x, 32, 1, 1).data;
+            if (
+              red > 120 !== (x === 160) ||
+              green > 120 !== (x !== 160) ||
+              blue > 120 !== (i === 1)
+            )
+              throw Error(`Wrong ${renderer} sample at x=${x} on frame ${i}`);
+          }
+          i++;
+        }
+        if (i !== 2 || encoded !== (renderer === "auto" ? 2 : 4))
+          throw Error(`${renderer} encoded ${encoded} PNGs in ${i} frames`);
+      } finally {
+        input.dispose();
+      }
+    }
+  } finally {
+    HTMLCanvasElement.prototype.toDataURL = toDataURL;
+    console.warn = warn;
+    await project.dispose();
+  }
+}
+
 // The canvas must draw what the browser's SVG draws, and a video frame may
 // pass through a PNG only where the SDK warns about it.
 window.testCanvasFrames = async () => {
+  await checkRepeatedFrame();
   const picture = document.createElement("canvas");
   picture.width = 320;
   picture.height = 240;
