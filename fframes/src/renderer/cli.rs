@@ -23,10 +23,7 @@ use super::{
     sheet,
 };
 use crate::diagnostics::Severity;
-use crate::{
-    AudioMixer, AudioTimelineSamples, AudioTimelineUnit, FFramesRendererRuntime, RenderOptions,
-    Video,
-};
+use crate::{AudioMixer, FFramesRendererRuntime, RenderOptions, Video};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use std::collections::HashSet;
@@ -1518,19 +1515,15 @@ fn mixer_for<'a, 'm: 'a, V: Video>(
     range: std::ops::Range<usize>,
 ) -> (AudioMixer<'m>, std::ops::Range<usize>) {
     let options = previewer.options();
-    let time_base = crate::TimeBase {
-        fps: previewer.timeline().fps,
-        sample_rate: options.audio_encoder_options.sample_rate,
-    };
-    let samples = AudioTimelineSamples::from_frames(range.start, &time_base).as_usize()
-        ..AudioTimelineSamples::from_frames(range.end, &time_base).as_usize();
-    let total =
-        AudioTimelineSamples::from_frames(previewer.timeline().duration_in_frames, &time_base)
-            .as_usize();
+    let timeline = previewer.timeline();
+    let sample_rate = options.audio_encoder_options.sample_rate;
+    let sample_at = |frame| timeline.frame_start_sample(frame, sample_rate);
+    let samples = sample_at(range.start)..sample_at(range.end);
+    let total = sample_at(timeline.duration_in_frames);
     let mixer = AudioMixer::new(
         previewer.resolved_timeline().audio_map.as_ref(),
         previewer.media(),
-        time_base.sample_rate,
+        sample_rate,
         samples.clone(),
         total,
         options.audio_mix,
@@ -1590,7 +1583,8 @@ fn audio<'a, 'm: 'a, V: Video>(
             let (mut mixer, samples) = mixer_for(previewer, frames.clone());
             let (left, right) = mixer.render_all();
             let to_samples = |frame: usize| {
-                ((frame as f64 / timeline.fps as f64 * sample_rate as f64).round() as usize)
+                timeline
+                    .frame_start_sample(frame, sample_rate)
                     .clamp(samples.start, samples.end)
                     - samples.start
             };
@@ -1648,16 +1642,18 @@ fn audio<'a, 'm: 'a, V: Video>(
             );
         }
         AudioCommand::At { at } => {
-            let (mixer, _) = mixer_for(previewer, timeline.full_range());
+            let (mixer, samples) = mixer_for(previewer, timeline.full_range());
             let mut results = Vec::new();
-            for (spec, frame) in resolve_frames(previewer, &at)? {
-                let sample =
-                    (frame as f64 / timeline.fps as f64 * sample_rate as f64).round() as usize;
+            for spec in at.iter().flat_map(|spec| spec.split_whitespace()) {
+                let (frame, seconds) = timeline
+                    .resolve_audio_time(spec, sample_rate)
+                    .map_err(err)?;
+                let sample = (seconds * sample_rate as f64).round() as usize;
                 results.push(AudioAt {
-                    spec,
+                    spec: spec.to_owned(),
                     frame,
-                    seconds: frame as f64 / timeline.fps as f64,
-                    tracks: mixer.active_tracks_at(sample),
+                    seconds,
+                    tracks: mixer.active_tracks_at(sample.min(samples.end.saturating_sub(1))),
                 });
             }
             print(json, &results, || {
