@@ -17,7 +17,7 @@ pub trait Video: Sync + Sized {
     ///
     /// Make sure if you want to render a transparent video use `Color::TRANSPARENT` here
     /// **and** set the proper encoder and `pixel_format` that supports transparency
-    /// (e.g. encoder libx265 with yuva420p pixel format) when rendering the video.
+    /// (e.g. encoder `prores_ks` with yuva444p10le pixel format) when rendering the video.
     const BACKGROUND_COLOR: Color = Color::BLACK;
 
     /// Defines either dynamic or inferred duration of the video
