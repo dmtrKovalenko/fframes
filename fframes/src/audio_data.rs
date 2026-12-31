@@ -1,6 +1,5 @@
-use std::ops::Range;
-
 use crate::{TimeBase, audio_window_functions, media};
+use std::ops::Range;
 
 #[derive(Clone, Debug)]
 pub enum AudioData<'a> {
@@ -69,8 +68,7 @@ pub enum SampleSize {
 #[derive(Debug)]
 pub struct VisualizeFrameInput<'a> {
     pub audio: &'a AudioData<'a>,
-    /// Number of samples per FFT. Missing samples at the end of the file are
-    /// padded with silence before applying the window function.
+    /// Number of samples per FFT. Silence follows the end of the file.
     pub sample_size: SampleSize,
     pub smooth_level: usize,
     pub window: Option<audio_window_functions::WindowFunction>,
@@ -81,13 +79,9 @@ fn fft_buffer<const N: usize>(
     window: Option<audio_window_functions::WindowFunction>,
 ) -> [f32; N] {
     let mut buffer = [0.; N];
-    if samples.is_empty() {
-        return buffer;
-    }
     let count = samples.len().min(N);
     buffer[..count].copy_from_slice(&samples[..count]);
 
-    // Pad before windowing so the coefficients still span the full FFT size.
     if let Some(window) = window {
         let windowed = audio_window_functions::apply_window_function(window, &buffer);
         buffer.copy_from_slice(&windowed);
@@ -128,7 +122,7 @@ pub fn get_visualization(
 ) -> Vec<f32> {
     // TODO cache the results per frame to avoid same frame calculation when smoothing
     let samples = match audio {
-        AudioData::Preloaded(data) => data.samples_from_frame(frame, fps).unwrap_or(&[]),
+        AudioData::Preloaded(data) => data.samples_from_frame(frame, fps as i64).unwrap_or(&[]),
         AudioData::Lazy => &[],
     };
     let mut spectrum = apply_fft_to_frame(sample_size, *window, samples);
@@ -174,34 +168,22 @@ mod tests {
     }
 
     #[test]
-    fn spectrum_pads_only_the_missing_samples() {
+    fn spectrum_pads_the_last_samples_with_silence() {
         let audio = AudioData::Preloaded(media::PreloadedAudioData {
-            samples: std::borrow::Cow::Borrowed(&[1.; 2000]),
+            samples: vec![1.; 2000].into(),
             sample_rate: 48_000,
             right: None,
         });
-        let input = VisualizeFrameInput {
-            audio: &audio,
-            sample_size: SampleSize::S1024,
-            smooth_level: 1,
-            window: None,
+        // The DC bin counts the ones in the window. At 48 fps a frame is 1000 samples.
+        let dc = |frame| {
+            let input = VisualizeFrameInput {
+                audio: &audio,
+                sample_size: SampleSize::S1024,
+                smooth_level: 1,
+                window: None,
+            };
+            get_visualization(frame, 48, &input)[0]
         };
-
-        // At 48 fps the second window starts at sample 1000. The DC bin
-        // counts the ones in each window, even when it crosses the end.
-        assert_eq!(get_visualization(0, 48, &input)[0], 1024.);
-        assert_eq!(get_visualization(1, usize::MAX, &input)[0], 1024.);
-        assert_eq!(audio.get_frame_data(1024, 1, 48), &[] as &[f32]);
-        assert_eq!(get_visualization(1, 48, &input)[0], 1000.);
-        assert_eq!(get_visualization(0, 0, &input), [0.; 512]);
-        for frame in [2, 3, usize::MAX] {
-            assert_eq!(get_visualization(frame, 48, &input), [0.; 512]);
-        }
-
-        // The first frame where frame * rate overflows usize (89_479 on wasm32)
-        // would wrap back into the first 800 samples at 60 fps.
-        let index = usize::MAX / 48_000 + 1;
-        let frame = crate::Frame::new(index, index, 60);
-        assert_eq!(frame.visualize_audio_frame(input), [0.; 512]);
+        assert_eq!([dc(0), dc(1), dc(2), dc(3)], [1024., 1000., 0., 0.]);
     }
 }

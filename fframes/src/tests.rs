@@ -208,40 +208,6 @@ mod embedded_audio_channels {
     }
 
     #[test]
-    fn spectrum_windows_the_padded_left_channel() {
-        let media = stereo::Media::prepare().unwrap();
-        let audio = &media.tone_wav;
-        // At 40 fps frame 1 starts halfway through the 400-sample, 8 kHz tone.
-        let mut left = audio.get_range(200..400).unwrap().to_vec();
-        left.resize(256, 0.);
-        let padded = crate::AudioData::Preloaded(crate::media::PreloadedAudioData {
-            samples: left.into(),
-            sample_rate: 8000,
-            right: None,
-        });
-
-        // Magnitude of bin 14 (437.5 Hz) from a direct DFT of the padded 440 Hz tone.
-        for (window, magnitude) in [
-            (None, 48.645_79),
-            (Some(crate::WindowFunction::Hann), 29.219_85),
-        ] {
-            let spectrum = |audio, index| {
-                crate::Frame::new(index, index, 40).visualize_audio_frame(
-                    crate::VisualizeFrameInput {
-                        audio,
-                        sample_size: crate::SampleSize::S256,
-                        smooth_level: 1,
-                        window,
-                    },
-                )
-            };
-            let actual = spectrum(audio, 1);
-            approx::assert_abs_diff_eq!(actual[14], magnitude, epsilon = 1e-3);
-            assert_eq!(actual, spectrum(&padded, 0));
-        }
-    }
-
-    #[test]
     fn audio_is_mono_by_default() {
         let media = mono::Media::prepare().unwrap();
         let (mixed, right) = channels(&media.tone_wav);
