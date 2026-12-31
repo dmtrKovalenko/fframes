@@ -4,6 +4,60 @@
 //! [`seconds_to_frames`]. Thus a time is the same frame in all of these: a duration,
 //! the audio timeline, a clip, a scene overlap and the command line.
 
+/// An exact frame rate for [`crate::Encoder::new_with_frame_rate`], such as `30000/1001`.
+/// [`crate::Video`] has an integer rate.
+///
+/// ```rust
+/// let rate = fframes::FrameRate::new(30_000, 1_001).unwrap();
+/// assert_eq!(rate.seconds_at(30_000), 1_001.0);
+/// assert_eq!(rate.sample_at(30_000, 48_000), 48_048_000);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameRate {
+    numerator: i32,
+    denominator: i32,
+}
+
+impl FrameRate {
+    /// Returns `None` if either part is zero or negative.
+    pub fn new(numerator: i32, denominator: i32) -> Option<Self> {
+        if numerator <= 0 || denominator <= 0 {
+            return None;
+        }
+        let divisor = num::integer::gcd(numerator, denominator);
+        Some(Self {
+            numerator: numerator / divisor,
+            denominator: denominator / divisor,
+        })
+    }
+
+    pub fn numerator(self) -> i32 {
+        self.numerator
+    }
+
+    pub fn denominator(self) -> i32 {
+        self.denominator
+    }
+
+    /// The start of `frame` in seconds.
+    pub fn seconds_at(self, frame: usize) -> f64 {
+        frame as f64 * f64::from(self.denominator) / f64::from(self.numerator)
+    }
+
+    /// The number of complete audio samples before `frame`. The samples of a frame are
+    /// `sample_at(frame, hz)..sample_at(frame + 1, hz)`, so no rounding error adds up.
+    pub fn sample_at(self, frame: usize, sample_rate: usize) -> usize {
+        let ticks = frame as u128 * sample_rate as u128 * self.denominator as u128;
+        (ticks / self.numerator as u128) as usize
+    }
+}
+
+impl std::fmt::Display for FrameRate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.numerator, self.denominator)
+    }
+}
+
 /// The frame rate and the audio sample rate of a video.
 #[derive(Debug, Clone, Copy)]
 pub struct TimeBase {
@@ -138,5 +192,21 @@ mod tests {
         assert_eq!(seconds_to_frames(0.0, 30), 0);
         assert_eq!(seconds_to_frames(f64::INFINITY, 30), usize::MAX);
         assert_eq!(seconds_to_frames(10.0, 0), 0);
+    }
+
+    #[test]
+    fn rates_are_positive_and_reduced() {
+        assert!(FrameRate::new(0, 1).is_none());
+        assert!(FrameRate::new(1, -1).is_none());
+        assert_eq!(FrameRate::new(60_000, 2_002), FrameRate::new(30_000, 1_001));
+    }
+
+    #[test]
+    fn sample_boundaries_do_not_accumulate_rounding() {
+        let rate = FrameRate::new(30_000, 1_001).unwrap();
+        assert_eq!(
+            [0, 1, 2, 3, 4, 5].map(|i| rate.sample_at(i, 48_000)),
+            [0, 1601, 3203, 4804, 6406, 8008]
+        );
     }
 }

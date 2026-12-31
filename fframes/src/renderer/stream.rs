@@ -3,8 +3,8 @@ use super::ffmpeg_helper::STEREO_CH_LAYOUT;
 use super::frame_export::EncoderInput;
 use super::pix_fmt::YuvMatrix;
 use super::renderer_error::{RenderEncodingError, RenderEncodingResult};
-use crate::ffmpeg_loggable_action;
 use crate::media::ffmpeg_sys_fframes::*;
+use crate::{FrameRate, ffmpeg_loggable_action};
 use std::ffi::CStr;
 use std::ffi::CString;
 
@@ -12,6 +12,33 @@ use std::ffi::CString;
 pub enum StreamVariant {
     Video,
     Audio,
+}
+
+/// With an integer rate the encoder and the muxer derive the frame rate on their own.
+#[derive(Clone, Copy)]
+pub(super) enum EncoderRate {
+    Integer(i32),
+    Explicit(FrameRate),
+}
+
+impl EncoderRate {
+    fn as_av_rate(self) -> AVRational {
+        match self {
+            Self::Integer(fps) => AVRational { num: fps, den: 1 },
+            Self::Explicit(rate) => AVRational {
+                num: rate.numerator(),
+                den: rate.denominator(),
+            },
+        }
+    }
+
+    fn time_base(self) -> AVRational {
+        let rate = self.as_av_rate();
+        AVRational {
+            num: rate.den,
+            den: rate.num,
+        }
+    }
 }
 
 struct AvDict(*mut AVDictionary);
@@ -320,10 +347,10 @@ pub(crate) unsafe fn find_encoder(
 }
 
 /// Configures the context of a video encoder for `input` and opens it.
-pub(crate) unsafe fn open_video_encoder(
+pub(super) unsafe fn open_video_encoder(
     c: *mut AVCodecContext,
     codec: *const AVCodec,
-    (width, height, fps): (i32, i32, i32),
+    (width, height, fps): (i32, i32, EncoderRate),
     global_header: bool,
     encoder_options: &EncoderOptions,
     input: &EncoderInput,
@@ -336,7 +363,10 @@ pub(crate) unsafe fn open_video_encoder(
         // avcodec_open2 applies codec_params afterwards, so an explicit `threads`
         // option still overrides this default (including `threads=0` for auto).
         (*c).thread_count = thread_count;
-        (*c).time_base = AVRational { num: 1, den: fps };
+        (*c).time_base = fps.time_base();
+        if matches!(fps, EncoderRate::Explicit(_)) {
+            (*c).framerate = fps.as_av_rate();
+        }
 
         if !is_pixel_format_supported(codec, input.pixel_format) {
             return Err(RenderEncodingError::InvalidPixFmt(input.pixel_format));
@@ -402,8 +432,9 @@ pub(crate) unsafe fn open_video_encoder(
         };
 
         log_encoder(codec, || {
+            let AVRational { num, den } = fps.as_av_rate();
             format!(
-                "{width}x{height} at {fps} fps, {:?} ({:?}), {}, threads {thread_count}, bitrate {}, gop {}, q {}..{}, options {:?}",
+                "{width}x{height} at {num}/{den} fps, {:?} ({:?}), {}, threads {thread_count}, bitrate {}, gop {}, q {}..{}, options {:?}",
                 input.pixel_format,
                 input.color_matrix,
                 if input.hw_frames_ctx.is_some() {
@@ -467,10 +498,10 @@ impl Stream {
         }
     }
 
-    pub(crate) unsafe fn make_video(
+    pub(super) unsafe fn make_video(
         width: i32,
         height: i32,
-        fps: i32,
+        fps: EncoderRate,
         oc: *mut AVFormatContext,
         encoder_options: &EncoderOptions,
         input: &EncoderInput,
@@ -484,7 +515,10 @@ impl Stream {
             )?;
             let c = context.0;
 
-            (*st).time_base = AVRational { num: 1, den: fps };
+            (*st).time_base = fps.time_base();
+            if matches!(fps, EncoderRate::Explicit(_)) {
+                (*st).avg_frame_rate = fps.as_av_rate();
+            }
             open_video_encoder(
                 c,
                 codec,
@@ -494,6 +528,16 @@ impl Stream {
                 input,
                 thread_count,
             )?;
+            // `time_base` in `codec_params` would retime the video.
+            let base = (*c).time_base;
+            if let EncoderRate::Explicit(rate) = fps
+                && FrameRate::new(base.den, base.num) != Some(rate)
+            {
+                return Err(RenderEncodingError::InvalidArgument(format!(
+                    "encoder time_base={}/{} for {rate} fps",
+                    base.num, base.den
+                )));
+            }
             ffmpeg_loggable_action!(avcodec_parameters_from_context((*st).codecpar, c));
 
             if let Some((tag, options)) = encoder_options.tag.zip((*st).codecpar.as_mut()) {
