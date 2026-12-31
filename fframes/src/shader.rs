@@ -240,6 +240,31 @@ impl ShaderUniforms {
         self.set(name, ShaderUniformValue::Float(value))
     }
 
+    /// Set a scalar array such as `uniform float gains[3];` or `uniform half gains[3];`.
+    /// It replaces the values set for the array before. Missing elements are zero and
+    /// elements past the declared length are ignored.
+    ///
+    /// One element can be set with `.float("gains[1]", 0.8)`.
+    pub fn float_array(
+        mut self,
+        name: impl Into<Cow<'static, str>>,
+        values: impl AsRef<[f32]>,
+    ) -> Self {
+        let name = name.into();
+        self.values
+            .retain(|(key, _)| array_index(&name, key).is_none());
+        for (index, &value) in values.as_ref().iter().enumerate() {
+            // The browser reports an array of one element as a scalar.
+            let key = if index == 0 {
+                name.clone()
+            } else {
+                Cow::Owned(format!("{name}[{index}]"))
+            };
+            self.values.push((key, ShaderUniformValue::Float(value)));
+        }
+        self
+    }
+
     /// `uniform float2 name;`
     pub fn float2(self, name: impl Into<Cow<'static, str>>, x: f32, y: f32) -> Self {
         self.set(name, ShaderUniformValue::Float2([x, y]))
@@ -317,6 +342,28 @@ pub struct ShaderDraw {
     pub time_delta: f32,
     /// Frame index (`iFrame`).
     pub frame: usize,
+}
+
+/// The element of the array `name` that the uniform `key` sets: `name` or `name[index]`.
+fn array_index(name: &str, key: &str) -> Option<usize> {
+    let suffix = key.strip_prefix(name)?;
+    if suffix.is_empty() {
+        return Some(0);
+    }
+    suffix.strip_prefix('[')?.strip_suffix(']')?.parse().ok()
+}
+
+impl ShaderDraw {
+    /// The values set for the elements of the array `name`, in the order they were set.
+    /// An index can be past the declared length.
+    pub fn array_elements<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> impl Iterator<Item = (usize, &'a ShaderUniformValue)> {
+        self.uniforms
+            .iter()
+            .filter_map(move |(key, value)| array_index(name, key).map(|index| (index, value)))
+    }
 }
 
 /// Returns the shader draw request if `image` is a placeholder created by
