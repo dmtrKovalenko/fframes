@@ -5,6 +5,7 @@ import type { AudioRange, TimelineRange } from "../../renderer";
 import { useSize } from "../useSize";
 import { Filmstrip } from "./Filmstrip";
 import { clamp, ruler, visibleScenes } from "./time";
+import { drawWaveform } from "./waveform";
 
 const colors = [
   "#94aeff",
@@ -41,13 +42,15 @@ function Waveform({
   const { controller, video } = useStudio();
   const [ref, { width, height }] = useSize<HTMLCanvasElement>();
   React.useEffect(() => {
-    const buffer = assets(controller).audio.get(clip.name);
+    const project = assets(controller);
+    const buffer = project.audio.get(clip.name);
     const canvas = ref.current;
-    if (!buffer || !canvas || !width || !height) return;
+    if (!canvas || !width || !height) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     canvas.width = Math.round(width * devicePixelRatio);
     canvas.height = Math.round(height * devicePixelRatio);
+    if (!buffer) return;
     const length = vertical ? canvas.height : canvas.width;
     const size = vertical ? canvas.width : canvas.height;
     const samplesPerFrame = ((clip.rate ?? 1) * buffer.sampleRate) / video.fps;
@@ -57,25 +60,22 @@ function Waveform({
     const visible =
       Math.min(start + span, clip.end) - Math.max(start, clip.start);
     const stride = (visible * samplesPerFrame) / length;
-    const channels = Array.from({ length: buffer.numberOfChannels }, (_, i) =>
-      buffer.getChannelData(i)
-    );
     ctx.fillStyle = "#60bea5";
-    for (let i = 0; i < length; i++) {
-      const from = Math.floor(offset + stride * i);
-      const to = Math.min(buffer.length, Math.ceil(offset + stride * (i + 1)));
-      let peak = 0;
-      // Bound the work for hours of audio in a narrow viewport.
-      const step = Math.max(1, Math.floor(stride / 256));
-      for (const samples of channels) {
-        for (let j = from; j < to; j += step)
-          peak = Math.max(peak, Math.abs(samples[j]));
+    return drawWaveform(
+      buffer,
+      offset,
+      stride,
+      length,
+      () =>
+        !project.lifetime.signal.aborted &&
+        project.audio.get(clip.name) === buffer,
+      (i, peak) => {
+        const extent = clamp(peak * size, 1, size);
+        const edge = (size - extent) / 2;
+        if (vertical) ctx.fillRect(edge, i, extent, 1);
+        else ctx.fillRect(i, edge, 1, extent);
       }
-      const extent = clamp(peak * size, 1, size);
-      const edge = (size - extent) / 2;
-      if (vertical) ctx.fillRect(edge, i, extent, 1);
-      else ctx.fillRect(i, edge, 1, extent);
-    }
+    );
   }, [controller, video, clip, width, height, vertical, start, span]);
   return <canvas aria-hidden ref={ref} />;
 }
