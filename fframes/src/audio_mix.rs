@@ -44,7 +44,8 @@ pub struct LimiterOptions {
     pub ceiling_db: f32,
     /// The limiter starts reducing the level this long before a peak.
     pub lookahead_ms: f32,
-    /// Time constant of the level coming back after a peak.
+    /// Time constant of the level coming back after a peak. Zero disables release
+    /// smoothing. The lookahead window still applies.
     pub release_ms: f32,
 }
 
@@ -180,11 +181,11 @@ impl Limiter {
         let lookahead = ((f64::from(options.lookahead_ms) / 1000. * sample_rate as f64).round()
             as usize)
             .max(1);
-        let release = (f64::from(options.release_ms) / 1000.).max(1e-4);
+        let release = f64::from(options.release_ms) / 1000.;
         let mut limiter = Self {
             ceiling: 10f64.powf(f64::from(options.ceiling_db) / 20.),
             lookahead,
-            beta: 1. - (-1. / (release * sample_rate as f64)).exp(),
+            beta: 1. - crate::audio_effects::decay_coefficient(release, sample_rate as f64),
             delay: VecDeque::with_capacity(lookahead),
             min_window: VecDeque::new(),
             released: 1.,
@@ -866,6 +867,18 @@ mod tests {
         assert_eq!(right[start + 999], 0.5);
         assert_eq!(left[start + 1000], 0.);
         assert_eq!(left.iter().filter(|s| **s != 0.).count(), 1000);
+    }
+
+    #[test]
+    fn limiter_without_release_recovers_on_the_next_sample() {
+        let options = LimiterOptions {
+            ceiling_db: -6.,
+            lookahead_ms: 0.,
+            release_ms: 0.,
+        };
+        let mut limiter = Limiter::new(options, RATE);
+        assert!((limiter.process(0., 1.).1 - db_to_gain(-6.)).abs() < 1e-6);
+        assert_eq!(limiter.process(0.25, 0.).0, 0.25);
     }
 
     #[test]
