@@ -244,7 +244,8 @@ impl Default for Ducking {
 /// `gain_db`, pan, fades and ducking.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TrackMix {
-    /// Level in decibels, `0.0` is the file's level.
+    /// Level in decibels. `0.0` keeps the file's level. Silence is `f32::NEG_INFINITY`
+    /// (`null` in JSON).
     pub gain_db: f32,
     /// `-1.0` left .. `1.0` right. Mono files are centered at unity gain.
     pub pan: f32,
@@ -315,12 +316,15 @@ impl<'a> AudioTrack<'a> {
         self
     }
 
-    /// Linear level, `0.5` is about -6 dB.
+    /// Linear level, `0.5` is about -6 dB. Zero and negative values silence the track
+    /// without changing its timing or its role in voice ducking.
     pub fn volume(mut self, volume: f32) -> Self {
-        self.mix.gain_db = 20. * volume.max(1e-6).log10();
+        self.mix.gain_db = 20. * volume.max(0.).log10();
         self
     }
 
+    /// Pan from hard left (`-1.0`) to hard right (`1.0`). At either end the opposite
+    /// channel is silent.
     pub fn pan(mut self, pan: f32) -> Self {
         self.mix.pan = pan.clamp(-1., 1.);
         self

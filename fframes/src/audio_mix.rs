@@ -488,6 +488,10 @@ impl<'m> AudioMixer<'m> {
             let pan = track.mix.pan.clamp(-1., 1.);
             let pan = if pan.abs() < 1e-6 {
                 (1., 1.)
+            } else if pan <= -1. {
+                (1., 0.)
+            } else if pan >= 1. {
+                (0., 1.)
             } else if stereo {
                 // Balance: attenuate the opposite side.
                 let attenuation = (pan.abs() * std::f32::consts::FRAC_PI_2).cos();
@@ -682,7 +686,7 @@ impl<'m> AudioMixer<'m> {
         (left, right)
     }
 
-    /// The tracks audible at a timeline sample with their position in the file and level.
+    /// Tracks active at a timeline sample, including those at zero gain.
     pub fn active_tracks_at(&self, sample: usize) -> Vec<ActiveTrack> {
         let rate = self.sample_rate as f64;
         self.tracks
@@ -720,6 +724,7 @@ pub struct ActiveTrack {
     /// Position inside the file.
     pub file_seconds: f64,
     /// Effective level (gain, `normalize_lufs`, fades and ducking) in dB.
+    /// Zero gain is `f32::NEG_INFINITY` (`null` in JSON).
     pub gain_db: f32,
     pub voice: bool,
     /// Current ducking attenuation (0 when not ducked).
@@ -979,6 +984,86 @@ mod tests {
         let (left, _) = mixer.render_all();
         assert_eq!(left[23999], 0.);
         assert!(left[24000] > 0.4);
+    }
+
+    #[test]
+    fn zero_volume_is_silent_and_small_positive_gains_are_preserved() {
+        let media = Media(HashMap::from([(
+            "tone".into(),
+            audio(vec![0.5; 16], RATE as u32),
+        )]));
+        let track = || AudioTrack::new("tone", Second(0.)..Eof);
+        let render = |track| {
+            let map = resolve(AudioMap::from([track]), &media);
+            let mut mixer = AudioMixer::new(Some(&map), Some(&media), RATE, 0..16, 16, no_master());
+            let active = mixer.active_tracks_at(15);
+            (mixer.render_all(), active[0].gain_db)
+        };
+
+        for volume in [0., -1.] {
+            let ((left, right), level) = render(track().volume(volume));
+            assert_eq!(level, f32::NEG_INFINITY);
+            assert_eq!(left, [0.; 16]);
+            assert_eq!(right, [0.; 16]);
+        }
+        let ((left, _), _) = render(track().volume(1e-8));
+        assert!((left[0] - 5e-9).abs() < 1e-13);
+        let ((left, _), _) = render(track().gain_db(-120.));
+        assert!((left[0] - 5e-7).abs() < 1e-12);
+    }
+
+    #[test]
+    fn zero_volume_does_not_change_an_overlapping_limited_mix() {
+        let media = Media(HashMap::from([
+            ("a".into(), audio(sine(330., 0.7, RATE, 0.1), RATE as u32)),
+            ("b".into(), audio(sine(440., 0.7, RATE, 0.1), RATE as u32)),
+        ]));
+        let track = |file| AudioTrack::new(file, Second(0.)..Eof);
+        let render = |map| {
+            let map = resolve(map, &media);
+            let len = RATE / 10;
+            let mut mixer = AudioMixer::new(
+                Some(&map),
+                Some(&media),
+                RATE,
+                0..len,
+                len,
+                AudioMixOptions::default(),
+            );
+            let (left, right) = mixer.render_all();
+            fingerprint(&left, &right)
+        };
+        let control = render(AudioMap::from([track("a"), track("b")]));
+        let with_muted = render(AudioMap::from([
+            track("a"),
+            track("b"),
+            track("a").volume(0.),
+        ]));
+        assert_eq!(with_muted, control);
+    }
+
+    #[test]
+    fn hard_pan_silences_the_opposite_channel_for_mono_and_stereo() {
+        let stereo = AudioData::Preloaded(crate::media::PreloadedAudioData {
+            samples: Cow::Owned(vec![0.5; 16]),
+            sample_rate: RATE as u32,
+            right: Some(Cow::Owned(vec![0.25; 16])),
+        });
+        let media = Media(HashMap::from([
+            ("mono".into(), audio(vec![0.5; 16], RATE as u32)),
+            ("stereo".into(), stereo),
+        ]));
+        for (file, right) in [("mono", 0.5), ("stereo", 0.25)] {
+            let render = |pan| {
+                let track = AudioTrack::new(file, Second(0.)..Eof).pan(pan);
+                let map = resolve(AudioMap::from([track]), &media);
+                let mut mixer =
+                    AudioMixer::new(Some(&map), Some(&media), RATE, 0..16, 16, no_master());
+                mixer.render_all()
+            };
+            assert_eq!(render(-1.), (vec![0.5; 16], vec![0.; 16]));
+            assert_eq!(render(1.), (vec![0.; 16], vec![right; 16]));
+        }
     }
 
     #[test]
