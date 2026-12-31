@@ -479,6 +479,77 @@ fn preview_decoding_preserves_frames_and_color_across_seeks() {
 }
 
 #[test]
+fn quicktime_alpha_is_applied_exactly_once() {
+    use fframes_media::{DecodeMode, ffmpeg_sys_fframes::avformat_version};
+
+    let dir = std::env::temp_dir().join(format!("fframes-mov-alpha-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let fixture = VideoFixture(dir);
+    let file = fixture.0.join("overlay.mov");
+    let output = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0x80402080:s=16x32:r=30,format=argb[left];\
+             color=c=0x00000000:s=16x32:r=30,format=argb[right];[left][right]hstack",
+            "-frames:v",
+            "2",
+            "-c:v",
+            "qtrle",
+        ])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // Write just the QuickTime graphics mode, after vmhd's version and flags.
+    // This works even when the ffmpeg command predates the alpha_mode option.
+    let mut mov = std::fs::read(&file).unwrap();
+    let mode = mov.windows(4).position(|tag| tag == b"vmhd").unwrap() + 8;
+    // FFmpeg 9.1 is the first release to read the mode. Keep the straight
+    // and untagged controls on earlier builds, including 9.0 on Windows.
+    let reads_mode = unsafe { avformat_version() } >= u32::from_be_bytes([0, 63, 16, 100]);
+    for graphics_mode in [0u16, 0x100, 0x102] {
+        if graphics_mode == 0x102 && !reads_mode {
+            continue;
+        }
+        mov[mode..mode + 2].copy_from_slice(&graphics_mode.to_be_bytes());
+        std::fs::write(&file, &mov).unwrap();
+        let mut decoder =
+            unsafe { FFmpegDecoder::new_with_mode(&file, FPS, 1, DecodeMode::Software).unwrap() };
+        let expected = if graphics_mode == 0x102 {
+            [128, 64, 32, 128] // already premultiplied against black
+        } else {
+            [64, 32, 16, 128] // straight or unspecified
+        };
+        for (i, size) in [(0, None), (0, Some((16, 16))), (1, None)] {
+            let pixels = convert_frame(&mut decoder, i, size);
+            // Resampling rounds the alpha and color channels independently.
+            let tolerance = if size.is_some() { 2 } else { 0 };
+            let pixel = &pixels[..4];
+            assert!(
+                pixel
+                    .iter()
+                    .zip(expected)
+                    .all(|(x, y)| x.abs_diff(y) <= tolerance),
+                "mode {graphics_mode:#x}, size {size:?}, got {pixel:?}, expected {expected:?}"
+            );
+            // Even at the transparent edge the image must be valid premultiplied RGBA.
+            for p in pixels.as_chunks::<4>().0 {
+                assert!(p[..3].iter().all(|&c| c <= p[3]), "{p:?} at {size:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn preview_falls_back_for_lossless_alpha_video() {
     use fframes_media::DecodeMode;
     let fixture = VideoFixture::with_rate(0, FPS, 8);

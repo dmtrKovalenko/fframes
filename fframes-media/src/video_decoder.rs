@@ -486,6 +486,9 @@ impl ConvertedFrames {
     }
 }
 
+/// A decoded video frame. Image conversion respects explicitly premultiplied
+/// alpha, including the black-matte graphics mode of `QuickTime` movies with
+/// `FFmpeg` 9.1 or later. Untagged alpha is treated as straight.
 #[derive(Debug)]
 pub struct FFmpegFrameBuf {
     resource_name: Arc<str>,
@@ -593,7 +596,25 @@ impl FFmpegFrameBuf {
         let source = downloaded.as_ref().map_or(self.latest_av_frame, |f| f.0);
         unsafe { scaler.convert(options, source, &mut pixels)? };
         if scaler.source_has_alpha {
-            premultiply_alpha(&mut pixels);
+            // sws_scale converts the planes without changing alpha association.
+            // The decoded frame carries QuickTime's graphics mode on FFmpeg 9.1+.
+            #[cfg(not(any(fframes_docsrs, doc)))]
+            let premultiplied =
+                unsafe { (*source).alpha_mode == AVAlphaMode::AVALPHA_MODE_PREMULTIPLIED };
+            // docs.rs can have system headers older than AVFrame.alpha_mode.
+            #[cfg(any(fframes_docsrs, doc))]
+            let premultiplied = false;
+            if premultiplied {
+                // Filtering near transparent edges can overshoot alpha by a
+                // few levels. The renderer requires every color channel <= A.
+                for [r, g, b, a] in pixels.as_chunks_mut::<4>().0 {
+                    *r = (*r).min(*a);
+                    *g = (*g).min(*a);
+                    *b = (*b).min(*a);
+                }
+            } else {
+                premultiply_alpha(&mut pixels);
+            }
         }
         let image = Arc::new(PreloadedImageData {
             id: encode_video_resource(&self.resource_name, pts),
