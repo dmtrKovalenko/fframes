@@ -5,9 +5,8 @@
 //! and the editor draw it as vector graphics.
 //!
 //! velato does not support text layers, image layers, time remapping, blend modes, effects or
-//! expressions. Those parts of a file are not drawn.
-//! Shape groups can use separate static X and Y positions. For animated group positions,
-//! export both axes as one position track.
+//! expressions. Those parts of a file are not drawn. The position of a shape group with separate
+//! X and Y tracks must be static.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -32,8 +31,8 @@ impl Lottie {
     pub fn parse(json: impl AsRef<[u8]>) -> Result<Self, LottieError> {
         let mut json: serde_json::Value =
             serde_json::from_slice(json.as_ref()).map_err(LottieError::from)?;
-        normalize_group_positions(&mut json)?;
         upgrade_old_format(&mut json);
+        join_group_positions(&mut json)?;
         Ok(Self {
             composition: velato::Composition::from_json(json)?,
         })
@@ -401,69 +400,6 @@ impl RenderSink for SvgrSink {
     fn draw_image(&mut self, _image: &ImageAsset, _transform: Affine, _alpha: f64) {}
 }
 
-/// Velato handles separate X and Y tracks on layers, but panics on split
-/// positions in a shape group's transform. Only join constant coordinates.
-fn normalize_group_positions(node: &mut serde_json::Value) -> Result<(), serde_json::Error> {
-    use serde_json::Value;
-
-    let group = node["ty"] == "gr";
-    for key in ["assets", "layers", "shapes", "it"] {
-        let Some(children) = node.get_mut(key).and_then(Value::as_array_mut) else {
-            continue;
-        };
-        for child in children {
-            if group && key == "it" && child["ty"] == "tr" {
-                if let Some(position) = child.get_mut("p") {
-                    join_group_position(position)?;
-                }
-            } else {
-                normalize_group_positions(child)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn join_group_position(position: &mut serde_json::Value) -> Result<(), serde_json::Error> {
-    use serde::de::Error as _;
-    use serde_json::{Error, json};
-
-    // Velato recognizes a split vector by its fields, even with a false flag.
-    if position["s"] == false && position["x"].is_object() && position["y"].is_object() {
-        return Err(Error::custom(
-            "a split shape group position requires s=true",
-        ));
-    }
-    if position["s"] != true {
-        return Ok(());
-    }
-    if position.get("z").is_some() {
-        return Err(Error::custom(
-            "3D split shape group positions are unsupported",
-        ));
-    }
-    let coordinate = |axis: &str| {
-        let property = &position[axis];
-        if property["a"] == 1 || property["k"].is_array() {
-            return Err(Error::custom(
-                "animated split positions on shape groups require a combined position track",
-            ));
-        }
-        if property.get("x").is_some() || property.get("sid").is_some() {
-            return Err(Error::custom(
-                "split shape group positions with expressions or slots are unsupported",
-            ));
-        }
-        property["k"].as_f64().ok_or_else(|| {
-            Error::custom(format!(
-                "expected a numeric shape group position for {axis}"
-            ))
-        })
-    };
-    *position = json!({"a": 0, "k": [coordinate("x")?, coordinate("y")?]});
-    Ok(())
-}
-
 /// Changes the JSON of old files to the format that velato reads:
 /// - Before bodymovin 5.5, a keyframe gives its end value in `e`, and the last keyframe has no
 ///   `s`. velato needs `s` on every keyframe, and as an array.
@@ -520,6 +456,38 @@ fn upgrade_old_format(value: &mut serde_json::Value) {
         Value::Array(values) => values.iter_mut().for_each(upgrade_old_format),
         _ => {}
     }
+}
+
+/// velato panics on a shape group whose position has separate X and Y values. This joins static
+/// values into one position. Animated ones have no equivalent and give an error.
+fn join_group_positions(node: &mut serde_json::Value) -> Result<(), serde_json::Error> {
+    use serde::de::Error as _;
+    use serde_json::{Error, Value, json};
+
+    for key in ["assets", "layers", "shapes", "it"] {
+        let Some(children) = node.get_mut(key).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for child in children {
+            // velato does not read the shapes of a hidden layer.
+            if key == "layers" && child["hd"] == true {
+                continue;
+            }
+            let position = &child["p"];
+            if child["ty"] == "tr" && position["x"].is_object() && position["y"].is_object() {
+                let (Some(x), Some(y)) = (position["x"]["k"].as_f64(), position["y"]["k"].as_f64())
+                else {
+                    return Err(Error::custom(
+                        "animated separate X and Y positions of a shape group are not supported, \
+                         export them as one position",
+                    ));
+                };
+                child["p"] = json!({ "a": 0, "k": [x, y] });
+            }
+            join_group_positions(child)?;
+        }
+    }
+    Ok(())
 }
 
 /// Divides a static or animated color by 255 when one of its values is above 1.
