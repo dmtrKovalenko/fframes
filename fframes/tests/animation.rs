@@ -309,6 +309,54 @@ fn a_spring_at_rest_returns_the_exact_target_before_its_scheduled_end() {
     }
 }
 
+fn runtime_position(frame: &Frame, start: f32, runtime: &AnimationRuntime) -> f32 {
+    frame.animate_runtime(AnimateRuntimeInput {
+        on_second: start,
+        from: 0.0_f32,
+        to: 100.0,
+        animation_runtime: runtime,
+    })
+}
+
+#[test]
+fn a_delayed_runtime_ends_on_the_authored_frame() {
+    // 0.1 + 0.6 is above 0.7 in f32. The cut spring would still be at 58.
+    let runtime = AnimationRuntime::new(0.6, &SLOW);
+    let timed = timeline!(at 0.1, duration 0.6, animate 0.0_f32 => 100.0, SLOW);
+    for index in [20, 21, 22] {
+        let frame = Frame::new(index, index, 30);
+        assert_eq!(
+            runtime_position(&frame, 0.1, &runtime),
+            frame.animate(&timed),
+            "frame {index}"
+        );
+    }
+    assert_eq!(Frame::new(21, 21, 30).animate(&timed), 100.0);
+
+    // A negative start is authored in decimals too.
+    let runtime = AnimationRuntime::new(0.7, &SLOW);
+    assert_eq!(
+        runtime_position(&Frame::new(0, 0, 30), -0.7, &runtime),
+        100.0
+    );
+}
+
+#[test]
+fn a_keyframe_plays_until_its_explicit_end() {
+    let frame = Frame::new(27, 27, 30);
+    let start = 0.4;
+    let end = frame.seconds().next_up();
+    // Reconstructing the end from the duration would finish one frame early.
+    assert_eq!(start + (end - start), frame.seconds());
+    let explicit = timeline!(at start => end, animate 0.0_f32 => 100.0, SLOW);
+    let runtime = AnimationRuntime::new(2.0, &SLOW);
+    assert_eq!(
+        frame.animate(&explicit),
+        runtime_position(&frame, start, &runtime)
+    );
+    assert_ne!(frame.animate(&explicit), 100.0);
+}
+
 #[test]
 fn delayed_loops_with_a_duration_restart_on_their_frame() {
     // The start, the duration and their sum are all rounded: 0.1 + 0.6 is above 0.7 in f32.
