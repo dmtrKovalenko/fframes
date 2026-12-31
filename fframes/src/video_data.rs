@@ -262,6 +262,8 @@ enum DecoderKey {
     Speed(PlaybackSpeed),
     /// `video_frame_at` with this key (one per `Clip`).
     Source(u64),
+    /// Software sensor frames with color metadata, without the preview decoder history.
+    ProResRaw(u64),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -576,14 +578,56 @@ impl VideoDecodersWorker {
         ctx: &FFramesContext<'_, '_>,
         _editor_fallback_image: Option<&'f ImageData<'f>>,
     ) -> Result<Option<SourceFrame<'f>>> {
-        let slot = self.pool.lock()?.slot(path, DecoderKey::Source(key));
+        self.decode_source_at(
+            path,
+            seconds,
+            loop_start,
+            DecoderKey::Source(key),
+            ctx.time_base.fps,
+            fframes_media::FFmpegDecoder::retained_frame,
+        )
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn get_prores_raw_at(
+        &self,
+        VideoMedia { path, .. }: &VideoMedia,
+        seconds: f64,
+        loop_start: Option<f64>,
+        key: u64,
+        ctx: &FFramesContext<'_, '_>,
+    ) -> Result<Option<fframes_media::ProResRawFrame>> {
+        self.decode_source_at(
+            path,
+            seconds,
+            loop_start,
+            DecoderKey::ProResRaw(key),
+            ctx.time_base.fps,
+            fframes_media::FFmpegDecoder::retained_prores_raw_frame,
+        )
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn decode_source_at<T>(
+        &self,
+        path: &Path,
+        seconds: f64,
+        loop_start: Option<f64>,
+        key: DecoderKey,
+        fps: usize,
+        retain: fn(&fframes_media::FFmpegDecoder) -> fframes_media::Result<T>,
+    ) -> Result<Option<T>> {
+        let slot = self.pool.lock()?.slot(path, key);
         let mut guard = slot.lock()?;
         unsafe {
             let decoder = match guard.as_mut() {
                 Some(decoder) => decoder,
+                None if matches!(key, DecoderKey::ProResRaw(_)) => {
+                    guard.insert(fframes_media::FFmpegDecoder::new_prores_raw(path, fps)?)
+                }
                 None => guard.insert(fframes_media::FFmpegDecoder::new_with_mode(
                     path,
-                    ctx.time_base.fps,
+                    fps,
                     self.buffer_size,
                     self.mode,
                 )?),
@@ -592,7 +636,7 @@ impl VideoDecodersWorker {
                 Some(loop_start) => decoder.decode_at_seconds_looping(seconds, loop_start)?,
                 None => decoder.decode_at_seconds(seconds)?,
             };
-            Ok(has_frame.then(|| decoder.retained_frame()).transpose()?)
+            Ok(has_frame.then(|| retain(decoder)).transpose()?)
         }
     }
 }

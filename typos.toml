@@ -10,3 +10,7 @@ PN = "PN"
 metalness = "metalness"
 lod = "lod"
 iy = "iy"
+
+[default.extend-identifiers]
+# Four-character code of the QuickTime track atom.
+trak = "trak"
