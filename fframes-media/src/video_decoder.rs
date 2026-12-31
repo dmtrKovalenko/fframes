@@ -703,6 +703,40 @@ impl FFmpegFrameBuf {
     }
 }
 
+/// Use the same video for duration, pictures and audio alignment. A `QuickTime`
+/// chapter thumbnail track can be marked default and win `av_find_best_stream`.
+///
+/// # Safety
+/// `ctx` must be an open input after `avformat_find_stream_info`.
+pub(crate) unsafe fn best_video_stream(ctx: *mut AVFormatContext) -> i32 {
+    unsafe {
+        let video = AVMediaType::AVMEDIA_TYPE_VIDEO;
+        let best = av_find_best_stream(ctx, video, -1, -1, ptr::null_mut(), 0);
+        if best < 0 {
+            return best;
+        }
+        // The probed input owns these streams. A successful selection gives
+        // an index in its nonempty stream array.
+        let streams = std::slice::from_raw_parts((*ctx).streams, (*ctx).nb_streams as usize);
+        if (*streams[best as usize]).disposition & AV_DISPOSITION_ATTACHED_PIC == 0 {
+            return best;
+        }
+
+        // Timed thumbnails also carry ATTACHED_PIC. Prefer the first default
+        // video among the remaining streams, otherwise the first playable one.
+        streams
+            .iter()
+            .map(|&stream| &*stream)
+            .filter(|stream| {
+                stream.disposition & AV_DISPOSITION_ATTACHED_PIC == 0
+                    && (*stream.codecpar).codec_type == video
+                    && !avcodec_find_decoder((*stream.codecpar).codec_id).is_null()
+            })
+            .min_by_key(|stream| stream.disposition & AV_DISPOSITION_DEFAULT == 0)
+            .map_or(best, |stream| stream.index)
+    }
+}
+
 impl FFmpegDecoder {
     /// Live view of this decoder's cursor. Use [`Self::retained_frame`] for a frame
     /// that will outlive the next decode or seek.
@@ -812,14 +846,7 @@ impl FFmpegDecoder {
                 )));
             }
 
-            let ret = av_find_best_stream(
-                fmt_ctx,
-                AVMediaType::AVMEDIA_TYPE_VIDEO,
-                -1,
-                -1,
-                ptr::null_mut(),
-                0,
-            );
+            let ret = best_video_stream(fmt_ctx);
             if ret < 0 {
                 avformat_close_input(&raw mut fmt_ctx);
                 return Err(FFramesMediaError::LibAVVideoDecodingError((
@@ -832,6 +859,7 @@ impl FFmpegDecoder {
     }
 
     /// Read the video track's duration in seconds without creating a decoder.
+    /// Cover art and chapter thumbnails are used only when no playable video is available.
     /// Returns an error if the file has no video stream or its duration is unknown.
     pub fn probe_duration(path: &Path) -> Result<f64> {
         // SAFETY: open_video_input returns a live input and a valid video stream
