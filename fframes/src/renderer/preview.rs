@@ -39,6 +39,30 @@ impl RgbaFrame {
         }
     }
 
+    /// Copies premultiplied RGBA pixels from borrowed rows, such as a GPU
+    /// mapping. Each row must contain complete pixels and exclude padding.
+    /// Contiguous rows may be passed together as one slice.
+    pub fn from_premultiplied_rows<'a>(
+        width: u32,
+        height: u32,
+        rows: impl IntoIterator<Item = &'a [u8]>,
+    ) -> Self {
+        let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+        for row in rows {
+            // Convert each chunk while it is still in the CPU cache.
+            for chunk in row.chunks(16 * 1024) {
+                let start = pixels.len();
+                pixels.extend_from_slice(chunk);
+                super::pix_fmt::unpremultiply_rgba(&mut pixels[start..]);
+            }
+        }
+        Self {
+            width,
+            height,
+            pixels,
+        }
+    }
+
     pub fn into_image(self) -> image::RgbaImage {
         image::RgbaImage::from_raw(self.width, self.height, self.pixels)
             .expect("RgbaFrame pixel buffer matches its size")
@@ -329,7 +353,7 @@ impl<'a, 'media: 'a, TVideo: Video> Previewer<'a, 'media, TVideo> {
             timeline_index,
             worker: Worker::new(10),
             converter_text_cache_capacity: 10,
-            svgr_images: crate::SvgrImages::new(default_svgr_rasterizer()),
+            svgr_images: crate::SvgrImages::unbound(default_svgr_rasterizer()),
         })
     }
 

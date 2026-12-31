@@ -23,6 +23,7 @@ pub(super) fn visible_nodes(
     if matrix.has_perspective() {
         return None;
     }
+    let axis_aligned = matrix.is_scale_translate();
     let clip = canvas.device_clip_bounds()?.with_inset((2, 2));
     let bounds = group.bounding_box();
     let bounds = matrix
@@ -74,8 +75,9 @@ pub(super) fn visible_nodes(
             continue;
         }
         // Keep both antialiased edges and the shared clip's antialiased fringe.
-        let outer: IRect = bounds.with_outset((1., 1.)).round_out();
-        if clip.contains(&outer) && covered.contains(bounds.with_outset((1., 1.))) {
+        let fringe = bounds.with_outset((1., 1.));
+        let outer: IRect = fringe.round_out();
+        if clip.contains(&outer) && covered.contains(fringe) {
             visible[i] = false;
             hidden += 1;
             continue;
@@ -84,11 +86,15 @@ pub(super) fn visible_nodes(
         if fill.opacity().get() != 1. || !matches!(fill.paint(), usvgr::Paint::Color(_)) {
             continue;
         }
-        if let Some(kind) = fast_shape
-            && matrix.is_scale_translate()
-        {
-            covered.add(inscribed_rect(kind, &matrix).with_inset((1., 1.)));
-            continue;
+        if axis_aligned {
+            let inner = match fast_shape {
+                Some(kind) => Some(inscribed_rect(kind, &matrix)),
+                None => super::plain_rect(path).map(|r| matrix.map_rect(r).0),
+            };
+            if let Some(inner) = inner {
+                covered.add(inner.with_inset((1., 1.)));
+                continue;
+            }
         }
         let mut shape = super::geometry_path(path, fast_shape, cache).make_transform(&matrix);
         shape.set_fill_type(match fill.rule() {
