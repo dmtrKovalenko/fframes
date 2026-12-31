@@ -50,6 +50,19 @@ pub struct SceneInfo {
 #[allow(unused_variables)]
 pub trait Scene: Debug + Sync + Send {
     fn duration(&self) -> crate::Duration<'_>;
+
+    /// Return `true` to share fractional frames with the adjacent scenes that also do.
+    ///
+    /// Each `Duration::Seconds` is a whole number of frames, so a long sequence of scenes can
+    /// drift from its soundtrack. In a run of these scenes the seconds are added up first and
+    /// each cut is converted to a frame once: two 0.25 s cards at 30 fps last 7 and 8 frames
+    /// instead of 7 each. Any other duration variant ends the run.
+    ///
+    /// A finite [`crate::Clip`] has no image for the extra frame.
+    fn use_cumulative_seconds(&self) -> bool {
+        false
+    }
+
     fn render_frame<'a>(
         &'a self,
         frame: crate::Frame,

@@ -101,12 +101,26 @@ impl<'a> ResolvedScenesTimeline<'a> {
         let scenes_count = scenes.len();
         let mut final_duration = 0_usize;
         let mut resolved_scenes = Vec::new();
+        // The current run of scenes with `use_cumulative_seconds`.
+        let mut run_seconds = 0.;
+        let mut run_frames = 0;
 
         for (index, SceneWithAudio { scene, audio_map }) in scenes.iter().enumerate() {
-            let duration =
-                scene
-                    .duration()
-                    .to_frames_async(time_base.fps, audio_map, media_duration)?;
+            let duration = match scene.duration() {
+                Duration::Seconds(seconds)
+                    if scene.use_cumulative_seconds() && seconds.is_finite() && seconds >= 0. =>
+                {
+                    run_seconds += f64::from(seconds);
+                    let start = run_frames;
+                    run_frames = time_base.seconds_to_frames(run_seconds);
+                    run_frames - start
+                }
+                duration => {
+                    run_seconds = 0.;
+                    run_frames = 0;
+                    duration.to_frames_async(time_base.fps, audio_map, media_duration)?
+                }
+            };
 
             let (overlap_prev, overlap_next) = scene.overlap().to_frames(time_base.fps);
             let start_frame = final_duration.checked_sub(overlap_prev).ok_or_else(|| {
