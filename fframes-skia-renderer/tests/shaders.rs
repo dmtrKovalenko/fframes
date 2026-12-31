@@ -181,6 +181,57 @@ fn image_children_are_sampled() {
 }
 
 #[test]
+fn each_image_child_has_its_own_sampler() {
+    use fframes::{ShaderFilter, ShaderSampler, ShaderTileMode};
+
+    let red = [255, 0, 0, 255];
+    let blue = [0, 0, 255, 255];
+    let image = fframes::rendered_image(2, 1, [red, blue].concat());
+    let shader = Shader::sksl(
+        "uniform shader photo, pattern, cutout;
+         half4 main(float2 p) {
+             float2 uv = float2(2.9, 0.5);
+             if (p.x < 30) return photo.eval(uv);
+             if (p.x < 60) return pattern.eval(uv);
+             return cutout.eval(uv);
+         }",
+    )
+    .with_sampler(
+        "pattern",
+        ShaderSampler {
+            filter: ShaderFilter::Nearest,
+            tile_x: ShaderTileMode::Repeat,
+            ..Default::default()
+        },
+    )
+    .with_sampler(
+        "cutout",
+        ShaderSampler {
+            tile_x: ShaderTileMode::Decal,
+            ..Default::default()
+        },
+    );
+    let layer = shader.draw(
+        &Frame::new(0, 0, 30),
+        ShaderUniforms::new()
+            .image("photo", &image)
+            .image("pattern", &image)
+            .image("cutout", &image),
+    );
+    let mut canvas = Canvas::new();
+    canvas.render(fframes::svgr!(
+        <svg width="100" height="100">
+            <image href={layer.href()} width="100" height="100" />
+        </svg>
+    ));
+
+    assert_near(canvas.pixel(15, 50), blue);
+    // x = 2.9 repeats to 0.9, which the linear filter would mix with blue
+    assert_near(canvas.pixel(45, 50), red);
+    assert_near(canvas.pixel(75, 50), [255; 4]);
+}
+
+#[test]
 fn backdrop_child_samples_what_is_painted_underneath() {
     // Reads the backdrop 50 units to the left, in the element's own coordinates.
     let shader = Shader::sksl(
