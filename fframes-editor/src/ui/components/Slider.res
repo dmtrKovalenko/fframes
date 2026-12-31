@@ -25,8 +25,7 @@ module RadixSlider = {
 
   module Thumb = {
     @react.component @module("@radix-ui/react-slider")
-    external make: (~className: string=?, @as("aria-label") ~ariaLabel: string=?) => React.element =
-      "Thumb"
+    external make: (~className: string=?) => React.element = "Thumb"
   }
 }
 
@@ -50,9 +49,11 @@ let make = (~onValueChange, ~disabled, ~value, ~min, ~max, ~step, ~label) => {
     <RadixSlider.Track className="relative h-1 grow rounded-2xs bg-primary-soft-alpha">
       <RadixSlider.Range className="absolute h-full rounded-2xs bg-[var(--color-text)]" />
     </RadixSlider.Track>
-    <RadixSlider.Thumb
-      ariaLabel=label
-      className="block size-3.5 cursor-grab rounded-full bg-gray-0 shadow-[inset_0_0_0_2px_var(--color-text)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] active:cursor-grabbing"
-    />
+    {React.cloneElement(
+      <RadixSlider.Thumb
+        className="block size-3.5 cursor-grab rounded-full bg-gray-0 shadow-[inset_0_0_0_2px_var(--color-text)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] active:cursor-grabbing"
+      />,
+      {"aria-label": label},
+    )}
   </RadixSlider.Root>
 }

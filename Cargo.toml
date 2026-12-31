@@ -44,6 +44,7 @@ members = [
     "examples/shaders/editor/editor-bridge",
     "examples/neon-triangle",
     "examples/neon-triangle/editor/editor-bridge",
+    "examples/arm/editor/editor-bridge",
     "examples/arm",
     "examples/paper-light",
 
@@ -55,6 +56,7 @@ members = [
     "examples/shader-mode",
     "examples/lottie",
     "examples/svg-in-3d",
+    "examples/svg-in-3d/editor/editor-bridge",
     "examples/anamorphic-video",
     "examples/ripple",
     "examples/ripple/editor/editor-bridge",

@@ -22,7 +22,7 @@ use winit::window::Window;
 use crate::controls::{Control, Controls, ControlsLayout, ControlsState, mix};
 use crate::error::PlayerResult;
 use crate::options::PlayerBackend;
-use crate::studio::{Studio, StudioLayout, StudioScroll};
+use crate::studio::{Studio, StudioLayout, StudioScroll, TimelineTracks};
 
 /// Published once the window has selected a GPU or the CPU fallback.
 pub(crate) type WorkerBackend = OnceLock<Option<Arc<dyn SkiaBackend>>>;
@@ -62,7 +62,7 @@ pub(crate) struct Presenter {
     layout: ControlsLayout,
     /// The longest time label, sizes the time slots of the control bar.
     duration_label: String,
-    audio_rows: usize,
+    tracks: TimelineTracks,
     video_aspect: f32,
     /// User preference in points, preserved across DPI changes and smaller windows.
     timeline_height: Option<f32>,
@@ -99,7 +99,7 @@ impl Presenter {
             layout,
             duration_label,
             studio_layout: None,
-            audio_rows: model.audio_rows(),
+            tracks: model.tracks(),
             video_aspect: model.video_aspect,
             timeline_height: None,
         };
@@ -134,7 +134,7 @@ impl Presenter {
         self.studio_layout = StudioLayout::new(
             logical.width,
             logical.height,
-            self.audio_rows,
+            self.tracks,
             self.video_aspect,
             self.timeline_height,
         );
@@ -160,7 +160,7 @@ impl Presenter {
         let Some(layout) = StudioLayout::new(
             old.stage.width(),
             old.stage.bottom + old.panel_height(),
-            self.audio_rows,
+            self.tracks,
             self.video_aspect,
             height,
         ) else {

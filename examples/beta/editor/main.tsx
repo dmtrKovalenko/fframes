@@ -1,17 +1,14 @@
-import initWasm, {
-  create_wasm_bridge,
-} from "./editor-bridge/pkg/beta_editor_bridge";
-import { renderEditor } from "@fframes/editor";
+import { loadRenderer, renderEditor } from "@fframes/editor";
 import "@fframes/editor/dist/fframes-editor.css";
 
-await initWasm();
-const bridge = create_wasm_bridge();
-
-renderEditor(bridge, {
+loadRenderer(import("./editor-bridge/pkg"), {
   dynamicImageSizeLimitBytes: 1 * 1024 * 1024, // 1MB
-  dynamicMediaFolder: import.meta.glob("../media/*", {
-    query: "url",
-    import: "default",
-    eager: true,
-  }),
-});
+  dynamicMediaFolder: import.meta.glob<string>(
+    [
+      "../media/*",
+      "../../hello-world/media/DMSans-Medium.ttf",
+      "../../marketing/media/FredokaOne-Regular.ttf",
+    ],
+    { query: "?url", import: "default", eager: true }
+  ),
+}).then(renderer => renderEditor(renderer));

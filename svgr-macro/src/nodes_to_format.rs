@@ -1,7 +1,7 @@
 use std::fmt::Write as _;
 
 use proc_macro2::TokenStream;
-use quote::{quote, ToTokens};
+use quote::quote;
 use syn::{Expr, ExprLit, Lit};
 
 use crate::node::{Node, NodeType};
@@ -30,6 +30,11 @@ fn append(
                 let name = node.name_as_string().unwrap();
                 let _ = write!(out, "<{name}");
                 append(node.attributes, fframes_crate_ident, out, values);
+                if name == "text" {
+                    // The compile-time tree draws the exact string. Browsers collapse
+                    // repeated and trailing spaces without this attribute.
+                    out.push_str(r#" xml:space="preserve""#);
+                }
                 out.push('>');
                 append(node.children, fframes_crate_ident, out, values);
                 let _ = write!(out, "</{name}>");
@@ -38,12 +43,12 @@ fn append(
                 let _ = write!(out, " {}", node.name_as_string().unwrap());
                 if let Some(node_value) = node.value {
                     out.push_str("=\"");
-                    append_value(node_value, out, values);
+                    append_value(node_value, fframes_crate_ident, out, values);
                     out.push('"');
                 }
             }
             NodeType::Text => {
-                append_value(node.value.unwrap(), out, values);
+                append_value(node.value.unwrap(), fframes_crate_ident, out, values);
             }
             NodeType::Block => {
                 out.push_str("{}");
@@ -56,28 +61,36 @@ fn append(
     }
 }
 
-fn append_value(value: Expr, out: &mut String, values: &mut Vec<TokenStream>) {
+fn append_value(
+    value: Expr,
+    fframes_crate_ident: &syn::Ident,
+    out: &mut String,
+    values: &mut Vec<TokenStream>,
+) {
     match value {
         Expr::Lit(ExprLit {
             lit: Lit::Str(s),
             attrs,
             ..
         }) if attrs.is_empty() && s.suffix().is_empty() => {
-            // Keep braces in text and CSS literal to format! (including
-            // apparent named placeholders such as {color}).
-            let text = s.value();
-            let mut start = 0;
-            for (i, brace) in text.match_indices(['{', '}']) {
-                let end = i + brace.len();
-                out.push_str(&text[start..end]);
-                out.push_str(brace);
-                start = end;
+            for c in s.value().chars() {
+                match c {
+                    // Keep braces in text and CSS literal to format! (including
+                    // apparent named placeholders such as {color}).
+                    '{' => out.push_str("{{"),
+                    '}' => out.push_str("}}"),
+                    // The same escapes as `fframes::Escaped` writes for other values.
+                    '&' => out.push_str("&amp;"),
+                    '<' => out.push_str("&lt;"),
+                    '>' => out.push_str("&gt;"),
+                    '"' => out.push_str("&quot;"),
+                    c => out.push(c),
+                }
             }
-            out.push_str(&text[start..]);
         }
         value => {
             out.push_str("{}");
-            values.push(value.into_token_stream());
+            values.push(quote! { #fframes_crate_ident::Escaped(&(#value)) });
         }
     }
 }
