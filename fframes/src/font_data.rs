@@ -17,6 +17,16 @@ pub enum FontStyle {
     Oblique,
 }
 
+impl std::fmt::Display for FontStyle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            FontStyle::Normal => "normal",
+            FontStyle::Italic => "italic",
+            FontStyle::Oblique => "oblique",
+        })
+    }
+}
+
 impl From<ttf_parser::Style> for FontStyle {
     fn from(style: ttf_parser::Style) -> Self {
         match style {
