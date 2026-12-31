@@ -16,7 +16,7 @@ use fframes::TimelineIndex;
 use fframes_skia_renderer::skia_safe::{Contains, Point, Rect};
 use serde::Serialize;
 use winit::event::MouseButton;
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::CursorIcon;
 
 use crate::motion::{Easing, Tween};
@@ -156,6 +156,7 @@ pub(crate) struct Review {
     panel: Rect,
     pointer: Option<Point>,
     clipboard: Option<arboard::Clipboard>,
+    copy_key: Option<PhysicalKey>,
     feedback: Option<(Feedback, Instant)>,
     reveal: Instant,
     backdrop: Tween,
@@ -177,6 +178,7 @@ impl Review {
             panel: Rect::default(),
             pointer: None,
             clipboard: None,
+            copy_key: None,
             feedback: None,
             reveal: now,
             backdrop: Tween::at(0., now),
@@ -426,6 +428,35 @@ impl Review {
         }
     }
 
+    // Remembers the pressed key: releasing Shift or Ctrl before C must not turn
+    // a repeat into a draft copy or a typed character.
+    pub fn copy_shortcut(
+        &mut self,
+        key: Key<&str>,
+        physical: PhysicalKey,
+        mods: ModifiersState,
+    ) -> bool {
+        if self.editor.preedit.is_empty()
+            && (mods.control_key() || mods.super_key())
+            && matches!(key, Key::Character("c" | "C"))
+        {
+            self.copy_key = Some(physical);
+            return true;
+        }
+        false
+    }
+
+    /// Whether a key event only repeats a copy shortcut. A release or a new press ends it.
+    pub fn held_copy(&mut self, physical: PhysicalKey, repeat: bool) -> bool {
+        if self.copy_key != Some(physical) {
+            return false;
+        }
+        if !repeat {
+            self.copy_key = None;
+        }
+        repeat
+    }
+
     pub fn key(
         &mut self,
         key: Key<&str>,
@@ -441,10 +472,9 @@ impl Review {
         }
         if command
             && matches!(key, Key::Character("C" | "c"))
-            && (mods.shift_key() || !self.editing() || self.editor.selection().is_empty())
-            && !self.comments.is_empty()
+            && (mods.shift_key() || !self.editing())
         {
-            return Some(Action::CopyAll);
+            return (!self.comments.is_empty()).then_some(Action::CopyAll);
         }
         if let Mode::Sent(i) = self.mode {
             return match key {
@@ -576,7 +606,11 @@ impl Review {
 
     pub fn focus_lost(&mut self) -> Option<Action> {
         self.gesture = None;
-        self.dismiss_empty()
+        // Keep marks the user already finished.
+        match &self.mode {
+            Mode::Draft(note) if !note.annotations.is_empty() => None,
+            _ => self.dismiss_empty(),
+        }
     }
 
     pub fn release(&mut self, button: MouseButton) -> Option<Action> {
@@ -776,6 +810,32 @@ mod tests {
     }
 
     #[test]
+    fn copy_in_a_draft_takes_only_the_selection_until_the_key_is_released() {
+        let copy = Key::Character("c");
+        let mut review = draft();
+        review.commit("text");
+        review.key(Key::Character("a"), None, ModifiersState::SUPER);
+        let copy_all = ModifiersState::CONTROL | ModifiersState::SHIFT;
+        assert_eq!(review.key(copy.clone(), None, copy_all), None);
+        assert!(review.clipboard.is_none());
+
+        review.send(io::sink());
+        let timeline = TimelineIndex::new(30, 900, None);
+        review.begin("Demo", (1920, 1080), 12, &timeline, Point::new(400., 240.));
+        review.commit("unsent");
+        assert_eq!(
+            review.key(copy.clone(), None, ModifiersState::CONTROL),
+            None
+        );
+
+        let c = winit::keyboard::KeyCode::KeyC.into();
+        assert!(review.copy_shortcut(copy, c, ModifiersState::CONTROL));
+        assert!(review.held_copy(c, true));
+        assert!(!review.held_copy(c, false));
+        assert!(!review.held_copy(c, true));
+    }
+
+    #[test]
     fn copy_all_matches_stdout_across_frames_and_excludes_the_draft() {
         let mut review = draft();
         let mut out = Output::default();
@@ -834,6 +894,21 @@ mod tests {
         assert_eq!(review.release(MouseButton::Left), None);
         assert_eq!(review.active().unwrap().annotations, [] as [Mark; 0]);
         assert_eq!(review.focus_lost(), None);
+    }
+
+    #[test]
+    fn focus_loss_keeps_completed_marks_and_cancels_the_current_drag() {
+        let mut review = draft();
+        review.right_press(Point::new(800., 400.), false);
+        review.move_to(Some(Point::new(750., 410.)));
+        review.release(MouseButton::Right);
+        let original = review.active().unwrap().json();
+
+        review.press(Point::new(300., 200.), true);
+        review.move_to(Some(Point::new(360., 220.)));
+        assert_eq!(review.focus_lost(), None);
+        assert_eq!(review.release(MouseButton::Left), None);
+        assert_eq!(review.active().unwrap().json(), original);
     }
 
     #[test]

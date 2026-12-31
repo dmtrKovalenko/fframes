@@ -1,8 +1,5 @@
 //! Palette, type and the small pieces of HUD every scene shares.
 
-use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
-
 use fframes::{FFramesContext, FontQuery, FontStyle, Frame, Svgr};
 
 pub const BG: &str = "#0b0b0b";
@@ -19,14 +16,7 @@ pub const COND: &str = "Anton";
 pub const MONO: &str = "IBM Plex Mono";
 pub const SERIF: &str = "Instrument Serif";
 
-/// (family, size, weight, italic, text)
-type WidthKey = (String, usize, u16, bool, String);
-
-static WIDTHS: LazyLock<Mutex<HashMap<WidthKey, f32>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// Width of a string in pixels, measured once per (font, text) and cached.
-/// Falls back to an estimate while fonts are not available.
+/// Measure with the frame's width cache. Estimate until the font is available.
 pub fn measure(
     frame: &mut Frame,
     ctx: &FFramesContext,
@@ -36,10 +26,6 @@ pub fn measure(
     italic: bool,
     text: &str,
 ) -> f32 {
-    let key = (family.to_owned(), size, weight, italic, text.to_owned());
-    if let Some(w) = WIDTHS.lock().unwrap().get(&key) {
-        return *w;
-    }
     let query = FontQuery {
         family,
         size,
@@ -51,15 +37,8 @@ pub fn measure(
         },
         ..Default::default()
     };
-    // `text_width` wants the text to live as long as the context; results are
-    // cached, so every distinct string is leaked at most once.
-    let text: &'static str = Box::leak(text.to_owned().into_boxed_str());
     match frame.text_width(ctx, query, text) {
-        Some(w) => {
-            let w = w as f32;
-            WIDTHS.lock().unwrap().insert(key, w);
-            w
-        }
+        Some(width) => width as f32,
         None => text.chars().count() as f32 * size as f32 * 0.6,
     }
 }

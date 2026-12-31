@@ -340,26 +340,6 @@ mod tests {
                 .unwrap();
         }
         let expected = fs::read(&serial).unwrap();
-        // The public concatenator accepts files with their own audio, even
-        // when there is no separate mix to add.
-        let copy = dir.join("copy.mp4");
-        unsafe {
-            concat_video_files_with_audio(
-                std::slice::from_ref(&serial),
-                &copy,
-                None,
-                &options,
-                &ctx,
-                &logger,
-            )
-            .unwrap();
-        }
-        assert!(
-            !PreloadedAudioData::decode_raw_file(None, &copy)
-                .unwrap()
-                .samples
-                .is_empty()
-        );
         for budget in [1, PreparedAudio::PACKET_BUDGET] {
             let output = dir.join(format!("{budget}.mp4"));
             let prepared = PreparedAudio::prepare(

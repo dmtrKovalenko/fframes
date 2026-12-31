@@ -251,6 +251,40 @@ impl Review {
         canvas.restore();
         canvas.restore();
     }
+    /// Shows the result of Copy all over the picture unless its button is visible.
+    pub fn draw_copy_feedback(
+        &self,
+        canvas: &Canvas,
+        controls: &Controls,
+        bounds: Rect,
+        copy_button: Option<Rect>,
+    ) {
+        const PAD: f32 = 12.;
+        const HEIGHT: f32 = 30.;
+
+        let Some((Feedback::Export(message), _)) = self.feedback else {
+            return;
+        };
+        let panel = self.transform.rect(self.panel);
+        if copy_button.is_some_and(|rect| bounds.contains(rect) && !panel.intersects(rect)) {
+            return;
+        }
+        let font = controls.font(true, 1.);
+        let width = font.measure_str(message, None).0 + 2. * PAD;
+        // The timeline toggle is at the top right. Move below an open note.
+        let mut rect = Rect::from_xywh(bounds.left + PAD, bounds.top + PAD, width, HEIGHT);
+        if panel.intersects(rect) {
+            rect = rect.with_offset((0., bounds.height() - HEIGHT - 2. * PAD));
+        }
+        anchor::surface(canvas, rect, 10., INSET);
+        let baseline = rect.top + HEIGHT.midpoint(font.metrics().1.cap_height);
+        canvas.draw_str(
+            message,
+            (rect.left + PAD, baseline),
+            &font,
+            &paint(Color::WHITE),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -308,5 +342,24 @@ mod tests {
             assert!(review.send_button().is_none());
             assert_eq!(review.press(review.panel.center(), false), None);
         }
+    }
+    #[test]
+    fn copy_result_shows_over_the_picture_only_without_a_visible_button() {
+        let controls = Controls::new();
+        let bounds = Rect::from_wh(320., 240.);
+        let button = Rect::from_xywh(6., 165., 101., 23.);
+        let mut review = Review::new(Instant::now());
+        review.status(Feedback::Export("Copied all"));
+        let shown = |review: &Review, button| {
+            let mut surface = surfaces::raster_n32_premul((320, 240)).unwrap();
+            surface.canvas().clear(Color::BLACK);
+            review.draw_copy_feedback(surface.canvas(), &controls, bounds, button);
+            let pixels = surface.peek_pixels().unwrap();
+            (0..240).any(|y| (0..320).any(|x| pixels.get_color((x, y)).r() > 160))
+        };
+        assert!(!shown(&review, Some(button)));
+        assert!(shown(&review, None));
+        review.panel = button;
+        assert!(shown(&review, Some(button)));
     }
 }
