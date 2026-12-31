@@ -421,14 +421,15 @@ impl Captions {
                     .lines()
                     .enumerate()
                     .flat_map(|(line_index, line)| {
-                        line.split_whitespace()
+                        crate::line_break::pieces(line)
                             .enumerate()
-                            .map(move |(index, text)| {
+                            .map(move |(index, piece)| {
+                                let text = piece.text;
                                 let start = text.as_ptr() as usize - cue.text.as_ptr() as usize;
                                 (
                                     text,
                                     PreparedToken::Text(start..start + text.len()),
-                                    true,
+                                    piece.space_before,
                                     line_index > 0 && index == 0,
                                 )
                             })
@@ -478,10 +479,28 @@ impl Captions {
                         width,
                     ));
                 } else {
-                    line.push(PreparedWord {
-                        token,
-                        rect: CaptionRect::new(*line_width + separator, 0.0, width, line_height),
-                    });
+                    match (line.last_mut(), &token) {
+                        // Pieces of text without a space between them are shaped as one.
+                        (
+                            Some(PreparedWord {
+                                token: PreparedToken::Text(previous),
+                                rect,
+                            }),
+                            PreparedToken::Text(next),
+                        ) if !space_before => {
+                            previous.end = next.end;
+                            rect.width += width;
+                        }
+                        _ => line.push(PreparedWord {
+                            token,
+                            rect: CaptionRect::new(
+                                *line_width + separator,
+                                0.0,
+                                width,
+                                line_height,
+                            ),
+                        }),
+                    }
                     *line_width += separator + width;
                 }
             }
