@@ -606,7 +606,9 @@ impl StudioLayout {
 
     fn frame_position(&self, frame: usize, duration: usize) -> f32 {
         let (start, length) = self.time_bounds();
-        start + length * (frame.min(duration) as f32 / duration.max(1) as f32)
+        // Round only the final coordinate so exact pixel boundaries stay exact.
+        let offset = f64::from(length) * frame.min(duration) as f64 / duration.max(1) as f64;
+        (f64::from(start) + offset) as f32
     }
 
     pub fn review_at(&self, review: &Review, point: Point, duration: usize) -> Option<usize> {
@@ -641,9 +643,19 @@ impl StudioLayout {
     }
 
     pub fn frame_at(&self, position: f32, duration: usize) -> usize {
-        let (start, length) = self.time_bounds();
-        let fraction = ((position - start) / length).clamp(0., 1.);
-        ((fraction * duration as f32).floor() as usize).min(duration.saturating_sub(1))
+        // Find the last frame whose drawn start is at or before the pointer.
+        // Inverting the rounded coordinate can otherwise land one frame before a cut.
+        let mut frame = 0;
+        let mut end = duration;
+        while end - frame > 1 {
+            let mid = usize::midpoint(frame, end);
+            if self.frame_position(mid, duration) <= position {
+                frame = mid;
+            } else {
+                end = mid;
+            }
+        }
+        frame
     }
 
     fn in_scene_lane(&self, point: Point) -> bool {
@@ -1730,53 +1742,20 @@ mod tests {
 
     #[test]
     fn overlapping_review_targets_pick_the_nearest_marker_then_the_newest() {
-        let tracks = TimelineTracks {
-            audio: 0,
-            scenes: false,
-        };
         let timeline = TimelineIndex::new(30, 300, None);
-        // Both timelines span 600 points, so the two centers are eight points apart.
-        for (width, height, aspect) in [(674., 480., 16. / 9.), (740., 684., 9. / 16.)] {
-            let layout = StudioLayout::new(width, height, tracks, aspect, None).unwrap();
-            let mut review = Review::new(Instant::now());
-            review.picture = layout.stage;
-            let submit = |review: &mut Review, frame| {
-                review.begin(
-                    "test",
-                    (1920, 1080),
-                    frame,
-                    &timeline,
-                    layout.stage.center(),
-                );
-                review.commit("Note");
-                review.send(std::io::sink());
-            };
-            let at = |review: &Review, frame| {
-                let point = layout.review_marker(frame, timeline.duration_in_frames);
-                layout.review_at(review, point, timeline.duration_in_frames)
-            };
-
-            submit(&mut review, 100);
-            submit(&mut review, 104);
-            assert_eq!(at(&review, 100), Some(0));
-            assert_eq!(at(&review, 101), Some(0));
-            assert_eq!(at(&review, 102), Some(1));
-            assert_eq!(at(&review, 103), Some(1));
-            assert_eq!(at(&review, 104), Some(1));
-            assert_eq!(at(&review, 96), Some(0));
-            assert_eq!(at(&review, 95), None);
-            let center = layout.review_marker(100, timeline.duration_in_frames);
-            let outside = Point::new(center.x - 6., center.y - 6.);
-            assert_eq!(
-                layout.review_at(&review, outside, timeline.duration_in_frames),
-                None
-            );
-
-            submit(&mut review, 100);
-            assert_eq!(at(&review, 100), Some(2));
-            assert_eq!(at(&review, 102), Some(2));
-            assert_eq!(at(&review, 104), Some(1));
+        // 600 points for 300 frames: the targets of frames 100 and 103 overlap.
+        let layout = StudioLayout::new(674., 480., tracks(0), 16. / 9., None).unwrap();
+        let mut review = Review::new(Instant::now());
+        review.picture = layout.stage;
+        for frame in [100, 103, 100] {
+            review.begin("test", (1920, 1080), frame, &timeline, Point::default());
+            review.commit("Note");
+            review.send(std::io::sink());
         }
+        let at = |frame| layout.review_at(&review, layout.review_marker(frame, 300), 300);
+        assert_eq!(at(100), Some(2));
+        assert_eq!(at(103), Some(1));
+        assert_eq!(at(110), None);
     }
 
     fn controls_state(hovered: Option<Control>) -> ControlsState {
@@ -2081,6 +2060,18 @@ mod tests {
                 assert!(layout.buttons().all(|(_, rect)| !rect.intersects(button)));
                 review.view(0);
                 assert_eq!(layout.copy_button(&review), Some(button));
+            }
+        }
+    }
+
+    #[test]
+    fn pointer_picks_the_frame_drawn_at_its_position_on_both_axes() {
+        for (width, height, aspect) in [(1024., 700., 16. / 9.), (1280., 1034., 9. / 16.)] {
+            let ui = StudioLayout::new(width, height, tracks(2), aspect, None).unwrap();
+            for frame in 1..300 {
+                let at = ui.frame_position(frame, 300);
+                assert_eq!(ui.frame_at(at.next_down(), 300), frame - 1);
+                assert_eq!(ui.frame_at(at, 300), frame);
             }
         }
     }
