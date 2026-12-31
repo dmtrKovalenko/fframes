@@ -117,7 +117,9 @@ fframes::svgr!(
   `frame.animate(&self.animation)` / `frame.animate_loop(&self.animation)`. Data-dependent
   staggering can also build one timeline per item in the constructor. Camera parameters,
   shader uniforms and custom projection can consume these cached animations.
-- Before the first keyframe the value is `from`, after the last it stays at `to`.
+- Before the first tween, the animation holds its progress-zero value. A rotation
+  with one pivot keeps it through the initial delay and final hold. Specify both
+  pivots to move between them. An instant cut keeps `from` until the cut.
 - Prefer integer timelines when a coordinate should snap to whole pixels. Start with
   `animate 0_i64 => 1000` or `animate -24_i32 => 0`. An open final spring ends once the
   remaining motion always rounds to the target integer. This can shorten a loop without

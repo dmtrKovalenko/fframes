@@ -98,6 +98,12 @@ impl Animatable for Transform {
                         x.apply_progress(&target_x, progress),
                         y.apply_progress(&target_y, progress),
                     )),
+                    // Keep an invalid target pivot out of the progress-zero sample.
+                    (None, Some((x, y)))
+                        if progress == 0.0 && !(x.is_finite() && y.is_finite()) =>
+                    {
+                        None
+                    }
                     (from, to) => from.or(to),
                 },
             },

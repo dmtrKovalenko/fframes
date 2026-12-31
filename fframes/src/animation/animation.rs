@@ -91,7 +91,13 @@ impl AnimationRuntime {
 
     pub(crate) fn sample<T: Animatable>(&self, from: T, to: T, start: f32, second: f32) -> T {
         if second < start {
-            return from;
+            // A rotation can inherit its pivot from the target at progress zero.
+            // An instant cut has no such sample before it switches to the target.
+            return if self.get_duration() > 0.0 {
+                from.apply_progress(&to, 0.0)
+            } else {
+                from
+            };
         }
         let progress = if second < end_after(start, self.get_duration()) {
             self.solve(&(second - start))
@@ -158,7 +164,9 @@ pub trait Animatable: Copy {
     }
 
     /// Interpolate the value, including any metadata shared by the endpoints.
-    /// The value at progress 1 is also held after the tween finishes.
+    /// An initial delay holds the progress-zero sample of the first tween.
+    /// Instant transitions hold the original value until the cut.
+    /// The value at progress 1 is held after the tween finishes.
     fn apply_progress(&self, to: &Self, progress: f32) -> Self;
 }
 
@@ -295,17 +303,6 @@ impl<T: Animatable + Copy + Default> KeyFramesAnimation<T> {
         let mut final_value = tweens[0].from;
 
         for (i, tween) in tweens.iter().enumerate() {
-            // Only a gap in the union of all previous ranges needs a hold.
-            // A shorter, nested tween must not cover the rest of the outer one.
-            if tween.start > total_duration {
-                keyframes.push(Tween {
-                    seconds_range: total_duration..tween.start,
-                    from: final_value,
-                    to: final_value,
-                    animation_runtime: AnimationRuntime::Static(tween.start - total_duration),
-                });
-            }
-
             let end = tween
                 .end
                 .or_else(|| tweens.get(i + 1).map(|next| next.start));
@@ -331,6 +328,21 @@ impl<T: Animatable + Copy + Default> KeyFramesAnimation<T> {
                     rest
                 }
             });
+            // A delayed first tween needs both endpoints to resolve its pivot.
+            // Later gaps in the union of ranges hold the preceding endpoint.
+            if tween.start > total_duration {
+                let held = if i == 0 && animation_runtime.get_duration() > 0.0 {
+                    tween.from.apply_progress(&tween.to, 0.0)
+                } else {
+                    final_value
+                };
+                keyframes.push(Tween {
+                    seconds_range: total_duration..tween.start,
+                    from: held,
+                    to: held,
+                    animation_runtime: AnimationRuntime::Static(tween.start - total_duration),
+                });
+            }
             // Keep authored endpoints exact. Reconstructing end as start + (end - start)
             // can move a boundary by one representable float.
             let end = end
