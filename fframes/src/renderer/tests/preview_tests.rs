@@ -63,6 +63,22 @@ impl Video for TwoScenes {
 
 #[cfg(feature = "cli")]
 #[test]
+fn a_reported_diagnostic_has_one_message_in_json() {
+    let message = "boom".to_owned();
+    for (diagnostic, expected) in [
+        (Diagnostic::Panic { message }, "boom"),
+        (Diagnostic::EmptyFrame, "frame is empty"),
+    ] {
+        let json = serde_json::to_string(&crate::ReportedDiagnostic::from(diagnostic)).unwrap();
+        // Parsing alone would silently keep the last of two keys.
+        assert_eq!(json.matches("\"message\":").count(), 1, "{json}");
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["message"], expected);
+    }
+}
+
+#[cfg(feature = "cli")]
+#[test]
 fn frame_command_keeps_outputs_for_colliding_time_specs() {
     use crate::cli::{self, Cli, NoArgs};
     use clap::Parser;
