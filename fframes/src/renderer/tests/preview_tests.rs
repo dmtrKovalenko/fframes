@@ -63,6 +63,55 @@ impl Video for TwoScenes {
 
 #[cfg(feature = "cli")]
 #[test]
+fn frame_diagnostics_serialize_one_message_per_finding() {
+    use crate::{ReportedDiagnostic, diagnostics::MediaKind};
+    let message = || String::from("problem with \"take.mov\"");
+    for diagnostic in [
+        Diagnostic::RendererWarning { message: message() },
+        Diagnostic::CaptionError { message: message() },
+        Diagnostic::MissingFont { message: message() },
+        Diagnostic::MissingGlyph { message: message() },
+        Diagnostic::Panic { message: message() },
+        Diagnostic::MissingMedia {
+            media: MediaKind::Video,
+            name: "camera.mov".into(),
+        },
+        Diagnostic::TextClipped {
+            text: "title".into(),
+            bbox: [1., 2., 3., 4.],
+        },
+        Diagnostic::TextOffCanvas {
+            text: "title".into(),
+            bbox: [2., 3., 4., 5.],
+        },
+        Diagnostic::InvalidTransform { id: "title".into() },
+        Diagnostic::EmptyFrame,
+    ] {
+        let reported = ReportedDiagnostic::from(diagnostic);
+        // Parsing into Value alone silently keeps the last of duplicate keys.
+        let raw = serde_json::to_string(&reported).unwrap();
+        assert_eq!(raw.matches("\"message\":").count(), 1, "{raw}");
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let details = serde_json::to_value(&reported.diagnostic).unwrap();
+        if matches!(reported.diagnostic, Diagnostic::RendererWarning { .. }) {
+            assert_eq!(
+                details,
+                serde_json::json!({"kind": "renderer_warning", "message": message()})
+            );
+        }
+        for (key, value) in details.as_object().unwrap() {
+            assert_eq!(&parsed[key], value);
+        }
+        assert_eq!(parsed["key"], reported.key);
+        assert_eq!(parsed["severity"], serde_json::json!(reported.severity));
+        if details.get("message").is_none() {
+            assert_eq!(parsed["message"], reported.message);
+        }
+    }
+}
+
+#[cfg(feature = "cli")]
+#[test]
 fn frame_command_keeps_outputs_for_colliding_time_specs() {
     use crate::cli::{self, Cli, NoArgs};
     use clap::Parser;
