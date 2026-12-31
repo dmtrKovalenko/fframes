@@ -1,6 +1,6 @@
 use crate::audio_map::AudioMap;
 use crate::diagnostics::MediaKind;
-use crate::error::Result;
+use crate::error::{FFramesError, Result};
 use crate::{
     AudioTimelineUnit, Color, Duration, FFramesContext, Frame, ResolvedAudioMap, SceneInfo, Svgr,
     TimeBase, scenes::*,
@@ -99,7 +99,7 @@ impl<'a> ResolvedScenesTimeline<'a> {
         media_duration: &impl Fn(MediaKind, &str) -> Result<f64>,
     ) -> Result<Self> {
         let scenes_count = scenes.len();
-        let mut final_duration = 0;
+        let mut final_duration = 0_usize;
         let mut resolved_scenes = Vec::new();
 
         for (index, SceneWithAudio { scene, audio_map }) in scenes.iter().enumerate() {
@@ -109,7 +109,13 @@ impl<'a> ResolvedScenesTimeline<'a> {
                     .to_frames_async(time_base.fps, audio_map, media_duration)?;
 
             let (overlap_prev, overlap_next) = scene.overlap().to_frames(time_base.fps);
-            let start_frame = final_duration - overlap_prev;
+            let start_frame = final_duration.checked_sub(overlap_prev).ok_or_else(|| {
+                FFramesError::UserError(format!(
+                    "Scene #{index} ({}) would start before frame 0. Its previous overlap is \
+                     {overlap_prev} frames, but only {final_duration} frames precede it.",
+                    crate::short_scene_name(scene.name())
+                ))
+            })?;
             let end_frame = final_duration + duration + overlap_next;
             resolved_scenes.push((
                 start_frame..end_frame,
@@ -174,8 +180,6 @@ pub fn resolve_media_timeline<'a, 'm, TAudioUnit: AudioTimelineUnit + std::fmt::
     media: Option<&'m dyn crate::MediaProvider<'m>>,
     missing_track: impl Fn(&str) -> Result<f64>,
 ) -> Result<ResolvedRenderingTimeline<'a, TAudioUnit>> {
-    use crate::error::FFramesError;
-
     let audio_duration = |file: &str| match media?.resolve_audio(file)? {
         crate::AudioData::Preloaded(data) if data.sample_rate > 0 => {
             Some(data.samples.len() as f64 / f64::from(data.sample_rate))
