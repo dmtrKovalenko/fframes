@@ -9,6 +9,7 @@ const bundle = await build({
     contents: `
       export { createRenderer } from "./src/renderer";
       export { assets } from "./src/services/FrameRenderer";
+      export { VideoFrameDecoder } from "./src/services/VideoFrameDecoder";
     `,
     resolveDir: fileURLToPath(new URL("../", import.meta.url)),
   },
@@ -17,9 +18,23 @@ const bundle = await build({
   format: "esm",
   write: false,
 });
-const { createRenderer, assets } = await import(
+const { createRenderer, assets, VideoFrameDecoder } = await import(
   `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString("base64")}`
 );
+
+test("video seeks resolve to the same source tick as native playback", () => {
+  const decoder = new VideoFrameDecoder();
+  // The Rust editor bridge supplies positions in project frames.
+  for (const [seconds, ticks, expected] of [
+    [2 / 30, 10_000_000, 666_667],
+    [10 / 29, 90_000, 31_034],
+    [1.001 / 60, 90_000, 1502],
+    [288.2500000005, 1_000_000_000, 288_250_000_001],
+  ]) {
+    decoder.ticks = ticks;
+    assert.equal(decoder.frameKey(seconds * 30, 30), expected);
+  }
+});
 
 function bridge() {
   return {

@@ -1267,20 +1267,19 @@ impl FFmpegDecoder {
         unsafe { self.decode_up_to_pts(self.offset_pts(offset)) }
     }
 
+    fn seconds_to_source_timestamp(seconds: f64, time_base: AVRational) -> i64 {
+        let ticks_per_second = f64::from(time_base.den) / f64::from(time_base.num);
+        crate::video_types::video_frame_tick(seconds, ticks_per_second) as i64
+    }
+
     /// Decodes the frame at `seconds` of the stream, independent of the target fps and
-    /// the playback speed. The time is rounded to a microsecond first, so a time like
-    /// `19.2` shows the frame at 19.2 s and not the frame after it.
+    /// playback speed. The requested time is rounded to the nearest source tick.
     /// # Safety
     /// Generally safe but uses libav functions
     pub unsafe fn decode_at_seconds(&mut self, seconds: f64) -> Result<bool> {
         unsafe {
-            let micros = (seconds.max(0.0) * 1_000_000.0).round() as i64;
-            let pts = av_rescale_q(
-                micros,
-                AVRational {
-                    num: 1,
-                    den: 1_000_000,
-                },
+            let pts = Self::seconds_to_source_timestamp(
+                seconds.max(0.0),
                 self.video_stream_info.time_base,
             );
             self.decode_up_to_pts(pts)

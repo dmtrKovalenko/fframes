@@ -59,6 +59,22 @@ impl Default for PlaybackSpeed {
     }
 }
 
+/// Shared by native seeks and the editor. Match `VideoFrameDecoder.frameKey` at
+/// half-tick boundaries, where e.g. 1501.5 can arrive as 1501.4999999999998.
+/// Normalizing a millionth of a *tick* preserves clocks finer than microseconds.
+#[doc(hidden)]
+pub fn video_frame_tick(seconds: f64, ticks_per_second: f64) -> f64 {
+    let ticks = seconds * ticks_per_second;
+    // Scaling the entire timestamp by a million can lose the half tick on
+    // fine clocks. Apply the half-millionth tolerance to the fraction only.
+    let fraction = ticks.fract();
+    if fraction.abs() >= 0.5 - 0.5e-6 {
+        ticks.trunc() + fraction.signum()
+    } else {
+        ticks.trunc()
+    }
+}
+
 #[cfg(test)]
 mod playback_speed_tests {
     use super::PlaybackSpeed;
