@@ -9,7 +9,7 @@ pub use super::{
     encoder_frame::EncoderFrame, pix_fmt::YuvMatrix, renderer_error::RenderEncodingResult,
 };
 use crate::ffmpeg_sys_fframes::*;
-use crate::{RenderOptions, ffmpeg_action};
+use crate::{FrameRate, RenderOptions, ffmpeg_action};
 use std::ops::Range;
 use std::path::Path;
 use std::{
@@ -379,6 +379,52 @@ impl Encoder {
         }
     }
 
+    /// Like [`Self::new`] at an exact frame rate, for callers that supply the frames. The PTS
+    /// of a frame is its index. MP4 and MOV store 1001/30000 s exactly, `WebM` rounds to
+    /// milliseconds. [`crate::render`] and the audio timeline keep their integer rate, use
+    /// [`FrameRate::sample_at`] to cut the audio.
+    ///
+    /// ```no_run
+    /// use fframes::{Encoder, EncoderFrame, EncoderOutput, FFramesLoggerVariant,
+    ///               FrameRate, RenderOptions, make_logger};
+    ///
+    /// let rate = FrameRate::new(24_000, 1_001).unwrap();
+    /// let logger = make_logger(FFramesLoggerVariant::Silent);
+    /// unsafe {
+    ///     let encoder = Encoder::new_with_frame_rate(
+    ///         EncoderOutput::Final { with_audio: false }, 64, 64, rate,
+    ///         "out.mp4".as_ref(), &RenderOptions::default(), &logger,
+    ///     ).unwrap();
+    ///     let mut frame = EncoderFrame::new(&encoder.video_stream).unwrap();
+    ///     for i in 0..24 {
+    ///         frame.fill_from_rgba_pixmap(&[128; 64 * 64 * 4]);
+    ///         frame.set_pts(i);
+    ///         encoder.send_frame(&encoder.video_stream, &frame).unwrap();
+    ///     }
+    ///     encoder.flush_stream(&encoder.video_stream).unwrap();
+    /// }
+    /// ```
+    pub unsafe fn new_with_frame_rate(
+        output: EncoderOutput,
+        width: i32,
+        height: i32,
+        frame_rate: FrameRate,
+        filename: &Path,
+        render_options: &RenderOptions,
+        logger: &Arc<dyn FFramesLogger>,
+    ) -> RenderEncodingResult<Self> {
+        unsafe {
+            Self::open(
+                output,
+                (width, height, stream::EncoderRate::Explicit(frame_rate)),
+                filename,
+                render_options,
+                &EncoderInput::for_options(&render_options.video_encoder_options),
+                logger,
+            )
+        }
+    }
+
     /// Like [`Self::new`] with the video encoder opened for the frames a rendering backend
     /// negotiated (`FFramesRenderBackend::negotiate_encoder_input`).
     #[allow(clippy::too_many_arguments)]
@@ -387,6 +433,26 @@ impl Encoder {
         width: i32,
         height: i32,
         fps: i32,
+        filename: &Path,
+        render_options: &RenderOptions,
+        input: &EncoderInput,
+        logger: &Arc<dyn FFramesLogger>,
+    ) -> RenderEncodingResult<Self> {
+        unsafe {
+            Self::open(
+                output,
+                (width, height, stream::EncoderRate::Integer(fps)),
+                filename,
+                render_options,
+                input,
+                logger,
+            )
+        }
+    }
+
+    unsafe fn open(
+        output: EncoderOutput,
+        (width, height, fps): (i32, i32, stream::EncoderRate),
         filename: &Path,
         render_options: &RenderOptions,
         input: &EncoderInput,

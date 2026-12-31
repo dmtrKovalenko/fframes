@@ -369,7 +369,11 @@ impl<'a> VideoEncoderInfo<'a> {
             let result = stream::open_video_encoder(
                 context,
                 self.codec,
-                (self.width, self.height, self.fps),
+                (
+                    self.width,
+                    self.height,
+                    stream::EncoderRate::Integer(self.fps),
+                ),
                 self.global_header,
                 self.options,
                 input,
