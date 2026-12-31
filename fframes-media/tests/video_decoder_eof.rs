@@ -129,6 +129,27 @@ fn retained_frame_keeps_its_pixels_and_timestamp_across_decode_and_seek() {
 }
 
 #[test]
+fn a_missing_decoder_error_names_the_file_and_the_codec_tag() {
+    use fframes_media::{FFramesMediaError, ffmpeg_sys_fframes::AVERROR_DECODER_NOT_FOUND};
+    let video = VideoFixture::with_rate(0, FPS, 3);
+    let mut bytes = std::fs::read(video.path()).unwrap();
+    // The type of the first entry of the sample description.
+    let stsd = bytes.windows(4).position(|name| name == b"stsd").unwrap();
+    bytes[stsd + 16..stsd + 20].copy_from_slice(b"Z9Z9");
+    std::fs::write(video.path(), bytes).unwrap();
+
+    let err = unsafe { FFmpegDecoder::new(&video.path(), FPS, 1) }.unwrap_err();
+    let FFramesMediaError::LibAVVideoDecodingError((code, message)) = err else {
+        panic!("unexpected error {err:?}");
+    };
+    assert_eq!(code, AVERROR_DECODER_NOT_FOUND);
+    assert!(
+        message.contains("video.mp4") && message.contains("Z9Z9"),
+        "{message}"
+    );
+}
+
+#[test]
 fn b_frames_are_drained_and_decoding_can_restart_after_eof() {
     let video = VideoFixture::new(3);
     let mut decoder = unsafe { FFmpegDecoder::new(&video.path(), FPS, 1) }.unwrap();

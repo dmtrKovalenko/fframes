@@ -1,8 +1,9 @@
 //! Frame diagnostics: problems that do not fail a render but produce a wrong picture, such as
 //! a missing image, an unknown font family or text pushed off the canvas. The collector reports
-//! them without rasterizing anything, from three sources:
+//! them without rasterizing anything, from:
 //!
 //! - media lookups through `FFramesContext::get_*` that return `None`,
+//! - video streams for which `FFmpeg` has no decoder,
 //! - warnings of the SVG converter (missing fonts, glyphs, font fallbacks),
 //! - a walk over the converted tree (text outside the canvas, non-finite transforms, empty frames).
 //!
@@ -45,7 +46,7 @@ pub enum Diagnostic {
     MissingFont { message: String },
     /// None of the loaded fonts has a glyph for a character, it is not drawn.
     MissingGlyph { message: String },
-    /// Any other warning of the SVG converter.
+    /// Any other warning, of the SVG converter or about a video without a decoder.
     RendererWarning { message: String },
     /// Text is partially outside the canvas, it is cut off in the video.
     TextClipped { text: String, bbox: [f32; 4] },
