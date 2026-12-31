@@ -95,7 +95,7 @@ pub fn apply_fit(canvas: &Canvas, tree: &usvgr::Tree, width: i32, height: i32) {
 
 /// Skia as a `fframes::FrameRenderer` for `fframes::Previewer` and the CLI. Keeps the surface,
 /// GPU context and render cache between frames.
-pub struct SkiaFrameRenderer<'a, TBackend: SkiaBackend> {
+pub struct SkiaFrameRenderer<'a, TBackend: SkiaBackend + ?Sized> {
     backend: &'a TBackend,
     cache_config: crate::SkiaCacheConfig,
     surface: Option<SkiaContext>,
@@ -196,7 +196,7 @@ fn small_sparse_previews_do_not_need_an_extra_target() {
     }
 }
 
-impl<TBackend: SkiaBackend> SkiaFrameRenderer<'_, TBackend> {
+impl<TBackend: SkiaBackend + ?Sized> SkiaFrameRenderer<'_, TBackend> {
     fn preview_context(&self, w: i32, h: i32) -> FFramesRendererResult<SkiaContext> {
         #[cfg(feature = "metal")]
         if let Some(metal) = self.backend.metal_backend() {
@@ -226,13 +226,13 @@ impl<TBackend: SkiaBackend> SkiaFrameRenderer<'_, TBackend> {
     }
 }
 
-impl<TBackend: SkiaBackend> Drop for SkiaFrameRenderer<'_, TBackend> {
+impl<TBackend: SkiaBackend + ?Sized> Drop for SkiaFrameRenderer<'_, TBackend> {
     fn drop(&mut self) {
         self.release_surface();
     }
 }
 
-impl<'a, TBackend: SkiaBackend> SkiaFrameRenderer<'a, TBackend> {
+impl<'a, TBackend: SkiaBackend + ?Sized> SkiaFrameRenderer<'a, TBackend> {
     pub fn new(backend: &'a TBackend) -> Self {
         Self {
             backend,
@@ -251,7 +251,7 @@ impl<'a, TBackend: SkiaBackend> SkiaFrameRenderer<'a, TBackend> {
     }
 }
 
-impl<TBackend: SkiaBackend> FrameRenderer for SkiaFrameRenderer<'_, TBackend> {
+impl<TBackend: SkiaBackend + ?Sized> FrameRenderer for SkiaFrameRenderer<'_, TBackend> {
     fn fast_shapes(&self) -> bool {
         true
     }
@@ -271,7 +271,7 @@ impl<TBackend: SkiaBackend> FrameRenderer for SkiaFrameRenderer<'_, TBackend> {
     }
 }
 
-impl<TBackend: SkiaBackend> SkiaFrameRenderer<'_, TBackend> {
+impl<TBackend: SkiaBackend + ?Sized> SkiaFrameRenderer<'_, TBackend> {
     fn render_rgba(
         &mut self,
         tree: &usvgr::Tree,
