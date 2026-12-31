@@ -782,3 +782,37 @@ fn playback_speed_scales_the_source_time() {
     assert_speed(1.4, 7, 5);
     assert_speed(0.5, 1, 2);
 }
+
+#[test]
+fn a_change_of_resolution_keeps_the_whole_picture_at_the_display_size() {
+    let segment = FPS as i64;
+    let small = VideoFixture::with_rate(0, FPS, segment);
+    let large = VideoFixture::with_size(0, FPS, segment, (64, 64));
+    std::fs::copy(large.path(), small.0.join("large.mp4")).unwrap();
+    std::fs::write(
+        small.0.join("segments.txt"),
+        "file video.mp4\nfile large.mp4\nfile video.mp4\n",
+    )
+    .unwrap();
+    let output = Command::new("ffmpeg")
+        .current_dir(&small.0)
+        .args(["-v", "error", "-y", "-f", "concat", "-i", "segments.txt"])
+        .args(["-c", "copy", "mixed.mkv"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let mut decoder = unsafe { FFmpegDecoder::new(&small.0.join("mixed.mkv"), FPS, 1) }.unwrap();
+    let mut reference = unsafe { FFmpegDecoder::new(&large.path(), FPS, 1) }.unwrap();
+    let first = convert_frame(&mut decoder, 0, None);
+    for size in [None, Some((16, 16))] {
+        let expected = convert_frame(&mut reference, 0, size.or(Some((32, 32))));
+        assert!(convert_frame(&mut decoder, segment, size) == expected);
+    }
+    // Back at the first resolution.
+    assert!(convert_frame(&mut decoder, 2 * segment, None) == first);
+}
