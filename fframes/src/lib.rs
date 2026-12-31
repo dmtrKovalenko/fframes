@@ -125,6 +125,7 @@ mod frame;
 mod line_break;
 #[cfg(feature = "lottie")]
 mod lottie;
+mod luma_matte;
 mod media_provider;
 mod named_range;
 #[cfg(feature = "params")]
@@ -171,6 +172,7 @@ pub use font_data::*;
 pub use frame::*;
 #[cfg(feature = "lottie")]
 pub use lottie::*;
+pub use luma_matte::*;
 #[cfg(all(feature = "wgpu", not(target_arch = "wasm32")))]
 pub use media::wgpu;
 #[cfg(all(feature = "wgpu", not(target_arch = "wasm32")))]

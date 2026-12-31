@@ -67,6 +67,10 @@ egl = ["skia-safe/egl"]
 # activate this feature to measure perforamnce and debug skia
 debug = []
 
+[[example]]
+name = "luma_matte"
+required-features = ["cli"]
+
 # See fframes-media/Cargo.toml: docs.rs cannot build FFmpeg from source.
 [package.metadata.docs.rs]
 rustc-args = ["--cfg", "fframes_docsrs"]
