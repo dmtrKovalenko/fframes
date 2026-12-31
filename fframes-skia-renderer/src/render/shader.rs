@@ -180,6 +180,14 @@ fn backdrop_shader(canvas: &Canvas) -> Option<skia_safe::Shader> {
     )
 }
 
+fn sample_image(image: &skia_safe::Image) -> Option<skia_safe::Shader> {
+    image.to_shader(
+        (skia_safe::TileMode::Clamp, skia_safe::TileMode::Clamp),
+        skia_safe::SamplingOptions::new(skia_safe::FilterMode::Linear, skia_safe::MipmapMode::None),
+        None,
+    )
+}
+
 /// Every `uniform shader` child must be bound; missing images are bound to a
 /// transparent shader so the rest of the program still runs. A child named
 /// [`BACKDROP_CHILD`] with no image bound receives the backdrop.
@@ -218,16 +226,16 @@ fn bind_children(
             None => None,
         };
         let image_shader = downloaded.as_ref().or(pixels).and_then(|pixels| {
-            cache.image(pixels).and_then(|image| {
-                image.image().to_shader(
-                    (skia_safe::TileMode::Clamp, skia_safe::TileMode::Clamp),
-                    skia_safe::SamplingOptions::new(
-                        skia_safe::FilterMode::Linear,
-                        skia_safe::MipmapMode::None,
-                    ),
-                    None,
-                )
-            })
+            #[cfg(any(feature = "wgpu", feature = "metal-wgpu"))]
+            if let Some(layer) = fframes::resolve_wgpu_layer(pixels) {
+                let texture = super::wgpu_layer::image(&layer, canvas, cache.shared_gpu);
+                return if let Some(texture) = texture {
+                    sample_image(&texture)
+                } else {
+                    sample_image(cache.image(&layer.pixels()?)?.image())
+                };
+            }
+            sample_image(cache.image(pixels)?.image())
         });
 
         let image_shader = image_shader.or_else(|| {

@@ -153,15 +153,17 @@ impl<'a, 'media: 'a> FFramesContext<'a, 'media> {
     }
 
     /// Renders `svgr` into an image of `width` x `height` pixels with the backend that
-    /// renders the video. Use the image as `<image href={image.href()} .../>`, or as the
-    /// texture of a 3D material (`three_d::Texture::from_image`). The tree is scaled to
+    /// renders the video. Use the image as `<image href={image.href()} .../>`, as input to a
+    /// Skia shader ([`crate::ShaderUniforms::image`]), or as the texture of a 3D material
+    /// (`three_d::Texture::from_image`). The tree is scaled to
     /// fill the image, over a transparent background. So `svgr` is a whole `<svg>` document
     /// with a `width` and a `height`.
     ///
     /// The images nest: an svgr image can show a 3D render that shows another svgr image.
     ///
     /// - The CPU backend and the Skia CPU backend return pixels. The Skia GPU backends
-    ///   return pixels or, on Vulkan with the `wgpu` feature, a texture that stays on the GPU.
+    ///   return pixels or, on a shared Vulkan (`wgpu`) or Metal (`metal-wgpu`) device,
+    ///   a texture that shaders on that device can sample in place.
     /// - An svgr tree without `{}` renders once per render and size. Later calls return the
     ///   same image.
     /// - The WASM editor uses the built-in CPU renderer when enabled. Nested
