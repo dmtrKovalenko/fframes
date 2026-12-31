@@ -77,6 +77,9 @@ pub struct TimelineScene {
 }
 
 /// Everything needed to resolve time specs of one video.
+///
+/// Scene percentages and `@end` use the part of the scene inside the video.
+/// Offsets in frames or seconds still count from the scene's start.
 #[derive(Debug, Clone)]
 pub struct TimelineIndex {
     pub fps: usize,
@@ -258,7 +261,11 @@ impl TimelineIndex {
 
         if let Some((scene, offset)) = spec.split_once('@') {
             let scene = self.find_scene(scene.trim())?;
-            let length = scene.frames.len();
+            let length = scene
+                .frames
+                .end
+                .min(self.duration_in_frames)
+                .saturating_sub(scene.frames.start);
             let offset = match offset.trim() {
                 "start" => 0,
                 "end" => match side {
@@ -436,6 +443,31 @@ mod tests {
             t.resolve_range("2s..1s"),
             Err(TimeSpecError::EmptyRange(_))
         ));
+    }
+
+    #[test]
+    fn scene_end_and_percentages_use_the_part_inside_the_video() {
+        let mut t = index();
+        t.duration_in_frames = 250;
+        assert_eq!(t.scenes[2].frames, 200..300);
+        assert_eq!(t.resolve_range("Speaker[1]"), Ok(200..250));
+        assert_eq!(t.resolve_frame("Speaker[1]@end"), Ok(249));
+        assert_eq!(t.resolve_frame("#2@100%"), Ok(249));
+        assert_eq!(t.resolve_frame("#2@50%"), Ok(225));
+        assert_eq!(t.resolve_range("#2@50%..#2@end"), Ok(225..250));
+        assert_eq!(t.resolve_range("#2@100%"), Ok(249..250));
+
+        // Absolute offsets keep their units, even when the scene is clipped.
+        assert_eq!(t.resolve_frame("#2@1s"), Ok(230));
+        assert_eq!(t.resolve_frame("#2@49"), Ok(249));
+        assert!(matches!(
+            t.resolve_frame("#2@50"),
+            Err(TimeSpecError::OutOfRange { .. })
+        ));
+
+        t.duration_in_frames = 180;
+        assert!(t.resolve_frame("#2@end").is_err());
+        assert!(t.resolve_range("#2@0%..#2@end").is_err());
     }
 
     #[test]
