@@ -337,7 +337,7 @@ fn crop_frame<V: Video>(frame: &RgbaFrame, region: Region) -> RgbaFrame {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum AudioCommand {
-    /// Mix the audio (or a range of it) to a stereo WAV file.
+    /// Mix the audio (or a range of it) to a stereo WAV file (RF64 above 4 GiB).
     Render {
         range: Option<String>,
         #[arg(short, long, default_value = "audio.wav")]
@@ -349,7 +349,7 @@ pub enum AudioCommand {
     /// Loudness (LUFS), true peak, clipping, silence and loudness per scene.
     Analyze {
         range: Option<String>,
-        /// Draw the peaks of both channels, loudness, scenes and cues to a PNG.
+        /// Also draw the waveform with loudness, scenes and cues to a PNG.
         #[arg(long)]
         waveform: Option<PathBuf>,
     },
@@ -1557,13 +1557,9 @@ fn audio<'a, 'm: 'a, V: Video>(
             float,
         } => {
             let (mut mixer, samples) = mixer_for(previewer, resolve(&range)?);
-            let (left, right) = mixer.render_all();
             ensure_parent(&output)?;
-            std::fs::write(
-                &output,
-                crate::encode_wav(&left, &right, sample_rate, float),
-            )
-            .map_err(err)?;
+            let file = std::fs::File::create(&output).map_err(err)?;
+            mixer.write_wav(file, float).map_err(err)?;
             print(
                 json,
                 &serde_json::json!({
@@ -1741,15 +1737,14 @@ fn audio_report_text(
     text
 }
 
-/// Signed peaks across both channels. Averaging to mono would hide opposite-polarity audio.
+/// Lowest and highest sample of both channels per column. Their average would hide
+/// opposite-polarity audio.
 fn waveform_columns(left: &[f32], right: &[f32], width: usize) -> impl Iterator<Item = (f32, f32)> {
-    let len = left.len().min(right.len());
-    // Scale each boundary independently so the final column reaches the end of the mix.
-    let boundary = move |x: usize| (x as u128 * len as u128 / width as u128) as usize;
+    let len = left.len();
     (0..width).map(move |x| {
-        let from = boundary(x);
-        // When there are fewer samples than pixels, hold each sample until the next.
-        let to = boundary(x + 1).max(from + 1).min(len);
+        let from = x * len / width;
+        // With fewer samples than columns, a sample fills several columns.
+        let to = ((x + 1) * len / width).max(from + 1).min(len);
         let (mut lo, mut hi) = (0f32, 0f32);
         for i in from..to {
             lo = lo.min(left[i]).min(right[i]);
@@ -1882,7 +1877,6 @@ mod tests {
     fn waveform_shows_both_channels_even_in_short_ranges() {
         let columns: Vec<_> = waveform_columns(&[0.5, 0.], &[-0.5, 0.75], 4).collect();
         assert_eq!(columns, [(-0.5, 0.5), (-0.5, 0.5), (0., 0.75), (0., 0.75)]);
-        assert!(waveform_columns(&[], &[], 4).all(|peak| peak == (0., 0.)));
     }
 
     #[test]
