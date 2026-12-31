@@ -26,7 +26,7 @@ pub const fn FFMPEG_AVERROR(e: std::os::raw::c_int) -> std::os::raw::c_int {
     -e
 }
 
-/// Writes the container header.  With `faststart`, mp4/mov/3gp files get the
+/// Writes the container header. With `faststart`, MP4, M4V, MOV and 3GP files get the
 /// `moov` atom moved to the front (`movflags +faststart`, a second pass over
 /// the file when the trailer is written) so browsers and NLEs can start
 /// playback before the whole file is downloaded.
@@ -44,10 +44,12 @@ pub(crate) unsafe fn write_header(
         };
 
         let mut opts: *mut AVDictionary = std::ptr::null_mut();
+        // FFmpeg calls its MP4 muxer for .m4v files "ipod".
         if faststart
-            && ["mp4", "mov", "3gp"]
-                .iter()
-                .any(|container| format_name.contains(container))
+            && (format_name == "ipod"
+                || ["mp4", "mov", "3gp"]
+                    .iter()
+                    .any(|container| format_name.contains(container)))
         {
             let key = CString::new("movflags").unwrap();
             let value = CString::new("+faststart").unwrap();
@@ -617,6 +619,52 @@ unsafe impl Sync for Encoder {}
 mod tests {
     use super::*;
     use crate::{FFramesLoggerVariant, renderer::fframes_logger::make_logger};
+
+    #[test]
+    fn m4v_moves_the_index_ahead_of_media_only_for_final_output() {
+        let logger = make_logger(FFramesLoggerVariant::Silent);
+        let options = RenderOptions {
+            video_encoder_options: EncoderOptions {
+                preferred_encoder: Some("libx264"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        for (output, expected) in [
+            (EncoderOutput::IntermediateChunk, [b"mdat", b"moov"]),
+            (
+                EncoderOutput::Final { with_audio: false },
+                [b"moov", b"mdat"],
+            ),
+        ] {
+            let path = std::env::temp_dir().join(format!("fframes-{}.m4v", uuid::Uuid::new_v4()));
+            unsafe {
+                let encoder = Encoder::new(output, 64, 48, 30, &path, &options, &logger).unwrap();
+                let mut frame = EncoderFrame::new(&encoder.video_stream).unwrap();
+                frame.fill_from_rgba_pixmap(&[128; 64 * 48 * 4]);
+                frame.set_pts(0);
+                encoder.send_frame(&encoder.video_stream, &frame).unwrap();
+                encoder.flush_stream(&encoder.video_stream).unwrap();
+            }
+            let bytes = std::fs::read(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(&bytes[4..12], b"ftypM4V ");
+
+            // Only top-level atoms count. Encoded media can contain the same bytes.
+            let mut atoms = bytes.as_slice();
+            let mut order = Vec::new();
+            while !atoms.is_empty() {
+                let size = u32::from_be_bytes(atoms[..4].try_into().unwrap()) as usize;
+                assert!(size >= 8);
+                let tag = &atoms[4..8];
+                if tag == b"moov" || tag == b"mdat" {
+                    order.push(tag);
+                }
+                atoms = &atoms[size..];
+            }
+            assert_eq!(order, expected, "{output:?}");
+        }
+    }
 
     #[test]
     fn mp4_preserves_final_frame_duration() {
