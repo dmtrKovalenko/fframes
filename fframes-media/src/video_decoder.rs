@@ -503,11 +503,20 @@ impl Drop for FFmpegFrameBuf {
 }
 
 pub(crate) fn premultiply_alpha(pixels: &mut [u8]) {
+    // Two independent 16-bit lanes. LLVM vectorizes the packed arithmetic
+    // across pixels. For x = channel * alpha, (x + 127) / 255 equals
+    // (t + (t >> 8)) >> 8 with t = x + 128. Neither lane can overflow.
+    const LANES: u32 = 0x00ff_00ff;
     for pixel in pixels.as_chunks_mut::<4>().0 {
-        let alpha = u16::from(pixel[3]);
-        for channel in &mut pixel[..3] {
-            *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
-        }
+        let rgba = u32::from_le_bytes(*pixel);
+        let alpha = rgba >> 24;
+        let scale = |channels: u32| {
+            let t = channels * alpha + 0x0080_0080;
+            ((t + ((t >> 8) & LANES)) >> 8) & LANES
+        };
+        let rb = scale(rgba & LANES);
+        let green = scale((rgba >> 8) & 255);
+        *pixel = (rb | (green << 8) | (alpha << 24)).to_le_bytes();
     }
 }
 
@@ -1783,6 +1792,20 @@ mod color_tests {
         let expected = PreloadedImageData::blend_rgba_slice(&pixels);
         premultiply_alpha(&mut pixels);
         assert_eq!(pixels, expected);
+    }
+
+    #[test]
+    fn alpha_blocks_preserve_padding_and_incomplete_pixels() {
+        let pixels: Vec<u8> = (0..197).map(|i| (i * 59) as u8).collect();
+        for len in 0..192 {
+            let mut expected = pixels.clone();
+            let mut actual = pixels.clone();
+            let end = 1 + len / 4 * 4;
+            expected[1..end]
+                .copy_from_slice(&PreloadedImageData::blend_rgba_slice(&pixels[1..end]));
+            premultiply_alpha(&mut actual[1..=len]);
+            assert_eq!(actual, expected);
+        }
     }
 
     struct TestFrame(*mut AVFrame);
