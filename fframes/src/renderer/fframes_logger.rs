@@ -2,7 +2,7 @@ use super::renderer_error::{FFramesRendererError, FFramesRendererResult};
 use crate::media::ffmpeg_sys_fframes::AV_LOG_FATAL;
 use colored::*;
 use core::fmt::Debug;
-use indicatif::ProgressBar;
+use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use once_cell::sync::OnceCell;
 use std::fmt::Write as _;
 use std::{
@@ -27,6 +27,11 @@ pub trait FFramesLogger: Sync + Send {
         Ok(())
     }
     fn log_frame(&self, index: usize, thread_number: usize) {}
+
+    /// Called with zero before drawing starts, then after each completed video segment.
+    fn log_segment(&self, completed: usize, total: usize) {}
+    /// Clears the encoding indicator even if the render failed or was cancelled.
+    fn finish_segment_encoding(&self) {}
 
     /// Called once before audio encoding starts with the number of audio
     /// frames that will be reported through `log_audio_frame`.
@@ -58,11 +63,13 @@ pub trait FFramesLogger: Sync + Send {
     }
 }
 
+#[derive(Default)]
 pub struct CompactFFramesLogger {
     frames_progress_bar: OnceCell<ProgressBar>,
     media_progress_bar: OnceCell<ProgressBar>,
     // Reset on every render so a logger instance can be reused.
     audio_progress_bar: Mutex<Option<ProgressBar>>,
+    segment_progress_bar: Mutex<Option<ProgressBar>>,
 }
 
 impl FFramesLogger for CompactFFramesLogger {
@@ -88,6 +95,38 @@ impl FFramesLogger for CompactFFramesLogger {
     fn log_frame(&self, _index: usize, _thread_number: usize) {
         if let Some(pb) = self.frames_progress_bar.get() {
             pb.inc(1);
+        }
+    }
+
+    fn log_segment(&self, completed: usize, total: usize) {
+        if let Ok(mut slot) = self.segment_progress_bar.lock() {
+            let bar = slot.get_or_insert_with(|| {
+                let progress = MultiProgress::new();
+                let style = |template: &str| {
+                    ProgressStyle::with_template(template)
+                        .unwrap_or_else(|_| ProgressStyle::default_bar())
+                };
+                if let Some(frames) = self.frames_progress_bar.get() {
+                    let frames = progress.add(frames.clone());
+                    frames.set_style(style("Rendering frames  [{wide_bar}] {pos}/{len}"));
+                    frames.tick();
+                }
+                let segments = progress.add(ProgressBar::new(total as u64));
+                segments.set_style(style("Encoding segments [{wide_bar}] {pos}/{len}"));
+                segments
+            });
+            bar.set_position(completed as u64);
+        }
+    }
+
+    fn finish_segment_encoding(&self) {
+        if let Ok(mut slot) = self.segment_progress_bar.lock()
+            && let Some(bar) = slot.take()
+        {
+            bar.finish_and_clear();
+            if let Some(frames) = self.frames_progress_bar.get() {
+                frames.finish_and_clear();
+            }
         }
     }
 
@@ -195,11 +234,7 @@ pub fn make_logger(variant: FFramesLoggerVariant) -> Arc<dyn FFramesLogger> {
         FFramesLoggerVariant::Quiet => Arc::new(QuietLogger) as Arc<dyn FFramesLogger>,
         // TODO: Implement custom verbose debugging logger
         FFramesLoggerVariant::Compact | FFramesLoggerVariant::Debug => {
-            Arc::new(CompactFFramesLogger {
-                frames_progress_bar: OnceCell::new(),
-                media_progress_bar: OnceCell::new(),
-                audio_progress_bar: Mutex::new(None),
-            }) as Arc<dyn FFramesLogger>
+            Arc::new(CompactFFramesLogger::default()) as Arc<dyn FFramesLogger>
         }
         FFramesLoggerVariant::Lines => Arc::new(LinesLogger::new(false)),
         FFramesLoggerVariant::Json => Arc::new(LinesLogger::new(true)),
@@ -287,6 +322,17 @@ impl FFramesLogger for LinesLogger {
                     ("total", total.to_string()),
                     ("elapsed", format!("{elapsed:.3}")),
                 ],
+            );
+        }
+    }
+
+    fn log_segment(&self, completed: usize, total: usize) {
+        // Keep the existing JSON event protocol unchanged.
+        if !self.json {
+            self.emit(
+                "segment",
+                format!("encoding video segments {completed}/{total}"),
+                &[],
             );
         }
     }

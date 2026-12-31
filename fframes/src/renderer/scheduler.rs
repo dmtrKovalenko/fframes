@@ -208,6 +208,11 @@ impl FrameScheduler {
         self.slots.len().min(self.segments.count)
     }
 
+    /// Progress uses the same segment boundaries as the scheduler, including a short last GOP.
+    pub(super) fn segment_count(&self) -> usize {
+        self.segments.count
+    }
+
     /// The next frame `worker` should render, or `None` when it has no more work.
     pub fn claim(&self, worker: usize) -> Option<FrameClaim> {
         if self.slots.len() < self.workers {

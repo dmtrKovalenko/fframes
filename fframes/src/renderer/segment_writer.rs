@@ -10,7 +10,7 @@ use super::concatenator::AvPacketAutoFree;
 use super::encoder::{Encoder, EncoderOutput};
 use super::frame_export::{EncoderInput, RgbaFrameConverter, VideoEncoderInfo, VideoFrame};
 use super::renderer_error::{RenderEncodingError, RenderEncodingResult};
-use super::scheduler::FrameClaim;
+use super::scheduler::{FrameClaim, FrameScheduler};
 use crate::RenderOptions;
 use crate::ffmpeg_sys_fframes::AVPixelFormat;
 
@@ -43,6 +43,29 @@ type SegmentSlot = Arc<Mutex<Option<Segment>>>;
 enum SegmentOutput {
     Complete(PathBuf),
     Incomplete { end: usize, packets: i64 },
+}
+
+/// Report segment completions independently of the order in which frames are drawn.
+struct SegmentProgress<'a> {
+    logger: &'a dyn FFramesLogger,
+    total: usize,
+    completed: Mutex<usize>,
+}
+
+impl SegmentProgress<'_> {
+    fn completed(&self) {
+        // Serialize callbacks so concurrent encoders cannot report a stale count.
+        if let Ok(mut completed) = self.completed.lock() {
+            *completed += 1;
+            self.logger.log_segment(*completed, self.total);
+        }
+    }
+}
+
+impl Drop for SegmentProgress<'_> {
+    fn drop(&mut self) {
+        self.logger.finish_segment_encoding();
+    }
 }
 
 /// The hardware encoders of a render that are open at once.
@@ -126,6 +149,7 @@ pub struct SegmentWriter<'a, 'o, 'm> {
     finished: Mutex<BTreeMap<usize, SegmentOutput>>,
     encoders: Mutex<Encoders>,
     encoder_released: Condvar,
+    progress: Option<SegmentProgress<'a>>,
 }
 
 impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
@@ -151,11 +175,25 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
             finished: Mutex::default(),
             encoders: Mutex::new(Encoders::default()),
             encoder_released: Condvar::new(),
+            progress: None,
         };
         writer.is_hardware_encoder = writer
             .encoder_info()
             .is_ok_and(|encoder| encoder.is_hardware());
         writer
+    }
+
+    /// Start both indicators before the pipeline launches its workers.
+    #[must_use]
+    pub fn with_segment_progress(mut self, scheduler: &FrameScheduler) -> Self {
+        let total = scheduler.segment_count();
+        self.progress = Some(SegmentProgress {
+            logger: self.logger.as_ref(),
+            total,
+            completed: Mutex::default(),
+        });
+        self.logger.log_segment(0, total);
+        self
     }
 
     /// Opens the encoders for the frames a backend negotiated, see [`Self::encoder_info`].
@@ -372,7 +410,7 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
         }
 
         if segment.end == Some(segment.next_frame) {
-            let segment = guard.take().unwrap();
+            let mut segment = guard.take().unwrap();
             let end = segment.next_frame;
             let stream = &segment.encoder.video_stream;
             // VideoToolbox can report success and return no packet for a frame.
@@ -382,23 +420,30 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
                 segment.encoder.flush_stream(stream)?;
                 (*stream.st).nb_frames
             };
-            // dropping the encoder writes the trailer
+            segment.encoder.write_trailer()?;
             drop(segment);
+            drop(guard);
 
             self.open.lock().unwrap().remove(&claim.segment);
-            self.record_output(claim.segment..end, packets);
+            let complete = self.record_output(claim.segment..end, packets);
 
             let mut encoders = self.encoders.lock().unwrap();
             if encoders.sessions.remove(&claim.segment).is_some() {
                 encoders.finished();
                 self.encoder_released.notify_all();
             }
+            drop(encoders);
+
+            // A short VideoToolbox segment only counts once its retry succeeds.
+            if let (true, Some(progress)) = (complete, &self.progress) {
+                progress.completed();
+            }
         }
 
         Ok(())
     }
 
-    fn record_output(&self, frames: Range<usize>, packets: i64) {
+    fn record_output(&self, frames: Range<usize>, packets: i64) -> bool {
         let output = if self.input.pixel_format == AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX
             && packets != frames.len() as i64
         {
@@ -409,7 +454,9 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
         } else {
             SegmentOutput::Complete(self.segment_path(frames.start))
         };
+        let complete = matches!(output, SegmentOutput::Complete(_));
         self.finished.lock().unwrap().insert(frames.start, output);
+        complete
     }
 
     /// Once all workers have stopped, these segments can be rendered again.

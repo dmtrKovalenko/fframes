@@ -476,7 +476,9 @@ pub unsafe fn concat_video_files_with_audio(
             render_options.output_frame_range(ctx.duration_in_frames),
             render_options.audio_mix,
             logger,
-        )
+        )?;
+        // Propagate a failed final trailer before the caller logs success.
+        encoder.write_trailer()
     }
 }
 
