@@ -94,6 +94,11 @@ type MountOptions<T extends object> = (
 ) &
   RendererOptions<T>;
 
+type EmptyPlayerOptions = Omit<
+  PlayerOptions<Record<string, never>>,
+  "initialValues" | "Controls" | "presets"
+>;
+
 /** Mount a parameterized renderer with Rust defaults and automatic controls. */
 export function renderEditor<T extends object, Inputs extends object = T>(
   renderer: ParameterizedRenderer<T, Inputs>,
@@ -112,10 +117,7 @@ export function renderEditor<T extends object>(
 /** Projects with no inputs do not need an empty initialValues object. */
 export function renderEditor(
   renderer: VideoRenderer<Record<string, never>>,
-  options?: Omit<
-    PlayerOptions<Record<string, never>>,
-    "initialValues" | "Controls" | "presets"
-  >
+  options?: EmptyPlayerOptions
 ): EditorHandle<Record<string, never>>;
 /** Prepare a renderer and mount a player in one step. The player owns this renderer. */
 export function renderEditor<T extends object>(
@@ -125,10 +127,7 @@ export function renderEditor<T extends object>(
 /** Preview an unmodified project without defining a data model. */
 export function renderEditor(
   bridge: WasmController,
-  options?: Omit<
-    PlayerOptions<Record<string, never>>,
-    "initialValues" | "Controls" | "presets"
-  > &
+  options?: EmptyPlayerOptions &
     MediaOptions &
     Pick<RendererOptions<Record<string, never>>, "shaders">
 ): EditorHandle<Record<string, never>>;
@@ -181,8 +180,6 @@ function mountEditor<T extends object>(
         : volumePercent(settings.volume),
     muted: settings.muted ?? false,
     rewindStepInSeconds: settings.rewindStepInSeconds ?? 1,
-    dynamicImageSizeLimitBytes:
-      settings.dynamicImageSizeLimitBytes ?? 512 * 1024,
     volumeStepFrom0To100: settings.volumeStepFrom0To100 ?? 20,
     theme: settings.theme ?? "dark",
   };
@@ -213,11 +210,11 @@ function mountEditor<T extends object>(
   let applying = false;
   let edited = false;
   let mounted = false;
-  const playback: { current: Playback | null } = { current: null };
-  const refresh: { current: (() => void) | null } = { current: null };
-  const pauseOnError: { current: (() => void) | null } = { current: null };
-  const refreshPanel: { current: (() => void) | null } = { current: null };
-  const refreshFilmstrip: { current: (() => void) | null } = { current: null };
+  const playback = React.createRef<Playback>();
+  const refresh = React.createRef<() => void>();
+  const pauseOnError = React.createRef<() => void>();
+  const refreshPanel = React.createRef<() => void>();
+  const refreshFilmstrip = React.createRef<() => void>();
   const lifetime = new AbortController();
   const previousTitle = document.title;
   let mountError: unknown;

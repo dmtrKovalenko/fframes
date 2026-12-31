@@ -1,5 +1,7 @@
 open Belt
 
+@module("./ui/Timeline/time") external formatSeconds: float => string = "formatSeconds"
+
 module LoadedMediaIcon = {
   @react.component
   let make = (~name, ~media: MediaLoader.processedMedia) => {
@@ -42,7 +44,6 @@ module LoadedMedia = {
     <li
       title={switch media {
       | Error(message) => message
-      | Font({unicodeRange}) => `${name} (${unicodeRange})`
       | _ => name
       }}
       className="flex items-center gap-3 p-2">
@@ -51,15 +52,17 @@ module LoadedMedia = {
         <p className="truncate text-sm text-default"> {name->React.string} </p>
         <p className="truncate text-xs text-secondary">
           {switch media {
-          | Audio({sampleRate, duration}) =>
-            `${duration->Utils.Duration.formatSeconds}, ${sampleRate->Int.toString}hz`->React.string
+          | Audio(buffer) =>
+            let duration = buffer->WebAudio.AudioBuffer.duration->formatSeconds
+            let rate = buffer->WebAudio.AudioBuffer.sampleRate->Int.toString
+            React.string(`${duration}, ${rate} Hz`)
           | Font({name, style, weight}) =>
             let suffix = style === "normal" ? "" : ` ${style}`
             React.string(`${name} ${weight->stringifyFontWeight}${suffix}`)
           | Subtitles(phrasesCount) => React.string(`${phrasesCount->Int.toString} phrases`)
           | Error(message) => React.string(message)
-          | Lottie(duration) => `Lottie, ${duration->Utils.Duration.formatSeconds}`->React.string
-          | Image({width, height}) => `${width->Int.toString}x${height->Int.toString}`->React.string
+          | Lottie(duration) => `Lottie, ${duration->formatSeconds}`->React.string
+          | Image({width, height}) => `${width->Int.toString} × ${height->Int.toString}`->React.string
           }}
         </p>
       </div>

@@ -1,5 +1,4 @@
 type editorContext = {
-  videoMeta: WasmController.videoMeta,
   options: WasmController.options,
   media: Belt.Map.String.t<MediaLoader.processedMedia>,
   @uncurry
@@ -32,7 +31,6 @@ module MakeEditorContext = (Wasm: WasmController.WasmBridge) => {
       providerElement,
       {
         "value": Some({
-          videoMeta: Wasm.videoMeta,
           usePlayer: usePlayer,
           options: Wasm.options,
           media: Wasm.media,

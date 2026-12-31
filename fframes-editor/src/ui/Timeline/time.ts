@@ -7,7 +7,11 @@ export function visibleScenes(video: VideoMeta) {
 }
 
 export function clock(frame: number, fps: number) {
-  const seconds = Math.floor(frame / fps);
+  return formatSeconds(Math.floor(frame / fps));
+}
+
+export function formatSeconds(duration: number) {
+  const seconds = Math.round(duration);
   const parts = [Math.floor(seconds / 60) % 60, seconds % 60];
   if (seconds >= 3600) parts.unshift(Math.floor(seconds / 3600));
   return parts.map(n => String(n).padStart(2, "0")).join(":");
@@ -40,7 +44,7 @@ export function ruler(frames: number, fps: number, length: number) {
   const ticks = [];
   for (let frame = 0; frame <= frames; frame += step) {
     const label = step < fps ? frame + "f" : clock(frame, fps);
-    ticks.push({ frame, label, percent: (frame / frames) * 100 });
+    ticks.push({ frame, label });
   }
   return { ticks, step };
 }

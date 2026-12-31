@@ -16,7 +16,7 @@ type mixer
 external playMix: (
   mixer,
   AudioContext.t,
-  AudioNode.t,
+  GainNode.t,
   WasmController.videoMeta,
   float,
   float,
@@ -26,7 +26,7 @@ external playMix: (
 external playClip: (
   WasmController.namedRange,
   AudioBuffer.t,
-  AudioNode.t,
+  GainNode.t,
   int,
   float,
   float,
@@ -38,7 +38,7 @@ module Make = (Wasm: WasmController.WasmBridge) => {
   let rafId: ref<option<Webapi.rafId>> = ref(None)
   let sources: ref<array<AudioNode.t>> = ref([])
   let stopMix: ref<option<(. unit) => unit>> = ref(None)
-  let output: ref<option<(AudioContext.t, AudioNode.t)>> = ref(None)
+  let output: ref<option<(AudioContext.t, GainNode.t)>> = ref(None)
   let volume = ref(1.)
   let generation = ref(0)
   let cached: ref<option<(WasmController.videoMeta, mixer)>> = ref(None)
@@ -123,7 +123,7 @@ module Make = (Wasm: WasmController.WasmBridge) => {
       let ctx = AudioContext.create()
       let gain = ctx->AudioContext.createGain
       gain["gain"]["value"] = volume.contents
-      gain->AudioNode.connect(ctx.destination)
+      gain->GainNode.connect(ctx.destination)
       output := Some((ctx, gain))
       (ctx, gain)
     }
@@ -144,8 +144,8 @@ module Make = (Wasm: WasmController.WasmBridge) => {
       ->Option.getWithDefault([])
       ->Array.keepMap(track => {
         switch Wasm.media->Map.String.get(track.name) {
-        | Some(MediaLoader.Audio(info)) =>
-          playClip(track, info.audioData, gain, video.fps, position, endTime, rate, time)
+        | Some(MediaLoader.Audio(buffer)) =>
+          playClip(track, buffer, gain, video.fps, position, endTime, rate, time)
         | _ => None
         }
       })

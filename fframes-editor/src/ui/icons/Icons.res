@@ -50,24 +50,6 @@ module CollapseIcon = {
     "CollapseLg"
 }
 
-module ChevronDownIcon = {
-  @react.component @module("@openai/apps-sdk-ui/components/Icon")
-  external make: (~className: string=?, @as("aria-hidden") ~ariaHidden: bool=?) => React.element =
-    "ChevronDown"
-}
-
-module ChevronUpIcon = {
-  @react.component @module("@openai/apps-sdk-ui/components/Icon")
-  external make: (~className: string=?, @as("aria-hidden") ~ariaHidden: bool=?) => React.element =
-    "ChevronUp"
-}
-
-module LockIcon = {
-  @react.component @module("@openai/apps-sdk-ui/components/Icon")
-  external make: (~className: string=?, @as("aria-hidden") ~ariaHidden: bool=?) => React.element =
-    "Lock"
-}
-
 module PinIcon = {
   @react.component @module("@openai/apps-sdk-ui/components/Icon")
   external make: (~className: string=?, @as("aria-hidden") ~ariaHidden: bool=?) => React.element =
@@ -96,22 +78,4 @@ module FontIcon = {
   @react.component @module("@openai/apps-sdk-ui/components/Icon")
   external make: (~className: string=?, @as("aria-hidden") ~ariaHidden: bool=?) => React.element =
     "Text"
-}
-
-module PlusIcon = {
-  @react.component @module("@openai/apps-sdk-ui/components/Icon")
-  external make: (~className: string=?, @as("aria-hidden") ~ariaHidden: bool=?) => React.element =
-    "Plus"
-}
-
-module MinusIcon = {
-  @react.component @module("@openai/apps-sdk-ui/components/Icon")
-  external make: (~className: string=?, @as("aria-hidden") ~ariaHidden: bool=?) => React.element =
-    "Minus"
-}
-
-module ImageIcon = {
-  @react.component @module("@openai/apps-sdk-ui/components/Icon")
-  external make: (~className: string=?, @as("aria-hidden") ~ariaHidden: bool=?) => React.element =
-    "ImageSquare"
 }

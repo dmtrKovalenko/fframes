@@ -57,8 +57,13 @@ export function usePicture(svg: string) {
           // Keep presentation attributes, inline styles and stylesheets at their
           // original precedence in the SVG cascade.
           const attrs = node.attribs;
+          if ("transform-origin" in attrs) {
+            attrs.transformOrigin = attrs["transform-origin"];
+            delete attrs["transform-origin"];
+          }
           if (node.name === "svg" && !node.parent)
             attrs["data-ff-picture"] = scope;
+          if (!fontFamilies.size && node.name !== "style") return;
           // Leave the original attribute available to SVG selectors. A rule
           // with zero specificity gives the alias the same cascade priority.
           const family = attrs["font-family"];

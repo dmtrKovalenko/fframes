@@ -153,14 +153,16 @@ export type ParameterizedPlayerOptions<
 export type StudioOptions<T extends object> = PlayerOptions<T> &
   RendererOptions<T>;
 
+type TransportOptions = Required<
+  Pick<
+    PlayerOptions<object>,
+    "hideDock" | "loop" | "rewindStepInSeconds" | "volumeStepFrom0To100"
+  >
+>;
+
 /** Resolved settings, kept for apps that configure the player from a bridge. */
 export type EditorOptions = MediaOptions &
-  Required<
-    Pick<
-      PlayerOptions<object>,
-      "hideDock" | "loop" | "rewindStepInSeconds" | "volumeStepFrom0To100"
-    >
-  > & {
+  TransportOptions & {
     dynamicImageSizeLimitBytes: number;
     theme?: PlayerOptions<object>["theme"];
   };
@@ -170,17 +172,17 @@ interface Studio {
   embedded: boolean;
   title: string;
   logo: PlayerOptions<object>["logo"];
-  options: EditorOptions;
+  options: TransportOptions;
   showPanel: boolean;
   presets: readonly string[];
   selectedPreset: () => number;
   selectPreset: (index: number) => void;
   reset: () => void;
-  refresh: React.MutableRefObject<(() => void) | null>;
-  pauseOnError: React.MutableRefObject<(() => void) | null>;
-  refreshPanel: React.MutableRefObject<(() => void) | null>;
-  refreshFilmstrip: React.MutableRefObject<(() => void) | null>;
-  playback: React.MutableRefObject<Playback | null>;
+  refresh: React.RefObject<(() => void) | null>;
+  pauseOnError: React.RefObject<(() => void) | null>;
+  refreshPanel: React.RefObject<(() => void) | null>;
+  refreshFilmstrip: React.RefObject<(() => void) | null>;
+  playback: React.RefObject<Playback | null>;
   video: VideoMeta;
   controller: VideoController;
   onError: (error: unknown) => void;

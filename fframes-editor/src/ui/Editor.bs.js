@@ -2,7 +2,6 @@
 
 import * as VDom from "../bindings/VDom.bs.js";
 import * as Curry from "rescript/lib/es6/curry.js";
-import * as Hooks from "../hooks/Hooks.bs.js";
 import * as Theme from "./Theme.bs.js";
 import * as React from "react";
 import * as Tooltip from "./components/Tooltip.bs.js";
@@ -36,15 +35,15 @@ function Editor(Props) {
                     });
         }), [dispatch]);
   var picture = VDom.usePicture(player.svg);
-  var prim1 = Hooks.useEvent(function (param) {
-        return Curry._1(dispatch, /* PauseOnError */2);
-      });
-  var prim0 = Hooks.useEvent(function (meta) {
-        return Curry._1(dispatch, {
-                    TAG: /* Refresh */2,
-                    _0: meta
-                  });
-      });
+  var prim1 = React.useCallback((function (param) {
+          return Curry._1(dispatch, /* PauseOnError */2);
+        }), [dispatch]);
+  var prim0 = React.useCallback((function (meta) {
+          return Curry._1(dispatch, {
+                      TAG: /* Refresh */2,
+                      _0: meta
+                    });
+        }), [dispatch]);
   Studio.useRefresh(prim0, prim1);
   var tmp = {
     theme: theme,

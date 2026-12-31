@@ -10,9 +10,6 @@ import type {
 } from "../renderer";
 import { videoInput } from "./VideoFrameDecoder";
 
-type StaticMediaResolver = (options: {
-  wasmController: VideoController;
-}) => Promise<void>;
 type MediaResolver = (options: {
   wasmController: VideoController;
   name: string;
@@ -102,24 +99,13 @@ const resolveAudio: MediaResolver = async ({ url, wasmController, name }) => {
     await abortable(decoder.decodeAudioData(arrayBuffer), signal)
   );
   signal.throwIfAborted();
-  project.audio.set(name, audioData);
-  const channelData = audioData.getChannelData(0);
   wasmController.add_audio_source(
     name,
     audioData.sampleRate,
-    channelData,
+    audioData.getChannelData(0),
     audioData.numberOfChannels > 1 ? audioData.getChannelData(1) : undefined
   );
-
-  project.media.set(name, {
-    tag: "Audio",
-    value: {
-      audioData,
-      fltpData: channelData,
-      sampleRate: audioData.sampleRate,
-      duration: audioData.length / audioData.sampleRate,
-    },
-  });
+  project.addAudio(name, audioData);
 };
 
 let cachedDecoder: OfflineAudioContext | undefined;
@@ -147,14 +133,11 @@ async function audioDecoder(bytes: ArrayBuffer) {
   return new OfflineAudioContext(2, 1, 48000);
 }
 
-const resolveStaticAudios: StaticMediaResolver = async ({ wasmController }) => {
-  let i = 0;
-  while (true) {
+function resolveStaticAudio(wasmController: VideoController) {
+  const project = assets(wasmController);
+  for (let i = 0; ; i++) {
     const audio = wasmController.get_static_audio_data_by_index(i);
-    if (!audio) {
-      break;
-    }
-
+    if (!audio) break;
     const { fltp_data, sample_rate, name } = audio;
     audio.free?.();
     const audioBuffer = new AudioBuffer({
@@ -164,20 +147,9 @@ const resolveStaticAudios: StaticMediaResolver = async ({ wasmController }) => {
     });
     audioBuffer.copyToChannel(fltp_data, 0);
 
-    assets(wasmController).audio.set(name, audioBuffer);
-    assets(wasmController).media.set(name, {
-      tag: "Audio",
-      value: {
-        audioData: audioBuffer,
-        sampleRate: sample_rate,
-        duration: fltp_data.length / sample_rate,
-        fltpData: fltp_data,
-      },
-    });
-
-    i++;
+    project.addAudio(name, audioBuffer);
   }
-};
+}
 
 async function prepareFontMediaData(
   fontInfo: FontInfo,
@@ -185,7 +157,7 @@ async function prepareFontMediaData(
   name: string,
   project: Assets
 ) {
-  if (!fontInfo.name || fontInfo.name === "") {
+  if (!fontInfo.name) {
     throw new Error("Failed to process font file: " + name);
   }
 
@@ -217,12 +189,11 @@ async function prepareFontMediaData(
       name: fontInfo.name,
       style: fontInfo.style.toLowerCase(),
       weight: fontInfo.weight,
-      unicodeRange: loadedFont.unicodeRange,
     },
   });
 }
 
-const resolveStaticFonts: StaticMediaResolver = async ({ wasmController }) => {
+async function resolveStaticFonts(wasmController: VideoController) {
   const project = assets(wasmController);
   const fonts = [];
   for (let i = 0; ; i++) {
@@ -234,7 +205,7 @@ const resolveStaticFonts: StaticMediaResolver = async ({ wasmController }) => {
     fonts.push(prepareFontMediaData(info, bytes, name, project));
   }
   await Promise.all(fonts);
-};
+}
 
 const resolveFont: MediaResolver = async ({ name, url, wasmController }) => {
   const project = assets(wasmController);
@@ -453,10 +424,8 @@ export async function loadProjectMedia(
   const project = assets(wasmController);
   const { signal } = project.lifetime;
   wasmController.populate_static_fonts_db_with_static_fonts();
-  await Promise.all([
-    resolveStaticFonts({ wasmController }),
-    resolveStaticAudios({ wasmController }),
-  ]);
+  resolveStaticAudio(wasmController);
+  await resolveStaticFonts(wasmController);
   signal.throwIfAborted();
   const files = new Map<string, { url: string; resolve: MediaResolver }>();
   const ignore =
@@ -468,7 +437,7 @@ export async function loadProjectMedia(
     }
     const name = path.split("/").pop()!;
     const extension = name.split(".").pop()!.toLowerCase();
-    if (!Object.prototype.hasOwnProperty.call(resolvers, extension)) {
+    if (!Object.hasOwn(resolvers, extension)) {
       console.warn("Skipped media with an unsupported extension: " + path);
       continue;
     }

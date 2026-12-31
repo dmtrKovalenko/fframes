@@ -17,12 +17,6 @@ var ExpandIcon = {};
 
 var CollapseIcon = {};
 
-var ChevronDownIcon = {};
-
-var ChevronUpIcon = {};
-
-var LockIcon = {};
-
 var PinIcon = {};
 
 var MusicIcon = {};
@@ -33,12 +27,6 @@ var AnimationIcon = {};
 
 var FontIcon = {};
 
-var PlusIcon = {};
-
-var MinusIcon = {};
-
-var ImageIcon = {};
-
 export {
   PlayIcon ,
   PauseIcon ,
@@ -48,17 +36,11 @@ export {
   MuteIcon ,
   ExpandIcon ,
   CollapseIcon ,
-  ChevronDownIcon ,
-  ChevronUpIcon ,
-  LockIcon ,
   PinIcon ,
   MusicIcon ,
   CaptionsIcon ,
   AnimationIcon ,
   FontIcon ,
-  PlusIcon ,
-  MinusIcon ,
-  ImageIcon ,
   
 }
 /* No side effect */

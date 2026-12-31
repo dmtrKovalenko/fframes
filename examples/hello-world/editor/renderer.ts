@@ -1,7 +1,4 @@
-import {
-  createRenderer,
-  type ParameterizedController,
-} from "@fframes/editor/renderer";
+import { loadRenderer } from "@fframes/editor/renderer";
 
 /** Inputs to the Rust HelloWorldArgs parser. The SDK handles serialization. */
 export interface HelloWorldData {
@@ -21,6 +18,6 @@ export interface HelloWorldData {
 }
 
 /** Reuse one renderer for a player or any number of independent render jobs. */
-export function createHelloWorldRenderer(bridge: ParameterizedController) {
-  return createRenderer<HelloWorldData>(bridge);
+export function loadHelloWorldRenderer() {
+  return loadRenderer<HelloWorldData>(import("./editor-bridge/pkg"));
 }

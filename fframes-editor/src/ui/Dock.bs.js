@@ -120,7 +120,7 @@ function Dock(Props) {
                       onClick: togglePlayback,
                       children: playing ? React.createElement(Icon.PauseSm, {}) : React.createElement(Icon.PlayTriangle, {}),
                       shortcut: "Space",
-                      variant: /* Brand */2,
+                      variant: /* Brand */1,
                       size: /* Lg */1,
                       className: "ff-play"
                     }), React.createElement(IconButton.make, {

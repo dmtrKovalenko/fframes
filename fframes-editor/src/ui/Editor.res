@@ -30,8 +30,8 @@ let make = () => {
   let seek = React.useCallback1(frame => dispatch(Seek(frame)), [dispatch])
   let picture = VDom.usePicture(player.svg)
   useRefresh(
-    Hooks.useEvent(meta => dispatch(Refresh(meta))),
-    Hooks.useEvent(() => dispatch(PauseOnError)),
+    React.useCallback1(meta => dispatch(Refresh(meta)), [dispatch]),
+    React.useCallback1(() => dispatch(PauseOnError), [dispatch]),
   )
 
   <Tooltip.Provider>

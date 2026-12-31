@@ -34,7 +34,6 @@ function MakeEditorContext(Wasm) {
     };
     return React.createElement(providerElement, {
                 value: {
-                  videoMeta: Wasm.videoMeta,
                   options: Wasm.options,
                   media: Wasm.media,
                   usePlayer: usePlayer
@@ -72,7 +71,6 @@ function makeEditorContextComponent(renderFrame, videoMeta, options, entries, no
     };
     return React.createElement(providerElement, {
                 value: {
-                  videoMeta: videoMeta,
                   options: options,
                   media: media,
                   usePlayer: usePlayer

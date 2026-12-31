@@ -2,7 +2,6 @@
 
 import * as Caml from "rescript/lib/es6/caml.js";
 import * as Curry from "rescript/lib/es6/curry.js";
-import * as Utils from "./Utils.bs.js";
 import * as Js_exn from "rescript/lib/es6/js_exn.js";
 import * as Js__Int from "rescript-js/src/Js__Int.bs.js";
 import * as Caml_int32 from "rescript/lib/es6/caml_int32.js";
@@ -12,10 +11,8 @@ import * as UseObservable from "./hooks/useObservable.bs.js";
 import * as AnimationRuntime from "./services/AnimationRuntime.bs.js";
 import * as Caml_js_exceptions from "rescript/lib/es6/caml_js_exceptions.js";
 
-var func = Utils.$$Math.minMax;
-
-function validateVolume(param) {
-  return Curry._3(func, param, 0, 100);
+function validateVolume(volume) {
+  return Caml.caml_int_min(100, 0 > volume ? 0 : volume);
 }
 
 function readNumber(key) {
@@ -92,7 +89,7 @@ function MakePlayer(Wasm) {
     initialFrame: initialFrame,
     initial: initial
   };
-  var include = UseObservable.Pubsub({
+  var include = UseObservable.Make({
         initial: initial
       });
   var get = include.get;
@@ -505,11 +502,10 @@ function MakePlayer(Wasm) {
           level: level,
           beforeMute: beforeMute,
           PlayerState: PlayerState,
-          mutableState: include.mutableState,
+          current: include.current,
           listeners: include.listeners,
           get: get,
           set: set,
-          nextId: include.nextId,
           subscribe: include.subscribe,
           useObservable: include.useObservable,
           recordFrame: recordFrame,
@@ -520,17 +516,11 @@ function MakePlayer(Wasm) {
         };
 }
 
-var min_volume = 0;
-
-var max_volume = 100;
-
 export {
-  min_volume ,
-  max_volume ,
   validateVolume ,
   readNumber ,
   remember ,
   MakePlayer ,
   
 }
-/* Utils Not a pure module */
+/* UseObservable Not a pure module */

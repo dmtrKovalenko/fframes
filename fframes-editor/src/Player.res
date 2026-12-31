@@ -3,7 +3,6 @@ open Belt
 type playState = Playing | Paused
 
 /// The current preview and its playback state. Timeline layout is local to the view.
-@genType
 type state = {
   videoMeta: WasmController.videoMeta,
   frame: int,
@@ -15,7 +14,6 @@ type state = {
   magnet: option<int>,
 }
 
-@genType
 type action =
   | Seek(int)
   | NewFrame(int)
@@ -28,11 +26,12 @@ type action =
   | SetMuted(bool)
   | SetVolume(int)
   | SetMagnet
+
+@scope("Math") @val external floorFrame: float => int = "floor"
+
 @inline
 let volume_key = "ffvolume"
-let min_volume = 0
-let max_volume = 100
-let validateVolume = Utils.Math.minMax(~min=min_volume, ~max=max_volume)
+let validateVolume = volume => min(100, max(0, volume))
 
 // Storage may be disabled by a host page or a browser privacy policy.
 let readNumber = key => {
@@ -75,7 +74,6 @@ module MakePlayer = (Wasm: WasmController.WasmBridge) => {
 
   module PlayerState = {
     type t = state
-    open WasmController
 
     let clamp = clampFrame(Wasm.videoMeta)
     let savedMagnet = readNumber(pinKey)->Option.map(clamp)
@@ -85,7 +83,7 @@ module MakePlayer = (Wasm: WasmController.WasmBridge) => {
     | None => readNumber(frameKey)->Option.map(clamp)->Option.getWithDefault(0)
     }
 
-    let initial = {
+    let initial: state = {
       videoMeta: Wasm.videoMeta,
       frame: initialFrame,
       playState: Paused,
@@ -97,7 +95,7 @@ module MakePlayer = (Wasm: WasmController.WasmBridge) => {
     }
   }
 
-  include UseObservable.Pubsub(PlayerState)
+  include UseObservable.Make(PlayerState)
 
   let recordFrame = frame => remember(frameKey, Some(frame))
 
@@ -135,7 +133,7 @@ module MakePlayer = (Wasm: WasmController.WasmBridge) => {
     let lastFrame = meta.durationInFrames - 1
     let nextFrame =
       (secondsFromStart *. meta.fps->Float.fromInt +. startFrame->Float.fromInt)
-        ->Utils.Math.floor
+        ->floorFrame
 
     if nextFrame > lastFrame {
       if get().looping {

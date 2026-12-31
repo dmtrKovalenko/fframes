@@ -159,7 +159,7 @@ function Make(Wasm) {
     sources.contents = Belt_Array.keepMap(Belt_Option.getWithDefault(Caml_option.nullable_to_opt(video.audioMap), []), (function (track) {
             var match = Belt_MapString.get(Wasm.media, track.name);
             if (match !== undefined && match.TAG === /* Audio */5) {
-              return playClip(track, match._0.audioData, gain, video.fps, position, endTime, rate, time);
+              return playClip(track, match._0, gain, video.fps, position, endTime, rate, time);
             }
 
           }));

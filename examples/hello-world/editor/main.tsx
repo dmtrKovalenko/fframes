@@ -1,13 +1,10 @@
 import * as React from "react";
-import initWasm, { create_wasm_bridge } from "./editor-bridge/pkg";
 import { renderEditor } from "@fframes/editor";
-import { createHelloWorldRenderer } from "./renderer";
+import { loadHelloWorldRenderer } from "./renderer";
 import "@fframes/editor/dist/fframes-editor.css";
 
-await initWasm();
-const bridge = create_wasm_bridge();
-const renderer = createHelloWorldRenderer(bridge);
-const editor = renderEditor(renderer, {
+const renderer = await loadHelloWorldRenderer();
+renderEditor(renderer, {
   title: "Hello World",
   presets: [
     { label: "Original", values: renderer.defaults },
@@ -94,8 +91,4 @@ const editor = renderEditor(renderer, {
   },
 });
 
-import.meta.hot?.dispose(() => {
-  editor.dispose();
-  renderer.dispose();
-  bridge.free();
-});
+import.meta.hot?.dispose(renderer.dispose);

@@ -29,6 +29,11 @@ export class Assets {
   audio = new Map<string, AudioBuffer>();
   videos = new Map<string, VideoSource>();
 
+  addAudio(name: string, buffer: AudioBuffer) {
+    this.audio.set(name, buffer);
+    this.media.set(name, { tag: "Audio", value: buffer });
+  }
+
   // A scene may create its own media after prepare(). Transfer each embedded
   // image when first referenced, including in shaders and render snapshots.
   imageUrl(href: string) {
@@ -195,13 +200,14 @@ export function createRasterizer(
     await project.shaders.rasterize(root, frames, width / video.width, signal);
     clearFrame(ctx, video.backgroundColor);
     const { width: boxWidth, height: boxHeight } = root.viewBox.baseVal;
-    if (mode === "svg" || !(boxWidth > 0 && boxHeight > 0))
-      await drawSvg(root, signal);
-    else if (!painter.supported(root)) {
-      reason = painter.reason;
-      await drawSvg(root, signal);
-    } else if (root.querySelector(inseparable)) {
-      reason = `<${root.querySelector(inseparable)!.localName}>`;
+    const connected = mode === "auto" && root.querySelector(inseparable);
+    if (
+      mode === "svg" ||
+      !(boxWidth > 0 && boxHeight > 0) ||
+      connected ||
+      !painter.supported(root)
+    ) {
+      reason = connected ? `<${connected.localName}>` : painter.reason;
       await drawSvg(root, signal);
     } else {
       ctx.save();
@@ -227,29 +233,33 @@ export function createRasterizer(
     root: SVGSVGElement,
     signal: AbortSignal
   ) {
-    let run: Element[] = [];
-    const flush = async () => {
-      const nodes = run;
-      run = [];
+    const children = Array.from(parent.children);
+    async function drawLayer(nodes: Element[]) {
       if (nodes.every(node => painter.check(ctx, node)))
         for (const node of nodes) painter.paint(ctx, node);
+      else if (parent === root && nodes.length === children.length)
+        await drawSvg(root, signal);
       else await drawSvg(isolate(root, parent, nodes), signal);
-    };
+    }
+    // Without video or shader layers the whole SVG can be reused directly.
+    if (!frames.size) return drawLayer(children);
+    let run: Element[] = [];
     const isFrame = (node: Element) =>
       node.localName === "image" &&
       frames.has(
         node.getAttribute("href") ?? node.getAttribute("xlink:href") ?? ""
       );
-    for (const node of Array.from(parent.children)) {
+    for (const node of children) {
       const video =
         !node.matches(definitions) &&
         (isFrame(node) ||
-          Array.from(node.querySelectorAll("image, feImage")).some(isFrame));
+          Array.from(node.querySelectorAll("image")).some(isFrame));
       if (!video) {
         run.push(node);
         continue;
       }
-      await flush();
+      await drawLayer(run);
+      run = [];
       if (painter.check(ctx, node)) painter.paint(ctx, node);
       else if (painter.isPlainGroup(node)) {
         ctx.save();
@@ -264,7 +274,7 @@ export function createRasterizer(
         await drawSvg(isolate(root, parent, [node]), signal);
       }
     }
-    await flush();
+    await drawLayer(run);
   }
 
   /** The SVG of some elements alone, with everything they can refer to. */
