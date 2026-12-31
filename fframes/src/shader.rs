@@ -75,8 +75,15 @@ impl Shader {
     /// `precision` statements are dropped, but function-like macros,
     /// `while` loops, non-constant loop bounds and `texture()` are not
     /// available. To sample an image declare `uniform shader iChannel0;` and
-    /// call `iChannel0.eval(uv * iResolution.xy)`, then pass the image with
-    /// [`ShaderUniforms::image`].
+    /// pass the image with [`ShaderUniforms::image`]. To scale normalized UVs to
+    /// the source size, declare `uniform float3 iChannelResolution[4];` and use
+    /// `iChannel0.eval(uv * iChannelResolution[0].xy)`.
+    ///
+    /// Both [`Shader::sksl`] and [`Shader::shadertoy`] fill this array for
+    /// declared image children `iChannel0` through `iChannel3`. Each bound input
+    /// reports `(width, height, 1)` in source pixels. Missing channels are zero.
+    /// An explicit [`ShaderUniforms::float3`] for `iChannelResolution` sets the
+    /// first entry and leaves the rest zero.
     pub fn shadertoy(source: impl AsRef<str>) -> Self {
         Self::new(
             ShaderLanguage::Shadertoy,

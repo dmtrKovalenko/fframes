@@ -33,6 +33,8 @@ window.checkUniforms = () => {
   const create = skiaShaders(kit);
   const backend = create();
   const canvas = document.createElement("canvas");
+  canvas.width = 64;
+  canvas.height = 32;
   const ctx = canvas.getContext("2d");
   const draw = {
     shader: `uniform int iFrame; uniform int index; uniform float3 iResolution;
@@ -64,6 +66,48 @@ window.checkUniforms = () => {
     ctx.drawImage(result, 0, 0);
     if (result.width !== 32 || ctx.getImageData(0, 0, 1, 1).data[1] < 245)
       throw Error("Incorrect shader uniforms or child image");
+    const narrow = document.createElement("canvas");
+    narrow.width = 7;
+    narrow.height = 3;
+    const readChannels = extra => {
+      const frame = backend.draw(
+        {
+          ...draw,
+          shader: `uniform float3 iChannelResolution[4];
+            uniform shader iChannel2, iChannel1, iChannel0;
+            half4 main(float2 p) {
+              float3 a = iChannelResolution[0], b = iChannelResolution[2];
+              return half4(a == float3(64, 32, 1) ? 1 : 0,
+                           b == float3(7, 3, 1) ? 1 : 0,
+                           iChannelResolution[1].x + iChannelResolution[3].y, 1);
+            }`,
+          uniforms: [
+            ["iChannel0", "wide"],
+            ["iChannel2", "narrow"],
+            ["iChannel3", "wide"], // undeclared
+            ...extra,
+          ],
+        },
+        16,
+        8,
+        0.5,
+        new Map([
+          ["wide", canvas],
+          ["narrow", narrow],
+        ])
+      );
+      const output = document.createElement("canvas").getContext("2d");
+      output.drawImage(frame, 0, 0);
+      return output.getImageData(0, 0, 1, 1).data.join();
+    };
+    if (readChannels([]) !== "255,255,0,255")
+      throw Error("Incorrect shader channel dimensions");
+    if (readChannels([["iChannelResolution", [64, 32, 1]]]) !== "255,0,0,255")
+      throw Error("Incorrect first-channel override");
+    const manual = [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+    if (readChannels([["iChannelResolution", manual]]) !== "0,0,255,255")
+      throw Error("Overwrote explicit channel dimensions");
+
     const other = create();
     const images = new Map([["source", canvas]]);
     const shared = other.draw(draw, 64, 32, 0.5, images);

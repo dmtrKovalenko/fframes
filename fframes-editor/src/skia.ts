@@ -80,6 +80,26 @@ export function skiaShaders(kit: CanvasKit): () => ShaderRenderer {
   };
 }
 
+const channelNames = ["iChannel0", "iChannel1", "iChannel2", "iChannel3"];
+
+// Only the standard float3[4] shape opts in.
+function channelResolutions(
+  effect: RuntimeEffect,
+  packed: Float32Array,
+  override?: number | number[] | string
+) {
+  for (let i = 0; i < effect.getUniformCount(); i++) {
+    if (effect.getUniformName(i) !== "iChannelResolution") continue;
+    const { slot, columns, rows, isInteger } = effect.getUniform(i);
+    if (columns !== 3 || rows !== 4 || isInteger) return;
+    if (override === undefined) return packed.subarray(slot, slot + 12);
+    // Rust float3 sets just the first element. uniforms() handles all 12 values.
+    if (Array.isArray(override) && override.length === 3)
+      packed.set(override, slot);
+    return;
+  }
+}
+
 function openSurface(kit: CanvasKit): ShaderRenderer & { lost(): boolean } {
   const canvas = document.createElement("canvas");
   const handle = kit.GetWebGLContext(canvas, {
@@ -125,6 +145,9 @@ function openSurface(kit: CanvasKit): ShaderRenderer & { lost(): boolean } {
       let shader: Shader | undefined;
       try {
         const values = new Map(layer.uniforms);
+        const channels = layer.shader.includes("iChannelResolution")
+          ? channelResolutions(effect, packed, values.get("iChannelResolution"))
+          : undefined;
         for (const name of children(layer.shader)) {
           const url = values.get(name);
           // Native Skia binds transparent black to optional image inputs.
@@ -147,6 +170,11 @@ function openSurface(kit: CanvasKit): ShaderRenderer & { lost(): boolean } {
                 kit.MipmapMode.None
               )
             );
+            if (channels) {
+              const index = channelNames.indexOf(name);
+              if (index >= 0)
+                channels.set([image.width(), image.height(), 1], index * 3);
+            }
           } finally {
             image.delete();
           }
