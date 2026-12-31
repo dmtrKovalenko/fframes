@@ -1,6 +1,6 @@
 //! Frame diagnostics: problems that do not fail a render but produce a wrong picture, such as
 //! a missing image, an unknown font family or text pushed off the canvas. The collector reports
-//! them without rasterizing anything. It collects problems from
+//! them without rasterizing anything, from:
 //!
 //! - media lookups through `FFramesContext::get_*` that return `None`,
 //! - video streams for which `FFmpeg` has no decoder,
@@ -46,7 +46,7 @@ pub enum Diagnostic {
     MissingFont { message: String },
     /// None of the loaded fonts has a glyph for a character, it is not drawn.
     MissingGlyph { message: String },
-    /// A rendering warning, such as an unavailable video decoder or SVG conversion issue.
+    /// Any other warning, of the SVG converter or about a video without a decoder.
     RendererWarning { message: String },
     /// Text is partially outside the canvas, it is cut off in the video.
     TextClipped { text: String, bbox: [f32; 4] },
@@ -129,10 +129,19 @@ static MISSING_MEDIA: Mutex<BTreeSet<(MediaKind, String)>> = Mutex::new(BTreeSet
 /// Runs `f` and returns everything reported on this thread while it ran. Nested calls report
 /// to the innermost collector.
 pub fn collect<R>(f: impl FnOnce() -> R) -> (R, Vec<Diagnostic>) {
+    /// Puts the previous collector back, also when `f` panics.
+    struct Restore(Option<Vec<Diagnostic>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            COLLECTOR.with(|c| *c.borrow_mut() = previous);
+        }
+    }
+
     install_log_capture();
-    let previous = COLLECTOR.with(|c| c.borrow_mut().replace(Vec::new()));
+    let _restore = Restore(COLLECTOR.with(|c| c.borrow_mut().replace(Vec::new())));
     let result = f();
-    let collected = COLLECTOR.with(|c| std::mem::replace(&mut *c.borrow_mut(), previous));
+    let collected = COLLECTOR.with(|c| c.borrow_mut().take());
 
     (result, dedup(collected.unwrap_or_default()))
 }

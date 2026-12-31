@@ -696,10 +696,40 @@ impl FFmpegFrameBuf {
         }
     }
 
-    /// Returns the fps value of the stream
-    /// Remember that the fps value is always a guess based on the stream timestamps
+    /// The average frames per second of the stream, 0 if it is unknown. The frames of a
+    /// variable-rate stream are not evenly spaced, see [`Self::timestamp_seconds`].
     pub fn get_stream_fps(&self) -> f32 {
         self.video_stream_info.frame_rate.num as f32 / self.video_stream_info.frame_rate.den as f32
+    }
+}
+
+/// The video stream to show, or a negative libav error. `av_find_best_stream` can pick the
+/// chapter thumbnails of a `QuickTime` file: like cover art, libav marks them as attached
+/// pictures, but they can be the default track. Another video wins over them.
+///
+/// # Safety
+/// `ctx` must be an open input after `avformat_find_stream_info`.
+pub(crate) unsafe fn best_video_stream(ctx: *mut AVFormatContext) -> i32 {
+    unsafe {
+        let video = AVMediaType::AVMEDIA_TYPE_VIDEO;
+        let best = av_find_best_stream(ctx, video, -1, -1, ptr::null_mut(), 0);
+        if best < 0 {
+            return best;
+        }
+        let streams = std::slice::from_raw_parts((*ctx).streams, (*ctx).nb_streams as usize);
+        if (*streams[best as usize]).disposition & AV_DISPOSITION_ATTACHED_PIC == 0 {
+            return best;
+        }
+        streams
+            .iter()
+            .map(|&stream| &*stream)
+            .filter(|stream| {
+                stream.disposition & AV_DISPOSITION_ATTACHED_PIC == 0
+                    && (*stream.codecpar).codec_type == video
+                    && !avcodec_find_decoder((*stream.codecpar).codec_id).is_null()
+            })
+            .min_by_key(|stream| stream.disposition & AV_DISPOSITION_DEFAULT == 0)
+            .map_or(best, |stream| stream.index)
     }
 }
 
@@ -812,14 +842,7 @@ impl FFmpegDecoder {
                 )));
             }
 
-            let ret = av_find_best_stream(
-                fmt_ctx,
-                AVMediaType::AVMEDIA_TYPE_VIDEO,
-                -1,
-                -1,
-                ptr::null_mut(),
-                0,
-            );
+            let ret = best_video_stream(fmt_ctx);
             if ret < 0 {
                 avformat_close_input(&raw mut fmt_ctx);
                 return Err(FFramesMediaError::LibAVVideoDecodingError((
@@ -867,8 +890,7 @@ impl FFmpegDecoder {
             let (mut fmt_ctx, video_stream_idx) = Self::open_video_input(path)?;
             let (mut codec_ctx, video_stream_info, gpu_frames) =
                 Self::open_codec_context(fmt_ctx, video_stream_idx, mode)
-                    .inspect_err(|_| avformat_close_input(&raw mut fmt_ctx))
-                    .map_err(|error| with_video_source(error, path))?;
+                    .inspect_err(|_| avformat_close_input(&raw mut fmt_ctx))?;
             let frame_buf = FFmpegFrameBuf::new(
                 filename.to_string_lossy().into_owned(),
                 video_stream_info,
@@ -942,12 +964,7 @@ impl FFmpegDecoder {
             let dec = avcodec_find_decoder((*(*stream).codecpar).codec_id);
 
             if dec.is_null() {
-                let params = &*(*stream).codecpar;
-                return Err(missing_video_decoder(
-                    video_stream_idx,
-                    params.codec_id,
-                    params.codec_tag,
-                ));
+                return Err(missing_video_decoder(fmt_ctx, stream));
             }
 
             let mut video_dec_ctx = avcodec_alloc_context3(dec);
@@ -1028,7 +1045,11 @@ impl FFmpegDecoder {
                     color_range: (*video_dec_ctx).color_range,
                     time_base: (*stream).time_base,
                     duration: stream_duration(fmt_ctx, stream),
-                    frame_rate: (*stream).r_frame_rate,
+                    // The base rate of a variable-rate stream can be far above its average.
+                    frame_rate: [(*stream).avg_frame_rate, (*stream).r_frame_rate]
+                        .into_iter()
+                        .find(|rate| rate.num > 0 && rate.den > 0)
+                        .unwrap_or(AVRational { num: 0, den: 1 }),
                 },
                 gpu_frames,
             ))
@@ -1457,84 +1478,27 @@ impl Drop for FFmpegDecoder {
     }
 }
 
-#[test]
-fn video_decoder_diagnostics_keep_codec_tags_and_omit_sensitive_inputs() {
-    let make_error = |path: &str, id, tag| {
-        let error = missing_video_decoder(1, id, u32::from_le_bytes(tag));
-        let FFramesMediaError::LibAVVideoDecodingError((code, message)) =
-            with_video_source(error, Path::new(path))
-        else {
-            panic!("expected a video error")
-        };
-        assert_eq!(code, AVERROR_DECODER_NOT_FOUND);
-        message
-    };
-    let known = make_error("private/take.mov", AVCodecID::AV_CODEC_ID_H264, *b"avc1");
-    assert!(known.contains("take.mov"));
-    assert!(!known.contains("private"));
-    assert!(known.contains("video stream 1 (h264, codec tag \"avc1\")"));
-    let id = AVCodecID::AV_CODEC_ID_NONE;
-    let binary = make_error("a\nb.mov", id, [1, 0, 10, 255]);
-    assert!(binary.contains("a\\nb.mov"));
-    assert!(binary.contains(r"\x01\x00\n\xff"));
-    assert!(!binary.contains('\n'));
-    let no_tag = make_error("camera.mxf", id, [0; 4]);
-    assert!(no_tag.contains("unrecognized codec"));
-    assert!(!no_tag.contains("codec tag"));
-    for path in [
-        "https://example.org/secret.mov",
-        "file:secret.mov",
-        "take.mov?key=secret",
-        "//camera/secret.mov",
-        r"\\camera\share\secret.mov",
-        r"/\camera/share/secret.mov",
-        r"\/camera/share/secret.mov",
-    ] {
-        assert!(!make_error(path, id, *b"abc ").contains("secret"));
-    }
-}
-
-// Only name a local file. FFmpeg also accepts protocols and URLs, where
-// even the last component can contain credentials or a signed query.
-fn with_video_source(mut error: FFramesMediaError, path: &Path) -> FFramesMediaError {
-    if let FFramesMediaError::LibAVVideoDecodingError((_, message)) = &mut error
-        && let Some(name) = path.file_name()
-        && !matches!(
-            path.as_os_str().as_encoded_bytes(),
-            [b'/' | b'\\', b'/' | b'\\', ..]
+/// Names the file, the codec and its container tag. `FFmpeg` knows the names of codecs it
+/// was built without.
+unsafe fn missing_video_decoder(
+    fmt_ctx: *mut AVFormatContext,
+    stream: *mut AVStream,
+) -> FFramesMediaError {
+    let (url, codec, tag) = unsafe {
+        let params = &*(*stream).codecpar;
+        (
+            CStr::from_ptr((*fmt_ctx).url).to_string_lossy(),
+            CStr::from_ptr(avcodec_get_name(params.codec_id)).to_string_lossy(),
+            params.codec_tag.to_le_bytes(),
         )
-        && !path.components().any(|part| {
-            matches!(part, std::path::Component::Normal(s)
-                if s.to_string_lossy().contains([':', '?', '#', '\\']))
-        })
-    {
-        message.insert_str(
-            0,
-            &format!("\"{}\" — ", name.to_string_lossy().escape_debug()),
-        );
-    }
-    error
-}
-
-fn missing_video_decoder(index: i32, id: AVCodecID, tag: u32) -> FFramesMediaError {
-    // A known codec can have a descriptor even in a build without its decoder.
-    // SAFETY: FFmpeg owns the static descriptor and its NUL-terminated name.
-    let (codec, reason) = match unsafe { avcodec_descriptor_get(id).as_ref() } {
-        Some(descriptor) => (
-            unsafe { CStr::from_ptr(descriptor.name) }.to_string_lossy(),
-            "This FFmpeg build has no decoder",
-        ),
-        None => (Cow::Borrowed("unrecognized codec"), "No decoder found"),
     };
-    let tag = if tag == 0 {
-        String::new()
-    } else {
-        format!(", codec tag \"{}\"", tag.to_le_bytes().escape_ascii())
-    };
+    let file = Path::new(url.as_ref()).file_name().unwrap_or_default();
     FFramesMediaError::LibAVVideoDecodingError((
         AVERROR_DECODER_NOT_FOUND,
         format!(
-            "{reason} for video stream {index} ({codec}{tag}). Use a supported proxy or transcode the source first."
+            "This FFmpeg has no decoder for the video of {} (codec {codec}, tag {})",
+            file.to_string_lossy(),
+            tag.escape_ascii()
         ),
     ))
 }

@@ -62,6 +62,45 @@ fn assert_near(actual: [u8; 4], expected: [u8; 4]) {
 }
 
 #[test]
+fn channel_resolution_is_the_size_of_the_bound_images() {
+    let shader = Shader::shadertoy(
+        "uniform vec3 iChannelResolution[4];
+         uniform shader iChannel2, iChannel0;
+         void mainImage(out vec4 color, in vec2 p) {
+             if (p.x < 30.) color = vec4(iChannelResolution[0] / vec3(8., 4., 1.), 1.);
+             else if (p.x < 60.) color = vec4(iChannelResolution[1], 1.);
+             else color = vec4(iChannelResolution[2] / vec3(4., 8., 1.), 1.);
+         }",
+    );
+    let wide = fframes::rendered_image(6, 2, vec![255; 6 * 2 * 4]);
+    let tall = fframes::rendered_image(1, 6, vec![255; 6 * 4]);
+    let uniforms = ShaderUniforms::new()
+        .image("iChannel0", &wide)
+        .image("iChannel2", &tall);
+    let frame = Frame::new(0, 0, 30);
+    let layer = shader.draw(&frame, uniforms.clone());
+    let mut canvas = Canvas::new();
+    canvas.render(fframes::svgr!(
+        <svg width="100" height="100">
+            <image href={layer.href()} width="100" height="100" />
+        </svg>
+    ));
+    assert_near(canvas.pixel(15, 50), [191, 128, 255, 255]);
+    assert_near(canvas.pixel(45, 50), [0, 0, 0, 255]);
+    assert_near(canvas.pixel(75, 50), [64, 191, 255, 255]);
+
+    // an explicit value wins
+    let layer = shader.draw(&frame, uniforms.float3("iChannelResolution", 8., 0., 0.));
+    canvas.render(fframes::svgr!(
+        <svg width="100" height="100">
+            <image href={layer.href()} width="100" height="100" />
+        </svg>
+    ));
+    assert_near(canvas.pixel(15, 50), [255, 0, 0, 255]);
+    assert_near(canvas.pixel(75, 50), [0, 0, 0, 255]);
+}
+
+#[test]
 fn sksl_gradient_uses_element_resolution() {
     let shader = Shader::sksl(
         "uniform float3 iResolution;
@@ -81,6 +120,37 @@ fn sksl_gradient_uses_element_resolution() {
     assert!(canvas.pixel(1, 50)[0] < 8);
     assert!(canvas.pixel(98, 50)[0] > 245);
     assert_eq!(canvas.pixel(50, 50)[3], 255);
+}
+
+#[test]
+fn float_arrays_fill_only_their_declared_elements() {
+    let shader = Shader::sksl(
+        "uniform float left, bands[3], right;
+         uniform half gains[2];
+         half4 main(float2 p) {
+             if (p.x < 30) return half4(bands[0], bands[1], bands[2], 1);
+             if (p.x < 60) return half4(left, right, 0, 1);
+             return half4(gains[0], gains[1], 0, 1);
+         }",
+    );
+    let uniforms = ShaderUniforms::new()
+        .float("left", 0.25)
+        .float("right", 0.75)
+        .float_array("bands", [1., 1., 1., 1.])
+        .float_array("bands", [0.5, 0.25])
+        .float("bands[1]", 1.)
+        .float("bands[3]", 1.)
+        .float_array("gains", [0.5, 1.]);
+    let layer = shader.draw(&Frame::new(0, 0, 30), uniforms);
+    let mut canvas = Canvas::new();
+    canvas.render(fframes::svgr!(
+        <svg width="100" height="100">
+            <image href={layer.href()} width="100" height="100" />
+        </svg>
+    ));
+    assert_near(canvas.pixel(15, 50), [128, 255, 0, 255]);
+    assert_near(canvas.pixel(45, 50), [64, 191, 0, 255]);
+    assert_near(canvas.pixel(75, 50), [128, 255, 0, 255]);
 }
 
 #[test]
@@ -181,6 +251,57 @@ fn image_children_are_sampled() {
 }
 
 #[test]
+fn each_image_child_has_its_own_sampler() {
+    use fframes::{ShaderFilter, ShaderSampler, ShaderTileMode};
+
+    let red = [255, 0, 0, 255];
+    let blue = [0, 0, 255, 255];
+    let image = fframes::rendered_image(2, 1, [red, blue].concat());
+    let shader = Shader::sksl(
+        "uniform shader photo, pattern, cutout;
+         half4 main(float2 p) {
+             float2 uv = float2(2.9, 0.5);
+             if (p.x < 30) return photo.eval(uv);
+             if (p.x < 60) return pattern.eval(uv);
+             return cutout.eval(uv);
+         }",
+    )
+    .with_sampler(
+        "pattern",
+        ShaderSampler {
+            filter: ShaderFilter::Nearest,
+            tile_x: ShaderTileMode::Repeat,
+            ..Default::default()
+        },
+    )
+    .with_sampler(
+        "cutout",
+        ShaderSampler {
+            tile_x: ShaderTileMode::Decal,
+            ..Default::default()
+        },
+    );
+    let layer = shader.draw(
+        &Frame::new(0, 0, 30),
+        ShaderUniforms::new()
+            .image("photo", &image)
+            .image("pattern", &image)
+            .image("cutout", &image),
+    );
+    let mut canvas = Canvas::new();
+    canvas.render(fframes::svgr!(
+        <svg width="100" height="100">
+            <image href={layer.href()} width="100" height="100" />
+        </svg>
+    ));
+
+    assert_near(canvas.pixel(15, 50), blue);
+    // x = 2.9 repeats to 0.9, which the linear filter would mix with blue
+    assert_near(canvas.pixel(45, 50), red);
+    assert_near(canvas.pixel(75, 50), [255; 4]);
+}
+
+#[test]
 fn backdrop_child_samples_what_is_painted_underneath() {
     // Reads the backdrop 50 units to the left, in the element's own coordinates.
     let shader = Shader::sksl(
@@ -201,6 +322,28 @@ fn backdrop_child_samples_what_is_painted_underneath() {
     // The left half is untouched; the right half now shows the red copied from the left.
     assert_near(canvas.pixel(25, 50), [255, 0, 0, 255]);
     assert_near(canvas.pixel(75, 50), [255, 0, 0, 255]);
+}
+
+#[test]
+fn backdrop_child_in_a_clipped_group_sees_its_blended_sibling() {
+    let shader = Shader::sksl(
+        "uniform shader uBackdrop;
+         half4 main(float2 coord) { return uBackdrop.eval(coord - float2(50.0, 0.0)); }",
+    );
+    let layer = shader.draw(&Frame::new(0, 0, 30), ShaderUniforms::new());
+    let mut canvas = Canvas::new();
+    canvas.render(fframes::svgr!(
+        <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+            <defs><clipPath id="c"><rect x="10" width="80" height="100" /></clipPath></defs>
+            <rect width="100" height="100" fill="blue" />
+            <g clip-path="url(#c)">
+                <rect width="50" height="100" fill="red" style="mix-blend-mode:multiply" />
+                <image href={layer.href()} x="50" width="50" height="100" />
+            </g>
+        </svg>
+    ));
+
+    assert_near(canvas.pixel(75, 50), [0, 0, 0, 255]);
 }
 
 #[test]

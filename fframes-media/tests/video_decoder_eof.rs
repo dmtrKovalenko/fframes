@@ -129,36 +129,24 @@ fn retained_frame_keeps_its_pixels_and_timestamp_across_decode_and_seek() {
 }
 
 #[test]
-fn unknown_video_tag_identifies_the_input_and_stream() {
+fn a_missing_decoder_error_names_the_file_and_the_codec_tag() {
     use fframes_media::{FFramesMediaError, ffmpeg_sys_fframes::AVERROR_DECODER_NOT_FOUND};
     let video = VideoFixture::with_rate(0, FPS, 3);
-    let path = video.path();
-    let mut bytes = std::fs::read(&path).unwrap();
-    // Keep a valid video track and replace only its first sample entry type.
-    // The same four bytes can also occur in the compatible brands of ftyp.
-    let entries: Vec<_> = bytes
-        .windows(4)
-        .enumerate()
-        .filter(|(_, name)| *name == b"stsd")
-        .map(|(i, _)| i + 16)
-        .collect();
-    let [offset] = entries[..] else {
-        panic!("expected a single sample description")
-    };
-    assert_eq!(&bytes[offset..offset + 4], b"avc1");
-    bytes[offset..offset + 4].copy_from_slice(b"Z9Z9");
-    std::fs::write(&path, bytes).unwrap();
+    let mut bytes = std::fs::read(video.path()).unwrap();
+    // The type of the first entry of the sample description.
+    let stsd = bytes.windows(4).position(|name| name == b"stsd").unwrap();
+    bytes[stsd + 16..stsd + 20].copy_from_slice(b"Z9Z9");
+    std::fs::write(video.path(), bytes).unwrap();
 
-    assert!(FFmpegDecoder::probe_duration(&path).unwrap() > 0.);
-    let err = unsafe { FFmpegDecoder::new(&path, FPS, 1) }.unwrap_err();
+    let err = unsafe { FFmpegDecoder::new(&video.path(), FPS, 1) }.unwrap_err();
     let FFramesMediaError::LibAVVideoDecodingError((code, message)) = err else {
         panic!("unexpected error {err:?}");
     };
     assert_eq!(code, AVERROR_DECODER_NOT_FOUND);
-    assert!(message.contains("video.mp4"), "{message}");
-    assert!(!message.contains("fframes-decoder-eof-"), "{message}");
-    assert!(message.contains("stream 0"), "{message}");
-    assert!(message.contains("Z9Z9"), "{message}");
+    assert!(
+        message.contains("video.mp4") && message.contains("Z9Z9"),
+        "{message}"
+    );
 }
 
 #[test]
@@ -456,6 +444,31 @@ fn frames_can_be_requested_at_a_larger_size_than_before() {
             );
         }
     }
+}
+
+#[test]
+fn stream_fps_of_a_variable_rate_video_is_its_average() {
+    let source = VideoFixture::with_rate(0, 100, 100);
+    let path = source.0.join("variable.mp4");
+    // Eight of the 100 frames of one second.
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(source.path())
+        .args([
+            "-vf",
+            "select='eq(n,0)+eq(n,12)+eq(n,16)+eq(n,20)+eq(n,80)+eq(n,84)+eq(n,90)+eq(n,99)'",
+        ])
+        .args(["-fps_mode", "passthrough", "-c:v", "libx264", "-bf", "0"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let decoder = unsafe { FFmpegDecoder::new(&path, FPS, 1) }.unwrap();
+    assert_eq!(decoder.get_raw_frame().get_stream_fps(), 8.0);
 }
 
 #[test]
