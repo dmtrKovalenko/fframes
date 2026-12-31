@@ -23,10 +23,7 @@ use super::{
     sheet,
 };
 use crate::diagnostics::Severity;
-use crate::{
-    AudioMixer, AudioTimelineSamples, AudioTimelineUnit, FFramesRendererRuntime, RenderOptions,
-    Video,
-};
+use crate::{AudioMixer, FFramesRendererRuntime, RenderOptions, Video};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use std::collections::HashSet;
@@ -355,7 +352,7 @@ pub enum AudioCommand {
     },
     /// Which tracks play at the given times, where in the file and how loud.
     /// Timestamps such as `515ms` and `Intro@1.25s` inspect the nearest audio sample.
-    /// Frame numbers, percentages and scene names select the start of a video frame.
+    /// Frame numbers, percentages and scene names use the time of the frame's first sample.
     At {
         #[arg(required = true, value_delimiter = ',', num_args = 1..)]
         at: Vec<String>,
@@ -1515,24 +1512,27 @@ fn track_processing(rate: f32, effects: &[crate::Effect]) -> String {
     text
 }
 
+fn nearest_audio_sample(seconds: f64, sample_rate: usize, end: usize) -> usize {
+    // Decimal timestamps can land one representable value below a half-sample tie.
+    // Round ties forward consistently for absolute and scene-relative timestamps.
+    let position = seconds * sample_rate as f64;
+    (position.next_up().round() as usize).min(end.saturating_sub(1))
+}
+
 fn mixer_for<'a, 'm: 'a, V: Video>(
     previewer: &Previewer<'a, 'm, V>,
     range: std::ops::Range<usize>,
 ) -> (AudioMixer<'m>, std::ops::Range<usize>) {
     let options = previewer.options();
-    let time_base = crate::TimeBase {
-        fps: previewer.timeline().fps,
-        sample_rate: options.audio_encoder_options.sample_rate,
-    };
-    let samples = AudioTimelineSamples::from_frames(range.start, &time_base).as_usize()
-        ..AudioTimelineSamples::from_frames(range.end, &time_base).as_usize();
-    let total =
-        AudioTimelineSamples::from_frames(previewer.timeline().duration_in_frames, &time_base)
-            .as_usize();
+    let timeline = previewer.timeline();
+    let sample_rate = options.audio_encoder_options.sample_rate;
+    let sample_at = |frame| timeline.frame_start_sample(frame, sample_rate);
+    let samples = sample_at(range.start)..sample_at(range.end);
+    let total = sample_at(timeline.duration_in_frames);
     let mixer = AudioMixer::new(
         previewer.resolved_timeline().audio_map.as_ref(),
         previewer.media(),
-        time_base.sample_rate,
+        sample_rate,
         samples.clone(),
         total,
         options.audio_mix,
@@ -1596,7 +1596,8 @@ fn audio<'a, 'm: 'a, V: Video>(
             let (mut mixer, samples) = mixer_for(previewer, frames.clone());
             let (left, right) = mixer.render_all();
             let to_samples = |frame: usize| {
-                ((frame as f64 / timeline.fps as f64 * sample_rate as f64).round() as usize)
+                timeline
+                    .frame_start_sample(frame, sample_rate)
                     .clamp(samples.start, samples.end)
                     - samples.start
             };
@@ -1660,8 +1661,7 @@ fn audio<'a, 'm: 'a, V: Video>(
                 let (frame, seconds) = timeline
                     .resolve_audio_time(spec, sample_rate)
                     .map_err(err)?;
-                let sample = ((seconds * sample_rate as f64).round() as usize)
-                    .min(samples.end.saturating_sub(1));
+                let sample = nearest_audio_sample(seconds, sample_rate, samples.end);
                 results.push(AudioAt {
                     spec: spec.to_owned(),
                     frame,
@@ -1866,6 +1866,15 @@ mod tests {
         assert_eq!(file_name("Intro@1.5s"), "intro_1.5s");
         assert_eq!(file_name("50%"), "50p");
         assert_eq!(file_name("#3"), "3");
+    }
+
+    #[test]
+    fn audio_at_rounds_half_samples_consistently_within_the_mix() {
+        let sample = |seconds| nearest_audio_sample(seconds, 44100, 44100);
+        assert_eq!(sample(0.695), 30650);
+        assert_eq!(sample(0.5 + 0.195), 30650);
+        assert_eq!(sample(0.694_999), 30649);
+        assert_eq!(sample(0.999_999), 44099);
     }
 
     #[test]

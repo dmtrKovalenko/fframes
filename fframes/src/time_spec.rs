@@ -210,6 +210,18 @@ impl TimelineIndex {
         Ok(frame)
     }
 
+    /// First sample in a frame, using the same boundaries as rendered audio slices.
+    #[cfg(all(feature = "cli", not(target_arch = "wasm32")))]
+    pub(crate) fn frame_start_sample(&self, frame: usize, sample_rate: usize) -> usize {
+        use crate::{AudioTimelineSamples, AudioTimelineUnit, TimeBase};
+
+        let tb = TimeBase {
+            fps: self.fps,
+            sample_rate,
+        };
+        AudioTimelineSamples::from_frames(frame, &tb).as_usize()
+    }
+
     /// The frame for display and the precise time to inspect in the audio mix.
     #[cfg(all(feature = "cli", not(target_arch = "wasm32")))]
     pub(crate) fn resolve_audio_time(
@@ -217,8 +229,8 @@ impl TimelineIndex {
         spec: &str,
         sample_rate: usize,
     ) -> Result<(usize, f64), TimeSpecError> {
-        use crate::{AudioTimelineSamples, AudioTimelineUnit, TimeBase};
-
+        let frame_time =
+            |frame| self.frame_start_sample(frame, sample_rate) as f64 / sample_rate as f64;
         let spec = spec.trim();
         let (scene, offset) = spec
             .split_once('@')
@@ -227,7 +239,7 @@ impl TimelineIndex {
             });
         let Some(seconds) = parse_seconds(offset) else {
             let frame = self.resolve_frame(spec)?;
-            return Ok((frame, frame as f64 / self.fps as f64));
+            return Ok((frame, frame_time(frame)));
         };
         if !seconds.is_finite() || seconds < 0. {
             return Err(TimeSpecError::Invalid(spec.to_owned()));
@@ -246,14 +258,11 @@ impl TimelineIndex {
             });
         }
 
-        // Scene audio starts at a whole sample, even when frames span fractional samples.
-        let tb = TimeBase {
-            fps: self.fps,
-            sample_rate,
-        };
-        let base = AudioTimelineSamples::from_frames(first, &tb).to_seconds(&tb);
         // Frame snapping can put the last sample just past the last frame.
-        Ok((frame.min(self.duration_in_frames - 1), base + seconds))
+        Ok((
+            frame.min(self.duration_in_frames - 1),
+            frame_time(first) + seconds,
+        ))
     }
 
     /// Resolves a range (`10s..20s`, `Intro`, `Intro..Outro`, `5s..`) to frames, end exclusive,
@@ -486,6 +495,10 @@ mod tests {
         let mut t = index();
         t.fps = 24;
         t.scenes[1].frames.start = 1;
+        // One frame is 1837.5 samples. A cut at frame 1 starts at sample 1837.
+        for spec in ["1", "#1", "#1@start", "#1@0s"] {
+            assert_eq!(t.resolve_audio_time(spec, 44100), Ok((1, 1837. / 44100.)));
+        }
         let (frame, seconds) = t.resolve_audio_time("#1@10ms", 44100).unwrap();
         assert_eq!(frame, 1);
         assert_eq!((seconds * 44100.).round() as usize, 1837 + 441);
