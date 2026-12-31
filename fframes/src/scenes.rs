@@ -1,9 +1,8 @@
 use crate::{AudioMap, Svgr};
 use std::fmt::Debug;
 
-/// Extend a scene into its neighbours by the given seconds.
-/// A previous overlap can span multiple earlier scenes. Timeline resolution
-/// returns an error if it would place the start before frame zero.
+/// Extend a scene into its neighbours by the given seconds. An overlap that starts
+/// before the video, e.g. `Previous` on the first scene, is an error.
 pub enum Overlap {
     Previous(f32),
     Next(f32),

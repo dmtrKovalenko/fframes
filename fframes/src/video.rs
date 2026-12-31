@@ -116,19 +116,7 @@ impl<'a> ResolvedScenesTimeline<'a> {
                     crate::short_scene_name(scene.name())
                 ))
             })?;
-            let end_overflow = || {
-                FFramesError::UserError(format!(
-                    "Scene #{index} ({}) exceeds the frame limit with {final_duration} frames \
-                     elapsed, a duration of {duration} frames and {overlap_next} frames of next overlap.",
-                    crate::short_scene_name(scene.name())
-                ))
-            };
-            let nominal_end = final_duration
-                .checked_add(duration)
-                .ok_or_else(end_overflow)?;
-            let end_frame = nominal_end
-                .checked_add(overlap_next)
-                .ok_or_else(end_overflow)?;
+            let end_frame = final_duration + duration + overlap_next;
             resolved_scenes.push((
                 start_frame..end_frame,
                 SceneInfo {
@@ -142,8 +130,9 @@ impl<'a> ResolvedScenesTimeline<'a> {
                 *scene,
             ));
 
-            // A next overlap can be longer than the scene itself.
-            final_duration = nominal_end.saturating_sub(overlap_next);
+            // the scene duration is reuded by any overlap but we should be careful with the scenes
+            // that have the overlap larger than the scene duration itself
+            final_duration = (final_duration + duration).saturating_sub(overlap_next);
         }
 
         Ok(ResolvedScenesTimeline {
@@ -239,10 +228,16 @@ fn resolve_timeline_with_tracks<'a, TAudioUnit: AudioTimelineUnit + std::fmt::De
         .as_deref()
         .map(|scenes| ResolvedScenesTimeline::from_scenes(time_base, scenes, &media_duration))
         .transpose()?;
-    let duration = match (&resolved_scenes, duration) {
-        (Some(scenes), Duration::Auto) => scenes.total_scenes_duration,
-        _ => duration.to_frames_async(time_base.fps, top_level_audio_map, &media_duration)?,
-    };
+    let scene_frames = resolved_scenes
+        .as_ref()
+        .filter(|scenes| !scenes.timeline.is_empty())
+        .map(|scenes| scenes.total_scenes_duration);
+    let duration = duration.to_frames_with_scenes(
+        time_base.fps,
+        top_level_audio_map,
+        &media_duration,
+        scene_frames,
+    )?;
 
     let audio_map = top_level_audio_map.resolve_until::<TAudioUnit>(
         resolved_scenes.as_ref(),
