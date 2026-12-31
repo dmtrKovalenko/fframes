@@ -54,6 +54,15 @@ pub(crate) unsafe fn write_header(
             av_dict_set(&raw mut opts, key.as_ptr(), value.as_ptr(), 0);
         }
 
+        if needs_mpeg4_colr(&format_name, &*(*encoder.video_stream.st).codecpar) {
+            let key = c"movflags".as_ptr();
+            // libav calls the flag experimental, and an unknown one fails the header.
+            let flag = av_opt_find((*oc).priv_data, c"write_colr".as_ptr(), key, 0, 0);
+            if !flag.is_null() {
+                av_dict_set(&raw mut opts, key, c"+write_colr".as_ptr(), AV_DICT_APPEND);
+            }
+        }
+
         crate::media::libav_log::clear_last_error();
         let status = avformat_write_header(oc, &raw mut opts);
         av_dict_free(&raw mut opts);
@@ -65,6 +74,15 @@ pub(crate) unsafe fn write_header(
         encoder.header_written = true;
         Ok(())
     }
+}
+
+/// MPEG-4 Visual has no matrix in its bitstream, and libav leaves out the `colr` atom unless
+/// primaries and transfer are set too. Segments need it as well: the final file takes its
+/// parameters from the first one.
+fn needs_mpeg4_colr(format: &str, par: &AVCodecParameters) -> bool {
+    matches!(format, "mp4" | "mov")
+        && par.codec_id == AVCodecID::AV_CODEC_ID_MPEG4
+        && par.color_space == AVColorSpace::AVCOL_SPC_SMPTE170M
 }
 
 /// The error of a failed libav call: what the code means and the last error line libav
@@ -187,6 +205,8 @@ pub struct EncoderOptions<'a> {
     /// On the CPU backend, eight or more concurrent libx265 encoders also default
     /// to four row workers per encoder. An explicit `threads` or `x265-params`
     /// setting for the pool takes precedence.
+    ///
+    /// `prores_ks` ignores [`EncoderOptions::bitrate`], set `("bits_per_mb", "1024")` instead.
     ///
     /// You can pass this set of options like:
     /// ```rust
@@ -359,20 +379,10 @@ impl Encoder {
         }
     }
 
-    /// Opens a direct encoder at an exact frame rate. Pass consecutive frame indices
-    /// as video PTS. Timestamps are rescaled to the container's time base. MP4
-    /// and MOV can represent 1001/30000 s exactly, while `WebM` rounds to milliseconds.
-    ///
-    /// This sets the clock of the supplied frames only. [`crate::render`], the CLI,
-    /// `Frame::seconds` and the built-in audio timeline still use integer fps. For
-    /// fractional output, write a single [`EncoderOutput::Final`] file and submit
-    /// audio in samples at the encoder's sample rate. [`FrameRate::sample_at`]
-    /// gives cumulative sample positions. Buffer the samples in blocks that fit
-    /// the audio codec's frame size before calling [`EncoderFrame::fill_from_stereo`].
-    ///
-    /// # Safety
-    /// As with [`Self::new`], the codec options must be valid for the encoder and
-    /// the caller must serialize access to the encoder and its streams.
+    /// Like [`Self::new`] at an exact frame rate, for callers that supply the frames. The PTS
+    /// of a frame is its index. MP4 and MOV store 1001/30000 s exactly, `WebM` rounds to
+    /// milliseconds. [`crate::render`] and the audio timeline keep their integer rate, use
+    /// [`FrameRate::sample_at`] to cut the audio.
     ///
     /// ```no_run
     /// use fframes::{Encoder, EncoderFrame, EncoderOutput, FFramesLoggerVariant,

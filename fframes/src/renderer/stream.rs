@@ -14,8 +14,7 @@ pub enum StreamVariant {
     Audio,
 }
 
-/// Integer callers leave the codec and muxer defaults alone. Only the explicit
-/// constructor requires the encoder to keep the requested clock.
+/// With an integer rate the encoder and the muxer derive the frame rate on their own.
 #[derive(Clone, Copy)]
 pub(super) enum EncoderRate {
     Integer(i32),
@@ -284,6 +283,29 @@ unsafe fn log_encoder(codec: *const AVCodec, options: impl FnOnce() -> String) {
     crate::log::debug!("{message}");
 }
 
+/// `prores_ks` takes libav's `bit_rate` without using it for rate control.
+fn ignores_bitrate(encoder: &str, options: &EncoderOptions) -> bool {
+    encoder == "prores_ks"
+        && options.bitrate.is_some_and(|rate| rate > 0)
+        && !options
+            .codec_params
+            .unwrap_or_default()
+            .iter()
+            .any(|(key, _)| matches!(*key, "bits_per_mb" | "global_quality"))
+}
+
+#[test]
+fn prores_ignores_a_bitrate_without_a_macroblock_budget() {
+    let mut options = EncoderOptions {
+        bitrate: Some(9_000),
+        ..Default::default()
+    };
+    assert!(ignores_bitrate("prores_ks", &options));
+    assert!(!ignores_bitrate("libx264", &options));
+    options.codec_params = Some(&[("bits_per_mb", "1024")]);
+    assert!(!ignores_bitrate("prores_ks", &options));
+}
+
 /// The encoder named `preferred_encoder`, otherwise the default encoder of `codec_id`.
 pub(crate) unsafe fn find_encoder(
     preferred_encoder: Option<&str>,
@@ -410,12 +432,9 @@ pub(super) unsafe fn open_video_encoder(
         };
 
         log_encoder(codec, || {
-            let fps = match fps {
-                EncoderRate::Integer(value) => value.to_string(),
-                EncoderRate::Explicit(rate) => rate.to_string(),
-            };
+            let AVRational { num, den } = fps.as_av_rate();
             format!(
-                "{width}x{height} at {fps} fps, {:?} ({:?}), {}, threads {thread_count}, bitrate {}, gop {}, q {}..{}, options {:?}",
+                "{width}x{height} at {num}/{den} fps, {:?} ({:?}), {}, threads {thread_count}, bitrate {}, gop {}, q {}..{}, options {:?}",
                 input.pixel_format,
                 input.color_matrix,
                 if input.hw_frames_ctx.is_some() {
@@ -509,8 +528,7 @@ impl Stream {
                 input,
                 thread_count,
             )?;
-            // An option such as time_base=1/30 can override our clock in avcodec_open2.
-            // Sending frame indices to that encoder would silently retime the video.
+            // `time_base` in `codec_params` would retime the video.
             let base = (*c).time_base;
             if let EncoderRate::Explicit(rate) = fps
                 && FrameRate::new(base.den, base.num) != Some(rate)
@@ -524,6 +542,12 @@ impl Stream {
 
             if let Some((tag, options)) = encoder_options.tag.zip((*st).codecpar.as_mut()) {
                 options.codec_tag = tag as u32;
+            }
+
+            if ignores_bitrate(&encoder_name(codec), encoder_options) {
+                crate::log::warn!(
+                    "prores_ks ignores the requested bitrate, set bits_per_mb in codec_params instead"
+                );
             }
 
             Ok(Stream {

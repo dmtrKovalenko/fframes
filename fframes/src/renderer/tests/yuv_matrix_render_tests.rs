@@ -64,18 +64,19 @@ fn color_tags(path: &Path) -> [String; 4] {
     }
 }
 
-#[test]
-fn renders_and_tags_the_requested_yuv_matrix() {
+fn check_matrix(encoder: &str, extension: &str, tolerance: u8) {
+    // MOV uses nclc, which carries no range flag. MP4 uses nclx.
+    let range = if extension == "mov" { "unknown" } else { "tv" };
     for (matrix, tags) in [
-        (YuvMatrix::Bt601, ["smpte170m", "unknown", "unknown", "tv"]),
-        (YuvMatrix::Bt709, ["bt709", "bt709", "bt709", "tv"]),
+        (YuvMatrix::Bt601, ["smpte170m", "unknown", "unknown", range]),
+        (YuvMatrix::Bt709, ["bt709", "bt709", "bt709", range]),
     ] {
         let directory = std::env::temp_dir().join(format!(
             "fframes-matrix-{matrix:?}-{}",
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir(&directory).unwrap();
-        let output = directory.join("flat.mp4");
+        let output = directory.join(format!("flat.{extension}"));
 
         crate::render(
             &output,
@@ -88,7 +89,7 @@ fn renders_and_tags_the_requested_yuv_matrix() {
                 logger: FFramesLoggerVariant::Silent,
                 tmp_files_directory: Some(&directory.join("chunks")),
                 video_encoder_options: EncoderOptions {
-                    preferred_encoder: Some("libx264"),
+                    preferred_encoder: Some(encoder),
                     color_matrix: matrix,
                     ..Default::default()
                 },
@@ -97,7 +98,11 @@ fn renders_and_tags_the_requested_yuv_matrix() {
         )
         .unwrap_or_else(|err| panic!("{matrix:?}: {err}"));
 
-        assert_eq!(color_tags(&output), tags.map(String::from), "{matrix:?}");
+        assert_eq!(
+            color_tags(&output),
+            tags.map(String::from),
+            "{encoder} {extension} {matrix:?}"
+        );
 
         let pixel = unsafe {
             let mut decoder = FFmpegDecoder::new(&output, Flat::FPS, 1).unwrap();
@@ -114,10 +119,27 @@ fn renders_and_tags_the_requested_yuv_matrix() {
             ]
         };
         assert!(
-            pixel.iter().zip(FLAT).all(|(a, e)| a.abs_diff(e) <= 2),
-            "{matrix:?}: rendered {FLAT:?}, decoded {pixel:?}"
+            pixel
+                .iter()
+                .zip(FLAT)
+                .all(|(a, e)| a.abs_diff(e) <= tolerance),
+            "{encoder} {extension} {matrix:?}: rendered {FLAT:?}, decoded {pixel:?}"
         );
 
         std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[cfg(feature = "h264")]
+#[test]
+fn renders_and_tags_the_requested_yuv_matrix() {
+    check_matrix("libx264", "mp4", 2);
+}
+
+#[test]
+fn mpeg4_visual_preserves_the_yuv_matrix_in_mp4_and_mov() {
+    for extension in ["mp4", "mov"] {
+        // The default quantizer shifts blue by five levels.
+        check_matrix("mpeg4", extension, 6);
     }
 }
