@@ -211,6 +211,10 @@ impl ShaderUniforms {
     /// synced video frame. Sample it with `name.eval(coord)` where `coord` is
     /// in the image's pixels.
     ///
+    /// An SVG of the same frame rendered with
+    /// [`FFramesContext::render_svgr`](crate::FFramesContext::render_svgr) works too, also
+    /// at a higher resolution than the video. Its colors are premultiplied by alpha.
+    ///
     /// On native Skia, a child named `uBackdrop` that has no image bound receives what is already
     /// painted under the element instead, in the element's own coordinates, so the
     /// shader can refract or otherwise process the content beneath it. It is
