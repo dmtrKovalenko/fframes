@@ -184,7 +184,7 @@ pub use svgr::*;
 pub use svgr_image::*;
 pub use svgr_macro::*;
 pub use text::*;
-pub use time_base::TimeBase;
+pub use time_base::{FrameRate, TimeBase};
 pub use time_spec::*;
 pub use transform::*;
 pub use video::*;

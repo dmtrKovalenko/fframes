@@ -211,6 +211,27 @@ impl AudioOutput {
     }
 }
 
+fn next_sample(
+    consumer: &mut Consumer<Sample>,
+    live_epoch: &AtomicU64,
+    epoch: u64,
+    playing: bool,
+) -> Option<Sample> {
+    while let Ok(front) = consumer.peek() {
+        // A seek may publish new samples during this callback. Check after the peek
+        // so we never discard the start of the next playback as stale.
+        if live_epoch.load(Ordering::Acquire) != epoch {
+            return None;
+        }
+        if front.epoch == epoch {
+            return if playing { consumer.pop().ok() } else { None };
+        }
+        // Discard samples from earlier seeks even while paused.
+        let _ = consumer.pop();
+    }
+    None
+}
+
 fn build_stream<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
@@ -229,17 +250,8 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
                 let playing = shared.playing.load(Ordering::Acquire);
 
                 for frame in data.chunks_mut(channels) {
-                    // Samples mixed before the last seek are discarded, also while paused.
-                    while consumer.peek().is_ok_and(|sample| sample.epoch != epoch) {
-                        let _ = consumer.pop();
-                    }
-                    let (left, right) = if playing {
-                        consumer
-                            .pop()
-                            .map_or((0.0, 0.0), |sample| (sample.left, sample.right))
-                    } else {
-                        (0.0, 0.0)
-                    };
+                    let (left, right) = next_sample(&mut consumer, &shared.epoch, epoch, playing)
+                        .map_or((0.0, 0.0), |sample| (sample.left, sample.right));
                     match frame {
                         [mono] => *mono = T::from_sample(f32::midpoint(left, right)),
                         [l, r, rest @ ..] => {
@@ -252,7 +264,7 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
                     }
                 }
 
-                if playing && consumer.slots() < shared.target_len {
+                if shared.playing.load(Ordering::Acquire) && consumer.slots() < shared.target_len {
                     shared.feeder_wakeup.notify_one();
                 }
             },
@@ -260,4 +272,31 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
             None,
         )
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_callback_from_before_a_seek_leaves_the_new_samples_queued() {
+        let sample = |epoch| Sample {
+            left: 1.,
+            right: 1.,
+            epoch,
+        };
+        let (mut producer, mut consumer) = RingBuffer::new(4);
+        let live = AtomicU64::new(1);
+        assert!(producer.push(sample(1)).is_ok());
+        // The seek and the refill arrive while a callback for epoch 1 runs.
+        live.store(2, Ordering::Release);
+        assert!(producer.push(sample(2)).is_ok());
+        assert!(next_sample(&mut consumer, &live, 1, true).is_none());
+
+        // The next callback drops only the stale sample, also while paused.
+        assert!(next_sample(&mut consumer, &live, 2, false).is_none());
+        assert_eq!(consumer.slots(), 1);
+        let first = next_sample(&mut consumer, &live, 2, true);
+        assert_eq!(first.map(|sample| sample.epoch), Some(2));
+    }
 }
