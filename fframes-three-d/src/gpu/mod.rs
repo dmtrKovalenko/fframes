@@ -21,6 +21,7 @@
 //! After the moments, the frame gets bloom and tone mapping. The last pass encodes
 //! premultiplied sRGB pixels.
 
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
@@ -319,6 +320,14 @@ struct GpuMesh {
 struct GpuTexture {
     source: Weak<crate::texture::Levels>,
     view: wgpu::TextureView,
+    mips: Option<MipTargets>,
+}
+
+/// On animated materials only the source of level 0 changes. Each smaller
+/// level always reads its predecessor.
+struct MipTargets {
+    base: wgpu::TextureView,
+    down: Vec<(wgpu::TextureView, wgpu::BindGroup)>,
 }
 
 struct EnvMapTexture {
@@ -327,10 +336,90 @@ struct EnvMapTexture {
     levels: u32,
 }
 
-/// The free frame contexts and the number of contexts made so far.
+/// Idle render targets in order of last use.
+#[derive(Default)]
 struct ContextPool {
     free: Vec<FrameContext>,
-    created: usize,
+    active: usize,
+}
+
+/// Reserve a turn before allocating or resizing. A failed GPU operation can
+/// unwind, so even a partially initialized frame must wake the next worker.
+struct ContextLease<'a> {
+    pool: &'a Mutex<ContextPool>,
+    available: &'a Condvar,
+    frame: Option<FrameContext>,
+}
+
+impl<'a> ContextLease<'a> {
+    fn acquire(
+        pool: &'a Mutex<ContextPool>,
+        available: &'a Condvar,
+        width: u32,
+        height: u32,
+        shadow_size: Option<u32>,
+    ) -> Self {
+        let mut state = lock(pool);
+        while state.active == CONTEXTS {
+            state = available
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        let fits = |c: &FrameContext| c.width == width && c.height == height;
+        let found = state
+            .free
+            .iter()
+            .rposition(|c| fits(c) && shadow_size.is_none_or(|s| c.shadow_size == s))
+            .or_else(|| state.free.iter().rposition(fits));
+        let frame = found.map(|i| state.free.remove(i));
+        // Nested scenes alternate sizes. Keep a second working set and
+        // release evicted GPU objects outside the lock.
+        let evicted =
+            (state.active + state.free.len() >= 2 * CONTEXTS).then(|| state.free.remove(0));
+        state.active += 1;
+        let lease = Self {
+            pool,
+            available,
+            frame,
+        };
+        drop(state);
+        drop(evicted);
+        lease
+    }
+
+    fn frame(&self) -> &FrameContext {
+        self.frame.as_ref().expect("frame has been rendered")
+    }
+}
+
+impl Drop for ContextLease<'_> {
+    fn drop(&mut self) {
+        let mut state = lock(self.pool);
+        state.active -= 1;
+        if !std::thread::panicking()
+            && let Some(frame) = self.frame.take()
+        {
+            state.free.push(frame);
+        }
+        self.available.notify_one();
+    }
+}
+
+#[test]
+fn errors_during_frame_allocation_release_all_render_slots() {
+    let pool = Mutex::new(ContextPool::default());
+    let available = Condvar::new();
+    let result = std::panic::catch_unwind(|| {
+        let _leases: Vec<_> = (0..CONTEXTS)
+            .map(|_| ContextLease::acquire(&pool, &available, 8, 8, None))
+            .collect();
+        assert_eq!(lock(&pool).active, CONTEXTS);
+        panic!("simulated GPU allocation failure");
+    });
+    assert!(result.is_err());
+    assert_eq!(lock(&pool).active, 0);
+    let _lease = ContextLease::acquire(&pool, &available, 8, 8, None);
+    assert_eq!(lock(&pool).active, 1);
 }
 
 pub(crate) struct Gpu {
@@ -357,6 +446,8 @@ pub(crate) struct Gpu {
     post: PostPipelines,
     /// Make the mipmap levels of an image on the GPU, see `mip.wgsl`.
     mip_layout: wgpu::BindGroupLayout,
+    mip_colors: OnceLock<wgpu::Buffer>,
+    mip_format: wgpu::TextureFormat,
     mip_level0: wgpu::RenderPipeline,
     mip_down: wgpu::RenderPipeline,
     linear_repeat: wgpu::Sampler,
@@ -384,7 +475,6 @@ struct LayerTarget {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     image: Weak<usvgr::PreloadedImageData>,
-    reserved: bool,
 }
 
 struct PostPipelines {
@@ -401,18 +491,9 @@ struct PostPipelines {
     encode: wgpu::RenderPipeline,
 }
 
-/// The texture that holds the finished HDR frame. A single moment needs no accumulation, so
-/// the frame uses its target as it is.
-#[derive(Clone, Copy)]
-enum Accumulated {
-    Accum,
-    Hdr,
-    Dof,
-}
-
 /// What the meshes of one batch share: the draw uniform without the matrices, the textures,
 /// the variant, the side, the mirroring and the shadow casting.
-type BatchKey = (Vec<u8>, Variant, u8, bool, bool);
+type BatchKey<'a> = (&'a [u8], [usize; 5], Variant, u8, bool, bool);
 
 /// A mesh of the frame, ready to draw.
 struct DrawItem<'s> {
@@ -458,7 +539,6 @@ impl DrawItem<'_> {
         let vertices = self.vertices.as_ref().unwrap_or(&cx.stream_buffer);
         let indices = self.indices.as_ref().unwrap_or(&cx.stream_index_buffer);
         pass.set_vertex_buffer(0, vertices.slice(self.vertex_offset..));
-        pass.set_vertex_buffer(1, cx.instance_buffer.slice(..));
         pass.set_index_buffer(
             indices.slice(self.index_offset..),
             wgpu::IndexFormat::Uint32,
@@ -466,6 +546,31 @@ impl DrawItem<'_> {
         let instances = self.first_instance..self.first_instance + self.instance_count;
         pass.draw_indexed(0..self.index_count, 0, instances);
     }
+}
+
+/// Only needed by perspective cameras with focus blur.
+struct DofTargets {
+    key: wgpu::TextureView,
+    tiles: wgpu::TextureView,
+    /// The largest blur around each tile.
+    near: wgpu::TextureView,
+    /// The frame and its keys at half resolution, for the outer samples of the depth of field.
+    half_hdr: wgpu::TextureView,
+    half_key: wgpu::TextureView,
+    output: wgpu::TextureView,
+}
+
+/// Layers draw straight into their own textures and never need these.
+struct Readback {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    buffer: wgpu::Buffer,
+    padded_row: u32,
+}
+
+struct PostGroup {
+    inputs: [wgpu::TextureView; 5],
+    group: wgpu::BindGroup,
 }
 
 /// The render targets and buffers of one frame in progress.
@@ -476,31 +581,24 @@ struct FrameContext {
     msaa_key: wgpu::TextureView,
     depth: wgpu::TextureView,
     hdr: wgpu::TextureView,
-    key: wgpu::TextureView,
-    tiles: wgpu::TextureView,
-    /// The largest blur around each tile.
-    near: wgpu::TextureView,
-    /// The frame and its keys at half resolution, for the outer samples of the depth of field.
-    half_hdr: wgpu::TextureView,
-    half_key: wgpu::TextureView,
-    dof: wgpu::TextureView,
-    accum: wgpu::TextureView,
+    dof: OnceCell<DofTargets>,
+    accum: OnceCell<wgpu::TextureView>,
     /// The bloom levels with their sizes, each half the size of the one before.
-    bloom: Vec<(wgpu::TextureView, u32, u32)>,
-    output: wgpu::Texture,
-    output_view: wgpu::TextureView,
-    readback: wgpu::Buffer,
-    padded_row: u32,
+    bloom: OnceCell<Vec<(wgpu::TextureView, u32, u32)>>,
+    readback: OnceCell<Readback>,
     shadow_size: u32,
     shadow_array: wgpu::TextureView,
     shadow_layers: Vec<wgpu::TextureView>,
     /// The average of the moments. Bloom and tone mapping read it.
-    result: Accumulated,
+    result: wgpu::TextureView,
     /// The scene as the reflector mirrors it, when the scene has a reflector.
     reflection: Option<ReflectionTargets>,
     frame_buffer: wgpu::Buffer,
     shadow_pass_buffer: wgpu::Buffer,
     post_buffer: wgpu::Buffer,
+    /// Inputs are context-owned views. Most uniform slots have one combination,
+    /// while slot zero serves several focus and motion blur passes.
+    post_groups: RefCell<[Vec<PostGroup>; POST_SLOTS as usize]>,
     draw_buffer: wgpu::Buffer,
     /// The vertices of the deformed meshes and of the batches.
     stream_buffer: wgpu::Buffer,
@@ -841,9 +939,22 @@ impl Gpu {
         };
 
         let mip_module = device.create_shader_module(wgpu::include_wgsl!("mip.wgsl"));
-        let mip_layout = bind_group_layout("mip", &[float_2d(0)]);
+        // Preserve the existing rounding of both backends. Vulkan already
+        // used hardware sRGB mipmaps. On Metal these textures previously
+        // went through the CPU, so use its byte conversion tables there.
+        let (mip_format, down_entry) = match device.adapter_info().backend {
+            wgpu::Backend::Vulkan => (wgpu::TextureFormat::Rgba8UnormSrgb, "fs_down_srgb"),
+            _ => (wgpu::TextureFormat::Rgba8Unorm, "fs_down"),
+        };
+        // Share one layout even when the shader uses native sRGB. A pool of
+        // texture-only groups can exhaust MoltenVK 1.4.2's descriptor storage
+        // during concurrent draws, before wgpu considers the pool full.
+        let mip_layout = bind_group_layout(
+            "mip",
+            &[float_2d(0), uniform(1, false, wgpu::ShaderStages::FRAGMENT)],
+        );
         let mip_pipeline_layout = pipeline_layout("mip", &[Some(&mip_layout)]);
-        let mip_pipeline = |entry: &str| {
+        let mip_pipeline = |entry: &str, format: wgpu::TextureFormat| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&mip_pipeline_layout),
@@ -860,13 +971,14 @@ impl Gpu {
                     module: &mip_module,
                     entry_point: Some(entry),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(wgpu::TextureFormat::Rgba8UnormSrgb.into())],
+                    targets: &[Some(format.into())],
                 }),
                 multiview_mask: None,
                 cache: None,
             })
         };
-        let (mip_level0, mip_down) = (mip_pipeline("fs_level0"), mip_pipeline("fs_down"));
+        let mip_level0 = mip_pipeline("fs_level0", wgpu::TextureFormat::Rgba8Unorm);
+        let mip_down = mip_pipeline(down_entry, mip_format);
 
         let linear = |address_mode_u, address_mode_v, anisotropy_clamp| {
             device.create_sampler(&wgpu::SamplerDescriptor {
@@ -922,6 +1034,8 @@ impl Gpu {
             ),
             post,
             mip_layout,
+            mip_colors: OnceLock::new(),
+            mip_format,
             mip_level0,
             mip_down,
             device,
@@ -939,10 +1053,7 @@ impl Gpu {
             meshes: Mutex::new(HashMap::new()),
             textures: Mutex::new(HashMap::new()),
             env_maps: Mutex::new(HashMap::new()),
-            contexts: Mutex::new(ContextPool {
-                free: Vec::new(),
-                created: 0,
-            }),
+            contexts: Mutex::default(),
             available: Condvar::new(),
             layers: Mutex::new(Vec::new()),
         }
@@ -1032,7 +1143,9 @@ impl Gpu {
                 .device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("mesh vertices"),
-                    contents: bytemuck::cast_slice(&vertices_of(geometry, None)),
+                    contents: bytemuck::cast_slice(
+                        &vertices_of(geometry, None).collect::<Vec<_>>(),
+                    ),
                     usage: wgpu::BufferUsages::VERTEX,
                 }),
             indices: self
@@ -1060,18 +1173,44 @@ impl Gpu {
         if let Some(t) = textures.get(&key) {
             return t.view.clone();
         }
-        textures.retain(|_, t| t.source.strong_count() > 0);
         let on_this_gpu =
             (levels.layer()).filter(|layer| texture.srgb && Some(layer.gpu_id()) == self.shared_id);
-        let view = match on_this_gpu {
-            Some(layer) => self.mipmaps(layer.texture()),
-            None => self.upload(texture),
-        };
-        let entry = textures.entry(key).or_insert(GpuTexture {
-            source: Arc::downgrade(levels),
-            view,
+        // Once the material drops its levels, all draws that sampled the chain
+        // have been submitted. Rewriting it on the same queue is ordered after
+        // those draws. Never reuse storage of a still-live material.
+        let mut spare = None;
+        textures.retain(|_, t| {
+            if t.source.strong_count() != 0 {
+                return true;
+            }
+            if spare.is_none()
+                && let Some(layer) = &on_this_gpu
+                && t.view.texture().size() == layer.texture().size()
+                && let Some(mips) = t.mips.take()
+            {
+                spare = Some((t.view.clone(), mips));
+            }
+            false
         });
-        entry.view.clone()
+        let (view, mips) = match on_this_gpu {
+            Some(layer) => {
+                let image = layer.texture();
+                let (view, mips) =
+                    spare.unwrap_or_else(|| self.mip_targets(image.width(), image.height()));
+                self.mipmaps(image, &mips);
+                (view, Some(mips))
+            }
+            None => (self.upload(texture), None),
+        };
+        textures.insert(
+            key,
+            GpuTexture {
+                source: Arc::downgrade(levels),
+                view: view.clone(),
+                mips,
+            },
+        );
+        view
     }
 
     /// Uploads the mipmap levels that the texture made on the CPU.
@@ -1103,12 +1242,10 @@ impl Gpu {
         gpu_texture.create_view(&wgpu::TextureViewDescriptor::default())
     }
 
-    /// A color texture with the mipmap levels of `image` (premultiplied sRGB on this
-    /// device), made on the GPU like the CPU makes them. The image does not leave the GPU.
-    fn mipmaps(&self, image: &wgpu::Texture) -> wgpu::TextureView {
-        let (width, height) = (image.width(), image.height());
+    fn mip_targets(&self, width: u32, height: u32) -> (wgpu::TextureView, MipTargets) {
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             mip_level_count: width.max(height).ilog2() + 1,
+            view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
             ..texture_desc(
                 "material texture",
                 width,
@@ -1117,31 +1254,75 @@ impl Gpu {
                 wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
             )
         });
+        let level = |i, format| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(format),
+                base_mip_level: i,
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
+        };
+        // Write straight sRGB bytes in level zero without a linear-light
+        // round trip. Downsampling may sample them through the sRGB view.
+        let base = level(0, wgpu::TextureFormat::Rgba8Unorm);
+        let srgb_base = self.mip_format.is_srgb().then(|| level(0, self.mip_format));
+        let mut down: Vec<(wgpu::TextureView, wgpu::BindGroup)> = Vec::new();
+        for i in 1..texture.mip_level_count() {
+            let previous = down
+                .last()
+                .map_or(srgb_base.as_ref().unwrap_or(&base), |(view, _)| view);
+            let group = self.mip_group(previous);
+            down.push((level(i, self.mip_format), group));
+        }
+        (
+            texture.create_view(&wgpu::TextureViewDescriptor::default()),
+            MipTargets { base, down },
+        )
+    }
+
+    /// All mip passes share the color buffer. Only non-sRGB views sample it.
+    fn mip_group(&self, source: &wgpu::TextureView) -> wgpu::BindGroup {
+        let colors = self.mip_colors.get_or_init(|| {
+            let encode = crate::texture::srgb_encode_lut().as_flattened();
+            let mut data = Vec::with_capacity(256 + 256 + encode.len());
+            data.extend_from_slice(crate::texture::srgb_lut());
+            data.extend((0..256).map(|i| i as f32 / 255.0));
+            data.extend_from_slice(encode);
+            self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("mip colors"),
+                    contents: bytemuck::cast_slice(&data),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                })
+        });
+        self.bind_group(
+            "mip",
+            &self.mip_layout,
+            &[
+                wgpu::BindingResource::TextureView(source),
+                colors.as_entire_binding(),
+            ],
+        )
+    }
+
+    /// Builds the levels from a premultiplied sRGB image on this device.
+    fn mipmaps(&self, image: &wgpu::Texture, targets: &MipTargets) {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        let mut source = image.create_view(&wgpu::TextureViewDescriptor::default());
-        for level in 0..texture.mip_level_count() {
-            let target = texture.create_view(&wgpu::TextureViewDescriptor {
-                base_mip_level: level,
-                mip_level_count: Some(1),
-                ..Default::default()
-            });
-            let group = self.bind_group(
-                "mip",
-                &self.mip_layout,
-                &[wgpu::BindingResource::TextureView(&source)],
-            );
-            let pipeline = if level == 0 {
-                &self.mip_level0
-            } else {
-                &self.mip_down
-            };
-            fullscreen(&mut encoder, pipeline, &[&group], &[&target], None);
-            source = target;
+        let source = image.create_view(&wgpu::TextureViewDescriptor::default());
+        let group = self.mip_group(&source);
+        fullscreen(
+            &mut encoder,
+            &self.mip_level0,
+            &group,
+            [&targets.base],
+            CLEAR,
+        );
+        for (target, group) in &targets.down {
+            fullscreen(&mut encoder, &self.mip_down, group, [target], CLEAR);
         }
         self.submit(encoder.finish());
-        texture.create_view(&wgpu::TextureViewDescriptor::default())
     }
 
     /// The view and the level count of an environment panorama, uploaded on first use.
@@ -1231,20 +1412,16 @@ impl Gpu {
     }
 
     /// A bind group with `resources` at bindings 0, 1, 2 and so on.
-    fn bind_group(
+    fn bind_group<const N: usize>(
         &self,
         label: &str,
         layout: &wgpu::BindGroupLayout,
-        resources: &[wgpu::BindingResource<'_>],
+        resources: &[wgpu::BindingResource<'_>; N],
     ) -> wgpu::BindGroup {
-        let entries: Vec<wgpu::BindGroupEntry> = resources
-            .iter()
-            .enumerate()
-            .map(|(binding, resource)| wgpu::BindGroupEntry {
-                binding: binding as u32,
-                resource: resource.clone(),
-            })
-            .collect();
+        let entries: [_; N] = std::array::from_fn(|i| wgpu::BindGroupEntry {
+            binding: i as u32,
+            resource: resources[i].clone(),
+        });
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(label),
             layout,
@@ -1284,9 +1461,15 @@ impl Gpu {
         &self,
         cx: &FrameContext,
         slot: u64,
-        [src, key, tiles, aux, half_key]: [&wgpu::TextureView; 5],
+        inputs: [&wgpu::TextureView; 5],
     ) -> wgpu::BindGroup {
-        self.bind_group(
+        let mut groups = cx.post_groups.borrow_mut();
+        let groups = &mut groups[slot as usize];
+        if let Some(hit) = groups.iter().find(|g| g.inputs.each_ref() == inputs) {
+            return hit.group.clone();
+        }
+        let [src, key, tiles, aux, half_key] = inputs;
+        let group = self.bind_group(
             "post",
             &self.post_layout,
             &[
@@ -1302,58 +1485,18 @@ impl Gpu {
                 wgpu::BindingResource::TextureView(aux),
                 wgpu::BindingResource::TextureView(half_key),
             ],
-        )
-    }
-
-    /// Takes a free frame context of this size from the pool, or makes one. Waits while all
-    /// contexts are in use. The shadow maps get exactly `shadow_size` texels, as on the CPU:
-    /// a context that kept larger maps from an earlier shot would shade the frame with
-    /// another texel size and normal offset than a fresh one. `None` keeps the maps.
-    fn take_context(&self, width: u32, height: u32, shadow_size: Option<u32>) -> FrameContext {
-        let mut pool = lock(&self.contexts);
-        loop {
-            let fits = |c: &FrameContext| c.width == width && c.height == height;
-            // A context with maps of this size first, so that shots do not reallocate them.
-            let found = (pool.free.iter())
-                .position(|c| fits(c) && shadow_size.is_none_or(|s| c.shadow_size == s))
-                .or_else(|| pool.free.iter().position(fits));
-            if let Some(i) = found {
-                let mut context = pool.free.swap_remove(i);
-                drop(pool);
-                if let Some(size) = shadow_size.filter(|&s| s != context.shadow_size) {
-                    context.resize_shadows(&self.device, size);
-                }
-                return context;
-            }
-            if pool.created < CONTEXTS {
-                pool.created += 1;
-                break;
-            }
-            // Drops a free context of another size to make room for a new one.
-            if pool.free.pop().is_some() {
-                break;
-            }
-            pool = self
-                .available
-                .wait(pool)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
-        drop(pool);
-        FrameContext::new(&self.device, width, height, shadow_size.unwrap_or(1024))
-    }
-
-    /// Puts a frame context back into the pool.
-    fn give_back(&self, context: FrameContext) {
-        lock(&self.contexts).free.push(context);
-        self.available.notify_one();
+        );
+        groups.push(PostGroup {
+            inputs: inputs.map(Clone::clone),
+            group: group.clone(),
+        });
+        group
     }
 
     /// Renders the moments (one, or more for motion blur) and returns the pixels.
     pub(crate) fn render(&self, renderer: &Renderer, moments: &[(&Scene, &Camera)]) -> Pixels {
-        let context = self.render_moments(renderer, moments);
-        let pixels = self.finish(&context, renderer);
-        self.give_back(context);
-        pixels
+        let (lease, commands) = self.render_moments(renderer, moments);
+        self.finish(lease.frame(), renderer, commands)
     }
 
     /// Only the linear API needs a staging buffer for the half-float target.
@@ -1368,7 +1511,8 @@ impl Gpu {
         if row * u64::from(renderer.height) > self.device.limits().max_buffer_size {
             return None;
         }
-        let cx = self.render_moments(renderer, &[(scene, camera)]);
+        let (lease, encoder) = self.render_moments(renderer, &[(scene, camera)]);
+        let cx = lease.frame();
         let (width, height) = (cx.width, cx.height);
         let stride = (width * 8).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -1377,11 +1521,8 @@ impl Gpu {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        let submission = self.copy_to_buffer(encoder, cx.result().texture(), &buffer, stride);
-        self.give_back(cx);
+        let submission = self.copy_to_buffer(encoder, cx.result.texture(), &buffer, stride);
+        drop(lease);
         let pixels = read_buffer(&self.device, submission, &buffer, |data| {
             use rayon::prelude::*;
             let mut pixels = vec![Vec4::ZERO; width as usize * height as usize];
@@ -1408,57 +1549,61 @@ impl Gpu {
         moments: &[(&Scene, &Camera)],
         shared: &SharedGpu,
     ) -> fframes_media::ImageData<'static> {
-        let context = self.render_moments(renderer, moments);
-        let (slot, texture, view) = self.take_layer(context.width, context.height);
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        self.post_process(&context, renderer, &mut encoder, &view);
-        wgpu_layer::finish_wgpu_layer(&mut encoder, &texture);
+        let (lease, mut encoder) = self.render_moments(renderer, moments);
+        let context = lease.frame();
+        let (image, view) = self.take_layer(shared, context.width, context.height);
+        self.post_process(context, renderer, &mut encoder, &view);
+        wgpu_layer::finish_wgpu_layer(&mut encoder, view.texture());
         self.submit(encoder.finish());
-        self.give_back(context);
-        let image = wgpu_layer::wgpu_layer(shared, &texture);
-        let mut layers = lock(&self.layers);
-        layers[slot].image = Arc::downgrade(&image.href());
-        layers[slot].reserved = false;
-        drop(layers);
+        drop(lease);
         // Releases the resources of finished submissions. This does not wait for the GPU.
         let _ = self.device.poll(wgpu::PollType::Poll);
         image
     }
 
-    /// A free layer texture of this size, or a new one. A layer is free when its frame is done.
-    fn take_layer(&self, width: u32, height: u32) -> (usize, wgpu::Texture, wgpu::TextureView) {
+    /// The image reserves this texture until Skia has submitted the frame
+    /// or the generator has unwound. It is published only after submission.
+    fn take_layer(
+        &self,
+        shared: &SharedGpu,
+        width: u32,
+        height: u32,
+    ) -> (fframes_media::ImageData<'static>, wgpu::TextureView) {
         let mut layers = lock(&self.layers);
-        if let Some(slot) = layers.iter().position(|l| {
-            !l.reserved
-                && l.image.strong_count() == 0
+        let slot = layers.iter().position(|l| {
+            l.image.strong_count() == 0
                 && l.texture.width() == width
                 && l.texture.height() == height
-        }) {
-            let layer = &mut layers[slot];
-            layer.reserved = true;
-            return (slot, layer.texture.clone(), layer.view.clone());
-        }
-        let texture = self.device.create_texture(&texture_desc(
-            "fframes_three_d layer",
-            width,
-            height,
-            wgpu_layer::WGPU_LAYER_FORMAT,
-            wgpu_layer::WGPU_LAYER_USAGE | wgpu::TextureUsages::RENDER_ATTACHMENT,
-        ));
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        layers.push(LayerTarget {
-            texture: texture.clone(),
-            view: view.clone(),
-            image: Weak::new(),
-            reserved: true,
         });
-        (layers.len() - 1, texture, view)
+        let layer = if let Some(slot) = slot {
+            &mut layers[slot]
+        } else {
+            let texture = self.device.create_texture(&texture_desc(
+                "fframes_three_d layer",
+                width,
+                height,
+                wgpu_layer::WGPU_LAYER_FORMAT,
+                wgpu_layer::WGPU_LAYER_USAGE | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            ));
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            layers.push(LayerTarget {
+                texture,
+                view,
+                image: Weak::new(),
+            });
+            layers.last_mut().unwrap()
+        };
+        let image = wgpu_layer::wgpu_layer(shared, &layer.texture);
+        layer.image = Arc::downgrade(&image.href());
+        (image, layer.view.clone())
     }
 
     /// Renders the moments into a frame context from the pool and averages them.
-    fn render_moments(&self, renderer: &Renderer, moments: &[(&Scene, &Camera)]) -> FrameContext {
+    fn render_moments(
+        &self,
+        renderer: &Renderer,
+        moments: &[(&Scene, &Camera)],
+    ) -> (ContextLease<'_>, wgpu::CommandEncoder) {
         let shadow_size = moments
             .iter()
             .flat_map(|(scene, _)| {
@@ -1470,25 +1615,52 @@ impl Gpu {
                 })
             })
             .max();
-        let mut context = self.take_context(renderer.width, renderer.height, shadow_size);
-        let weight = 1.0 / moments.len().max(1) as f32;
-        for (i, (scene, camera)) in moments.iter().enumerate() {
-            self.render_moment(&mut context, scene, camera, weight, i, moments.len() == 1);
+        let mut lease = ContextLease::acquire(
+            &self.contexts,
+            &self.available,
+            renderer.width,
+            renderer.height,
+            shadow_size,
+        );
+        let context = lease.frame.get_or_insert_with(|| {
+            FrameContext::new(
+                &self.device,
+                renderer.width,
+                renderer.height,
+                shadow_size.unwrap_or(1),
+            )
+        });
+        // A larger shadow map from another shot would change the texel
+        // size and normal offset. Use exactly the requested resolution.
+        if let Some(size) = shadow_size.filter(|&s| s != context.shadow_size) {
+            context.resize_shadows(&self.device, size);
         }
-        context
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        for (i, (scene, camera)) in moments.iter().enumerate() {
+            // Consecutive moments overwrite the same uniforms. Post-processing
+            // uses separate slots and can share the last moment's submission.
+            if i > 0 {
+                self.submit(encoder.finish());
+                encoder = self
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            }
+            self.render_moment(&mut encoder, context, scene, camera, i, moments.len());
+        }
+        (lease, encoder)
     }
 
-    /// Renders the moment with index `moment` and adds it with `weight` to the average of
-    /// the frame. Moment 0 starts a new average. `single` tells that the moment is the
-    /// whole frame.
+    /// Records a moment and its share of the average. Moment 0 starts a new frame.
     fn render_moment(
         &self,
+        encoder: &mut wgpu::CommandEncoder,
         cx: &mut FrameContext,
         scene: &Scene,
         camera: &Camera,
-        weight: f32,
         moment: usize,
-        single: bool,
+        count: usize,
     ) {
         let (width, height) = (cx.width, cx.height);
         let worlds = scene.world_matrices();
@@ -1502,7 +1674,7 @@ impl Gpu {
             hemisphere: None,
             shadow_casters: Vec::new(),
         };
-        let mut items: Vec<DrawItem> = Vec::new();
+        let mut items = Vec::with_capacity(scene.len());
         let mut streamed: Vec<Vertex> = Vec::new();
         let mut instances = vec![InstanceData::new(Mat4::IDENTITY, Vec4::ONE)];
         let mut additive: Vec<ParticleInstance> = Vec::new();
@@ -1618,14 +1790,19 @@ impl Gpu {
             "instances",
             bytemuck::cast_slice(&instances),
         );
-        let mut draws = vec![0u8; items.len().max(1) * DRAW_STRIDE as usize];
+        let mut draws = vec![0u8; items.len() * DRAW_STRIDE as usize];
         for (chunk, item) in draws.chunks_mut(DRAW_STRIDE as usize).zip(&items) {
             chunk[..size_of::<DrawUniform>()].copy_from_slice(bytemuck::bytes_of(&item.uniform));
         }
         self.write_growing(&mut cx.draw_buffer, "draws", &draws);
         let additive_count = additive.len() as u32;
-        let particles = [additive, normal].concat();
-        let normal_count = particles.len() as u32 - additive_count;
+        let normal_count = normal.len() as u32;
+        let particles = if additive.is_empty() {
+            normal
+        } else {
+            additive.extend(normal);
+            additive
+        };
         self.write_growing(
             &mut cx.particle_buffer,
             "particles",
@@ -1672,7 +1849,7 @@ impl Gpu {
             .filter(|_| items.iter().any(|it| it.material.reflection > 0.0));
         if let Some(reflector) = reflector {
             let size = |pixels: u32| (pixels as f32 * reflector.scale).ceil().max(1.0) as u32;
-            cx.prepare_reflection(&self.device, size(width), size(height));
+            cx.prepare_reflection(self, size(width), size(height));
         }
         let reflection = reflector.and(cx.reflection.as_ref());
         frame.counts = [
@@ -1722,18 +1899,27 @@ impl Gpu {
                 ],
             )
         };
-        let draw_groups: Vec<wgpu::BindGroup> = items
+        // Only the texture bindings differ between meshes. The material and
+        // transforms are already in the draw buffer at each item's offset.
+        let mut untextured = None;
+        let draw_groups: Vec<wgpu::BindGroup> = order
             .iter()
-            .map(|item| self.draw_group(cx, item.material))
+            .map(|&slot| {
+                let item = &items[slot];
+                if item.variant.textured || item.variant.normal_map {
+                    self.draw_group(cx, item.material)
+                } else {
+                    untextured
+                        .get_or_insert_with(|| self.draw_group(cx, &Material::default()))
+                        .clone()
+                }
+            })
             .collect();
         let draw_meshes = |pass: &mut wgpu::RenderPass<'_>, reflection_pass: bool| {
             self.draw_items(pass, &items, &order, &draw_groups, cx, reflection_pass);
         };
 
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        self.draw_shadow_maps(&mut encoder, cx, &items, &shadows);
+        self.draw_shadow_maps(encoder, cx, &items, &shadows);
 
         let clear = match &scene.background {
             Background::Color(c) => wgpu::Color {
@@ -1779,10 +1965,20 @@ impl Gpu {
             }
             draw_meshes(&mut pass, true);
             drop(pass);
-            self.blur_reflection(&mut encoder, cx, targets);
+            self.blur_reflection(encoder, cx, targets);
         }
 
         // The geometry pass.
+        let focus = camera
+            .focus
+            .filter(|f| camera.ortho_height.is_none() && f.blur > 0.0)
+            .map(|f| {
+                (
+                    f,
+                    cx.dof
+                        .get_or_init(|| DofTargets::new(&self.device, width, height)),
+                )
+            });
         let group = frame_group(
             &cx.frame_buffer,
             reflection.map_or(&self.black_hdr, |r| &r.view),
@@ -1799,7 +1995,7 @@ impl Gpu {
                     )),
                     Some(color_attachment(
                         &cx.msaa_key,
-                        Some(&cx.key),
+                        focus.map(|(_, dof)| &dof.key),
                         wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                         wgpu::StoreOp::Discard,
                     )),
@@ -1831,42 +2027,43 @@ impl Gpu {
         }
 
         // The depth of field, then the share of the moment in the average.
-        let focus = camera
-            .focus
-            .filter(|f| camera.ortho_height.is_none() && f.blur > 0.0);
+        if focus.is_none() && count == 1 {
+            cx.result = cx.hdr.clone();
+            return;
+        }
         let mut post = PostUniform {
-            encode: [0.0, 0.0, 0.0, weight],
+            encode: [0.0, 0.0, 0.0, 1.0 / count as f32],
             ..Default::default()
         };
-        if let Some(f) = focus {
+        if let Some((f, _)) = focus {
             let blur = f.blur * height as f32 / 1080.0;
             post.dof = [f.distance, blur, (blur * 1.6).min(40.0), DOF_TILE as f32];
         }
         self.queue
             .write_buffer(&cx.post_buffer, 0, bytemuck::bytes_of(&post));
-        let (source, result) = if focus.is_some() {
-            self.depth_of_field(&mut encoder, cx);
-            (&cx.dof, Accumulated::Dof)
+        let source = if let Some((_, dof)) = focus {
+            self.depth_of_field(encoder, cx, dof);
+            &dof.output
         } else {
-            (&cx.hdr, Accumulated::Hdr)
+            &cx.hdr
         };
-        if single {
+        if count == 1 {
             // One moment is the average already.
-            cx.result = result;
+            cx.result = source.clone();
         } else {
+            let accum = cx
+                .accum
+                .get_or_init(|| sampled(&self.device, "accumulation", HDR, width, height));
             let black = &self.black_hdr;
-            let group = self.post_group(cx, 0, [source, &cx.key, &cx.tiles, black, black]);
-            let clear = (moment == 0).then_some(wgpu::Color::TRANSPARENT);
-            fullscreen(
-                &mut encoder,
-                &self.post.accumulate,
-                &[&group],
-                &[&cx.accum],
-                clear,
-            );
-            cx.result = Accumulated::Accum;
+            let group = self.post_group(cx, 0, [source, black, black, black, black]);
+            let load = if moment == 0 {
+                CLEAR
+            } else {
+                wgpu::LoadOp::Load
+            };
+            fullscreen(encoder, &self.post.accumulate, &group, [accum], load);
+            cx.result = accum.clone();
         }
-        self.submit(encoder.finish());
     }
 
     /// Writes the fog, the environment and the background of the scene into the frame
@@ -1934,6 +2131,9 @@ impl Gpu {
         items: &[DrawItem],
         shadows: &[Option<GpuShadow>],
     ) {
+        if shadows.iter().all(Option::is_none) {
+            return;
+        }
         let matrix = size_of::<[f32; 16]>();
         let draw_group = self.bind_group(
             "shadow draws",
@@ -1964,8 +2164,9 @@ impl Gpu {
             });
             pass.set_pipeline(&self.shadow_pipeline);
             pass.set_bind_group(0, &pass_group, &[]);
+            pass.set_vertex_buffer(1, cx.instance_buffer.slice(..));
             for (slot, item) in items.iter().enumerate() {
-                if item.cast_shadow && !item.batched {
+                if item.cast_shadow {
                     pass.set_bind_group(1, &draw_group, &[(slot as u64 * DRAW_STRIDE) as u32]);
                     item.draw(&mut pass, cx);
                 }
@@ -1983,57 +2184,46 @@ impl Gpu {
     ) {
         let black = &self.black_hdr;
         for level in 1..targets.levels as usize {
-            let source_width = (targets.width >> (level - 1)).max(1);
-            let source_height = (targets.height >> (level - 1)).max(1);
             let slot = REFLECTION_SLOT + level as u64;
-            let uniform = PostUniform {
-                texel: [
-                    1.0 / source_width as f32,
-                    1.0 / source_height as f32,
-                    0.0,
-                    0.0,
-                ],
-                ..Default::default()
-            };
-            self.queue.write_buffer(
-                &cx.post_buffer,
-                slot * UNIFORM_ALIGNMENT,
-                bytemuck::bytes_of(&uniform),
-            );
             let source = &targets.level_views[level - 1];
             let group = self.post_group(cx, slot, [source, black, black, black, black]);
             fullscreen(
                 encoder,
                 &self.post.down_rgba,
-                &[&group],
-                &[&targets.level_views[level]],
-                Some(wgpu::Color::TRANSPARENT),
+                &group,
+                [&targets.level_views[level]],
+                CLEAR,
             );
         }
     }
 
     /// The depth of field of the HDR frame into `cx.dof`.
-    fn depth_of_field(&self, encoder: &mut wgpu::CommandEncoder, cx: &FrameContext) {
+    fn depth_of_field(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        cx: &FrameContext,
+        dof: &DofTargets,
+    ) {
         let black = &self.black_hdr;
         // The tile and half passes write the textures that the later passes read. So they
         // bind placeholders for them.
-        let group = self.post_group(cx, 0, [&cx.hdr, &cx.key, black, black, black]);
-        fullscreen(encoder, &self.post.tile, &[&group], &[&cx.tiles], None);
+        let group = self.post_group(cx, 0, [&cx.hdr, &dof.key, black, black, black]);
+        fullscreen(encoder, &self.post.tile, &group, [&dof.tiles], CLEAR);
         fullscreen(
             encoder,
             &self.post.half,
-            &[&group],
-            &[&cx.half_hdr, &cx.half_key],
-            None,
+            &group,
+            [&dof.half_hdr, &dof.half_key],
+            CLEAR,
         );
-        let group = self.post_group(cx, 0, [&cx.hdr, &cx.key, &cx.tiles, black, black]);
-        fullscreen(encoder, &self.post.near, &[&group], &[&cx.near], None);
+        let group = self.post_group(cx, 0, [&cx.hdr, &dof.key, &dof.tiles, black, black]);
+        fullscreen(encoder, &self.post.near, &group, [&dof.near], CLEAR);
         let group = self.post_group(
             cx,
             0,
-            [&cx.hdr, &cx.key, &cx.near, &cx.half_hdr, &cx.half_key],
+            [&cx.hdr, &dof.key, &dof.near, &dof.half_hdr, &dof.half_key],
         );
-        fullscreen(encoder, &self.post.dof, &[&group], &[&cx.dof], None);
+        fullscreen(encoder, &self.post.dof, &group, [&dof.output], CLEAR);
     }
 
     /// Draws the meshes in `order`. The reflection pass skips the reflectors and culls the
@@ -2047,7 +2237,9 @@ impl Gpu {
         cx: &FrameContext,
         reflection_pass: bool,
     ) {
-        for &slot in order {
+        pass.set_vertex_buffer(1, cx.instance_buffer.slice(..));
+        let mut previous = None;
+        for (&slot, group) in order.iter().zip(draw_groups) {
             let item = &items[slot];
             let m = item.material;
             if reflection_pass && m.reflection > 0.0 {
@@ -2060,14 +2252,18 @@ impl Gpu {
             } else {
                 Blend::Normal
             };
-            pass.set_pipeline(&self.pipeline(PipelineKey {
+            let key = PipelineKey {
                 cull: cull_face(m.side, item.mirrored != reflection_pass),
                 blend,
                 depth_write: blend == Blend::Opaque || (blend == Blend::Normal && m.depth_write),
                 variant: item.variant,
                 reflection_pass,
-            }));
-            pass.set_bind_group(1, &draw_groups[slot], &[(slot as u64 * DRAW_STRIDE) as u32]);
+            };
+            if previous != Some(key) {
+                pass.set_pipeline(&self.pipeline(key));
+                previous = Some(key);
+            }
+            pass.set_bind_group(1, group, &[(slot as u64 * DRAW_STRIDE) as u32]);
             item.draw(pass, cx);
         }
     }
@@ -2084,22 +2280,28 @@ impl Gpu {
         let bloom = renderer.bloom.filter(|b| b.strength > 0.0);
         let black = &self.black_hdr;
         let texel = |width: u32, height: u32| [1.0 / width as f32, 1.0 / height as f32, 0.0, 0.0];
-        // The uniforms of the passes, from slot 1 of the post buffer.
-        let mut slots: Vec<PostUniform> = Vec::new();
+        // A down and an up pass per bloom level, including bright and encode.
+        // Fill the aligned GPU layout directly, starting at slot 1.
+        const STRIDE: usize = UNIFORM_ALIGNMENT as usize;
+        let mut data = [0u8; 2 * BLOOM_LEVELS * STRIDE];
+        let mut slots = 0;
         let mut pass = |uniform: PostUniform,
                         pipeline: &wgpu::RenderPipeline,
                         source: &wgpu::TextureView,
                         aux: &wgpu::TextureView,
-                        output: &wgpu::TextureView| {
-            slots.push(uniform);
-            let group = self.post_group(
-                cx,
-                slots.len() as u64,
-                [source, &cx.key, &cx.tiles, aux, black],
-            );
-            fullscreen(encoder, pipeline, &[&group], &[output], None);
+                        output: &wgpu::TextureView,
+                        load| {
+            let offset = slots * STRIDE;
+            data[offset..offset + size_of::<PostUniform>()]
+                .copy_from_slice(bytemuck::bytes_of(&uniform));
+            slots += 1;
+            let group = self.post_group(cx, slots as u64, [source, black, black, aux, black]);
+            fullscreen(encoder, pipeline, &group, [output], load);
         };
-        if let Some(b) = bloom {
+        let glow = if let Some(b) = bloom {
+            let levels = cx
+                .bloom
+                .get_or_init(|| bloom_targets(&self.device, cx.width, cx.height));
             let threshold = b.threshold.max(0.0);
             pass(
                 PostUniform {
@@ -2108,12 +2310,13 @@ impl Gpu {
                     ..Default::default()
                 },
                 &self.post.bright,
-                cx.result(),
+                &cx.result,
                 black,
-                &cx.bloom[0].0,
+                &levels[0].0,
+                CLEAR,
             );
-            for i in 1..cx.bloom.len() {
-                let (source, width, height) = &cx.bloom[i - 1];
+            for i in 1..levels.len() {
+                let (source, width, height) = &levels[i - 1];
                 pass(
                     PostUniform {
                         texel: texel(*width, *height),
@@ -2122,12 +2325,13 @@ impl Gpu {
                     &self.post.down,
                     source,
                     black,
-                    &cx.bloom[i].0,
+                    &levels[i].0,
+                    CLEAR,
                 );
             }
             let factors: [f32; BLOOM_LEVELS] = [1.0, 0.8, 0.6, 0.4, 0.2, 0.1];
-            for i in (0..cx.bloom.len() - 1).rev() {
-                let (source, width, height) = &cx.bloom[i + 1];
+            for i in (0..levels.len() - 1).rev() {
+                let (source, width, height) = &levels[i + 1];
                 let f = factors[i + 1];
                 pass(
                     PostUniform {
@@ -2138,10 +2342,14 @@ impl Gpu {
                     &self.post.up,
                     source,
                     black,
-                    &cx.bloom[i].0,
+                    &levels[i].0,
+                    wgpu::LoadOp::Load,
                 );
             }
-        }
+            &levels[0].0
+        } else {
+            black
+        };
         let tone = match renderer.tone_mapping {
             ToneMapping::Linear => 0.0,
             ToneMapping::Aces => 1.0,
@@ -2154,38 +2362,36 @@ impl Gpu {
                 ..Default::default()
             },
             &self.post.encode,
-            cx.result(),
-            if bloom.is_some() {
-                &cx.bloom[0].0
-            } else {
-                black
-            },
+            &cx.result,
+            glow,
             target,
+            CLEAR,
         );
 
-        let stride = UNIFORM_ALIGNMENT as usize;
-        let mut data = vec![0u8; slots.len() * stride];
-        for (chunk, uniform) in data.chunks_mut(stride).zip(&slots) {
-            chunk[..size_of::<PostUniform>()].copy_from_slice(bytemuck::bytes_of(uniform));
-        }
         self.queue
-            .write_buffer(&cx.post_buffer, UNIFORM_ALIGNMENT, &data);
+            .write_buffer(&cx.post_buffer, UNIFORM_ALIGNMENT, &data[..slots * STRIDE]);
     }
 
     /// Post processes the frame into the output texture of the context and reads it back.
-    fn finish(&self, cx: &FrameContext, renderer: &Renderer) -> Pixels {
+    fn finish(
+        &self,
+        cx: &FrameContext,
+        renderer: &Renderer,
+        mut encoder: wgpu::CommandEncoder,
+    ) -> Pixels {
         let (width, height) = (cx.width, cx.height);
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        self.post_process(cx, renderer, &mut encoder, &cx.output_view);
-        let submission = self.copy_to_buffer(encoder, &cx.output, &cx.readback, cx.padded_row);
+        let target = cx
+            .readback
+            .get_or_init(|| Readback::new(&self.device, width, height));
+        self.post_process(cx, renderer, &mut encoder, &target.view);
+        let submission =
+            self.copy_to_buffer(encoder, &target.texture, &target.buffer, target.padded_row);
         let row = (width * 4) as usize;
         let mut rgba = vec![0u8; row * height as usize];
-        read_buffer(&self.device, submission, &cx.readback, |data| {
+        read_buffer(&self.device, submission, &target.buffer, |data| {
             for (dst, src) in rgba
                 .chunks_exact_mut(row)
-                .zip(data.chunks(cx.padded_row as usize))
+                .zip(data.chunks(target.padded_row as usize))
             {
                 dst.copy_from_slice(&src[..row]);
             }
@@ -2345,29 +2551,27 @@ fn depth_attachment(
     }
 }
 
-/// Draws one triangle that covers `targets`. With `clear` the pass clears the targets first,
-/// otherwise it draws over them.
-fn fullscreen(
+/// Discard the previous image on a full overwrite. On a tile-based GPU,
+/// loading it would read the entire attachment from memory before drawing.
+const CLEAR: wgpu::LoadOp<wgpu::Color> = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+
+/// Only additive passes load the previous image.
+fn fullscreen<const N: usize>(
     encoder: &mut wgpu::CommandEncoder,
     pipeline: &wgpu::RenderPipeline,
-    groups: &[&wgpu::BindGroup],
-    targets: &[&wgpu::TextureView],
-    clear: Option<wgpu::Color>,
+    group: &wgpu::BindGroup,
+    targets: [&wgpu::TextureView; N],
+    load: wgpu::LoadOp<wgpu::Color>,
 ) {
-    let load = clear.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear);
-    let attachments: Vec<_> = targets
-        .iter()
-        .map(|view| Some(color_attachment(view, None, load, wgpu::StoreOp::Store)))
-        .collect();
+    let attachments =
+        targets.map(|view| Some(color_attachment(view, None, load, wgpu::StoreOp::Store)));
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("post"),
         color_attachments: &attachments,
         ..Default::default()
     });
     pass.set_pipeline(pipeline);
-    for (index, group) in groups.iter().enumerate() {
-        pass.set_bind_group(index as u32, *group, &[]);
-    }
+    pass.set_bind_group(0, group, &[]);
     pass.draw(0..3, 0..1);
 }
 
@@ -2381,21 +2585,22 @@ fn cull_face(side: Side, mirrored: bool) -> Option<wgpu::Face> {
 }
 
 /// The interleaved vertices of a geometry. `deformed` replaces the positions and normals.
-fn vertices_of(g: &Geometry, deformed: Option<(&[Vec3], &[Vec3])>) -> Vec<Vertex> {
-    (0..g.positions.len())
-        .map(|i| {
-            let (p, n) = match deformed {
-                Some((positions, normals)) => (positions[i], normals[i]),
-                None => (g.positions[i], g.normals.get(i).copied().unwrap_or(Vec3::Y)),
-            };
-            Vertex {
-                position: p.to_array(),
-                normal: n.to_array(),
-                uv: g.uvs.get(i).copied().unwrap_or_default().to_array(),
-                color: g.colors.get(i).copied().unwrap_or(Vec4::ONE).to_array(),
-            }
-        })
-        .collect()
+fn vertices_of(
+    g: &Geometry,
+    deformed: Option<(&[Vec3], &[Vec3])>,
+) -> impl ExactSizeIterator<Item = Vertex> {
+    (0..g.positions.len()).map(move |i| {
+        let (p, n) = match deformed {
+            Some((positions, normals)) => (positions[i], normals[i]),
+            None => (g.positions[i], g.normals.get(i).copied().unwrap_or(Vec3::Y)),
+        };
+        Vertex {
+            position: p.to_array(),
+            normal: n.to_array(),
+            uv: g.uvs.get(i).copied().unwrap_or_default().to_array(),
+            color: g.colors.get(i).copied().unwrap_or(Vec4::ONE).to_array(),
+        }
+    })
 }
 
 fn draw_uniform(mesh: &Mesh, model: Mat4, normal_matrix: Mat4) -> DrawUniform {
@@ -2531,6 +2736,9 @@ fn fit_shadows(lights: &Lights, items: &[DrawItem], map_size: u32) -> Vec<Option
 /// to the position of its first mesh, so that the vertices keep their precision far from the
 /// origin. Returns the indices of the batches.
 fn batch(items: &mut Vec<DrawItem>, streamed: &mut Vec<Vertex>) -> Vec<u32> {
+    if items.len() < 2 {
+        return Vec::new();
+    }
     let texture_id = |t: &Option<Arc<Texture>>| t.as_ref().map_or(0, |t| Arc::as_ptr(t) as usize);
     let mut groups: HashMap<BatchKey, Vec<usize>> = HashMap::new();
     for (i, item) in items.iter().enumerate() {
@@ -2542,19 +2750,18 @@ fn batch(items: &mut Vec<DrawItem>, streamed: &mut Vec<Vertex>) -> Vec<u32> {
             continue;
         }
         // The draw uniform without the matrices, and the textures, which it does not hold.
-        let mut look =
-            bytemuck::bytes_of(&item.uniform)[std::mem::offset_of!(DrawUniform, color)..].to_vec();
-        for texture in [
+        let look = &bytemuck::bytes_of(&item.uniform)[std::mem::offset_of!(DrawUniform, color)..];
+        let textures = [
             &item.material.map,
             &item.material.emissive_map,
             &item.material.metal_rough_map,
             &item.material.normal_map,
             &item.material.ao_map,
-        ] {
-            look.extend_from_slice(&texture_id(texture).to_ne_bytes());
-        }
+        ]
+        .map(texture_id);
         let key = (
             look,
+            textures,
             item.variant,
             item.material.side as u8,
             item.mirrored,
@@ -2563,10 +2770,19 @@ fn batch(items: &mut Vec<DrawItem>, streamed: &mut Vec<Vertex>) -> Vec<u32> {
         groups.entry(key).or_default().push(i);
     }
     let mut groups: Vec<Vec<usize>> = groups.into_values().filter(|g| g.len() > 1).collect();
+    if groups.is_empty() {
+        return Vec::new();
+    }
     // The order of a HashMap changes from run to run. The sort keeps the draw order the same.
     groups.sort_by_key(|g| g[0]);
 
-    let mut indices: Vec<u32> = Vec::new();
+    let (mut vertex_count, mut index_count) = (0, 0);
+    for &i in groups.iter().flatten() {
+        vertex_count += items[i].geometry.positions.len();
+        index_count += items[i].index_count as usize;
+    }
+    streamed.reserve(vertex_count);
+    let mut indices = Vec::with_capacity(index_count);
     for members in groups {
         let vertex_offset = (streamed.len() * size_of::<Vertex>()) as u64;
         let index_start = indices.len();
@@ -2582,13 +2798,13 @@ fn batch(items: &mut Vec<DrawItem>, streamed: &mut Vec<Vertex>) -> Vec<u32> {
             let model = Mat4::from_cols_array(&item.uniform.model);
             let normal_matrix = Mat4::from_cols_array(&item.uniform.normal_matrix);
             let (linear, offset) = (Mat3::from_mat4(model), model.w_axis.truncate() - origin);
-            let positions: Vec<Vec3> = g.positions.iter().map(|p| linear * *p + offset).collect();
-            let normals: Vec<Vec3> = (0..g.positions.len())
-                .map(|k| {
-                    normal_matrix.transform_vector3(g.normals.get(k).copied().unwrap_or(Vec3::Y))
-                })
-                .collect();
-            streamed.extend(vertices_of(g, Some((&positions, &normals))));
+            streamed.extend(vertices_of(g, None).map(|mut v| {
+                v.position = (linear * Vec3::from_array(v.position) + offset).to_array();
+                v.normal = normal_matrix
+                    .transform_vector3(Vec3::from_array(v.normal))
+                    .to_array();
+                v
+            }));
             indices.extend(
                 g.indices
                     .iter()
@@ -2625,6 +2841,9 @@ fn batch(items: &mut Vec<DrawItem>, streamed: &mut Vec<Vertex>) -> Vec<u32> {
         };
         items.push(batch);
     }
+    // The merged items carry the union of the bounds and cast the same
+    // shadows. Upload uniforms only for the draws that will reach the GPU.
+    items.retain(|item| !item.batched);
     indices
 }
 
@@ -2632,7 +2851,7 @@ fn batch(items: &mut Vec<DrawItem>, streamed: &mut Vec<Vertex>) -> Vec<u32> {
 /// and front to back within a group, because every pipeline switch stalls the GPU. The
 /// blended items follow from back to front.
 fn draw_order(items: &[DrawItem]) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..items.len()).filter(|&i| !items[i].batched).collect();
+    let mut order: Vec<usize> = (0..items.len()).collect();
     order.sort_by(|&a, &b| {
         let (ia, ib) = (&items[a], &items[b]);
         match (ia.material.is_blended(), ib.material.is_blended()) {
@@ -2646,6 +2865,85 @@ fn draw_order(items: &[DrawItem]) -> Vec<usize> {
         }
     });
     order
+}
+
+/// A target read by a later pass.
+fn sampled(
+    device: &wgpu::Device,
+    label: &str,
+    format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+) -> wgpu::TextureView {
+    let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+    if format == HDR {
+        // `render_linear` reads the finished HDR frame back
+        usage |= wgpu::TextureUsages::COPY_SRC;
+    }
+    device
+        .create_texture(&texture_desc(
+            label,
+            width.max(1),
+            height.max(1),
+            format,
+            usage,
+        ))
+        .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+fn bloom_targets(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+) -> Vec<(wgpu::TextureView, u32, u32)> {
+    let mut bloom = Vec::new();
+    let (mut w, mut h) = ((width / 2).max(1), (height / 2).max(1));
+    bloom.push((sampled(device, "bloom", HDR, w, h), w, h));
+    while bloom.len() < BLOOM_LEVELS && w > 8 && h > 8 {
+        w = (w / 2).max(1);
+        h = (h / 2).max(1);
+        bloom.push((sampled(device, "bloom", HDR, w, h), w, h));
+    }
+    bloom
+}
+
+impl DofTargets {
+    fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
+        let (tiles_w, tiles_h) = (width.div_ceil(DOF_TILE), height.div_ceil(DOF_TILE));
+        let (half_w, half_h) = (width.div_ceil(2), height.div_ceil(2));
+        Self {
+            key: sampled(device, "key", KEY, width, height),
+            tiles: sampled(device, "dof tiles", KEY, tiles_w, tiles_h),
+            near: sampled(device, "dof near", KEY, tiles_w, tiles_h),
+            half_hdr: sampled(device, "half", HDR, half_w, half_h),
+            half_key: sampled(device, "half key", KEY, half_w, half_h),
+            output: sampled(device, "dof", HDR, width, height),
+        }
+    }
+}
+
+impl Readback {
+    fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
+        let output = device.create_texture(&texture_desc(
+            "output",
+            width,
+            height,
+            OUTPUT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        ));
+        let padded_row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        Self {
+            view: output.create_view(&wgpu::TextureViewDescriptor::default()),
+            texture: output,
+            buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("readback"),
+                size: u64::from(padded_row) * u64::from(height),
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            padded_row,
+        }
+    }
 }
 
 impl FrameContext {
@@ -2663,29 +2961,10 @@ impl FrameContext {
                     width.max(1),
                     height.max(1),
                     format,
-                    wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
                 )
             })
-        };
-        let sampled = |label: &str, format: wgpu::TextureFormat, w: u32, h: u32| {
-            view(&texture_desc(
-                label,
-                w.max(1),
-                h.max(1),
-                format,
-                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            ))
-        };
-        let color_target = |label: &str| {
-            view(&texture_desc(
-                label,
-                width,
-                height,
-                HDR,
-                wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_SRC,
-            ))
         };
         let buffer = |label: &str, size: u64, usage: wgpu::BufferUsages| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -2696,24 +2975,7 @@ impl FrameContext {
             })
         };
 
-        let mut bloom = Vec::new();
-        let (mut w, mut h) = ((width / 2).max(1), (height / 2).max(1));
-        bloom.push((sampled("bloom", HDR, w, h), w, h));
-        while bloom.len() < BLOOM_LEVELS && w > 8 && h > 8 {
-            w = (w / 2).max(1);
-            h = (h / 2).max(1);
-            bloom.push((sampled("bloom", HDR, w, h), w, h));
-        }
-        let output = device.create_texture(&texture_desc(
-            "output",
-            width,
-            height,
-            OUTPUT,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        ));
-        let padded_row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let (tiles_w, tiles_h) = (width.div_ceil(DOF_TILE), height.div_ceil(DOF_TILE));
-        let (half_w, half_h) = (width.div_ceil(2), height.div_ceil(2));
+        let hdr = sampled(device, "hdr", HDR, width, height);
         let (shadow_array, shadow_layers) = shadow_targets(device, shadow_size);
         let uniform = wgpu::BufferUsages::UNIFORM;
         FrameContext {
@@ -2722,28 +2984,15 @@ impl FrameContext {
             msaa_color: multisampled("msaa color", HDR),
             msaa_key: multisampled("msaa key", KEY),
             depth: multisampled("depth", DEPTH),
-            hdr: color_target("hdr"),
-            key: sampled("key", KEY, width, height),
-            tiles: sampled("dof tiles", KEY, tiles_w, tiles_h),
-            near: sampled("dof near", KEY, tiles_w, tiles_h),
-            half_hdr: sampled("half", HDR, half_w, half_h),
-            half_key: sampled("half key", KEY, half_w, half_h),
-            dof: color_target("dof"),
-            accum: color_target("accumulation"),
-            bloom,
-            output_view: output.create_view(&wgpu::TextureViewDescriptor::default()),
-            output,
-            readback: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("readback"),
-                size: u64::from(padded_row) * u64::from(height),
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
-            padded_row,
+            result: hdr.clone(),
+            hdr,
+            dof: OnceCell::new(),
+            accum: OnceCell::new(),
+            bloom: OnceCell::new(),
+            readback: OnceCell::new(),
             shadow_size,
             shadow_array,
             shadow_layers,
-            result: Accumulated::Accum,
             reflection: None,
             frame_buffer: buffer("frame", size_of::<FrameUniform>() as u64, uniform),
             shadow_pass_buffer: buffer(
@@ -2752,6 +3001,7 @@ impl FrameContext {
                 uniform,
             ),
             post_buffer: buffer("post", UNIFORM_ALIGNMENT * POST_SLOTS, uniform),
+            post_groups: RefCell::default(),
             draw_buffer: buffer("draws", DRAW_STRIDE * 256, uniform),
             stream_buffer: buffer("streamed vertices", 1 << 20, wgpu::BufferUsages::VERTEX),
             instance_buffer: buffer("instances", 1 << 16, wgpu::BufferUsages::VERTEX),
@@ -2761,22 +3011,33 @@ impl FrameContext {
     }
 
     /// Makes the reflection targets at this size, unless they exist already.
-    fn prepare_reflection(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+    fn prepare_reflection(&mut self, gpu: &Gpu, width: u32, height: u32) {
         if self
             .reflection
             .as_ref()
             .is_none_or(|r| r.width != width || r.height != height)
         {
-            self.reflection = Some(ReflectionTargets::new(device, width, height));
-        }
-    }
-
-    /// The finished HDR frame, see [`Accumulated`].
-    fn result(&self) -> &wgpu::TextureView {
-        match self.result {
-            Accumulated::Accum => &self.accum,
-            Accumulated::Hdr => &self.hdr,
-            Accumulated::Dof => &self.dof,
+            // These are the only post-process inputs that change size
+            // independently of the context.
+            for groups in &mut self.post_groups.get_mut()[REFLECTION_SLOT as usize..] {
+                groups.clear();
+            }
+            let targets = ReflectionTargets::new(&gpu.device, width, height);
+            // Each blur level always samples the same size until the reflector
+            // is resized. These uniform slots are reserved for the reflection.
+            for level in 1..targets.levels {
+                let texel = |pixels: u32| 1.0 / (pixels >> (level - 1)).max(1) as f32;
+                let uniform = PostUniform {
+                    texel: [texel(width), texel(height), 0.0, 0.0],
+                    ..Default::default()
+                };
+                gpu.queue.write_buffer(
+                    &self.post_buffer,
+                    (REFLECTION_SLOT + u64::from(level)) * UNIFORM_ALIGNMENT,
+                    bytemuck::bytes_of(&uniform),
+                );
+            }
+            self.reflection = Some(targets);
         }
     }
 
@@ -2830,7 +3091,8 @@ impl ReflectionTargets {
                     width,
                     height,
                     format,
-                    wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
                 ))
                 .create_view(&wgpu::TextureViewDescriptor::default())
         };
