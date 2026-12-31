@@ -312,7 +312,7 @@ pub(crate) fn deformed(mesh: &Mesh, m: &Mat4, worlds: &[Mat4]) -> Option<(Vec<Ve
                 }
             }
             pos[i] = skin_m.transform_point3(pos[i]);
-            nrm[i] = (Mat3::from_mat4(skin_m) * nrm[i]).normalize_or(Vec3::Y);
+            nrm[i] = skinned_normal(Mat3::from_mat4(skin_m), nrm[i]);
         }
     } else {
         let normal_matrix = Mat3::from_mat4(*m).inverse().transpose();
@@ -322,6 +322,21 @@ pub(crate) fn deformed(mesh: &Mesh, m: &Mat4, worlds: &[Mat4]) -> Option<(Vec<Ve
         }
     }
     Some((pos, nrm))
+}
+
+fn skinned_normal(linear: Mat3, normal: Vec3) -> Vec3 {
+    // The cofactor matrix is det(M) * inverse(transpose(M)). Use the blended
+    // joint matrix and keep only the determinant's sign before normalizing.
+    // This also works when one axis collapses but the surface still has area.
+    let (x, y, z) = (linear.x_axis, linear.y_axis, linear.z_axis);
+    let cofactors = Mat3::from_cols(y.cross(z), z.cross(x), x.cross(y));
+    let mut transformed = cofactors * normal;
+    if x.dot(cofactors.x_axis) < 0.0 {
+        transformed = -transformed;
+    }
+    transformed
+        .try_normalize()
+        .unwrap_or_else(|| (linear * normal).normalize_or(Vec3::Y))
 }
 
 /// Pixel bounds, half open: `x0..x1` and `y0..y1`.
