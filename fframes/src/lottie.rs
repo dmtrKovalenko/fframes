@@ -5,7 +5,8 @@
 //! and the editor draw it as vector graphics.
 //!
 //! velato does not support text layers, image layers, time remapping, blend modes, effects or
-//! expressions. Those parts of a file are not drawn.
+//! expressions. Those parts of a file are not drawn. The position of a shape group with separate
+//! X and Y tracks must be static.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -31,6 +32,7 @@ impl Lottie {
         let mut json: serde_json::Value =
             serde_json::from_slice(json.as_ref()).map_err(LottieError::from)?;
         upgrade_old_format(&mut json);
+        join_group_positions(&mut json)?;
         Ok(Self {
             composition: velato::Composition::from_json(json)?,
         })
@@ -454,6 +456,38 @@ fn upgrade_old_format(value: &mut serde_json::Value) {
         Value::Array(values) => values.iter_mut().for_each(upgrade_old_format),
         _ => {}
     }
+}
+
+/// velato panics on a shape group whose position has separate X and Y values. This joins static
+/// values into one position. Animated ones have no equivalent and give an error.
+fn join_group_positions(node: &mut serde_json::Value) -> Result<(), serde_json::Error> {
+    use serde::de::Error as _;
+    use serde_json::{Error, Value, json};
+
+    for key in ["assets", "layers", "shapes", "it"] {
+        let Some(children) = node.get_mut(key).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for child in children {
+            // velato does not read the shapes of a hidden layer.
+            if key == "layers" && child["hd"] == true {
+                continue;
+            }
+            let position = &child["p"];
+            if child["ty"] == "tr" && position["x"].is_object() && position["y"].is_object() {
+                let (Some(x), Some(y)) = (position["x"]["k"].as_f64(), position["y"]["k"].as_f64())
+                else {
+                    return Err(Error::custom(
+                        "animated separate X and Y positions of a shape group are not supported, \
+                         export them as one position",
+                    ));
+                };
+                child["p"] = json!({ "a": 0, "k": [x, y] });
+            }
+            join_group_positions(child)?;
+        }
+    }
+    Ok(())
 }
 
 /// Divides a static or animated color by 255 when one of its values is above 1.
