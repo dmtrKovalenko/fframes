@@ -129,7 +129,7 @@ fn profiles_without_alpha_composite_over_black() {
     }
 }
 
-#[cfg(all(feature = "vpx", feature = "opus"))]
+#[cfg(feature = "vpx")]
 #[test]
 fn joined_webm_preserves_alpha_and_the_frame_clock() {
     use std::ffi::{CStr, CString};
@@ -157,10 +157,6 @@ fn joined_webm_preserves_alpha_and_the_frame_clock() {
                 segment_frames: Some(1),
                 ..Default::default()
             },
-            audio_encoder_options: EncoderOptions {
-                preferred_encoder: Some("libopus"),
-                ..Default::default()
-            },
             ..Default::default()
         },
     )
@@ -173,7 +169,7 @@ fn joined_webm_preserves_alpha_and_the_frame_clock() {
         let status =
             avformat_open_input(&raw mut input, path.as_ptr(), ptr::null(), ptr::null_mut());
         assert_eq!(status, 0);
-        assert!((*input).nb_streams > 0);
+        assert_eq!((*input).nb_streams, 1, "this video has no audio tracks");
         let video = *(*input).streams;
         let alpha = av_dict_get((*video).metadata, c"alpha_mode".as_ptr(), ptr::null(), 0);
         let has_alpha = !alpha.is_null() && CStr::from_ptr((*alpha).value) == c"1";

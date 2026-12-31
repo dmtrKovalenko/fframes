@@ -24,6 +24,8 @@ use super::renderer_font_source::RendererFontSource;
 pub struct RenderOptions<'a, 'media> {
     pub media: Option<&'media dyn MediaProvider<'media>>,
     pub logger: FFramesLoggerVariant,
+    /// The built-in renderers only open an audio encoder when the resolved timeline
+    /// has tracks. Muted tracks still produce an audio stream.
     pub audio_encoder_options: EncoderOptions<'a>,
     pub video_encoder_options: EncoderOptions<'a>,
     /// Renders and encodes at this frame rate instead of `Video::FPS`. `Frame::seconds`

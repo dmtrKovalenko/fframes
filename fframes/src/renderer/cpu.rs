@@ -446,7 +446,7 @@ impl FFramesRenderBackend for CpuRenderingBackend {
             let audio = timeline
                 .audio_map
                 .as_ref()
-                .filter(|_| scheduler.workers() > 1)
+                .filter(|map| scheduler.workers() > 1 && !map.tracks().is_empty())
                 .map(|map| {
                     concatenator::PreparedAudio::prepare(
                         output,
@@ -478,7 +478,7 @@ impl FFramesRenderBackend for CpuRenderingBackend {
             audio.finish(&files, output, ctx.time_base.fps as i32, logger.as_ref())
         } else {
             unsafe {
-                concatenator::concat_video_files_with_audio(
+                concatenator::concat_rendered_segments(
                     &files,
                     output,
                     timeline.audio_map.as_ref(),

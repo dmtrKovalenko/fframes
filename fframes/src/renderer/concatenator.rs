@@ -5,7 +5,7 @@ use super::{
     stream::StreamVariant,
 };
 pub use crate::ffmpeg_action;
-use crate::{AudioTimelineSamples, FFramesContext, ResolvedAudioMap};
+use crate::{AudioTimelineSamples, EncoderOptions, FFramesContext, ResolvedAudioMap};
 use crate::{RenderOptions, ffmpeg_sys_fframes::*};
 use std::{
     ffi::CString,
@@ -143,10 +143,10 @@ unsafe fn can_copy_segment_from_header(
     }
 }
 
-/// Sets up both streams without opening or truncating the output file.
+/// Sets up the output streams without opening or truncating the file.
 unsafe fn allocate_output(
     output: &Path,
-    render_options: &RenderOptions,
+    audio_options: Option<&EncoderOptions>,
 ) -> RenderEncodingResult<Encoder> {
     unsafe {
         let mut output_format_ctx: *mut AVFormatContext = std::ptr::null_mut();
@@ -180,10 +180,9 @@ unsafe fn allocate_output(
             ));
         }
 
-        encoder.audio_stream = Some(Stream::make_audio(
-            output_format_ctx,
-            &render_options.audio_encoder_options,
-        )?);
+        if let Some(options) = audio_options {
+            encoder.audio_stream = Some(Stream::make_audio(output_format_ctx, options)?);
+        }
         Ok(encoder)
     }
 }
@@ -459,6 +458,38 @@ impl Encoder {
     }
 }
 
+/// Joins the renderer's video-only segments. All audio comes from the timeline,
+/// so an empty track list can skip the audio encoder and stream entirely.
+/// Use [`concat_video_files_with_audio`] for inputs that already contain audio.
+///
+/// # Safety
+/// Pass the finished segments of one render in order. They must remain readable
+/// while the muxer runs and the output must be separate from every input.
+#[doc(hidden)]
+pub unsafe fn concat_rendered_segments(
+    files: &[PathBuf],
+    output: &Path,
+    audio_map: Option<&ResolvedAudioMap<AudioTimelineSamples>>,
+    render_options: &RenderOptions,
+    ctx: &FFramesContext,
+    logger: &Arc<dyn super::fframes_logger::FFramesLogger>,
+) -> Result<(), RenderEncodingError> {
+    unsafe {
+        if audio_map.is_some_and(|map| !map.tracks().is_empty()) {
+            return concat_video_files_with_audio(
+                files,
+                output,
+                audio_map,
+                render_options,
+                ctx,
+                logger,
+            );
+        }
+        let mut encoder = allocate_output(output, None)?;
+        copy_segments(&mut encoder, files, output, ctx.time_base.fps as i32)
+    }
+}
+
 pub unsafe fn concat_video_files_with_audio(
     files: &[PathBuf],
     output: &Path,
@@ -468,7 +499,7 @@ pub unsafe fn concat_video_files_with_audio(
     logger: &Arc<dyn super::fframes_logger::FFramesLogger>,
 ) -> Result<(), RenderEncodingError> {
     unsafe {
-        let mut encoder = allocate_output(output, render_options)?;
+        let mut encoder = allocate_output(output, Some(&render_options.audio_encoder_options))?;
         copy_segments(&mut encoder, files, output, ctx.time_base.fps as i32)?;
         encoder.fill_audio_stream(
             audio_map,
@@ -483,9 +514,9 @@ pub unsafe fn concat_video_files_with_audio(
 #[cfg(all(test, feature = "h264"))]
 mod tests {
     use super::*;
+    use crate::FFramesLoggerVariant;
     use crate::renderer::encoder::{EncoderFrame, EncoderOutput};
     use crate::renderer::fframes_logger::make_logger;
-    use crate::{EncoderOptions, FFramesLoggerVariant};
 
     const FPS: i32 = 60;
     const SEGMENT_FRAMES: i64 = 7;
@@ -571,7 +602,7 @@ mod tests {
 
             let output = directory.join(format!("out-{codec_name}.mp4"));
             unsafe {
-                let mut encoder = allocate_output(&output, &options).unwrap();
+                let mut encoder = allocate_output(&output, None).unwrap();
                 copy_segments(&mut encoder, &files, &output, FPS).unwrap();
                 let filename = CString::new(files[0].to_str().unwrap()).unwrap();
                 let mut input = std::ptr::null_mut();
