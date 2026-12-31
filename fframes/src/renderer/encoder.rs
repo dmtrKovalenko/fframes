@@ -9,7 +9,7 @@ pub use super::{
     encoder_frame::EncoderFrame, pix_fmt::YuvMatrix, renderer_error::RenderEncodingResult,
 };
 use crate::ffmpeg_sys_fframes::*;
-use crate::{RenderOptions, ffmpeg_action};
+use crate::{FrameRate, RenderOptions, ffmpeg_action};
 use std::ops::Range;
 use std::path::Path;
 use std::{
@@ -54,6 +54,15 @@ pub(crate) unsafe fn write_header(
             av_dict_set(&raw mut opts, key.as_ptr(), value.as_ptr(), 0);
         }
 
+        if needs_mpeg4_colr(&format_name, &*(*encoder.video_stream.st).codecpar) {
+            let key = c"movflags".as_ptr();
+            // libav calls the flag experimental, and an unknown one fails the header.
+            let flag = av_opt_find((*oc).priv_data, c"write_colr".as_ptr(), key, 0, 0);
+            if !flag.is_null() {
+                av_dict_set(&raw mut opts, key, c"+write_colr".as_ptr(), AV_DICT_APPEND);
+            }
+        }
+
         crate::media::libav_log::clear_last_error();
         let status = avformat_write_header(oc, &raw mut opts);
         av_dict_free(&raw mut opts);
@@ -65,6 +74,15 @@ pub(crate) unsafe fn write_header(
         encoder.header_written = true;
         Ok(())
     }
+}
+
+/// MPEG-4 Visual has no matrix in its bitstream, and libav leaves out the `colr` atom unless
+/// primaries and transfer are set too. Segments need it as well: the final file takes its
+/// parameters from the first one.
+fn needs_mpeg4_colr(format: &str, par: &AVCodecParameters) -> bool {
+    matches!(format, "mp4" | "mov")
+        && par.codec_id == AVCodecID::AV_CODEC_ID_MPEG4
+        && par.color_space == AVColorSpace::AVCOL_SPC_SMPTE170M
 }
 
 /// The error of a failed libav call: what the code means and the last error line libav
@@ -119,8 +137,8 @@ unsafe fn tag_frame_colors(enc: *const AVCodecContext, frame: *mut AVFrame) {
 
 #[derive(Debug, Clone)]
 pub struct EncoderOptions<'a> {
-    /// Force the codec to be used for encoding audio/video stream. If not provided the codec will
-    /// be inferred from the output file extensions + preferred encoder (if specified).
+    /// The codec of the stream, the default one of the container if not set. An available
+    /// `preferred_encoder` takes precedence, whatever codec it encodes.
     pub codec: Option<AVCodecID>,
     /// If several encoders available for the specified codec and/or container format here you can
     /// specify the ffmpeg-compatible name of the encoder that should be used. If nothing provided
@@ -188,6 +206,8 @@ pub struct EncoderOptions<'a> {
     /// to four row workers per encoder. An explicit `threads` or `x265-params`
     /// setting for the pool takes precedence.
     ///
+    /// `prores_ks` ignores [`EncoderOptions::bitrate`], set `("bits_per_mb", "1024")` instead.
+    ///
     /// You can pass this set of options like:
     /// ```rust
     /// let encoder_options = fframes_renderer::EncoderOptions { codec_params: Some(&[("crf", "23"), ("tune", "animation"), ("preset", "ultrafast")]),
@@ -205,9 +225,8 @@ pub struct EncoderOptions<'a> {
     /// ### So it is very important to validate the function parameters before usage
     /// ### because segfaults **won't be caught** by fframes.
     pub codec_params: Option<&'a [(&'a str, &'a str)]>,
-    /// Container tag for the selected codec. For example, to request HEVC with the
-    /// `hvc1` sample entry in an MP4 or MOV, set both the codec and the tag. The tag
-    /// alone does not select an encoder.
+    /// Tag used to identify the stream in the output file. It does not select an encoder.
+    /// To create a tag use the `MKTAG!` macro, e.g. for HEVC that Apple players take:
     ///
     /// ```rust
     /// use fframes::{EncoderOptions, MKTAG, ffmpeg_sys_fframes::AVCodecID};
@@ -365,6 +384,52 @@ impl Encoder {
         }
     }
 
+    /// Like [`Self::new`] at an exact frame rate, for callers that supply the frames. The PTS
+    /// of a frame is its index. MP4 and MOV store 1001/30000 s exactly, `WebM` rounds to
+    /// milliseconds. [`crate::render`] and the audio timeline keep their integer rate, use
+    /// [`FrameRate::sample_at`] to cut the audio.
+    ///
+    /// ```no_run
+    /// use fframes::{Encoder, EncoderFrame, EncoderOutput, FFramesLoggerVariant,
+    ///               FrameRate, RenderOptions, make_logger};
+    ///
+    /// let rate = FrameRate::new(24_000, 1_001).unwrap();
+    /// let logger = make_logger(FFramesLoggerVariant::Silent);
+    /// unsafe {
+    ///     let encoder = Encoder::new_with_frame_rate(
+    ///         EncoderOutput::Final { with_audio: false }, 64, 64, rate,
+    ///         "out.mp4".as_ref(), &RenderOptions::default(), &logger,
+    ///     ).unwrap();
+    ///     let mut frame = EncoderFrame::new(&encoder.video_stream).unwrap();
+    ///     for i in 0..24 {
+    ///         frame.fill_from_rgba_pixmap(&[128; 64 * 64 * 4]);
+    ///         frame.set_pts(i);
+    ///         encoder.send_frame(&encoder.video_stream, &frame).unwrap();
+    ///     }
+    ///     encoder.flush_stream(&encoder.video_stream).unwrap();
+    /// }
+    /// ```
+    pub unsafe fn new_with_frame_rate(
+        output: EncoderOutput,
+        width: i32,
+        height: i32,
+        frame_rate: FrameRate,
+        filename: &Path,
+        render_options: &RenderOptions,
+        logger: &Arc<dyn FFramesLogger>,
+    ) -> RenderEncodingResult<Self> {
+        unsafe {
+            Self::open(
+                output,
+                (width, height, stream::EncoderRate::Explicit(frame_rate)),
+                filename,
+                render_options,
+                &EncoderInput::for_options(&render_options.video_encoder_options),
+                logger,
+            )
+        }
+    }
+
     /// Like [`Self::new`] with the video encoder opened for the frames a rendering backend
     /// negotiated (`FFramesRenderBackend::negotiate_encoder_input`).
     #[allow(clippy::too_many_arguments)]
@@ -373,6 +438,26 @@ impl Encoder {
         width: i32,
         height: i32,
         fps: i32,
+        filename: &Path,
+        render_options: &RenderOptions,
+        input: &EncoderInput,
+        logger: &Arc<dyn FFramesLogger>,
+    ) -> RenderEncodingResult<Self> {
+        unsafe {
+            Self::open(
+                output,
+                (width, height, stream::EncoderRate::Integer(fps)),
+                filename,
+                render_options,
+                input,
+                logger,
+            )
+        }
+    }
+
+    unsafe fn open(
+        output: EncoderOutput,
+        (width, height, fps): (i32, i32, stream::EncoderRate),
         filename: &Path,
         render_options: &RenderOptions,
         input: &EncoderInput,

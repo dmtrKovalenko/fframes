@@ -24,10 +24,7 @@ use super::{
 };
 use crate::diagnostics::Severity;
 use crate::ffmpeg_sys_fframes::AVCodecID::{AV_CODEC_ID_H264, AV_CODEC_ID_HEVC};
-use crate::{
-    AudioMixer, AudioTimelineSamples, AudioTimelineUnit, FFramesRendererRuntime, RenderOptions,
-    Video,
-};
+use crate::{AudioMixer, FFramesRendererRuntime, RenderOptions, Video};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use std::collections::HashSet;
@@ -44,6 +41,7 @@ pub use crate::params::ArgExt;
 const TIME_SPECS: &str = "\
 TIME SPECS (for --at, ranges and positional times):
   120, 120f        frame 120               3.2s, 500ms, 1:05.5   a timestamp
+  00:00:12:26      review timecode (hh:mm:ss:ff, frame within the second)
   50%              half of the video       start, end            first / last frame
   Intro            first frame of a scene (case-insensitive)   #3   scene index 3
   Intro[1]         second scene of type Intro
@@ -193,7 +191,8 @@ pub struct FrameArgs {
     /// wide (at most 8).
     #[arg(long)]
     pub zoom: Option<f64>,
-    /// Outline every element that has an `id` and label it with its id (listed in --json).
+    /// Outline and label elements with an `id`. Boxes in `--json` use unscaled video pixels,
+    /// including when `--crop` or `--zoom` is set.
     #[arg(long)]
     pub ids: bool,
 }
@@ -310,7 +309,6 @@ fn check_render_size<V: Video>(scale: f64) -> CliResult<()> {
     Ok(())
 }
 
-/// The pixels of `region` (video pixels) in a frame rendered at any scale.
 /// The file name of a time spec: `Intro@1.5s` -> `intro_1.5s`.
 fn file_name(spec: &str) -> String {
     let name: String = spec
@@ -324,21 +322,23 @@ fn file_name(spec: &str) -> String {
     name.trim_matches('_').to_owned()
 }
 
+/// Map video pixels to the raster. Each dimension is rounded to an even size separately.
 fn crop_frame<V: Video>(frame: &RgbaFrame, region: Region) -> RgbaFrame {
-    let scale = f64::from(frame.width) / V::WIDTH as f64;
+    let sx = f64::from(frame.width) / V::WIDTH as f64;
+    let sy = f64::from(frame.height) / V::HEIGHT as f64;
     let width = region.width + region.x.min(0.);
     let height = region.height + region.y.min(0.);
     frame.crop(
-        (region.x * scale).round().max(0.) as u32,
-        (region.y * scale).round().max(0.) as u32,
-        (width * scale).round().max(1.) as u32,
-        (height * scale).round().max(1.) as u32,
+        (region.x * sx).round().max(0.) as u32,
+        (region.y * sy).round().max(0.) as u32,
+        (width * sx).round().max(1.) as u32,
+        (height * sy).round().max(1.) as u32,
     )
 }
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum AudioCommand {
-    /// Mix the audio (or a range of it) to a stereo WAV file.
+    /// Mix the audio (or a range of it) to a stereo WAV file (RF64 above 4 GiB).
     Render {
         range: Option<String>,
         #[arg(short, long, default_value = "audio.wav")]
@@ -915,7 +915,11 @@ fn frame<'a, 'm: 'a, V: Video>(
     for ((spec, frame), (mut pixels, report)) in specs.into_iter().zip(rendered) {
         let elements = if args.ids {
             let tree = previewer.svg_tree(frame).map_err(err)?;
-            let mut elements = element_labels::labelled_elements(&tree);
+            // Crops and reported boxes use unscaled video pixels, even when
+            // the SVG takes its width and height from ctx.current_video_size.
+            let size = crate::usvgr::Size::from_wh(V::WIDTH as f32, V::HEIGHT as f32)
+                .ok_or("video dimensions must be positive")?;
+            let mut elements = element_labels::labelled_elements_in(&tree, size);
             if let Some(crop) = args.crop {
                 elements.retain(|e| {
                     f64::from(e.x) < crop.x + crop.width
@@ -924,9 +928,9 @@ fn frame<'a, 'm: 'a, V: Video>(
                         && f64::from(e.y + e.height) > crop.y
                 });
             }
-            pixels = element_labels::draw_labels(
+            pixels = element_labels::draw_labels_in(
                 &pixels,
-                &tree,
+                size,
                 &elements,
                 previewer.font_db(),
                 previewer.options().default_font,
@@ -1524,19 +1528,15 @@ fn mixer_for<'a, 'm: 'a, V: Video>(
     range: std::ops::Range<usize>,
 ) -> (AudioMixer<'m>, std::ops::Range<usize>) {
     let options = previewer.options();
-    let time_base = crate::TimeBase {
-        fps: previewer.timeline().fps,
-        sample_rate: options.audio_encoder_options.sample_rate,
-    };
-    let samples = AudioTimelineSamples::from_frames(range.start, &time_base).as_usize()
-        ..AudioTimelineSamples::from_frames(range.end, &time_base).as_usize();
-    let total =
-        AudioTimelineSamples::from_frames(previewer.timeline().duration_in_frames, &time_base)
-            .as_usize();
+    let timeline = previewer.timeline();
+    let sample_rate = options.audio_encoder_options.sample_rate;
+    let sample_at = |frame| timeline.frame_start_sample(frame, sample_rate);
+    let samples = sample_at(range.start)..sample_at(range.end);
+    let total = sample_at(timeline.duration_in_frames);
     let mixer = AudioMixer::new(
         previewer.resolved_timeline().audio_map.as_ref(),
         previewer.media(),
-        time_base.sample_rate,
+        sample_rate,
         samples.clone(),
         total,
         options.audio_mix,
@@ -1563,13 +1563,9 @@ fn audio<'a, 'm: 'a, V: Video>(
             float,
         } => {
             let (mut mixer, samples) = mixer_for(previewer, resolve(&range)?);
-            let (left, right) = mixer.render_all();
             ensure_parent(&output)?;
-            std::fs::write(
-                &output,
-                crate::encode_wav(&left, &right, sample_rate, float),
-            )
-            .map_err(err)?;
+            let file = std::fs::File::create(&output).map_err(err)?;
+            mixer.write_wav(file, float).map_err(err)?;
             print(
                 json,
                 &serde_json::json!({
@@ -1600,7 +1596,8 @@ fn audio<'a, 'm: 'a, V: Video>(
             let (mut mixer, samples) = mixer_for(previewer, frames.clone());
             let (left, right) = mixer.render_all();
             let to_samples = |frame: usize| {
-                ((frame as f64 / timeline.fps as f64 * sample_rate as f64).round() as usize)
+                timeline
+                    .frame_start_sample(frame, sample_rate)
                     .clamp(samples.start, samples.end)
                     - samples.start
             };
@@ -1658,16 +1655,18 @@ fn audio<'a, 'm: 'a, V: Video>(
             );
         }
         AudioCommand::At { at } => {
-            let (mixer, _) = mixer_for(previewer, timeline.full_range());
+            let (mixer, samples) = mixer_for(previewer, timeline.full_range());
             let mut results = Vec::new();
-            for (spec, frame) in resolve_frames(previewer, &at)? {
-                let sample =
-                    (frame as f64 / timeline.fps as f64 * sample_rate as f64).round() as usize;
+            for spec in at.iter().flat_map(|spec| spec.split_whitespace()) {
+                let (frame, seconds) = timeline
+                    .resolve_audio_time(spec, sample_rate)
+                    .map_err(err)?;
+                let sample = (seconds * sample_rate as f64).round() as usize;
                 results.push(AudioAt {
-                    spec,
+                    spec: spec.to_owned(),
                     frame,
-                    seconds: frame as f64 / timeline.fps as f64,
-                    tracks: mixer.active_tracks_at(sample),
+                    seconds,
+                    tracks: mixer.active_tracks_at(sample.min(samples.end.saturating_sub(1))),
                 });
             }
             print(json, &results, || {
@@ -1747,6 +1746,23 @@ fn audio_report_text(
     text
 }
 
+/// Lowest and highest sample of both channels per column. Their average would hide
+/// opposite-polarity audio.
+fn waveform_columns(left: &[f32], right: &[f32], width: usize) -> impl Iterator<Item = (f32, f32)> {
+    let len = left.len();
+    (0..width).map(move |x| {
+        let from = x * len / width;
+        // With fewer samples than columns, a sample fills several columns.
+        let to = ((x + 1) * len / width).max(from + 1).min(len);
+        let (mut lo, mut hi) = (0f32, 0f32);
+        for i in from..to {
+            lo = lo.min(left[i]).min(right[i]);
+            hi = hi.max(left[i]).max(right[i]);
+        }
+        (lo, hi)
+    })
+}
+
 /// Waveform (min/max per column), momentary loudness, scene starts and cue starts.
 fn waveform_image<'a, 'm: 'a, V: Video>(
     left: &[f32],
@@ -1761,18 +1777,9 @@ fn waveform_image<'a, 'm: 'a, V: Video>(
     let (top, wave_h) = (28usize, 300usize);
     let duration = left.len().max(1) as f64 / sample_rate as f64;
     let x_of = |seconds: f64| seconds / duration * width as f64;
-    let per_column = (left.len() / width).max(1);
 
     let mut wave = String::new();
-    for x in 0..width {
-        let from = (x * per_column).min(left.len());
-        let to = ((x + 1) * per_column).min(left.len());
-        let (mut lo, mut hi) = (0f32, 0f32);
-        for i in from..to {
-            let v = f32::midpoint(left[i], right[i]);
-            lo = lo.min(v);
-            hi = hi.max(v);
-        }
+    for (x, (lo, hi)) in waveform_columns(left, right, width).enumerate() {
         let mid = top as f32 + wave_h as f32 / 2.;
         let scale = wave_h as f32 / 2.;
         let _ = write!(
@@ -1861,6 +1868,25 @@ fn waveform_image<'a, 'm: 'a, V: Video>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waveform_keeps_late_peaks_aligned_with_cues() {
+        // Two frames at 30 fps and 44.1 kHz. The 50 ms cue is at 75% of the image.
+        let mut samples = vec![0.; 2940];
+        samples[2205] = 0.5;
+        samples[2939] = -0.75;
+        let peaks: Vec<_> = waveform_columns(&samples, &samples, 1600)
+            .enumerate()
+            .filter(|(_, peak)| *peak != (0., 0.))
+            .collect();
+        assert_eq!(peaks, [(1200, (0., 0.5)), (1599, (-0.75, 0.))]);
+    }
+
+    #[test]
+    fn waveform_shows_both_channels_even_in_short_ranges() {
+        let columns: Vec<_> = waveform_columns(&[0.5, 0.], &[-0.5, 0.75], 4).collect();
+        assert_eq!(columns, [(-0.5, 0.5), (-0.5, 0.5), (0., 0.75), (0., 0.75)]);
+    }
 
     #[test]
     fn file_names_are_safe() {
