@@ -457,22 +457,26 @@ pub(crate) fn text_wrap_impl<
     for line in value.split('\n') {
         let mut is_first_word_in_line = true;
 
-        for word in line.split_whitespace() {
-            let word_width = resolved.text_width(word);
+        for piece in crate::line_break::pieces(line) {
+            let word_width = resolved.text_width(piece.text);
             let (last_line, last_line_width) = structure.last_mut()?;
 
             // The first word of a line is never preceded by a space.
-            let separator_width = if *last_line_width == 0 {
-                0
-            } else {
+            let separator_width = if piece.space_before && *last_line_width != 0 {
                 space_width
+            } else {
+                0
             };
 
             if *last_line_width + separator_width + word_width > width && !last_line.is_empty() {
-                structure.push((vec![word.to_owned()], word_width));
+                structure.push((vec![piece.text.to_owned()], word_width));
             } else {
                 *last_line_width += separator_width + word_width;
-                last_line.push(word.to_owned());
+                match last_line.last_mut() {
+                    // Lines are drawn with spaces between the words.
+                    Some(previous) if !piece.space_before => previous.push_str(piece.text),
+                    _ => last_line.push(piece.text.to_owned()),
+                }
             }
             is_first_word_in_line = false;
         }

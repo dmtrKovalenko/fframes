@@ -39,6 +39,30 @@ impl RgbaFrame {
         }
     }
 
+    /// Copies premultiplied RGBA pixels from borrowed rows, such as a GPU
+    /// mapping. Each row must contain complete pixels and exclude padding.
+    /// Contiguous rows may be passed together as one slice.
+    pub fn from_premultiplied_rows<'a>(
+        width: u32,
+        height: u32,
+        rows: impl IntoIterator<Item = &'a [u8]>,
+    ) -> Self {
+        let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+        for row in rows {
+            // Convert each chunk while it is still in the CPU cache.
+            for chunk in row.chunks(16 * 1024) {
+                let start = pixels.len();
+                pixels.extend_from_slice(chunk);
+                super::pix_fmt::unpremultiply_rgba(&mut pixels[start..]);
+            }
+        }
+        Self {
+            width,
+            height,
+            pixels,
+        }
+    }
+
     pub fn into_image(self) -> image::RgbaImage {
         image::RgbaImage::from_raw(self.width, self.height, self.pixels)
             .expect("RgbaFrame pixel buffer matches its size")
@@ -172,8 +196,7 @@ impl FrameRenderer for CpuFrameRenderer {
         let mut pixmap = tiny_skia::Pixmap::new(width, height).ok_or_else(|| {
             FFramesRendererError::Internal(format!("can not allocate a {width}x{height} pixmap"))
         })?;
-        let fit = fit_transform(tree, width, height);
-        if background.a != 0 && !super::cpu::overwrites_canvas(tree, fit, width, height) {
+        if background.a != 0 {
             pixmap.fill(tiny_skia::Color::from_rgba8(
                 background.r,
                 background.g,
@@ -185,7 +208,7 @@ impl FrameRenderer for CpuFrameRenderer {
         let ctx = svgr::Context::new_from_pixmap_unsafe(&pixmap);
         svgr::render(
             tree,
-            fit,
+            fit_transform(tree, width, height),
             &mut pixmap.as_mut(),
             &mut self.cache,
             &self.pixmap_pool,
@@ -330,7 +353,7 @@ impl<'a, 'media: 'a, TVideo: Video> Previewer<'a, 'media, TVideo> {
             timeline_index,
             worker: Worker::new(10),
             converter_text_cache_capacity: 10,
-            svgr_images: crate::SvgrImages::new(default_svgr_rasterizer()),
+            svgr_images: crate::SvgrImages::unbound(default_svgr_rasterizer()),
         })
     }
 
