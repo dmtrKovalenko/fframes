@@ -114,6 +114,7 @@ fn parse_from<A: Args>(
             preset,
             sets,
             list: matches.get_flag("params"),
+            editor: false,
         })
     })?;
     Ok((Cli::from_arg_matches_mut(&mut matches)?, listing))
@@ -378,34 +379,193 @@ mod tests {
 
     #[test]
     fn respects_custom_parsers_hidden_values_and_conflicts() {
+        use clap::builder::{PossibleValuesParser, TypedValueParser};
+
         fn seconds(s: &str) -> Result<f32, &'static str> {
             s.strip_suffix('s')
                 .ok_or("missing unit")?
                 .parse()
                 .map_err(|_| "invalid duration")
         }
+        fn time(s: &str) -> Result<f32, &'static str> {
+            if s.ends_with('s') {
+                return seconds(s);
+            }
+            s.parse::<f32>()
+                .map(|ms| ms / 1000.)
+                .map_err(|_| "invalid duration")
+        }
         #[derive(Args)]
         struct Custom {
-            #[arg(long, default_value = "3s", value_parser = seconds, conflicts_with = "hold")]
+            #[arg(long, default_value = "3s", default_value_if("fast", "true", "2s"), value_parser = seconds, conflicts_with = "hold")]
             duration: f32,
             #[arg(long)]
             hold: bool,
             #[arg(long, hide_default_value = true, default_value = "private")]
             token: String,
+            #[arg(long, value_parser = seconds, text())]
+            delay: Option<f32>,
+            #[arg(long)]
+            fast: bool,
+            #[arg(long, requires = "duration")]
+            fixed: bool,
+            #[arg(long, default_value = "4s", default_value_if("fast", "true", "1s"), value_parser = time)]
+            ahead: f32,
+            #[arg(long, default_value = "1s", default_value_if("fast", "true", "2s"),
+                value_parser = PossibleValuesParser::new(["1s", "2s"]).map(|s| if s == "1s" { 1u32 } else { 2 }))]
+            interval: u32,
         }
         let read = |argv: &[&str]| parse_from::<Custom>(argv.iter().map(OsString::from).collect());
         let (cli, params) = read(&["app", "--params", "--duration", "2s"]).unwrap();
         assert_eq!(cli.app.duration, 2.);
         let params = params.unwrap();
-        assert_eq!(params.len(), 2);
+        assert_eq!(params.len(), 7);
+        assert_eq!(params[2].control, "text");
+        assert!(params[2].value.is_null());
         assert_eq!(params[0].default, 3.);
         assert_eq!(params[0].value, 2.);
+        assert_eq!(params[0].control, "text");
         let read_json = crate::params::from_json::<Custom>;
+        assert_eq!(read_json(r#"{"delay":"2s"}"#).unwrap().delay, Some(2.));
         assert_eq!(read_json(r#"{"duration":"2s"}"#).unwrap().duration, 2.);
         assert!(read_json(r#"{"duration":2}"#).is_err());
         assert!(read_json(r#"{"duration":"2s","hold":true}"#).is_err());
+        let replay = crate::params::from_json_with_values::<Custom>;
+        let (saved, _) = replay(r#"{"duration":3,"hold":true}"#).unwrap();
+        assert!(saved.hold);
+        assert_eq!(saved.duration, 3.);
+        assert!(replay(r#"{"duration":2}"#).is_err());
+        assert!(replay(r#"{"duration":"3"}"#).is_err());
+        let (_, values) = replay(r#"{"fast":true,"hold":true}"#).unwrap();
+        let text: Value = serde_json::from_str(values.text.as_deref().unwrap()).unwrap();
+        assert_eq!(text["duration"], "2s");
+        assert_eq!(text["ahead"], "1s");
+        let (short, _) = replay(&values.values).unwrap();
+        assert!(short.fast && short.hold && short.duration == 2. && short.ahead == 1.);
+        assert_eq!(short.interval, 2);
+        assert!(replay(r#"{"fast":true,"interval":3}"#).is_err());
+        let (displayed, _) = replay(r#"{"fast":true,"ahead":1}"#).unwrap();
+        assert_eq!(displayed.ahead, 1.);
+        let (entered, _) = replay(r#"{"fast":true,"ahead":"1"}"#).unwrap();
+        assert_eq!(entered.ahead, 0.001);
+        let (fixed, _) = replay(r#"{"fast":true,"duration":2,"fixed":true}"#).unwrap();
+        assert!(fixed.fixed && fixed.duration == 2.);
+        assert!(replay(r#"{"fast":true,"fixed":true,"hold":false}"#).is_err());
+        assert!(replay(r#"{"duration":"2s","hold":true}"#).is_err());
         assert!(read(&["app", "--set", "duration=2s", "--hold"]).is_err());
         assert!(read(&["app", "--set", "duration=1s", "--set", "hold=true"]).is_err());
+    }
+
+    #[test]
+    fn editor_replays_exact_integers_and_explicit_required_defaults() {
+        fn milliseconds(s: &str) -> Result<u64, &'static str> {
+            s.strip_suffix("ms")
+                .ok_or("missing unit")?
+                .parse()
+                .map_err(|_| "invalid duration")
+        }
+        #[derive(Args)]
+        struct Settings {
+            #[arg(long, default_value = "9007199254740993ms", value_parser = milliseconds, conflicts_with = "hold")]
+            time: u64,
+            #[arg(long, requires = "time")]
+            lock: bool,
+            #[arg(long)]
+            hold: bool,
+            #[arg(long)]
+            fast: bool,
+            #[arg(long, default_value = "png", default_value_if("fast", "true", "jpg"))]
+            format: String,
+            #[arg(long, requires = "format")]
+            save: bool,
+            #[arg(long, conflicts_with = "save")]
+            debug: bool,
+            #[arg(long, conflicts_with = "debug", requires = "fast")]
+            inspect: bool,
+        }
+        let read = crate::params::from_json_with_values::<Settings>;
+        let (_, values) = read(r#"{"fast":true,"format":"jpg","save":true}"#).unwrap();
+        let (args, _) = read(&values.values).unwrap();
+        assert_eq!(args.time, 9_007_199_254_740_993);
+        assert!(args.fast && args.save && !args.debug);
+        assert_eq!(args.format, "jpg");
+        let (saved, _) = read(r#"{"debug":false,"format":"png","save":true}"#).unwrap();
+        assert!(saved.save && !saved.debug && !saved.inspect && saved.format == "png");
+        assert!(read(r#"{"inspect":false,"debug":false,"format":"png","save":true}"#).is_ok());
+        assert!(read(r#"{"debug":true,"format":"png","save":true}"#).is_err());
+        assert!(read(r#"{"fast":true,"save":true}"#).is_err());
+        let (_, values) = read(r#"{"lock":true,"hold":true,"format":"png","save":true}"#).unwrap();
+        let (args, _) = read(&values.values).unwrap();
+        assert!(args.lock && args.hold && args.save);
+    }
+
+    #[test]
+    fn replay_uses_a_valid_member_of_a_required_group() {
+        #[derive(Args)]
+        struct Options {
+            #[arg(long, group = "format", default_value = "avc", requires = "rate")]
+            mp4: String,
+            #[arg(long, group = "format", default_value = "vp9")]
+            webm: String,
+            #[arg(long)]
+            rate: Option<u32>,
+            #[arg(long, requires = "format")]
+            save: bool,
+        }
+        let read = crate::params::from_json_with_values::<Options>;
+        let (_, saved) = read(r#"{"save":true,"webm":"vp9"}"#).unwrap();
+        let (replayed, _) = read(&saved.values).unwrap();
+        assert!(replayed.save && replayed.rate.is_none());
+        assert_eq!(replayed.webm, "vp9");
+        assert!(read(r#"{"save":true,"mp4":"avc"}"#).is_err());
+    }
+
+    #[test]
+    fn unrelated_default_flags_do_not_trigger_each_others_requirements() {
+        #[derive(Args)]
+        struct Overrides {
+            #[arg(long, requires = "count", conflicts_with = "b")]
+            a: bool,
+            #[arg(long, requires = "count")]
+            b: bool,
+            #[arg(long, requires = "b")]
+            also: bool,
+            #[arg(long)]
+            count: Option<u32>,
+            #[arg(long)]
+            mode: Option<String>,
+            #[arg(long, default_value_if("mode", "fast", "true"))]
+            enabled: bool,
+        }
+        let read = crate::params::from_json_with_values::<Overrides>;
+        let (args, _) = read(r#"{"a":false,"b":false}"#).unwrap();
+        assert!(!args.a && !args.b && args.count.is_none());
+        let (args, _) = read(r#"{"a":false,"b":false,"mode":"fast","enabled":false}"#).unwrap();
+        assert!(!args.enabled);
+        assert_eq!(args.mode.as_deref(), Some("fast"));
+        assert!(read(r#"{"a":false,"b":true}"#).is_err());
+        let implicit = r#"{"also":true,"b":false,"count":1}"#;
+        assert!(read(implicit).is_err());
+        assert!(crate::params::from_json::<Overrides>(implicit).is_err());
+        let (restored, _) = read(r#"{"mode":"fast","also":false,"b":false}"#).unwrap();
+        assert!(!restored.also && !restored.b);
+        assert_eq!(restored.mode.as_deref(), Some("fast"));
+        let schema = crate::params::schema_json::<Overrides>().unwrap();
+        let schema: serde_json::Value = serde_json::from_str(&schema).unwrap();
+        assert_eq!(schema["params"][3]["control"], "number");
+    }
+
+    #[test]
+    fn browser_preserves_large_integer_defaults() {
+        #[derive(Args)]
+        struct Input {
+            #[arg(long, default_value_t = 9_007_199_254_740_993_u64)]
+            id: u64,
+        }
+        let read = crate::params::from_json_with_values::<Input>;
+        let (_, json) = read("{}").unwrap();
+        assert_eq!(json.values, r#"{"id":"9007199254740993"}"#);
+        assert_eq!(read(&json.values).unwrap().0.id, 9_007_199_254_740_993);
     }
 
     #[test]
@@ -483,10 +643,16 @@ mod tests {
             sound: bool,
             #[arg(long)]
             strict: bool,
+            #[arg(long, requires = "enabled")]
+            inspect: bool,
         }
         let read = crate::params::from_json::<Flags>;
-        let defaults = read(r#"{"mode":"fast"}"#).unwrap();
+        let (defaults, values) =
+            crate::params::from_json_with_values::<Flags>(r#"{"mode":"fast"}"#).unwrap();
         assert!(defaults.enabled && !defaults.sound);
+        let values: serde_json::Value = serde_json::from_str(&values.values).unwrap();
+        assert_eq!(values["enabled"], true);
+        assert_eq!(values["sound"], false);
         let explicit = read(r#"{"mode":"fast","enabled":false,"sound":true}"#).unwrap();
         assert!(!explicit.enabled && explicit.sound);
         let argv = ["app", "--set", "enabled=false", "--set", "mode=fast"]
@@ -497,6 +663,10 @@ mod tests {
         assert!(read(r#"{"mode":"fast","enabled":false,"strict":true}"#).is_err());
         assert!(!read(r#"{"turbo":true,"enabled":false}"#).unwrap().enabled);
         assert!(read(r#"{"turbo":true,"enabled":true,"strict":true}"#).is_ok());
+        let implicit = r#"{"mode":"fast","enabled":true,"inspect":true}"#;
+        assert!(read(implicit).is_err());
+        assert!(crate::params::from_json_with_values::<Flags>(implicit).is_err());
+        assert!(read(r#"{"enabled":true,"inspect":true}"#).unwrap().inspect);
     }
 
     #[test]

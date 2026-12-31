@@ -1,11 +1,13 @@
 use fframes::cli::{self, clap};
 use fframes::{EncoderOptions, RenderOptions, StaticMediaProvider};
 use fframes_skia_renderer::{SkiaPipelineConfig, cli::SkiaRenderers};
-use shaders_example::{ShadersMedia, ShadersVideo};
+use shaders_example::{ShaderArgs, ShadersMedia, ShadersVideo};
 use std::process::ExitCode;
 
 #[derive(Debug, clap::Args)]
 struct Args {
+    #[command(flatten)]
+    shader: ShaderArgs,
     #[arg(long, default_value = "libx264", global = true)]
     video_codec: String,
 }
@@ -13,7 +15,7 @@ struct Args {
 fn main() -> ExitCode {
     let args = cli::parse::<Args>();
     let media = ShadersMedia::prepare().unwrap();
-    let video = ShadersVideo::new(&media);
+    let video = ShadersVideo::new(&media, args.app.shader.clone());
     let video_codec = args.app.video_codec.clone();
     // `crf` and `preset` are options of x264 and x265. Other encoders keep their defaults.
     let codec_params: &[(&str, &str)] = if matches!(video_codec.as_str(), "libx264" | "libx265") {

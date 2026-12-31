@@ -1,5 +1,6 @@
 pub mod conference;
 pub use conference::*;
+pub mod talks;
 
 mod media;
 pub use media::*;

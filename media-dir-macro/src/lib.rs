@@ -390,19 +390,6 @@ impl Embedded {
             }
         }
     }
-
-    /// A `&'static str` expression. The bytes are UTF-8.
-    fn str_tokens(&self) -> proc_macro2::TokenStream {
-        match self {
-            Embedded::File(path) => {
-                let path = Self::include_path_tokens(path);
-                quote! { include_str!(#path) }
-            }
-            Embedded::Inline(bytes) => {
-                Literal::string(std::str::from_utf8(bytes).expect("UTF-8")).to_token_stream()
-            }
-        }
-    }
 }
 
 /// What the generated code needs of a media file. It is made on worker threads, so it
@@ -414,8 +401,6 @@ enum Prepared {
         height: u32,
         /// RGBA with premultiplied alpha.
         pixels: Embedded,
-        /// The file as a `data:` URL, for the editor.
-        data_url: Embedded,
     },
     Audio {
         sample_rate: u32,
@@ -489,7 +474,7 @@ fn read_source(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|err| format!("Unable to read \"{}\": {err}", path.display()))
 }
 
-/// Files of an image: `<key>.<width>x<height>.rgba` and `<key>.dataurl`.
+/// Cache native pixels as `<key>.<width>x<height>.rgba`. WASM embeds the original file.
 fn prepare_image(path: &Path, cache: Option<&MediaCache>) -> Result<Prepared, String> {
     let file_name = path
         .file_name()
@@ -501,7 +486,6 @@ fn prepare_image(path: &Path, cache: Option<&MediaCache>) -> Result<Prepared, St
         width,
         height,
         pixels: Embedded::file(cache, &format!("{key}.{width}x{height}.rgba")),
-        data_url: Embedded::file(cache, &format!("{key}.dataurl")),
     };
 
     if let Some((cache, key)) = &entry
@@ -509,26 +493,18 @@ fn prepare_image(path: &Path, cache: Option<&MediaCache>) -> Result<Prepared, St
         && let Some((width, height)) = size.split_once('x')
         && let (Ok(width), Ok(height)) = (width.parse::<u32>(), height.parse::<u32>())
         && bytes == u64::from(width) * u64::from(height) * 4
-        && cache.has(&format!("{key}.dataurl"))
     {
         return Ok(image(cache, key, width, height));
     }
 
     let decoded = fframes_media::decode_image(file_name, &file_bytes)
         .map_err(|err| format!("Unable to decode the image {}: {err:?}", path.display()))?;
-    let data_url = image_data_url(file_name, &file_bytes).into_bytes();
     let (width, height) = (decoded.width, decoded.height);
 
     if let Some((cache, key)) = &entry {
         let modified = cache::modified(path);
-        // The entry counts once its pixels are there, so they are written last.
-        let stored = cache
-            .write(&format!("{key}.dataurl"), &data_url, modified)
-            .and_then(|()| {
-                let pixels = format!("{key}.{width}x{height}.rgba");
-                cache.write(&pixels, &decoded.data, modified)
-            });
-        if stored.is_ok() {
+        let pixels = format!("{key}.{width}x{height}.rgba");
+        if cache.write(&pixels, &decoded.data, modified).is_ok() {
             return Ok(image(cache, key, width, height));
         }
     }
@@ -537,7 +513,6 @@ fn prepare_image(path: &Path, cache: Option<&MediaCache>) -> Result<Prepared, St
         width,
         height,
         pixels: Embedded::Inline(decoded.data.into_owned()),
-        data_url: Embedded::Inline(data_url),
     })
 }
 
@@ -629,21 +604,6 @@ fn prepare_audio(
     })
 }
 
-fn image_data_url(file_name: &str, file_bytes: &[u8]) -> String {
-    use base64::Engine;
-    let extension = file_name
-        .split('.')
-        .next_back()
-        .map(str::to_ascii_lowercase);
-    let mime_type = match extension.as_deref() {
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        _ => panic!("File {file_name} is not a valid image file"),
-    };
-    let encoded = base64::engine::general_purpose::STANDARD_NO_PAD.encode(file_bytes);
-    format!("data:{mime_type};base64,{encoded}")
-}
-
 impl MediaFile {
     fn to_type_tokens(&self, fframes_crate_ident: &syn::Ident) -> proc_macro2::TokenStream {
         let ident = &self.ident;
@@ -708,7 +668,6 @@ impl MediaFile {
                 width,
                 height,
                 pixels,
-                data_url,
             } => {
                 let native = create_image_identifier_for_platform(
                     fframes_crate_ident,
@@ -720,10 +679,9 @@ impl MediaFile {
                 let wasm = create_image_identifier_for_platform_wasm(
                     fframes_crate_ident,
                     &self.filename,
-                    &self.path,
                     *width,
                     *height,
-                    data_url,
+                    &self.path,
                 );
 
                 return quote! {
@@ -825,24 +783,14 @@ fn create_image_identifier_for_platform(
 fn create_image_identifier_for_platform_wasm(
     fframes_crate_ident: &syn::Ident,
     file_name: &str,
-    path: impl AsRef<Path>,
     width: u32,
     height: u32,
-    data_url: &Embedded,
+    path: &Path,
 ) -> impl ToTokens {
-    let base64_web_png = data_url.str_tokens();
-    let dev_server_url = format!(
-        "/@fs/{}",
-        path.as_ref()
-            .canonicalize()
-            .expect("Failed to canonicalize image path")
-            .display()
-    );
-
+    let source = read_file_bytes_as_tokens(path);
     quote! {
-        #fframes_crate_ident::media::ImageData::new_from_web_source(
-            #fframes_crate_ident::media::OwnedSharedString::BorrowedStatic(#base64_web_png),
-            String::from(#dev_server_url),
+        #fframes_crate_ident::media::ImageData::from_embedded_web_image(
+            #source,
             String::from(#file_name),
             #fframes_crate_ident::media::ImageMetadata {
                 width: #width,

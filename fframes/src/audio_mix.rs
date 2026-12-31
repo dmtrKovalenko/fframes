@@ -426,14 +426,7 @@ impl<'m> AudioMixer<'m> {
         let rescale = sample_rate as f64 / map_sample_rate.max(1) as f64;
         let to_output = |sample: usize| (sample as f64 * rescale).round() as usize;
 
-        let voices: Vec<Range<f64>> = resolved
-            .iter()
-            .filter(|t| t.mix.voice)
-            .map(|t| {
-                to_output(t.range.start.as_usize()) as f64..to_output(t.range.end.as_usize()) as f64
-            })
-            .collect();
-
+        let mut voices = Vec::new();
         let mut tracks = Vec::new();
         for track in resolved {
             let audio = match media.and_then(|m| m.resolve_audio(&track.file)) {
@@ -512,20 +505,10 @@ impl<'m> AudioMixer<'m> {
                 )
             };
 
-            let duck_under = match track.mix.duck {
-                Some(ducking) => merge_ranges(
-                    voices
-                        .iter()
-                        // A voice track does not duck itself.
-                        .filter(|v| {
-                            !(track.mix.voice && **v == (range.start as f64..range.end as f64))
-                        })
-                        .cloned()
-                        .collect(),
-                    f64::from(ducking.merge_gap) * rate,
-                ),
-                None => Vec::new(),
-            };
+            // Missing or empty narration has no attack or release envelope.
+            if track.mix.voice && source_start < audio.samples.len() as f64 {
+                voices.push(range.start as f64..range.end as f64);
+            }
 
             tracks.push(PreparedTrack {
                 file: track.file.clone(),
@@ -544,8 +527,22 @@ impl<'m> AudioMixer<'m> {
                 declick_in: options.declick && track.mix.offset > 0.,
                 declick_out: options.declick && (range.end as f64) < natural_end - 1.,
                 range,
-                duck_under,
+                duck_under: Vec::new(),
             });
+        }
+
+        for track in &mut tracks {
+            if let Some(ducking) = track.mix.duck {
+                let own_range = track.range.start as f64..track.range.end as f64;
+                track.duck_under = merge_ranges(
+                    voices
+                        .iter()
+                        .filter(|v| !track.mix.voice || **v != own_range)
+                        .cloned()
+                        .collect(),
+                    f64::from(ducking.merge_gap) * rate,
+                );
+            }
         }
 
         Self {
@@ -907,6 +904,7 @@ mod tests {
             AudioMap::from([
                 AudioTrack::new("music", Second(0.)..Eof).duck_under_voice(),
                 AudioTrack::new("voice", Second(1.)..Eof).voice(),
+                AudioTrack::new("missing", Second(3.2)..Second(4.)).voice(),
             ]),
             &media,
         );
@@ -936,6 +934,7 @@ mod tests {
             "release"
         );
         assert!((left[3 * RATE + RATE / 5] - 0.5).abs() < 1e-6, "released");
+        assert_eq!(mixer.missing_files(), ["missing"]);
     }
 
     #[test]

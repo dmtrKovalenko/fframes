@@ -98,7 +98,9 @@ jobs:
 
       - name: Media loading regression test
         working-directory: fframes-editor
-        run: node --test tests/media-loader.test.mjs
+        run: |
+          pnpm test:types
+          node --test tests/media-loader.test.mjs
 
   build-rust:
     name: Build and Test
@@ -211,7 +213,7 @@ jobs:
   # Runs in parallel with `build-rust`: it needs no Skia, only FFmpeg for the
   # `include_media_dir!` proc-macro on the host.
   check-wasm:
-    name: Check examples wasm build
+    name: Check WASM examples and browser renders
     runs-on: ubuntu-latest
     env:
       DEBIAN_FRONTEND: noninteractive
@@ -244,6 +246,30 @@ jobs:
 
       - name: Check examples wasm build
         run: just check-examples
+
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install browser render tools
+        run: |
+          sudo apt-get install -y ffmpeg
+          pnpm install --frozen-lockfile --filter @fframes/editor
+          python -m pip install playwright==1.58.0
+          version=$(awk '/^name = "wasm-bindgen"$/ {getline; print $3}' Cargo.lock | tr -d '"')
+          cargo install --locked wasm-bindgen-cli --version "=$version"
+
+      # Chrome of the runner image: Playwright has no Chromium for the newest Ubuntu.
+      - name: Play projects, render WebM and compare with native snapshots
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          just e2e-web
+          pnpm --dir fframes-editor test:browser
 
   # docs.rs builds in this image without network access, so FFmpeg cannot be compiled from
   # source there; the [package.metadata.docs.rs] tables switch fframes-media to the FFmpeg

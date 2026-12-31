@@ -20,7 +20,10 @@ pub use video_types::*;
 
 #[cfg(target_arch = "wasm32")]
 thread_local! {
-    pub static IS_PREVIEW_RENDERING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    pub static IS_PREVIEW_RENDERING: std::sync::atomic::AtomicBool = const { std::sync::atomic::AtomicBool::new(false) };
+    /// Downsampling factor for expensive 3D layers during playback and filmstrip rendering.
+    #[doc(hidden)]
+    pub static WEB_IMAGE_DIVISOR: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
 }
 
 #[cfg(not(target_arch = "wasm32"))]
