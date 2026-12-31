@@ -21,12 +21,16 @@ pub fn hann_window(samples: &[f32]) -> Vec<f32> {
 /// to an array of samples.
 ///
 /// ## Return value
-/// New vector with Hann window applied to the values.
+/// New vector with Hamming window applied to the values.
 pub fn hamming_window(samples: &[f32]) -> Vec<f32> {
+    if samples.len() < 2 {
+        return samples.to_vec();
+    }
+
     let mut windowed_samples = Vec::with_capacity(samples.len());
     let samples_len_f32 = samples.len() as f32;
     for (i, sample) in samples.iter().enumerate() {
-        let multiplier = 0.54 - (0.46 * (2.0 * PI * i as f32 / cosf(samples_len_f32 - 1.0)));
+        let multiplier = 0.54 - 0.46 * cosf(2.0 * PI * i as f32 / (samples_len_f32 - 1.0));
         windowed_samples.push(multiplier * *sample);
     }
     windowed_samples
@@ -42,5 +46,26 @@ pub fn apply_window_function(window: WindowFunction, samples: &[f32]) -> Vec<f32
     match window {
         WindowFunction::Hann => hann_window(samples),
         WindowFunction::Hamming => hamming_window(samples),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hamming_window_uses_hamming_coefficients() {
+        let windowed = hamming_window(&[1.0; 5]);
+        let expected = [0.08, 0.54, 1.0, 0.54, 0.08];
+
+        for (actual, expected) in windowed.iter().zip(expected) {
+            assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
+        }
+    }
+
+    #[test]
+    fn hamming_window_keeps_short_inputs() {
+        assert_eq!(hamming_window(&[]), Vec::<f32>::new());
+        assert_eq!(hamming_window(&[0.5]), vec![0.5]);
     }
 }
