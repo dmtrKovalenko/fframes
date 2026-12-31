@@ -373,14 +373,22 @@ impl Frame {
             .map(|text| text.as_svgr(opts))
     }
 
-    /// Returns the actual text width in pixels of the provided text for a certain font query.
-    /// If the font is not resolved returns `None` (make sure that system fonts are not resolvable
-    /// in the web preview edtitor).
-    pub fn text_width<'a>(
+    /// Measures the width in pixels. The text and font family only need to live
+    /// for this call, so a freshly formatted label can be reused or dropped.
+    /// Returns `None` if the font is unavailable. The editor cannot resolve system fonts.
+    ///
+    /// ```rust
+    /// # use fframes::{FFramesContext, FontQuery, Frame};
+    /// # fn label_width(frame: &mut Frame, ctx: &FFramesContext<'_, '_>) -> Option<usize> {
+    /// let label = format!("Frame {}", frame.index);
+    /// frame.text_width(ctx, FontQuery::default(), &label)
+    /// # }
+    /// ```
+    pub fn text_width(
         &mut self,
-        ctx: &crate::FFramesContext<'a, '_>,
-        font_query: FontQuery,
-        value: &'a str,
+        ctx: &crate::FFramesContext<'_, '_>,
+        font_query: FontQuery<'_>,
+        value: &str,
     ) -> Option<usize> {
         let font_source = ctx.font_source?;
         let Some(text_cache) = self.text_cache.as_ref() else {

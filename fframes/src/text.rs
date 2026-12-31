@@ -531,11 +531,11 @@ pub struct EstimateTextWidthOptions<'a> {
 /// Estimates the width of the text in pixels.
 /// Returns `None` if the font is not resolved.
 ///
-/// **Important! font**
-pub fn estimate_text_width<'a>(
-    ctx: &FFramesContext<'a, '_>,
-    text: &'a str,
-    options: EstimateTextWidthOptions<'a>,
+/// As with [`crate::Frame::text_width`], the text and family may be temporary strings.
+pub fn estimate_text_width(
+    ctx: &FFramesContext<'_, '_>,
+    text: &str,
+    options: EstimateTextWidthOptions<'_>,
 ) -> Option<usize> {
     let font_query = FontQuery {
         family: options.font_family,
@@ -595,6 +595,56 @@ mod tests {
 
     const VARIABLE: FixedWidthFonts = FixedWidthFonts { monospaced: false };
     const MONOSPACED: FixedWidthFonts = FixedWidthFonts { monospaced: true };
+
+    #[test]
+    fn width_queries_accept_labels_shorter_lived_than_the_context() {
+        let mut ctx: FFramesContext<'static, 'static> = FFramesContext {
+            time_base: crate::TimeBase {
+                fps: 30,
+                sample_rate: 48_000,
+            },
+            current_video_size: crate::VideoSize {
+                width: 320,
+                height: 180,
+            },
+            duration_in_frames: 30,
+            mode: crate::FFramesMode::Renderer,
+            scenes: None,
+            media_source: None,
+            font_source: None,
+            abort_signal: None,
+        };
+        let cache = TextCache::new(2).unwrap();
+        let mut frame = crate::Frame::__internal_make_for_renderer(
+            0,
+            0,
+            30,
+            Some(cache.clone()),
+            crate::VideoDecodersWorker::default(),
+        );
+        let family = String::from("Counter");
+        let font = FontQuery {
+            family: &family,
+            ..Default::default()
+        };
+        let options = EstimateTextWidthOptions {
+            font_family: &family,
+            font_size: font.size,
+            font_weight: font.weight,
+            font_style: font.style,
+            font_stretch: font.stretch,
+        };
+        let mut label = String::from("Ü");
+        assert_eq!(frame.text_width(&ctx, font, &label), None);
+        ctx.font_source = Some(&VARIABLE);
+        for n in 1..=4 {
+            let expected = Some(n * CHAR_WIDTH);
+            assert_eq!(frame.text_width(&ctx, font, &label), expected);
+            assert_eq!(estimate_text_width(&ctx, &label, options.clone()), expected);
+            label.push('Ü');
+        }
+        assert_eq!(cache.text_width_cache.borrow().len(), 2);
+    }
 
     fn fit<'a>(
         fonts: &'a FixedWidthFonts,
