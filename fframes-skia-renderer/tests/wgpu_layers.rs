@@ -197,21 +197,19 @@ fn layers_are_sampled_in_place_and_reused() {
         draw(&ctx, &layer, &mut RenderCache::new()),
         [128, 128, 255, 255],
     );
-    // An explicit shader input also needs readback without a shared device.
-    // Only the shader's uniform keeps the layer marker alive for the draw.
+    // a shader samples the layer the same way on both devices
     let shader = fframes::Shader::sksl(
-        "uniform shader uBackdrop;
-         half4 main(float2 coord) { return uBackdrop.eval(coord).bgra; }",
+        "uniform shader iChannel0;
+         half4 main(float2 coord) { return iChannel0.eval(coord).bgra; }",
     );
     let output = shader.draw(
         &fframes::Frame::new(0, 0, 30),
-        fframes::ShaderUniforms::new().image("uBackdrop", &layer),
+        fframes::ShaderUniforms::new().image("iChannel0", &layer),
     );
     drop(layer);
-    assert_near(
-        draw(&ctx, &output, &mut RenderCache::new()),
-        [255, 128, 128, 255],
-    );
+    for cache in [&mut cache, &mut RenderCache::new()] {
+        assert_near(draw(&ctx, &output, cache), [255, 128, 128, 255]);
+    }
 
     // an sRGB view changes the colors, and Skia needs the copy usages: not a layer
     let wrong = gpu.device().create_texture(&wgpu::TextureDescriptor {

@@ -170,7 +170,9 @@ impl<'a, 'media: 'a> FFramesContext<'a, 'media> {
     ///   images need embedded bytes or a data URL. Network URLs cannot be
     ///   fetched synchronously while rendering a texture.
     /// - Returns `None` without a rasterizer or when the tree cannot be converted.
-    /// - `<image href>` of the image needs the `compile-time-svgtree` feature.
+    /// - The native CPU renderer and previewer resolve `<image href={image.href()}>`
+    ///   within the frame that builds the SVG. To reuse the image across frames, keep
+    ///   the `ImageData` and build the `<image>` each frame, or use `compile-time-svgtree`.
     ///
     /// To show a [`Scene`](crate::Scene) at its own time, render it into an `<svg>`.
     /// `start_frame` is the frame of the video where the scene starts:
