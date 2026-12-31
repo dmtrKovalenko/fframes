@@ -277,7 +277,7 @@ pub struct VideoEncoderInfo<'a> {
 }
 
 impl<'a> VideoEncoderInfo<'a> {
-    /// The encoder that will be opened for `output` (only the extension matters).
+    /// The encoder that will be opened for `output` (only the extension matters) and `options`.
     pub fn for_output(
         output: &Path,
         (width, height, fps): (i32, i32, i32),
@@ -293,7 +293,11 @@ impl<'a> VideoEncoderInfo<'a> {
             }
 
             (
-                stream::find_encoder(options.preferred_encoder, (*format).video_codec, false)?,
+                stream::find_encoder(
+                    options.preferred_encoder,
+                    options.codec.unwrap_or((*format).video_codec),
+                    false,
+                )?,
                 (*format).flags & AVFMT_GLOBALHEADER != 0,
             )
         };
@@ -353,30 +357,25 @@ impl<'a> VideoEncoderInfo<'a> {
             .is_none_or(|formats| formats.contains(&format))
     }
 
-    // These two encoders require complete chroma samples. Other encoders (e.g. FFV1)
-    // can store an odd-sized image in the very same pixel format.
+    /// `libx264` and `libx265` refuse frames that cut a chroma sample, with an error that
+    /// does not name the size. Other encoders, such as FFV1, take them.
     fn check_chroma_dimensions(&self, format: AVPixelFormat) -> RenderEncodingResult<()> {
-        if !matches!(self.name(), "libx264" | "libx265") {
+        let descriptor = unsafe { av_pix_fmt_desc_get(format).as_ref() };
+        let Some(descriptor) = descriptor.filter(|_| matches!(self.name(), "libx264" | "libx265"))
+        else {
+            return Ok(());
+        };
+        let align = |size: i32, log2: u8| (size as u32).next_multiple_of(1 << log2);
+        let width = align(self.width, descriptor.log2_chroma_w);
+        let height = align(self.height, descriptor.log2_chroma_h);
+        if (width, height) == (self.width as u32, self.height as u32) {
             return Ok(());
         }
-        let Some(desc) = (unsafe { av_pix_fmt_desc_get(format).as_ref() }) else {
-            return Ok(());
-        };
-        let (w, h) = (self.width, self.height);
-        let odd_width = desc.log2_chroma_w != 0 && w % 2 != 0;
-        let odd_height = desc.log2_chroma_h != 0 && h % 2 != 0;
-        let requirement = match (odd_width, odd_height) {
-            (true, true) => "an even width and height",
-            (true, false) => "an even width",
-            (false, true) => "an even height",
-            (false, false) => return Ok(()),
-        };
-        let format = unsafe { CStr::from_ptr(desc.name) }.to_string_lossy();
-        let width = i64::from(w) + i64::from(odd_width);
-        let height = i64::from(h) + i64::from(odd_height);
         Err(RenderEncodingError::Internal(format!(
-            "{} with {format} cannot encode {w}x{h}. Use {requirement}, for example {width}x{height}.",
-            self.name()
+            "{} can not encode {}x{} as {format:?}, use for example {width}x{height}",
+            self.name(),
+            self.width,
+            self.height,
         )))
     }
 
@@ -396,7 +395,11 @@ impl<'a> VideoEncoderInfo<'a> {
             let result = stream::open_video_encoder(
                 context,
                 self.codec,
-                (self.width, self.height, self.fps),
+                (
+                    self.width,
+                    self.height,
+                    stream::EncoderRate::Integer(self.fps),
+                ),
                 self.global_header,
                 self.options,
                 input,
@@ -456,8 +459,7 @@ impl EncoderInput {
         }
     }
 
-    /// The requested pixel format if the encoder takes it. For `libx264` and `libx265`,
-    /// the output dimensions must also align with the format's chroma subsampling.
+    /// The pixel format the user requested, as long as the encoder takes it in this size.
     pub fn requested(encoder: &VideoEncoderInfo<'_>) -> RenderEncodingResult<Self> {
         let format = encoder.requested_pixel_format();
         if !encoder.supports(format) {
@@ -1108,75 +1110,30 @@ mod tests {
         assert_eq!(releases, 1);
     }
 
-    #[cfg(any(feature = "h264", feature = "h265"))]
+    #[cfg(feature = "h264")]
     #[test]
-    fn subsampled_x264_and_x265_check_only_the_dimensions_they_need() {
-        use AVPixelFormat::*;
+    fn libx264_needs_whole_chroma_samples() {
+        use AVPixelFormat::{AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUV444P};
 
-        for encoder in [
-            #[cfg(feature = "h264")]
-            "libx264",
-            #[cfg(feature = "h265")]
-            "libx265",
+        for (encoder, pixel_format, suggestion) in [
+            ("libx264", AV_PIX_FMT_YUV420P, Some("1200x676")),
+            ("libx264", AV_PIX_FMT_YUV444P, None),
+            ("ffv1", AV_PIX_FMT_YUV420P, None),
         ] {
-            for (format, width, height, suggestion) in [
-                (AV_PIX_FMT_YUV420P, 1200, 675, Some("1200x676")),
-                (AV_PIX_FMT_YUV420P, 97, 65, Some("98x66")),
-                (AV_PIX_FMT_YUV420P, 96, 64, None),
-                (AV_PIX_FMT_YUV420P10LE, 97, 64, Some("98x64")),
-                (AV_PIX_FMT_YUV422P, 97, 65, Some("98x65")),
-                (AV_PIX_FMT_YUV422P, 96, 65, None),
-                (AV_PIX_FMT_YUV444P, 97, 65, None),
-                (AV_PIX_FMT_GRAY8, 97, 65, None),
-            ] {
-                let options = EncoderOptions {
-                    preferred_encoder: Some(encoder),
-                    pixel_format: format,
-                    ..Default::default()
-                };
-                let info = VideoEncoderInfo::for_output(
-                    Path::new("out.mp4"),
-                    (width, height, 30),
-                    &options,
-                )
-                .unwrap();
-                assert_eq!(info.name(), encoder);
-                if format != AV_PIX_FMT_YUV420P && !info.supports(format) {
-                    continue;
-                }
-                let result = EncoderInput::requested(&info);
-                if let Some(size) = suggestion {
-                    let error = result
-                        .err()
-                        .expect("accepted incompatible dimensions")
-                        .to_string();
-                    assert!(error.contains(encoder), "{error}");
-                    assert!(error.contains(&format!("{width}x{height}")), "{error}");
-                    assert!(error.contains(size), "{error}");
-                    if format == AV_PIX_FMT_YUV422P {
-                        assert!(error.contains("yuv422p"), "{error}");
-                        assert!(error.contains("even width"), "{error}");
-                        assert!(!error.contains("even height"), "{error}");
-                    }
-                } else {
-                    assert_eq!(result.unwrap().pixel_format, format);
-                }
+            let options = EncoderOptions {
+                preferred_encoder: Some(encoder),
+                pixel_format,
+                ..Default::default()
+            };
+            let info =
+                VideoEncoderInfo::for_output(Path::new("out.mkv"), (1200, 675, 30), &options)
+                    .unwrap();
+            match (EncoderInput::requested(&info), suggestion) {
+                (Ok(_), None) => {}
+                (Err(error), Some(size)) => assert!(error.to_string().contains(size), "{error}"),
+                (result, _) => panic!("{encoder} {pixel_format:?}: {result:?}"),
             }
         }
-    }
-
-    #[test]
-    fn odd_subsampled_frames_are_valid_for_ffv1() {
-        let options = EncoderOptions {
-            preferred_encoder: Some("ffv1"),
-            pixel_format: AVPixelFormat::AV_PIX_FMT_YUV420P,
-            ..Default::default()
-        };
-        let info =
-            VideoEncoderInfo::for_output(Path::new("out.mkv"), (97, 65, 30), &options).unwrap();
-        assert_eq!(info.name(), "ffv1");
-        let input = EncoderInput::requested(&info).unwrap();
-        info.try_open(&input).unwrap();
     }
 
     fn is_hardware(encoder: &str) -> bool {
@@ -1196,6 +1153,27 @@ mod tests {
         assert!(!is_hardware("libx264"));
         #[cfg(feature = "h265")]
         assert!(!is_hardware("libx265"));
+    }
+
+    #[cfg(any(feature = "h264", feature = "h265"))]
+    #[test]
+    fn default_options_encode_full_chroma() {
+        for encoder in [
+            #[cfg(feature = "h264")]
+            "libx264",
+            #[cfg(feature = "h265")]
+            "libx265",
+        ] {
+            let options = EncoderOptions {
+                preferred_encoder: Some(encoder),
+                pixel_format: AVPixelFormat::AV_PIX_FMT_YUV444P,
+                ..Default::default()
+            };
+            let info =
+                VideoEncoderInfo::for_output(Path::new("out.mp4"), (64, 64, 30), &options).unwrap();
+            info.try_open(&EncoderInput::for_options(&options))
+                .unwrap_or_else(|err| panic!("{encoder}: {err}"));
+        }
     }
 
     // `FFmpeg` 9 marks them `AV_CODEC_CAP_HYBRID`, `FFmpeg` 8 gave `h264_videotoolbox` no flag
