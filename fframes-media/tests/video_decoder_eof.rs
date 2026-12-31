@@ -6,7 +6,9 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use fframes_media::{FFmpegDecoder, FrameConvertOptions, PlaybackSpeed, ResizeVideoFrame};
+use fframes_media::{
+    FFmpegDecoder, FrameConvertOptions, PlaybackSpeed, PreloadedAudioData, ResizeVideoFrame,
+};
 
 const FPS: usize = 30;
 const FRAME_COUNT: i64 = 300;
@@ -582,4 +584,251 @@ fn playback_speed_scales_the_source_time() {
     assert_speed(1.5, 3, 2);
     assert_speed(1.4, 7, 5);
     assert_speed(0.5, 1, 2);
+}
+
+#[test]
+fn offsets_count_from_the_first_timestamp_of_the_file() {
+    // Files cut with `-copyts` or remuxed from a stream keep the first timestamp of the
+    // source, here 1.4 s like MPEG-TS.
+    let fixture = VideoFixture::with_rate(0, FPS, 8);
+    let file = fixture.path().with_extension("mkv");
+    let frames = 90;
+    let output = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=32x32:rate=30",
+            "-frames:v",
+            &frames.to_string(),
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-output_ts_offset",
+            "1.4",
+        ])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let mut decoder = unsafe { FFmpegDecoder::new(&file, FPS, 1) }.unwrap();
+    assert!(unsafe { decoder.decode_up_to(0) }.unwrap());
+    let start = unsafe { decoder.get_raw_frame().timestamp_seconds() };
+    assert!(start > 1.0, "the fixture starts at {start}s");
+    let shows = |decoder: &FFmpegDecoder| {
+        let seconds = unsafe { decoder.get_raw_frame().timestamp_seconds() } - start;
+        (seconds * FPS as f32).round() as i64
+    };
+
+    for index in 0..frames {
+        assert!(
+            unsafe { decoder.decode_up_to(index) }.unwrap(),
+            "missing frame {index}"
+        );
+        assert_eq!(shows(&decoder), index, "offset {index}");
+    }
+    assert!(!unsafe { decoder.decode_up_to(frames) }.unwrap());
+
+    assert!(unsafe { decoder.decode_looping(frames + 75) }.unwrap());
+    assert_eq!(shows(&decoder), 75, "looping offset {}", frames + 75);
+
+    let mut clip = unsafe { FFmpegDecoder::new(&file, FPS, 1) }.unwrap();
+    assert!(unsafe { clip.decode_at_seconds(2.5) }.unwrap());
+    assert_eq!(shows(&clip), 75, "2.5 seconds into the file");
+}
+
+/// A 3 s Matroska file starting at 1.4 s whose video track lists `DURATION` in mkvmerge's
+/// `_STATISTICS_TAGS`. As `FFmpeg` writes it, the tag holds the end time (4.4 s), as left by
+/// `ffmpeg -copyts -c copy` of an mkvmerge file. With `mkvmerge`, the file is changed to what
+/// mkvmerge writes: the length (3 s) in the tag and a muxing app other than `Lavf`.
+fn matroska_with_statistics_tags(fixture: &VideoFixture, mkvmerge: bool) -> std::path::PathBuf {
+    let file = fixture.path().with_extension("mkv");
+    let output = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=32x32:rate=30",
+            "-frames:v",
+            "90",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-output_ts_offset",
+            "1.4",
+            "-metadata:s:v:0",
+            "_STATISTICS_TAGS=BPS DURATION NUMBER_OF_FRAMES NUMBER_OF_BYTES",
+        ])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if mkvmerge {
+        let mut bytes = std::fs::read(&file).unwrap();
+        let replace = |bytes: &mut Vec<u8>, from: &[u8], to: &[u8]| {
+            let mut found = false;
+            while let Some(at) = bytes.windows(from.len()).position(|window| window == from) {
+                bytes[at..at + from.len()].copy_from_slice(to);
+                found = true;
+            }
+            assert!(found, "{}", String::from_utf8_lossy(from));
+        };
+        replace(&mut bytes, b"00:00:04.400000000", b"00:00:03.000000000");
+        replace(&mut bytes, b"Lavf", b"mkvm");
+        std::fs::write(&file, bytes).unwrap();
+    }
+    file
+}
+
+#[test]
+fn a_duration_tag_is_an_end_time_from_ffmpeg_and_a_length_from_mkvmerge() {
+    for mkvmerge in [false, true] {
+        let fixture = VideoFixture::with_rate(0, FPS, 8);
+        let file = matroska_with_statistics_tags(&fixture, mkvmerge);
+        let mut decoder = unsafe { FFmpegDecoder::new(&file, FPS, 1) }.unwrap();
+        assert!(unsafe { decoder.decode_up_to(0) }.unwrap());
+        let start = unsafe { decoder.get_raw_frame().timestamp_seconds() };
+        assert!(unsafe { decoder.decode_looping(90 + 75) }.unwrap());
+        let seconds = unsafe { decoder.get_raw_frame().timestamp_seconds() } - start;
+        assert_eq!(
+            (seconds * FPS as f32).round() as i64,
+            75,
+            "looping offset 165, mkvmerge: {mkvmerge}"
+        );
+        let probed = FFmpegDecoder::probe_duration(&file).unwrap();
+        assert!(
+            (probed - 3.0).abs() < 0.001,
+            "probed {probed}s, mkvmerge: {mkvmerge}"
+        );
+    }
+}
+
+/// Three seconds of video that start at 0.5 s of the file, with a tone from each of `tones`
+/// (seconds). The first tone is the default audio track.
+fn video_starting_late(fixture: &VideoFixture, name: &str, tones: &[&str]) -> PathBuf {
+    let file = fixture.path().with_file_name(name);
+    let mut command = Command::new("ffmpeg");
+    command.args(["-v", "error", "-y", "-itsoffset", "0.5", "-f", "lavfi"]);
+    command.args(["-i", "testsrc2=size=32x32:rate=30:duration=3"]);
+    for start in tones {
+        command.args(["-itsoffset", start, "-f", "lavfi"]);
+        command.args(["-i", "sine=sample_rate=48000:duration=3"]);
+    }
+    command.args(["-map", "0:v"]);
+    for index in 0..tones.len() {
+        command.args(["-map", &format!("{}:a", index + 1)]);
+        command.args([
+            format!("-disposition:a:{index}"),
+            if index == 0 { "default" } else { "0" }.to_string(),
+        ]);
+    }
+    command.args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"]);
+    let output = command.arg(&file).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    file
+}
+
+/// The source frame at the offset, for a video whose first frame is at 0.5 s.
+fn late_video_frame(decoder: &FFmpegDecoder) -> i64 {
+    let seconds = unsafe { decoder.get_raw_frame().timestamp_seconds() } - 0.5;
+    (seconds * FPS as f32).round() as i64
+}
+
+#[test]
+fn a_video_that_starts_after_its_audio_plays_to_its_last_frame() {
+    // MP4 stores the length of the track, Matroska the time it ends at.
+    for name in ["late.mp4", "late.mkv"] {
+        let fixture = VideoFixture::with_rate(0, FPS, 8);
+        let file = video_starting_late(&fixture, name, &["0"]);
+        let probed = FFmpegDecoder::probe_duration(&file).unwrap();
+        assert!((probed - 3.5).abs() < 0.001, "{name}: probed {probed}s");
+
+        let mut decoder = unsafe { FFmpegDecoder::new(&file, FPS, 1) }.unwrap();
+        for (offset, frame) in [(0, 0), (15, 0), (45, 30), (104, 89), (105, 0), (150, 30)] {
+            assert!(unsafe { decoder.decode_looping(offset) }.unwrap());
+            assert_eq!(late_video_frame(&decoder), frame, "{name}: offset {offset}");
+        }
+    }
+}
+
+#[test]
+fn a_track_that_is_not_played_does_not_delay_the_video() {
+    // The tone that plays starts at 1 s, half a second after the video. Another starts at 0.
+    let fixture = VideoFixture::with_rate(0, FPS, 8);
+    let file = video_starting_late(&fixture, "extra.mkv", &["1", "0"]);
+    let audio = PreloadedAudioData::decode_raw_file(None, &file).unwrap();
+    let tone = audio.samples.iter().position(|s| s.abs() > 0.01).unwrap();
+    let tone = tone as f32 / audio.sample_rate as f32;
+    assert!((tone - 0.5).abs() < 0.03, "the tone starts at {tone}s");
+
+    let mut decoder = unsafe { FFmpegDecoder::new(&file, FPS, 1) }.unwrap();
+    assert!(unsafe { decoder.decode_up_to(15) }.unwrap());
+    assert_eq!(late_video_frame(&decoder), 15);
+}
+
+#[test]
+fn a_container_duration_ends_where_the_file_ends() {
+    let fixture = VideoFixture::with_rate(0, FPS, 8);
+    let assert_probed = |file: &std::path::Path, seconds: f64| {
+        let probed = FFmpegDecoder::probe_duration(file).unwrap();
+        assert!(
+            (probed - seconds).abs() < 0.001,
+            "{}: probed {probed}s, not {seconds}s",
+            file.display()
+        );
+    };
+    let without_tags = |file: &std::path::Path| {
+        let mut bytes = std::fs::read(file).unwrap();
+        while let Some(at) = bytes.windows(8).position(|window| window == b"DURATION") {
+            bytes[at..at + 8].copy_from_slice(b"DURATIOX");
+        }
+        std::fs::write(file, bytes).unwrap();
+    };
+
+    // Three seconds from 1.4 s. FFmpeg stores 4.4 s in Matroska and 3 s in FLV.
+    let mkv = matroska_with_statistics_tags(&fixture, false);
+    without_tags(&mkv);
+    assert_probed(&mkv, 3.0);
+    let flv = fixture.path().with_extension("flv");
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi"])
+        .args(["-i", "testsrc2=size=32x32:rate=30:duration=3"])
+        .args(["-c:v", "flv1", "-output_ts_offset", "1.4"])
+        .arg(&flv)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_probed(&flv, 3.0);
+
+    // Playback starts with the video at 0.5 s and the audio ends at 4 s. The file starts at 0
+    // with a tone that is not played.
+    let extra = video_starting_late(&fixture, "extra.mkv", &["1", "0"]);
+    without_tags(&extra);
+    let probed = FFmpegDecoder::probe_duration(&extra).unwrap();
+    assert!((probed - 3.5).abs() < 0.03, "extra.mkv: probed {probed}s");
 }
