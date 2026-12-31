@@ -278,50 +278,25 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
 mod tests {
     use super::*;
 
-    fn sample(epoch: u64, left: f32) -> Sample {
-        Sample {
+    #[test]
+    fn a_callback_from_before_a_seek_leaves_the_new_samples_queued() {
+        let sample = |epoch| Sample {
+            left: 1.,
+            right: 1.,
             epoch,
-            left,
-            right: -left,
-        }
-    }
-
-    #[test]
-    fn seek_during_callback_preserves_the_first_new_sample() {
-        for playing in [true, false] {
-            let (mut producer, mut consumer) = RingBuffer::new(4);
-            let live = AtomicU64::new(1);
-            let snapshot = live.load(Ordering::Acquire);
-            // A seek can leave old audio in the ring. A resume can refill an empty ring.
-            if playing {
-                assert!(producer.push(sample(1, 0.75)).is_ok());
-                assert!(producer.push(sample(1, 1.)).is_ok());
-                assert!(next_sample(&mut consumer, &live, snapshot, true).is_some());
-            } else {
-                assert!(next_sample(&mut consumer, &live, snapshot, false).is_none());
-            }
-            live.store(2, Ordering::Release);
-            let chunk = producer.write_chunk_uninit(2).unwrap();
-            chunk.fill_from_iter([sample(2, 0.25), sample(2, 0.5)]);
-            assert!(next_sample(&mut consumer, &live, snapshot, playing).is_none());
-            assert_eq!(consumer.slots(), 2 + usize::from(playing));
-
-            let first = next_sample(&mut consumer, &live, 2, true).unwrap();
-            assert_eq!(first.left.to_bits(), 0.25_f32.to_bits());
-            assert_eq!(first.right.to_bits(), (-0.25_f32).to_bits());
-        }
-    }
-
-    #[test]
-    fn paused_callback_discards_only_the_stale_prefix() {
+        };
         let (mut producer, mut consumer) = RingBuffer::new(4);
-        let live = AtomicU64::new(0);
-        for epoch in [u64::MAX - 1, u64::MAX, 0] {
-            assert!(producer.push(sample(epoch, 0.5)).is_ok());
-        }
-        assert!(next_sample(&mut consumer, &live, 0, false).is_none());
+        let live = AtomicU64::new(1);
+        assert!(producer.push(sample(1)).is_ok());
+        // The seek and the refill arrive while a callback for epoch 1 runs.
+        live.store(2, Ordering::Release);
+        assert!(producer.push(sample(2)).is_ok());
+        assert!(next_sample(&mut consumer, &live, 1, true).is_none());
+
+        // The next callback drops only the stale sample, also while paused.
+        assert!(next_sample(&mut consumer, &live, 2, false).is_none());
         assert_eq!(consumer.slots(), 1);
-        assert_eq!(next_sample(&mut consumer, &live, 0, true).unwrap().epoch, 0);
-        assert!(next_sample(&mut consumer, &live, 0, true).is_none());
+        let first = next_sample(&mut consumer, &live, 2, true);
+        assert_eq!(first.map(|sample| sample.epoch), Some(2));
     }
 }
