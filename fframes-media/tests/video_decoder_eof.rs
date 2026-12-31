@@ -297,6 +297,38 @@ fn preview_decoders_serve_recent_frames_out_of_order_without_seeking() {
 }
 
 #[test]
+fn seeking_before_an_open_gop_keyframe_matches_linear_decode() {
+    let video = VideoFixture::with_rate(0, 24, 1);
+    let path = video.0.join("open-gop.mp4");
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-f", "lavfi"])
+        .args(["-i", "testsrc2=size=32x32:rate=24", "-frames:v", "97"])
+        .args(["-c:v", "libx264", "-x264-params"])
+        .arg("keyint=24:bframes=6:scenecut=0:open-gop=1:b-adapt=0")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut linear = unsafe { FFmpegDecoder::new(&path, 24, 1) }.unwrap();
+    let expected: Vec<_> = (0..97)
+        .map(|index| convert_frame(&mut linear, index, None))
+        .collect();
+
+    // Frames 22, 23, 70 and 71 are stored after the keyframes 24 and 72.
+    let mut seek = unsafe { FFmpegDecoder::new(&path, 24, 1) }.unwrap();
+    for index in [70, 71, 72, 22, 23, 24, 1] {
+        assert!(
+            convert_frame(&mut seek, index, None) == expected[index as usize],
+            "frame {index}"
+        );
+    }
+}
+
+#[test]
 fn a_frame_requested_again_at_another_size_is_converted_to_that_size() {
     let video = VideoFixture::new(0);
     let thumbnail = FrameConvertOptions {
