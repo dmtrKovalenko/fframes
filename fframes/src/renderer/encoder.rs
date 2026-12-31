@@ -119,10 +119,11 @@ unsafe fn tag_frame_colors(enc: *const AVCodecContext, frame: *mut AVFrame) {
 
 #[derive(Debug, Clone)]
 pub struct EncoderOptions<'a> {
-    /// Require a specific audio codec. An available `preferred_encoder` must encode this
-    /// codec. If the named encoder is unavailable, another encoder for this codec is used.
+    /// Requested codec for this stream.
+    ///
+    /// For audio, an available `preferred_encoder` must encode the requested codec. If
+    /// the named encoder is unavailable, another encoder for the requested codec is used.
     /// Without a codec, audio uses the named encoder or the container's default.
-    /// Video uses `preferred_encoder` or the container default regardless of this field.
     pub codec: Option<AVCodecID>,
     /// The `FFmpeg` encoder name for the audio or video stream.
     pub preferred_encoder: Option<&'a str>,
