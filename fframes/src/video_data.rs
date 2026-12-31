@@ -7,7 +7,7 @@ use std::sync::Arc;
 use crate::error::Result;
 #[cfg(not(target_arch = "wasm32"))]
 use fframes_media::ImageMetadata;
-pub use fframes_media::{FrameConvertOptions, PlaybackSpeed, ResizeVideoFrame};
+pub use fframes_media::{FrameConvertOptions, PlaybackSpeed, ResizeVideoFrame, VideoColorInfo};
 #[cfg(not(target_arch = "wasm32"))]
 use std::{
     collections::HashMap,
@@ -90,6 +90,11 @@ pub trait FFramesSyncedVideoFrame<'media> {
     fn stream_fps(&self) -> f32;
     /// Get the duration of the origin video in frames
     fn stream_duration_in_seconds(&self) -> f32;
+    /// Color tags of the source, unknown in the editor. Matrix and range are converted. HDR
+    /// (`transfer`) and wide gamut (`primaries`) are not, the decoder warns about them.
+    fn source_color(&self) -> VideoColorInfo {
+        VideoColorInfo::default()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -238,6 +243,10 @@ impl<'media> FFramesSyncedVideoFrame<'media> for crate::media::FFmpegFrameBuf {
 
     fn stream_fps(&self) -> f32 {
         self.get_stream_fps()
+    }
+
+    fn source_color(&self) -> VideoColorInfo {
+        self.get_source_color()
     }
 }
 
