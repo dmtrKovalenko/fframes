@@ -9,7 +9,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{CursorIcon, Fullscreen, Window, WindowId};
 
-use crate::controls::{Control, ControlsState};
+use crate::controls::{Control, ControlsState, ShortcutPage};
 use crate::error::PlayerError;
 use crate::motion::{Intent, Motion, Timing};
 use crate::options::PlayerBackend;
@@ -156,6 +156,7 @@ pub(crate) struct App<'s> {
     /// The newest destination under the pointer while a native frame is being prepared.
     scrub_target: Option<usize>,
     studio_open: bool,
+    shortcuts: Option<ShortcutPage>,
     scroll: StudioScroll,
     review: Review,
     modifiers: ModifiersState,
@@ -223,6 +224,7 @@ impl<'s> App<'s> {
             divider: TimelineDivider::default(),
             scrub_target: None,
             studio_open: true,
+            shortcuts: None,
             scroll: StudioScroll::default(),
             review: Review::new(now).with_output(config.review_output),
             modifiers: ModifiersState::default(),
@@ -358,6 +360,41 @@ impl<'s> App<'s> {
         }
     }
 
+    fn set_shortcuts(&mut self, page: Option<ShortcutPage>) {
+        self.shortcuts = page;
+        self.needs_redraw = true;
+        self.hovered = None;
+        self.divider.last_press = None;
+        if page.is_none() && self.cursor_inside {
+            self.on_pointer_moved(self.cursor);
+        } else if let Some(window) = &self.window {
+            window.set_cursor(CursorIcon::Default);
+        }
+    }
+
+    fn shortcut_key(&mut self, key: Key<&str>, physical: PhysicalKey, repeat: bool) -> bool {
+        if self.review.is_open() || self.drag.is_some() || self.pressed.is_some() {
+            return false;
+        }
+        let plain = self.modifiers.is_empty() || self.modifiers == ModifiersState::SHIFT;
+        let toggle = (key == Key::Character("?") && plain)
+            || (key == Key::Named(NamedKey::F1) && self.modifiers.is_empty());
+        if self.shortcuts.is_none() && (!toggle || repeat) {
+            return false;
+        }
+        // A held arrow must not start seeking when the sheet is dismissed.
+        self.inherited_key(physical, ElementState::Pressed, true);
+        if !repeat {
+            if toggle || key == Key::Named(NamedKey::Escape) {
+                self.set_shortcuts(self.shortcuts.is_none().then_some(ShortcutPage::Playback));
+            } else if plain && key == Key::Named(NamedKey::Tab) {
+                self.shortcuts = self.shortcuts.map(ShortcutPage::next);
+                self.needs_redraw = true;
+            }
+        }
+        true
+    }
+
     fn update_stats(&mut self) {
         let now = Instant::now();
         let stats_elapsed = now.duration_since(self.stats_since).as_secs_f64();
@@ -368,9 +405,9 @@ impl<'s> App<'s> {
         }
     }
 
-    // On focus gain winit synthesizes presses for keys held in the previous window.
-    // X11 can report the first real repeat as a fresh press, so wait for release.
-    fn inherited_key(&mut self, key: PhysicalKey, state: ElementState, synthetic: bool) -> bool {
+    // Keys held in another window or the shortcuts sheet must be released first.
+    // X11 can report the first real repeat after focus gain as a fresh press.
+    fn inherited_key(&mut self, key: PhysicalKey, state: ElementState, capture: bool) -> bool {
         // Windows reports both Enter keys as VK_RETURN on focus gain, then
         // sends the extended scan code for a keypad release.
         #[cfg(windows)]
@@ -382,7 +419,7 @@ impl<'s> App<'s> {
         };
         match state {
             ElementState::Released => self.inherited_keys.remove(&key),
-            ElementState::Pressed if synthetic => {
+            ElementState::Pressed if capture => {
                 self.inherited_keys.insert(key);
                 true
             }
@@ -451,6 +488,9 @@ impl<'s> App<'s> {
 
     fn handle_key(&mut self, event_loop: &ActiveEventLoop, event: KeyEvent) {
         if event.state != ElementState::Pressed {
+            return;
+        }
+        if self.shortcut_key(event.logical_key.as_ref(), event.physical_key, event.repeat) {
             return;
         }
 
@@ -600,6 +640,7 @@ impl<'s> App<'s> {
         self.was_animating = animating;
 
         let hide_cursor = !self.review.is_open()
+            && self.shortcuts.is_none()
             && !self.studio_open
             && !self.controls_visible
             && self.cursor_inside;
@@ -718,6 +759,10 @@ impl<'s> App<'s> {
         self.cursor = position;
         self.cursor_inside = true;
         self.last_pointer_activity = Instant::now();
+
+        if self.shortcuts.is_some() {
+            return;
+        }
 
         if self.drag == Some(Control::ResizeTimeline) {
             if let Some(height) = self.divider.drag(self.pointer())
@@ -930,7 +975,9 @@ impl<'s> App<'s> {
             duration_in_frames: self.config.duration_in_frames,
             fps: self.config.fps,
             fullscreen: self.is_fullscreen(),
+            shortcuts: self.shortcuts,
             pointer: (!self.review.is_open()
+                && self.shortcuts.is_none()
                 && self.cursor_inside
                 && self.studio_open
                 && self.drag.is_none())
@@ -1082,6 +1129,12 @@ impl ApplicationHandler<FrameReady> for App<'_> {
             }
             WindowEvent::KeyboardInput { event, .. } => self.handle_key(event_loop, event),
             WindowEvent::CursorMoved { position, .. } => self.on_pointer_moved(position),
+            WindowEvent::MouseInput { state, .. } if self.shortcuts.is_some() => {
+                if state.is_pressed() {
+                    self.set_shortcuts(None);
+                }
+            }
+            WindowEvent::MouseWheel { .. } if self.shortcuts.is_some() => {}
             WindowEvent::MouseWheel { delta, .. }
                 if self.cursor_inside && (self.studio_open || self.review.is_open()) =>
             {
@@ -1224,6 +1277,63 @@ mod tests {
         assert_eq!(app.drag, None);
         assert_eq!(app.playhead(), 0);
         assert!(!app.clock.is_playing());
+    }
+
+    #[test]
+    fn shortcut_pages_preserve_playback_and_capture_held_keys_until_release() {
+        use winit::event::ElementState::{Pressed, Released};
+        use winit::keyboard::KeyCode;
+
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        app.seek_to(22, true);
+        app.modifiers = ModifiersState::SHIFT;
+        assert!(app.shortcut_key(Key::Character("?"), KeyCode::Slash.into(), false));
+        assert_eq!(app.shortcuts, Some(ShortcutPage::Playback));
+        app.modifiers = ModifiersState::empty();
+        assert!(app.shortcut_key(Key::Named(NamedKey::Tab), KeyCode::Tab.into(), false));
+        assert_eq!(app.shortcuts, Some(ShortcutPage::Review));
+        assert!(app.shortcut_key(Key::Named(NamedKey::Tab), KeyCode::Tab.into(), true));
+        assert_eq!(app.shortcuts, Some(ShortcutPage::Review));
+        let arrow = PhysicalKey::Code(KeyCode::ArrowRight);
+        assert!(app.shortcut_key(Key::Named(NamedKey::ArrowRight), arrow, false));
+        assert!(app.shortcut_key(Key::Named(NamedKey::Escape), KeyCode::Escape.into(), false));
+        assert_eq!(app.shortcuts, None);
+        assert!(app.inherited_key(arrow, Pressed, false));
+        app.inherited_key(arrow, Released, false);
+        assert!(!app.inherited_key(arrow, Pressed, false));
+        assert!(app.clock.is_playing());
+        assert_eq!(app.clock.anchor_position, 22.);
+        assert!(scheduler.is_current_seek(22, 2));
+    }
+
+    #[test]
+    fn shortcut_help_leaves_dragging_and_comment_text_alone() {
+        use winit::keyboard::KeyCode;
+
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        let f1 = PhysicalKey::Code(KeyCode::F1);
+        app.modifiers = ModifiersState::CONTROL;
+        assert!(!app.shortcut_key(Key::Character("?"), KeyCode::Slash.into(), false));
+        app.modifiers = ModifiersState::empty();
+        app.set_drag(Some(Control::Timeline));
+        assert!(!app.shortcut_key(Key::Named(NamedKey::F1), f1, false));
+        app.set_drag(None);
+        app.needs_redraw = false;
+        assert!(app.shortcut_key(Key::Named(NamedKey::F1), f1, false));
+        assert!(app.needs_redraw && !app.clock.is_playing());
+        app.set_shortcuts(None);
+        app.review.picture = fframes_skia_renderer::skia_safe::Rect::from_wh(640., 360.);
+        app.review_action(Action::New);
+        assert!(!app.shortcut_key(Key::Character("?"), KeyCode::Slash.into(), false));
+        app.review
+            .key(Key::Character("?"), Some("?"), ModifiersState::SHIFT);
+        let mut line = Vec::new();
+        app.review.send(&mut line);
+        let note: serde_json::Value = serde_json::from_slice(&line).unwrap();
+        assert_eq!(note["text"], "?");
+        assert_eq!(app.shortcuts, None);
     }
 
     #[test]

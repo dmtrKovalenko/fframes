@@ -998,6 +998,7 @@ impl StudioLayout {
             }
         }
 
+        let status_edge = self.transport.center_x() + 105.;
         if let Some(rect) = copy {
             Self::draw_copy_button(ui, state, rect, &review.copy_label());
         } else if width >= 720. && !tip_under_clock {
@@ -1019,7 +1020,7 @@ impl StudioLayout {
                 .left
                 - 22.;
             let start = end - tabular_width(&frame_font, &status);
-            if start > self.transport.center_x() + 105. {
+            if start > status_edge {
                 draw_tabular(
                     canvas,
                     &status,
@@ -1032,6 +1033,14 @@ impl StudioLayout {
         }
         for (control, rect) in self.buttons() {
             controls.draw_button(canvas, control, rect, state, 1., 1.);
+            if control == Control::Forward && !review.is_open() && state.shortcuts.is_none() {
+                // The gap before the status label also fits beside the compact controls.
+                let label = "? Help";
+                let x = rect.right + 4.;
+                let room = status_edge - x - 5.;
+                let size = 12. * (room / frame_font.measure_str(label, None).0).min(1.);
+                ui.text(label, x, center + 4., size, QUIET, true);
+            }
         }
         ui.fill(
             Rect::from_xywh(0., self.transport.bottom - 1., self.transport.width(), 1.),
@@ -1729,6 +1738,7 @@ mod tests {
             fps: 30,
             fullscreen: false,
             pointer: None,
+            shortcuts: None,
             shown_fps: None,
             cpu: false,
             motion: crate::motion::Motion::new(
@@ -1744,6 +1754,29 @@ mod tests {
                 now,
             )
             .sample(now + timing.hover),
+        }
+    }
+
+    #[test]
+    fn help_hint_is_visible_beside_forward_at_compact_and_wide_sizes() {
+        let controls = Controls::new();
+        let review = Review::new(Instant::now());
+        let state = controls_state(None);
+        for width in [320, 480, 820] {
+            let layout = StudioLayout::new(width as f32, 240., tracks(0), 1., None).unwrap();
+            let mut surface = surfaces::raster_n32_premul((width, 240)).unwrap();
+            let ink = Ink::new(surface.canvas(), &controls);
+            layout.draw_transport(&ink, &controls, &state, &review);
+            let (_, forward) = layout
+                .buttons()
+                .find(|(c, _)| *c == Control::Forward)
+                .unwrap();
+            let pixels = surface.peek_pixels().unwrap();
+            let y = forward.center_y() as i32;
+            assert!((y - 8..y + 6).any(|row| {
+                (forward.right as i32 + 3..width / 2 + 100)
+                    .any(|x| pixels.get_color((x, row)).r() > 110)
+            }));
         }
     }
 

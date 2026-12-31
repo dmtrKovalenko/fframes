@@ -314,6 +314,12 @@ impl Presenter {
                 review.draw(canvas, bar, bounds, displayed_frame, controls.motion.now);
                 canvas.restore();
             }
+            if let Some(page) = controls.shortcuts {
+                canvas.save();
+                canvas.scale((pixel_scale, pixel_scale));
+                page.draw(canvas, bar, bounds);
+                canvas.restore();
+            }
         })
     }
 }

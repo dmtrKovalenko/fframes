@@ -16,6 +16,9 @@ use fframes_skia_renderer::skia_safe::{
 use crate::icons::{self, Icon};
 use crate::motion::{Easing, Sample};
 
+mod shortcuts;
+pub(crate) use shortcuts::ShortcutPage;
+
 /// What a click on the bar does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Control {
@@ -43,6 +46,7 @@ pub(crate) struct ControlsState {
     pub fps: usize,
     pub fullscreen: bool,
     pub pointer: Option<Point>,
+    pub shortcuts: Option<ShortcutPage>,
     pub shown_fps: Option<f64>,
     pub cpu: bool,
     /// Where every motion of the chrome is right now: the view, the dock, playback,
@@ -702,6 +706,7 @@ mod tests {
             fps: 30,
             fullscreen: false,
             pointer: None,
+            shortcuts: None,
             shown_fps: None,
             cpu: false,
             motion: Motion::new(
