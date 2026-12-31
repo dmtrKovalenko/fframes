@@ -5,7 +5,8 @@
 //! and the editor draw it as vector graphics.
 //!
 //! velato does not support text layers, image layers, time remapping, blend modes, effects or
-//! expressions. Those parts of a file are not drawn.
+//! expressions. Those parts of a file are not drawn. The position of a shape group with separate
+//! X and Y tracks must be static.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -35,7 +36,10 @@ impl Lottie {
         let mut json: serde_json::Value =
             serde_json::from_slice(json.as_ref()).map_err(LottieError::from)?;
         upgrade_old_format(&mut json);
+        restore_hidden_mattes(&mut json);
+        join_group_positions(&mut json)?;
         let mut composition = velato::Composition::from_json(json)?;
+        clip_precompositions(&mut composition);
         let opacity_tracks = take_layer_opacities(&mut composition);
         Ok(Self {
             composition,
@@ -67,9 +71,6 @@ impl Lottie {
     /// The animation at `seconds` from its start, in its own coordinates (`0..width`,
     /// `0..height`). After the end it stays on the last frame. [`Frame::play_lottie`] also sets
     /// the time and the position.
-    ///
-    /// Layer opacity fades overlapping shapes and precompositions together.
-    /// Each shape retains its own fill and stroke opacity.
     pub fn render_at(&self, seconds: f32) -> Svgr<'static> {
         let frames = &self.composition.frames;
         // A layer is visible in `in..out` without `out`. The last frame is just before `out`.
@@ -85,6 +86,30 @@ impl Lottie {
             &mut sink,
         );
         sink.finish()
+    }
+}
+
+/// velato draws a precomposition without clipping it to the size of its layer. This adds the
+/// size as a mask, which velato transforms with the layer and intersects with its other masks.
+fn clip_precompositions(composition: &mut velato::Composition) {
+    use velato::model::{Content, Geometry, Mask, Value};
+
+    let nested = composition.assets.values_mut().flatten();
+    for layer in composition.layers.iter_mut().chain(nested) {
+        if !matches!(layer.content, Content::Instance { .. }) {
+            continue;
+        }
+        if layer.width <= 0.0 || layer.height <= 0.0 {
+            // An empty clip path is not valid in SVG.
+            layer.content = Content::None;
+            continue;
+        }
+        let bounds = kurbo::Rect::new(0.0, 0.0, layer.width, layer.height);
+        layer.masks.push(Mask {
+            mode: BlendMode::default(),
+            geometry: Geometry::Fixed(bounds.path_elements(0.1).collect()),
+            opacity: Value::Fixed(100.0),
+        });
     }
 }
 
@@ -182,16 +207,19 @@ impl Frame {
     }
 }
 
+/// The opacity of a layer and the time of the precomposition in it.
 #[derive(Debug, Clone)]
 struct LayerOpacity {
+    /// The number of the layer list that holds the layer: the animation or an asset.
     composition: usize,
     opacity: velato::model::Value<f64>,
     start_frame: f64,
     stretch: f64,
 }
 
-/// Velato multiplies layer opacity into every brush. Move the layer tracks
-/// to the SVG groups instead, leaving fill, stroke and shape opacity alone.
+/// velato multiplies the opacity of a layer into every brush, so overlapping shapes show through
+/// each other. This takes the opacities out of the layers. [`SvgrSink`] puts them on groups.
+/// Empty when no layer needs a group.
 fn take_layer_opacities(animation: &mut velato::Composition) -> Vec<LayerOpacity> {
     use velato::model::{Content, Value};
 
@@ -210,9 +238,7 @@ fn take_layer_opacities(animation: &mut velato::Composition) -> Vec<LayerOpacity
     let sets = std::iter::once(&mut animation.layers).chain(animation.assets.values_mut());
     for (composition, layers) in sets.enumerate() {
         for layer in layers {
-            // Velato 0.12 sends index 0 for every asset layer. Its public
-            // begin_layer_group callback also carries the name, so give each
-            // layer in our private model an ID even if names repeat or are empty.
+            // velato gives the sink the name of a layer, but no usable index in an asset.
             layer.name = tracks.len().to_string();
             tracks.push(LayerOpacity {
                 composition,
@@ -225,8 +251,11 @@ fn take_layer_opacities(animation: &mut velato::Composition) -> Vec<LayerOpacity
     tracks
 }
 
+/// A layer that velato is drawing.
 struct ActiveLayer {
+    /// The index in [`SvgrSink::opacity_tracks`].
     track: usize,
+    /// The time in the composition of the layer.
     frame: f64,
     grouped: bool,
 }
@@ -320,15 +349,17 @@ impl RenderSink for SvgrSink<'_> {
         if self.opacity_tracks.is_empty() {
             return;
         }
-        let track = name.parse::<usize>().expect("layer ID assigned at import");
+        let track = name
+            .parse::<usize>()
+            .expect("the name set in take_layer_opacities");
         let layer = &self.opacity_tracks[track];
         let frame = self.active_layers.last().map_or(self.frame, |parent| {
             let owner = &self.opacity_tracks[parent.track];
             if layer.composition == owner.composition {
-                // Track mattes run on the same clock as their masked layer.
+                // the track matte of the parent
                 parent.frame
             } else {
-                // Match Velato's precomposition frame calculation.
+                // the same calculation as in velato
                 parent.frame / owner.stretch - owner.start_frame / owner.stretch
             }
         });
@@ -555,6 +586,76 @@ fn upgrade_old_format(value: &mut serde_json::Value) {
     }
 }
 
+/// velato drops hidden layers, also when a visible layer uses one as its track matte. This shows
+/// the hidden shapes in alpha mattes of visible layers. Their `td` keeps them out of the image.
+/// Hidden precompositions stay hidden.
+fn restore_hidden_mattes(animation: &mut serde_json::Value) {
+    use serde_json::Value;
+
+    if let Some(assets) = animation.get_mut("assets").and_then(Value::as_array_mut) {
+        assets.iter_mut().for_each(restore_hidden_mattes);
+    }
+    let Some(layers) = animation.get_mut("layers").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for start in 0..layers.len() {
+        // A matte can have a matte too.
+        let mut target = start;
+        while layers[target]["hd"] != true && matches!(layers[target]["tt"].as_u64(), Some(1 | 2)) {
+            // Without a reference in `tp`, the previous layer is the matte.
+            let source = match &layers[target]["tp"] {
+                Value::Null => target.checked_sub(1),
+                index => layers.iter().rposition(|layer| layer["ind"] == *index),
+            };
+            let Some(source) = source.filter(|&i| layers[i]["hd"] == true && layers[i]["ty"] == 4)
+            else {
+                break;
+            };
+            layers[source]["hd"] = false.into();
+            layers[source]["td"] = 1.into();
+            target = source;
+        }
+    }
+}
+
+/// velato panics on a shape group whose position has separate X and Y values. This joins static
+/// values into one position. Animated ones have no equivalent and give an error, like separate
+/// 3D rotations.
+fn join_group_positions(node: &mut serde_json::Value) -> Result<(), serde_json::Error> {
+    use serde::de::Error as _;
+    use serde_json::{Error, Value, json};
+
+    for key in ["assets", "layers", "shapes", "it"] {
+        let Some(children) = node.get_mut(key).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for child in children {
+            // velato does not read the shapes of a hidden layer.
+            if key == "layers" && child["hd"] == true {
+                continue;
+            }
+            if child["ty"] == "tr" && child["r"]["x"].is_object() {
+                return Err(Error::custom(
+                    "separate 3D rotations of a shape group are not supported",
+                ));
+            }
+            let position = &child["p"];
+            if child["ty"] == "tr" && position["x"].is_object() && position["y"].is_object() {
+                let (Some(x), Some(y)) = (position["x"]["k"].as_f64(), position["y"]["k"].as_f64())
+                else {
+                    return Err(Error::custom(
+                        "animated separate X and Y positions of a shape group are not supported, \
+                         export them as one position",
+                    ));
+                };
+                child["p"] = json!({ "a": 0, "k": [x, y] });
+            }
+            join_group_positions(child)?;
+        }
+    }
+    Ok(())
+}
+
 /// Divides a static or animated color by 255 when one of its values is above 1.
 fn normalize_color(color: &mut serde_json::Value) {
     use serde_json::Value;
@@ -640,5 +741,63 @@ fn gradient_definition(id: String, gradient: &Gradient) -> Svgr<'static> {
         ),
         // Lottie has no sweep gradients. velato makes only linear and radial ones.
         GradientKind::Sweep(_) => svgr!(<linearGradient id={id}>{stops}</linearGradient>),
+    }
+}
+
+#[cfg(all(test, feature = "cpu_renderer", not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use crate::{SvgrRasterizer, cpu::CpuSvgrRasterizer};
+
+    #[test]
+    fn precomp_bounds_clip_each_instance_in_its_local_coordinates() {
+        // The same oversized solid is scaled, nested, masked past its right
+        // edge and finally placed in a zero-width precomposition.
+        let animation = Lottie::parse(
+            r##"{
+            "fr":30,"ip":0,"op":30,"w":64,"h":32,
+            "assets":[
+                {"id":"ink","layers":[
+                    {"ty":1,"ind":1,"ip":0,"op":30,"ks":{"r":{"a":0,"k":0},"p":{"a":0,"k":[0,0]}},
+                     "sw":32,"sh":32,"sc":"#ff0000"}
+                ]},
+                {"id":"nested","layers":[
+                    {"ty":0,"ind":1,"ip":0,"op":30,"st":0,"refId":"ink","w":16,"h":4,
+                     "ks":{"r":{"a":0,"k":0},"p":{"a":0,"k":[4,4]}}}
+                ]}
+            ],
+            "layers":[
+                {"ty":0,"ind":1,"ip":0,"op":30,"st":0,"refId":"ink","w":6,"h":5,
+                 "ks":{"r":{"a":0,"k":0},"p":{"a":0,"k":[4,4]},"s":{"a":0,"k":[200,200]}}},
+                {"ty":0,"ind":2,"ip":0,"op":30,"st":0,"refId":"nested","w":12,"h":24,
+                 "ks":{"r":{"a":0,"k":0},"p":{"a":0,"k":[28,4]}}},
+                {"ty":0,"ind":3,"ip":0,"op":30,"st":0,"refId":"ink","w":8,"h":8,
+                 "ks":{"r":{"a":0,"k":0},"p":{"a":0,"k":[48,16]}},
+                 "masksProperties":[{"mode":"a","pt":{"a":0,"k":{
+                     "i":[[0,0],[0,0],[0,0],[0,0]],"o":[[0,0],[0,0],[0,0],[0,0]],
+                     "v":[[4,0],[12,0],[12,8],[4,8]],"c":true}}}]},
+                {"ty":0,"ind":4,"ip":0,"op":30,"st":0,"refId":"ink","w":0,"h":8,
+                 "ks":{"r":{"a":0,"k":0},"p":{"a":0,"k":[4,20]}}}
+            ]
+        }"##,
+        )
+        .unwrap();
+        let svg = svgr!(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">
+            {animation.render_at(0.0)}
+        </svg>);
+        let tree = svg
+            .into_svg_tree(
+                &usvgr::Options::default(),
+                &mut usvgr::Cache::default(),
+                &usvgr::fontdb::Database::new(),
+            )
+            .unwrap();
+        let image = CpuSvgrRasterizer.rasterize(&tree, 64, 32).unwrap();
+        for (i, pixel) in image.image.data.as_chunks::<4>().0.iter().enumerate() {
+            let (x, y) = (i % 64, i / 64);
+            let inside = matches!((x, y), (4..16, 4..14) | (32..40, 8..12) | (52..56, 16..24));
+            let expected = if inside { [255, 0, 0, 255] } else { [0; 4] };
+            assert_eq!(*pixel, expected, "at ({x}, {y})");
+        }
     }
 }
