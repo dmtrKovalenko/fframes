@@ -64,9 +64,11 @@ pub struct Compressor {
     /// Input dB above the threshold for each output dB. `1.0` does nothing, `20.0` and more
     /// is a limiter. Default `3.0`.
     pub ratio: f32,
-    /// Time constant in seconds of the gain going down (63% of a step). Default `0.01`.
+    /// Time constant in seconds of the gain going down (63% of a step). Zero follows the
+    /// peak detector immediately. Default `0.01`.
     pub attack: f32,
-    /// Time constant in seconds of the gain coming back. Default `0.15`.
+    /// Time constant in seconds of the gain coming back. Zero releases the detector
+    /// immediately. Attack smoothing still applies. Default `0.15`.
     pub release: f32,
     /// Width in dB of the soft knee around the threshold, `0.0` is a hard knee. Default `6.0`.
     pub knee_db: f32,
@@ -103,8 +105,8 @@ impl Compressor {
     }
 
     fn process(&self, channels: &mut [Vec<f32>], sample_rate: f64) {
-        let coefficient = |seconds: f32| (-1. / (f64::from(seconds).max(1e-5) * sample_rate)).exp();
-        let (attack, release) = (coefficient(self.attack), coefficient(self.release));
+        let attack = decay_coefficient(f64::from(self.attack), sample_rate);
+        let release = decay_coefficient(f64::from(self.release), sample_rate);
         let makeup = f64::from(self.makeup_db);
         let (mut held, mut reduction) = (0f64, 0.);
 
@@ -119,6 +121,15 @@ impl Compressor {
                 channel[i] = (f64::from(channel[i]) * gain) as f32;
             }
         }
+    }
+}
+
+/// Fraction of the previous value retained after one sample of exponential smoothing.
+pub(crate) fn decay_coefficient(seconds: f64, sample_rate: f64) -> f64 {
+    if seconds > 0. {
+        (-1. / (seconds * sample_rate)).exp()
+    } else {
+        0.
     }
 }
 
@@ -359,6 +370,29 @@ mod tests {
         assert_near(response_db(peak, 1000.), 5., 0.05);
         assert_near(response_db(peak, 100.), 0., 0.1);
         assert_near(response_db(peak, 10000.), 0., 0.1);
+    }
+
+    #[test]
+    fn compressor_honors_zero_and_one_sample_time_constants() {
+        let rate = 48000;
+        let decay = (-1_f64).exp();
+        // Fractions of the static gain reduction (in dB) on a hit and one sample later.
+        for (release, next) in [(0., 0.), (1. / rate as f32, decay)] {
+            let compressor = Compressor {
+                threshold_db: -20.,
+                ratio: 20.,
+                knee_db: 0.,
+                attack: 0.,
+                release,
+                makeup_db: 0.,
+            };
+            let mut channels = vec![vec![1., 0.01]];
+            apply_effects(&[Effect::Compress(compressor)], rate, &mut channels);
+
+            let gain = |fraction| db_to_gain(f64::from(compressor.static_curve(0.)) * fraction);
+            assert_near(f64::from(channels[0][0]), gain(1.), 1e-7);
+            assert_near(f64::from(channels[0][1]), 0.01 * gain(next), 1e-7);
+        }
     }
 
     #[test]

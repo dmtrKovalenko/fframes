@@ -185,7 +185,7 @@ impl<'m> PreparedAudio<'m> {
         mut budget: usize,
     ) -> RenderEncodingResult<Self> {
         unsafe {
-            let encoder = allocate_output(output, options)?;
+            let encoder = allocate_output(output, Some(&options.audio_encoder_options))?;
             let stream = encoder
                 .audio_stream
                 .as_ref()

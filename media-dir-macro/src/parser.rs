@@ -8,6 +8,7 @@ use syn::{
 #[derive(Debug)]
 pub struct IncludeMediaDirInput {
     pub path: PathBuf,
+    pub path_span: proc_macro2::Span,
     pub ident: syn::Ident,
     pub visibility: syn::Visibility,
     /// Keep both channels of stereo audio files instead of mixing them down to mono.
@@ -40,6 +41,7 @@ impl Parse for IncludeMediaDirInput {
 
         Ok(Self {
             path,
+            path_span: path_literal.span(),
             ident,
             visibility,
             stereo,
