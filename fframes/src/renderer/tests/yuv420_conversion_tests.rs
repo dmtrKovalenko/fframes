@@ -311,66 +311,46 @@ fn yuv_neon_matches_base() {
 }
 
 #[test]
-#[cfg(target_feature = "neon")]
-fn yuv_neon_matches_base_with_padded_linesize() {
+fn yuv_accelerated_matches_base_with_independent_strides() {
     use crate::pix_fmt::fill_yuv420_from_rgba_pixmap_accelerated;
-    for test_image in TestImage::create_test_patterns() {
-        let TestImage {
-            width,
-            height,
-            rgba_pixels,
-            ..
-        } = test_image;
 
-        // Create buffers with padding (linesize > width)
-        let y_linesize = (width + 32) & !15; // Align to 16 bytes with some padding
-        let uv_linesize = (width / 2 + 16) & !7; // Align to 8 bytes with some padding
-
-        let y_buffer_size = y_linesize as usize * height as usize;
-        let uv_buffer_size = uv_linesize as usize * (height as usize / 2);
-
-        let mut y_pixels_base = vec![0u8; y_buffer_size];
-        let mut cb_pixels_base = vec![0u8; uv_buffer_size];
-        let mut cr_pixels_base = vec![0u8; uv_buffer_size];
-
-        let mut y_pixels_neon = vec![0u8; y_buffer_size];
-        let mut cb_pixels_neon = vec![0u8; uv_buffer_size];
-        let mut cr_pixels_neon = vec![0u8; uv_buffer_size];
-
-        unsafe {
-            // Run base implementation
-            fill_yuv420_from_rgba_pixmap_base(
-                YuvMatrix::Bt601,
-                width,
-                height,
-                y_linesize,
-                uv_linesize,
-                uv_linesize,
-                &rgba_pixels,
-                y_pixels_base.as_mut_ptr(),
-                cb_pixels_base.as_mut_ptr(),
-                cr_pixels_base.as_mut_ptr(),
-            );
-
-            // Run NEON implementation
-            fill_yuv420_from_rgba_pixmap_accelerated(
-                YuvMatrix::Bt601,
-                width,
-                height,
-                y_linesize,
-                uv_linesize,
-                uv_linesize,
-                &rgba_pixels,
-                y_pixels_neon.as_mut_ptr(),
-                cb_pixels_neon.as_mut_ptr(),
-                cr_pixels_neon.as_mut_ptr(),
+    // Exercise every vector tail, unaligned rows and a final row with chroma.
+    let height = 5usize;
+    for width in 1usize..=96 {
+        let mut rgba = vec![0; 1 + width * height * 4];
+        for byte in &mut rgba {
+            *byte = rand::random();
+        }
+        let columns = width.div_ceil(2);
+        let (ys, us, vs) = (width + 3, columns + 1, columns + 5);
+        for matrix in MATRICES {
+            let run = |convert: ConvertFn| {
+                // Include sentinels before the planes and in every row's padding.
+                let mut y = vec![0xa5; 1 + height * ys];
+                let mut cb = vec![0xa5; 1 + height.div_ceil(2) * us];
+                let mut cr = vec![0xa5; 1 + height.div_ceil(2) * vs];
+                unsafe {
+                    convert(
+                        matrix,
+                        width as i32,
+                        height as i32,
+                        ys as i32,
+                        us as i32,
+                        vs as i32,
+                        &rgba[1..],
+                        y[1..].as_mut_ptr(),
+                        cb[1..].as_mut_ptr(),
+                        cr[1..].as_mut_ptr(),
+                    );
+                }
+                (y, cb, cr)
+            };
+            assert_eq!(
+                run(fill_yuv420_from_rgba_pixmap_base),
+                run(fill_yuv420_from_rgba_pixmap_accelerated),
+                "{matrix:?}, width {width}"
             );
         }
-
-        // Compare results
-        assert_eq!(y_pixels_base, y_pixels_neon, "Y planes differ");
-        assert_eq!(cb_pixels_base, cb_pixels_neon, "Cb planes differ");
-        assert_eq!(cr_pixels_base, cr_pixels_neon, "Cr planes differ");
     }
 }
 
