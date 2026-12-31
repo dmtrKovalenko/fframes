@@ -190,9 +190,8 @@ fn input_colorspace(
 ///
 /// Special cases (mirroring svgr/resvg, the reference renderer for usvgr
 /// trees):
-/// - `feDisplacementMap`: per the filter spec its `in` image must remain in
-///   its current colorspace, so the primitive operates in input1's
-///   colorspace rather than its own `color-interpolation-filters` value.
+/// - `feDisplacementMap` keeps the colorspace of the displaced image (`in`).
+///   Only the displacement map (`in2`) uses `color-interpolation-filters`.
 /// - `feFlood`/`feImage`/`feTile`: generators whose output is defined in
 ///   sRGB (flood colors and image pixels are sRGB values; tile copies
 ///   pixels verbatim).
@@ -512,7 +511,12 @@ fn convert_primitive(
             // SVG `in` (input1) is the image being displaced, `in2` (input2)
             // is the displacement map.
             let color = resolve_input(fe.input1(), cs, results, last_result);
-            let displacement = resolve_input(fe.input2(), cs, results, last_result);
+            let displacement = resolve_input(
+                fe.input2(),
+                primitive.color_interpolation(),
+                results,
+                last_result,
+            );
             image_filters::displacement_map(
                 (
                     convert_color_channel(fe.x_channel_selector()),

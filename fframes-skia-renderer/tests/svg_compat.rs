@@ -462,6 +462,8 @@ fn filter_morphology_matches_dom() {
 
 #[test]
 fn filter_turbulence_and_displacement_match_dom() {
+    // The legacy Skia DOM samples this map in sRGB even by default.
+    // Request it explicitly here and test the default linear map below.
     assert_matches_dom(
         "filter-turb",
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">
@@ -475,7 +477,7 @@ fn filter_turbulence_and_displacement_match_dom() {
                 <filter id="warp">
                     <feTurbulence type="fractalNoise" baseFrequency="0.05" numOctaves="2"
                                   seed="2" result="n"/>
-                    <feDisplacementMap in="SourceGraphic" in2="n" scale="15"
+                    <feDisplacementMap in="SourceGraphic" in2="n" scale="15" color-interpolation-filters="sRGB"
                                        xChannelSelector="R" yChannelSelector="G"/>
                 </filter>
             </defs>
@@ -484,6 +486,33 @@ fn filter_turbulence_and_displacement_match_dom() {
             <rect x="40" y="110" width="120" height="60" fill="#5e60ce" filter="url(#warp)"/>
         </svg>"##,
     );
+}
+
+#[test]
+fn displacement_map_uses_its_own_color_space() {
+    // With scale 100, #808080 reads as ~0.216 in linear light and ~0.502
+    // in sRGB. Its red channel moves the image right by 28 or 0 pixels.
+    // Alpha moves the image up by 50 pixels.
+    for (input, space, dx) in [
+        ("SourceGraphic", "linearRGB", 28),
+        ("linearImage", "sRGB", 0),
+    ] {
+        let tree = parse(&format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+                <filter id="warp" x="0" y="0" width="200" height="200" filterUnits="userSpaceOnUse">
+                    <feColorMatrix type="saturate" values="1" result="linearImage"/>
+                    <feFlood flood-color="#808080" result="gray"/>
+                    <feDisplacementMap in="{input}" in2="gray" scale="100"
+                                       color-interpolation-filters="{space}"
+                                       xChannelSelector="R" yChannelSelector="A"/>
+                </filter>
+                <rect x="80" y="80" width="20" height="16" fill="#4080c0" filter="url(#warp)"/>
+            </svg>"##
+        ));
+        let pixels = render_direct(&tree);
+        assert_px_near(&pixels, 80 + dx, 38, [64, 128, 192, 255], 2, input);
+        assert_px_near(&pixels, 79 + dx, 38, [255; 4], 0, input);
+    }
 }
 
 #[test]
