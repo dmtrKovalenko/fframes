@@ -70,6 +70,53 @@ window.checkUniforms = () => {
     other.dispose();
     if (shared !== result)
       throw Error("Projects created separate WebGL contexts");
+    // Array elements use indexed scalar names. Bad indices must not reach
+    // either neighboring uniform, a vector, a matrix or a singleton.
+    const bars = backend.draw(
+      {
+        ...draw,
+        shader: `uniform float left, bands /* data */ [ 3 ], right;
+          uniform float single[1];
+          uniform float2 pair;
+          uniform float2x2 matrix;
+          uniform int ids[2];
+          half4 main(float2 p) {
+            if (p.x < 1) return half4(bands[0], bands[1], bands[2], 1);
+            if (p.x < 2) return half4(left, right, single[0], 1);
+            return half4(pair.x, matrix[0].x, float(ids[1]), 1);
+          }`,
+        uniforms: [
+          ["left", 1],
+          ["right", 0],
+          ["single", 1],
+          ["single[0]", 0],
+          ["bands[0]", 0],
+          ["bands", 1],
+          ["bands[1]", 1],
+          ["bands[1]", 0],
+          ["bands[2]", 1],
+          ["bands[-1]", 0],
+          ["bands[3]", 1],
+          ["bands[+1]", 1],
+          ["bands[01]", 1],
+          ["bands[1]x", 1],
+          ["pair", [1, 0]],
+          ["pair[0]", 0],
+          ["matrix[0]", 1],
+          ["ids[1]", 1],
+        ],
+      },
+      3,
+      1,
+      1,
+      images
+    );
+    const swatches = document.createElement("canvas").getContext("2d");
+    swatches.drawImage(bars, 0, 0);
+    const colors = swatches.getImageData(0, 0, 3, 1).data;
+    if (colors.join() !== "255,0,255,255,255,0,255,255,255,0,0,255")
+      throw Error("Incorrect float uniform array: " + colors);
+
     const loss = result.getContext("webgl2").getExtension("WEBGL_lose_context");
     if (loss) {
       loss.loseContext();

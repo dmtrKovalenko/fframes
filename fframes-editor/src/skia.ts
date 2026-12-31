@@ -11,6 +11,25 @@ function children(source: string) {
   return names;
 }
 
+function packFloatArray(
+  slots: Float32Array,
+  name: string,
+  entries: ShaderDraw["uniforms"]
+) {
+  // Traverse in draw order so the bare name and [0] can override each other.
+  for (const [key, value] of entries) {
+    if (key === name) {
+      if (typeof value === "number") slots[0] = value;
+      else if (Array.isArray(value) && value.length === slots.length)
+        slots.set(value);
+    } else if (typeof value === "number" && key.startsWith(name)) {
+      const match = /^\[(0|[1-9]\d*)\]$/.exec(key.slice(name.length));
+      if (match && Number(match[1]) < slots.length)
+        slots[Number(match[1])] = value;
+    }
+  }
+}
+
 function uniforms(
   effect: RuntimeEffect,
   draw: ShaderDraw,
@@ -18,15 +37,24 @@ function uniforms(
   height: number
 ) {
   const values = new Map(draw.uniforms);
-  values.set("iTime", draw.time);
-  values.set("iTimeDelta", draw.time_delta);
-  values.set("iFrame", draw.frame);
-  values.set("iResolution", [width, height, 1]);
+  const builtins: Record<string, number | number[]> = {
+    iTime: draw.time,
+    iTimeDelta: draw.time_delta,
+    iFrame: draw.frame,
+    iResolution: [width, height, 1],
+  };
   const packed = new Float32Array(effect.getUniformFloatCount());
   for (let i = 0; i < effect.getUniformCount(); i++) {
-    const value = values.get(effect.getUniformName(i));
+    const name = effect.getUniformName(i);
+    const builtin = Object.hasOwn(builtins, name);
+    const { slot, columns, rows, isInteger } = effect.getUniform(i);
+    // CanvasKit reports a scalar array as one column with one row per element.
+    if (!builtin && !isInteger && columns === 1 && rows > 1) {
+      packFloatArray(packed.subarray(slot, slot + rows), name, draw.uniforms);
+      continue;
+    }
+    const value = builtin ? builtins[name] : values.get(name);
     if (value === undefined || typeof value === "string") continue;
-    const { slot, columns, rows } = effect.getUniform(i);
     const parts = typeof value === "number" ? [value] : value;
     if (parts.length === columns * rows) packed.set(parts, slot);
   }

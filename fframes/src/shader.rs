@@ -168,6 +168,43 @@ impl ShaderUniforms {
         self.set(name, ShaderUniformValue::Float(value))
     }
 
+    /// Set a scalar array such as `uniform float gains[3];` or `uniform half gains[3];`.
+    /// A new array replaces the previous values. Missing elements are zero and
+    /// elements past the declared length are ignored.
+    /// For portability between native Skia and `CanvasKit`, use `float_array` for
+    /// arrays and [`Self::float2`], [`Self::float3`] or [`Self::float4`] for vectors.
+    ///
+    /// ```
+    /// use fframes::ShaderUniforms;
+    ///
+    /// let uniforms = ShaderUniforms::new()
+    ///     .float_array("gains", [0.2, 0.4, 0.6])
+    ///     .float("gains[1]", 0.8);
+    /// ```
+    ///
+    /// For arrays of two or more elements, `gains` and `gains[0]` both set
+    /// the first element. A single element uses just `gains`, like a scalar.
+    pub fn float_array(
+        mut self,
+        name: impl Into<Cow<'static, str>>,
+        values: impl AsRef<[f32]>,
+    ) -> Self {
+        let name = name.into();
+        self.values
+            .retain(|(key, _)| array_index(&name, key).is_none());
+        let values = values.as_ref();
+        self.values.reserve(values.len());
+        for (index, &value) in values.iter().enumerate() {
+            let key = if index == 0 {
+                name.clone()
+            } else {
+                Cow::Owned(format!("{name}[{index}]"))
+            };
+            self.values.push((key, ShaderUniformValue::Float(value)));
+        }
+        self
+    }
+
     /// `uniform float2 name;`
     pub fn float2(self, name: impl Into<Cow<'static, str>>, x: f32, y: f32) -> Self {
         self.set(name, ShaderUniformValue::Float2([x, y]))
@@ -242,6 +279,32 @@ pub struct ShaderDraw {
     pub time_delta: f32,
     /// Frame index (`iFrame`).
     pub frame: usize,
+}
+
+/// Match just the bare name and canonical nonnegative decimal indices.
+fn array_index(name: &str, key: &str) -> Option<usize> {
+    let suffix = key.strip_prefix(name)?;
+    if suffix.is_empty() {
+        return Some(0);
+    }
+    let index = suffix.strip_prefix('[')?.strip_suffix(']')?;
+    if index.starts_with('+') || (index.len() > 1 && index.starts_with('0')) {
+        return None;
+    }
+    index.parse().ok()
+}
+
+impl ShaderDraw {
+    /// Array assignments in draw order. Renderers apply only the indices
+    /// inside the declared length of a scalar array.
+    pub fn array_elements<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> impl Iterator<Item = (usize, &'a ShaderUniformValue)> {
+        self.uniforms
+            .iter()
+            .filter_map(move |(key, value)| array_index(name, key).map(|index| (index, value)))
+    }
 }
 
 /// Returns the shader draw request if `image` is a placeholder created by
@@ -445,6 +508,24 @@ mod tests {
     fn shadertoy_does_not_touch_number_suffixes() {
         let sksl = shadertoy_to_sksl("#define e 2.0\nfloat c = 1e5 + e;");
         assert!(sksl.contains("float c = 1e5 + 2.0;"));
+    }
+
+    #[test]
+    fn empty_float_array_only_clears_assignments_for_that_array() {
+        let uniforms = ShaderUniforms::new()
+            .float("a[0]", 0.5)
+            .float_array("a", [0.1, 0.2])
+            .float("a[2]", 0.3)
+            .float("a[01]", 1.)
+            .float("a[-1]", 1.)
+            .float("ab", 1.)
+            .float_array("a", []);
+        let names: Vec<_> = uniforms
+            .values()
+            .iter()
+            .map(|(name, _)| name.as_ref())
+            .collect();
+        assert_eq!(names, ["a[01]", "a[-1]", "ab"]);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
