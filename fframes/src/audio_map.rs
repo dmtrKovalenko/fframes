@@ -244,7 +244,8 @@ impl Default for Ducking {
 /// `gain_db`, pan, fades and ducking.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TrackMix {
-    /// Level in decibels, `0.0` is the file's level.
+    /// Level in decibels. `0.0` keeps the file's level. Silence is `f32::NEG_INFINITY`
+    /// (`null` in JSON).
     pub gain_db: f32,
     /// `-1.0` left .. `1.0` right. Mono files are centered at unity gain.
     pub pan: f32,
@@ -315,9 +316,10 @@ impl<'a> AudioTrack<'a> {
         self
     }
 
-    /// Linear level, `0.5` is about -6 dB.
+    /// Linear level, `0.5` is about -6 dB. Zero and negative values silence the track
+    /// without changing its timing or its role in voice ducking.
     pub fn volume(mut self, volume: f32) -> Self {
-        self.mix.gain_db = 20. * volume.max(1e-6).log10();
+        self.mix.gain_db = 20. * volume.max(0.).log10();
         self
     }
 
@@ -651,15 +653,19 @@ impl<'a> AudioMap<'a> {
         })
     }
 
+    /// Resolves this map and the tracks of the scenes in frames or output samples, with the
+    /// same positions as the renderer. The ranges can extend past the end of the video.
     pub fn resolve_with_ctx<'media: 'a, TUnit: AudioTimelineUnit + std::fmt::Debug>(
-        &'a self,
-        ctx: &'a FFramesContext<'a, 'media>,
+        &self,
+        ctx: &FFramesContext<'a, 'media>,
     ) -> error::Result<Option<ResolvedAudioMap<TUnit>>> {
         self.resolve_with_scenes(ctx.scenes, &ctx.time_base, |filename| {
             let audio_data = ctx.get_audio(filename).ok_or_else(|| {
                 crate::error::FFramesError::RequiredAudioNotFound(filename.to_string())
             })?;
-            Ok(f64::from(audio_data.duration_in_seconds()))
+            // A lazy file has no samples and no rate.
+            let rate = audio_data.sample_rate().max(1);
+            Ok(audio_data.duration_in_samples() as f64 / f64::from(rate))
         })
     }
 }
@@ -696,7 +702,47 @@ impl<'a> FromIterator<AudioTrack<'a>> for AudioMap<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AudioMap, AudioTimelineSamples, AudioTimestamp::*, TimeBase};
+    use super::{AudioMap, AudioTimelineFrames, AudioTimelineSamples, AudioTimestamp::*, TimeBase};
+
+    #[test]
+    fn context_resolves_a_trimmed_file_at_its_exact_end() {
+        use crate::{
+            AudioData, AudioTrack, DynamicMediaProvider, FFramesContext, FFramesMode, VideoSize,
+            media::PreloadedAudioData,
+        };
+
+        // 600.1 seconds, the low rate keeps it small.
+        let media = DynamicMediaProvider::default().with_audio(
+            "long",
+            AudioData::Preloaded(PreloadedAudioData {
+                samples: vec![0.; 6001].into(),
+                sample_rate: 10,
+                right: None,
+            }),
+        );
+        let ctx = FFramesContext {
+            time_base: TimeBase {
+                fps: 60,
+                sample_rate: 48_000,
+            },
+            current_video_size: VideoSize {
+                width: 64,
+                height: 64,
+            },
+            duration_in_frames: 120,
+            mode: FFramesMode::Renderer,
+            media_source: Some(&media),
+            scenes: None,
+            font_source: None,
+            abort_signal: None,
+        };
+        // In f32 the file is a sample and a frame shorter.
+        let map = AudioMap::from([AudioTrack::new("long", Second(0.)..Eof).offset(599.)]);
+        let samples = map.resolve_with_ctx::<AudioTimelineSamples>(&ctx);
+        let frames = map.resolve_with_ctx::<AudioTimelineFrames>(&ctx);
+        assert_eq!(samples.unwrap().unwrap().calc_stream_duration(), 52_800);
+        assert_eq!(frames.unwrap().unwrap().calc_stream_duration(), 66);
+    }
 
     #[test]
     fn clip_at_the_last_sample_before_requesting_unused_media() {

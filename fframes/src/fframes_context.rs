@@ -140,12 +140,7 @@ impl<'a, 'media: 'a> FFramesContext<'a, 'media> {
             scenes
                 .iter()
                 .filter(|&(range, _, _scene)| range.contains(&global_frame.index))
-                .map(|(range, _, scene)| {
-                    scene.render_frame(
-                        Frame::clone_with_scene_offset(global_frame, range.start),
-                        self,
-                    )
-                })
+                .map(|(_, info, scene)| scene.render_frame(global_frame.for_scene(info), self))
                 .collect::<Svgr>()
         } else {
             Svgr::default()
@@ -153,22 +148,26 @@ impl<'a, 'media: 'a> FFramesContext<'a, 'media> {
     }
 
     /// Renders `svgr` into an image of `width` x `height` pixels with the backend that
-    /// renders the video. Use the image as `<image href={image.href()} .../>`, or as the
-    /// texture of a 3D material (`three_d::Texture::from_image`). The tree is scaled to
+    /// renders the video. Use the image as `<image href={image.href()} .../>`, as input to a
+    /// Skia shader ([`crate::ShaderUniforms::image`]), or as the texture of a 3D material
+    /// (`three_d::Texture::from_image`). The tree is scaled to
     /// fill the image, over a transparent background. So `svgr` is a whole `<svg>` document
     /// with a `width` and a `height`.
     ///
     /// The images nest: an svgr image can show a 3D render that shows another svgr image.
     ///
     /// - The CPU backend and the Skia CPU backend return pixels. The Skia GPU backends
-    ///   return pixels or, on Vulkan with the `wgpu` feature, a texture that stays on the GPU.
+    ///   return pixels or, on a shared Vulkan (`wgpu`) or Metal (`metal-wgpu`) device,
+    ///   a texture that shaders on that device can sample in place.
     /// - An svgr tree without `{}` renders once per render and size. Later calls return the
     ///   same image.
     /// - The WASM editor uses the built-in CPU renderer when enabled. Nested
     ///   images need embedded bytes or a data URL. Network URLs cannot be
     ///   fetched synchronously while rendering a texture.
     /// - Returns `None` without a rasterizer or when the tree cannot be converted.
-    /// - `<image href>` of the image needs the `compile-time-svgtree` feature.
+    /// - The native CPU renderer and previewer resolve `<image href={image.href()}>`
+    ///   within the frame that builds the SVG. To reuse the image across frames, keep
+    ///   the `ImageData` and build the `<image>` each frame, or use `compile-time-svgtree`.
     ///
     /// To show a [`Scene`](crate::Scene) at its own time, render it into an `<svg>`.
     /// `start_frame` is the frame of the video where the scene starts:
@@ -315,7 +314,9 @@ impl<'a, 'media: 'a> FFramesContext<'a, 'media> {
         images
     }
 
-    /// Finds the scene layout and duration information based on the layout of defined in `define_scenes` of the `Video`.
+    /// Finds the layout of a scene from `define_scenes` by its address. A scene that is used
+    /// twice, or zero-sized scenes, can share an address: this gives the first match. For
+    /// the scene being rendered use [`Frame::scene_info`].
     pub fn get_scene_info<T: crate::Scene>(&self, scene: &T) -> Option<&crate::SceneInfo> {
         let scenes = self.scenes.as_ref()?;
         scenes.iter().find_map(|(_, info, boxed_scene)| {

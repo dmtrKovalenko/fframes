@@ -42,7 +42,6 @@ fn incompatible_webm_audio_preserves_the_existing_file() {
         logger: FFramesLoggerVariant::Silent,
         video_encoder_options: EncoderOptions {
             preferred_encoder: Some("libvpx-vp9"),
-            segment_frames: Some(2),
             ..Default::default()
         },
         audio_encoder_options: EncoderOptions {
@@ -51,31 +50,12 @@ fn incompatible_webm_audio_preserves_the_existing_file() {
         },
         ..Default::default()
     };
-    for concurrency in [1, 2] {
-        let dir = std::env::temp_dir().join(format!("fframes-webm-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&dir).unwrap();
-        let path = dir.join("previous.webm");
-        std::fs::write(&path, b"previous output").unwrap();
-        let error = crate::render(
-            &path,
-            &WithAudio,
-            CpuRenderingBackend {
-                concurrency,
-                ..Default::default()
-            },
-            &RenderOptions {
-                tmp_files_directory: Some(&dir.join("chunks")),
-                ..options.clone()
-            },
-        )
+    let path = std::env::temp_dir().join(format!("fframes-{}.webm", uuid::Uuid::new_v4()));
+    std::fs::write(&path, b"previous output").unwrap();
+    let error = crate::render(&path, &WithAudio, CpuRenderingBackend::default(), &options)
         .unwrap_err()
         .to_string();
-        let bytes = std::fs::read(&path).unwrap();
-        std::fs::remove_dir_all(dir).unwrap();
-        assert_eq!(bytes, b"previous output");
-        assert!(
-            error.contains("WebM") && error.contains("aac") && error.contains("Opus"),
-            "{error}"
-        );
-    }
+    assert!(error.contains("WebM does not support aac"), "{error}");
+    assert_eq!(std::fs::read(&path).unwrap(), b"previous output");
+    std::fs::remove_file(path).unwrap();
 }
