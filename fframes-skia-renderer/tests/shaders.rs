@@ -84,6 +84,37 @@ fn sksl_gradient_uses_element_resolution() {
 }
 
 #[test]
+fn float_arrays_fill_only_their_declared_elements() {
+    let shader = Shader::sksl(
+        "uniform float left, bands[3], right;
+         uniform half gains[2];
+         half4 main(float2 p) {
+             if (p.x < 30) return half4(bands[0], bands[1], bands[2], 1);
+             if (p.x < 60) return half4(left, right, 0, 1);
+             return half4(gains[0], gains[1], 0, 1);
+         }",
+    );
+    let uniforms = ShaderUniforms::new()
+        .float("left", 0.25)
+        .float("right", 0.75)
+        .float_array("bands", [1., 1., 1., 1.])
+        .float_array("bands", [0.5, 0.25])
+        .float("bands[1]", 1.)
+        .float("bands[3]", 1.)
+        .float_array("gains", [0.5, 1.]);
+    let layer = shader.draw(&Frame::new(0, 0, 30), uniforms);
+    let mut canvas = Canvas::new();
+    canvas.render(fframes::svgr!(
+        <svg width="100" height="100">
+            <image href={layer.href()} width="100" height="100" />
+        </svg>
+    ));
+    assert_near(canvas.pixel(15, 50), [128, 255, 0, 255]);
+    assert_near(canvas.pixel(45, 50), [64, 191, 0, 255]);
+    assert_near(canvas.pixel(75, 50), [128, 255, 0, 255]);
+}
+
+#[test]
 fn user_uniforms_transforms_and_opacity_apply() {
     let shader = Shader::sksl(
         "uniform float4 uTint;

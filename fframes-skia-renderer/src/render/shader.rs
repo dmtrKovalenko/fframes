@@ -91,6 +91,36 @@ pub(super) fn render_shader(
     canvas.restore();
 }
 
+/// Returns whether the caller supplied any in-bounds element.
+fn pack_float_array(
+    data: &mut [u8],
+    draw: &ShaderDraw,
+    name: &str,
+    cache: &mut RenderCache,
+) -> bool {
+    // Skia packs both float and half scalar uniforms as adjacent f32s.
+    let (slots, _) = data.as_chunks_mut::<4>();
+    let mut assigned = false;
+    for (index, value) in draw.array_elements(name) {
+        let Some(slot) = slots.get_mut(index) else {
+            continue;
+        };
+        assigned = true;
+        *slot = match value {
+            ShaderUniformValue::Float(v) => v.to_ne_bytes(),
+            ShaderUniformValue::Int(v) => (*v as f32).to_ne_bytes(),
+            _ => {
+                cache.shaders.warn_once(
+                    &draw.shader,
+                    format!("uniform `{name}[{index}]` expects a float"),
+                );
+                continue;
+            }
+        };
+    }
+    assigned
+}
+
 fn pack_uniforms(
     effect: &RuntimeEffect,
     draw: &ShaderDraw,
@@ -107,6 +137,14 @@ fn pack_uniforms(
             "iTime" => Some(ShaderUniformValue::Float(draw.time)),
             "iTimeDelta" => Some(ShaderUniformValue::Float(draw.time_delta)),
             "iFrame" => Some(ShaderUniformValue::Int(draw.frame as i32)),
+            _ if declared.ty() == uniform::Type::Float && declared.count() > 1 => {
+                let offset = declared.offset();
+                let slots = &mut data[offset..offset + declared.size_in_bytes()];
+                if pack_float_array(slots, draw, name, cache) {
+                    continue;
+                }
+                None
+            }
             _ => draw
                 .uniforms
                 .iter()
