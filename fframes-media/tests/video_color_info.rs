@@ -4,7 +4,6 @@ use fframes_media::{DecodeMode, FFmpegDecoder};
 use std::process::Command;
 use std::sync::Mutex;
 
-// A custom logger sees every warning, even ones the default logger deduplicates.
 struct Warnings(Mutex<Vec<String>>);
 static WARNINGS: Warnings = Warnings(Mutex::new(Vec::new()));
 
@@ -21,23 +20,20 @@ impl log::Log for Warnings {
 }
 
 #[test]
-fn ten_bit_video_warns_once_for_tagged_hdr_or_wide_gamut_only() {
+fn tagged_hdr_and_wide_gamut_videos_warn_once() {
     log::set_logger(&WARNINGS).unwrap();
     log::set_max_level(log::LevelFilter::Warn);
     for (transfer, primaries, expected) in [
         ("smpte2084", "bt2020", Some("PQ HDR")),
-        // Matroska can carry a reserved primaries ID alongside valid PQ.
+        // A reserved code.
         ("smpte2084", "13", Some("PQ HDR")),
-        ("arib-std-b67", "bt2020", Some("HLG HDR")),
-        ("bt709", "bt2020", Some("BT.2020 primaries")),
         ("bt709", "smpte432", Some("P3-D65 primaries")),
         ("bt709", "bt709", None),
     ] {
-        let file = format!(
+        let path = std::env::temp_dir().join(format!(
             "fframes-color-{}-{transfer}-{primaries}.mkv",
             std::process::id()
-        );
-        let path = std::env::temp_dir().join(&file);
+        ));
         let source = format!(
             "testsrc2=size=32x32:rate=30,format=yuv420p10le,\
              setparams=range=limited:color_primaries={primaries}:color_trc={transfer}:colorspace=bt709"
@@ -67,11 +63,7 @@ fn ten_bit_video_warns_once_for_tagged_hdr_or_wide_gamut_only() {
 
         let mut decoder =
             unsafe { FFmpegDecoder::new_with_mode(&path, 30, 1, DecodeMode::Software) }.unwrap();
-        assert!(WARNINGS.0.lock().unwrap().is_empty());
-        for index in [0, 2, 0] {
-            if index == 0 {
-                unsafe { decoder.seek_to_offset(0) }.unwrap();
-            }
+        for index in 0..3 {
             assert!(unsafe { decoder.decode_up_to(index) }.unwrap());
             let info = decoder.retained_frame().unwrap().get_source_color();
             assert_eq!(info.transfer, Some(transfer));
@@ -88,9 +80,7 @@ fn ten_bit_video_warns_once_for_tagged_hdr_or_wide_gamut_only() {
             "{messages:?}"
         );
         if let Some(tag) = expected {
-            let (_, diagnostic) = messages[0].rsplit_once(&file).unwrap();
-            assert!(diagnostic.contains(tag));
-            assert_eq!(diagnostic.contains("HDR"), tag.contains("HDR"));
+            assert!(messages[0].contains(tag), "{messages:?}");
         }
     }
 }

@@ -74,6 +74,20 @@ impl Default for PlaybackSpeed {
     }
 }
 
+/// The tick of a video track's clock nearest to `seconds`, the same as
+/// `VideoFrameDecoder.frameKey` in the editor. A half tick rounds up even when floating
+/// point leaves it just below, like 1501.4999999999998.
+#[doc(hidden)]
+pub fn video_frame_tick(seconds: f64, ticks_per_second: f64) -> f64 {
+    let ticks = seconds * ticks_per_second;
+    let fraction = ticks.fract();
+    if fraction.abs() >= 0.5 - 0.5e-6 {
+        ticks.trunc() + fraction.signum()
+    } else {
+        ticks.trunc()
+    }
+}
+
 #[cfg(test)]
 mod playback_speed_tests {
     use super::PlaybackSpeed;

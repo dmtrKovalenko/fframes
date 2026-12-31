@@ -108,7 +108,8 @@ impl Instances {
 /// The joints of a skinned mesh.
 ///
 /// A vertex moves by the world matrices of its joints times their inverse bind matrices.
-/// The transform of the mesh node has no effect, as in glTF.
+/// The transform of the mesh node has no effect, as in glTF. The triangles turn around when
+/// the closest common ancestor of the joints, or the `skeleton` of the glTF skin, mirrors.
 #[derive(Debug, Clone)]
 pub struct Skin {
     pub joints: Vec<NodeId>,
@@ -187,6 +188,8 @@ pub struct Node {
     pub optics: Option<Arc<crate::Optics>>,
     pub(crate) parent: Option<NodeId>,
     pub(crate) children: Vec<NodeId>,
+    /// The root of the glTF skin, when the file names one.
+    pub(crate) skeleton: Option<NodeId>,
 }
 
 impl Node {
@@ -202,6 +205,7 @@ impl Node {
             optics: None,
             parent: None,
             children: Vec::new(),
+            skeleton: None,
         }
     }
 
@@ -567,6 +571,7 @@ impl Scene {
             if let Some(skin) = node.mesh_mut().and_then(|mesh| mesh.skin.as_mut()) {
                 skin.joints.iter_mut().for_each(shift);
             }
+            node.skeleton.iter_mut().for_each(shift);
             if let Some(own) = &mut node.parent {
                 shift(own);
             } else if let Some(parent) = parent {
@@ -661,6 +666,38 @@ impl Scene {
             out.push(world);
         }
         out
+    }
+
+    /// The closest node that is above all `joints` or one of them.
+    fn common_ancestor(&self, joints: &[NodeId]) -> Option<NodeId> {
+        let (&first, rest) = joints.split_first()?;
+        rest.iter().try_fold(first, |mut a, &(mut b)| {
+            // a parent has a smaller id than its children
+            while a != b {
+                let lower = if a > b { &mut a } else { &mut b };
+                *lower = self.get(*lower)?.parent?;
+            }
+            Some(a)
+        })
+    }
+
+    /// Whether the winding of the triangles of `mesh` turns around. `transform` places a
+    /// rigid mesh. For a skinned mesh the skeleton decides, as in glTF.
+    pub(crate) fn mirrored(
+        &self,
+        id: NodeId,
+        mesh: &Mesh,
+        transform: &Mat4,
+        worlds: &[Mat4],
+    ) -> bool {
+        let root = match (&mesh.skin, &mesh.geometry.skin) {
+            (Some(skin), Some(_)) => self[id]
+                .skeleton
+                .or_else(|| self.common_ancestor(&skin.joints))
+                .and_then(|root| worlds.get(root.index())),
+            _ => Some(transform),
+        };
+        root.is_some_and(|m| m.determinant() < 0.0)
     }
 
     /// For each node, whether the node and all its ancestors are visible.

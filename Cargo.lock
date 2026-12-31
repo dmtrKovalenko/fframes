@@ -1396,6 +1396,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.100",
+ "unicode-ident",
 ]
 
 [[package]]
