@@ -1,6 +1,5 @@
-//! Textures from images that stay on the GPU (`fframes::wgpu_layer`: svgr images and 3D
-//! renders on the Skia Vulkan backend). The GPU makes their mipmap levels. A surface at a
-//! low angle shows them like the CPU levels of the same pixels.
+//! Compare a texture mipmapped on the shared GPU with the same texture
+//! mipmapped on the CPU and uploaded. A low camera angle shows multiple levels.
 #![cfg(feature = "gpu")]
 #![allow(clippy::unreadable_literal)]
 
@@ -15,7 +14,8 @@ const SIZE: u32 = 256;
 
 /// A device of its own, registered as the GPU of a backend.
 fn shared_gpu() -> Option<fframes_media::wgpu_layer::SharedGpu> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
             .ok()?;
@@ -46,13 +46,15 @@ fn pixels() -> Vec<u8> {
 /// `rgba` as a texture on `gpu` that the backend would sample in place.
 fn layer(
     gpu: &fframes_media::wgpu_layer::SharedGpu,
+    width: u32,
+    height: u32,
     rgba: &[u8],
 ) -> fframes_media::ImageData<'static> {
     let texture = gpu.device().create_texture(&wgpu::TextureDescriptor {
         label: Some("test image"),
         size: wgpu::Extent3d {
-            width: SIZE,
-            height: SIZE,
+            width,
+            height,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
@@ -67,8 +69,8 @@ fn layer(
         rgba,
         wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(SIZE * 4),
-            rows_per_image: Some(SIZE),
+            bytes_per_row: Some(width * 4),
+            rows_per_image: Some(height),
         },
         texture.size(),
     );
@@ -96,12 +98,14 @@ fn floor(image: &fframes_media::ImageData<'_>) -> (Scene, Camera) {
 
 #[test]
 fn images_on_the_gpu_get_the_mipmaps_of_the_cpu() {
+    const W: u32 = 259;
+    const H: u32 = 65;
     let Some(gpu) = shared_gpu() else {
         eprintln!("no GPU, skipped");
         return;
     };
     let rgba = pixels();
-    let on_gpu = layer(&gpu, &rgba);
+    let on_gpu = layer(&gpu, SIZE, SIZE, &rgba);
     assert!(fframes_media::wgpu_layer::resolve_wgpu_layer(&on_gpu.href()).is_some());
     let in_memory = fframes_media::rendered_image(SIZE, SIZE, rgba);
 
@@ -126,10 +130,43 @@ fn images_on_the_gpu_get_the_mipmaps_of_the_cpu() {
     let levels = mean(&gpu_levels, &cpu_levels);
     let parity = mean(&gpu_levels, &cpu);
     eprintln!("GPU levels against uploaded CPU levels {levels:.3}, against the CPU {parity:.3}");
-    assert!(levels < 0.1, "the GPU levels differ by {levels} on average");
+    // Vulkan uses native sRGB texture reads and writes. Metal reproduces
+    // the CPU rounding previously used for textures from images.
+    let backend = gpu.device().adapter_info().backend;
+    eprintln!("mipmaps on {backend:?}");
+    let tolerance = if backend == wgpu::Backend::Vulkan {
+        0.1
+    } else {
+        0.001
+    };
+    assert!(
+        levels < tolerance,
+        "the GPU levels differ by {levels} on average"
+    );
     // the samplers of the GPU and the CPU differ most on one texel lines at a low angle
     assert!(
         parity < 3.0,
         "the GPU differs from the CPU by {parity} on average"
     );
+
+    // Consecutive materials of the same size may recycle a mip chain. Exercise
+    // odd edges, one-texel-wide levels and every alpha with changing colors.
+    for frame in 0..4 {
+        let rgba: Vec<_> = (0..W * H)
+            .flat_map(|i| {
+                let a = ((i + frame * 43) % 256) as u8;
+                let color = |k| ((i * k) as u8).min(a);
+                [color(47), color(59), color(97), a]
+            })
+            .collect();
+        let (scene, camera) = floor(&layer(&gpu, W, H, &rgba));
+        let actual = renderer.render_pixels(&scene, &camera);
+        let (scene, camera) = floor(&fframes_media::rendered_image(W, H, rgba));
+        let expected = renderer.render_pixels(&scene, &camera);
+        let error = mean(&actual, &expected);
+        assert!(
+            error < tolerance,
+            "frame {frame} differs by {error} on average"
+        );
+    }
 }

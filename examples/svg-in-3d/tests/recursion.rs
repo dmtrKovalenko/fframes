@@ -3,9 +3,7 @@
 //! of the frame land where the projections of the cameras put them, on every backend.
 #![allow(clippy::unreadable_literal)]
 
-use std::sync::atomic::AtomicBool;
-#[cfg(not(target_os = "macos"))]
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use fframes::media::ImageData;
 use fframes::three_d::*;
@@ -13,6 +11,10 @@ use fframes::{
     AudioMap, Color, Duration, FFramesContext, Frame, RenderOptions, StaticMediaProvider, Svgr,
     Video, svgr,
 };
+#[cfg(target_os = "macos")]
+use fframes_skia_renderer::metal::SkiaMetalCtx as GpuCtx;
+#[cfg(not(target_os = "macos"))]
+use fframes_skia_renderer::vulkan::SkiaVulkanCtx as GpuCtx;
 use fframes_skia_renderer::{SkiaCpuCtx, SkiaFFramesRenderer, SkiaPipelineConfig};
 use svg_in_3d_example::SvgIn3dMedia;
 
@@ -126,7 +128,6 @@ impl Video for Nested {
                 OUTER,
             )
             .expect("B renders");
-        #[cfg(not(target_os = "macos"))]
         self.b_on_gpu.store(
             fframes::resolve_wgpu_layer(&b.href()).is_some(),
             Ordering::Relaxed,
@@ -254,37 +255,37 @@ fn nested_images_land_where_the_projections_put_them() {
         "Skia CPU differs from CPU by {difference} on average"
     );
 
-    #[cfg(not(target_os = "macos"))]
-    {
-        let Ok(vulkan) =
-            fframes_skia_renderer::vulkan::SkiaVulkanCtx::new(FRAME as usize, FRAME as usize)
-        else {
-            eprintln!("no Vulkan device, the GPU part is skipped");
-            return;
-        };
-        if vulkan.shared_gpu().is_none() {
-            eprintln!("wgpu can not share the Vulkan device, the GPU part is skipped");
-            return;
-        }
-        let video = Nested::new(true);
-        let gpu = render(
-            &video,
-            SkiaFFramesRenderer::new_vulkan(&vulkan, SkiaPipelineConfig::default()).unwrap(),
-        );
-        save(&gpu, "skia-vulkan");
-        assert!(
-            video.b_on_gpu.load(Ordering::Relaxed),
-            "B stays on the GPU on Skia Vulkan with wgpu"
-        );
-        assert_landmarks(&gpu, "Skia Vulkan backend");
-        let difference = gpu.mean_difference(&cpu);
-        assert!(
-            difference < 1.0,
-            "the GPU differs from the CPU by {difference} on average"
-        );
-        eprintln!(
-            "mean difference to the CPU backend: Skia CPU {:.3}, Skia Vulkan {difference:.3}",
-            skia_cpu.mean_difference(&cpu)
-        );
+    let name = if cfg!(target_os = "macos") {
+        "skia-metal"
+    } else {
+        "skia-vulkan"
+    };
+    let Ok(ctx) = GpuCtx::new(FRAME as usize, FRAME as usize) else {
+        eprintln!("no {name} device, skipping the GPU comparison");
+        return;
+    };
+    if ctx.shared_gpu().is_none() {
+        eprintln!("wgpu cannot share the {name} device, skipping the GPU comparison");
+        return;
     }
+    let video = Nested::new(true);
+    let gpu = render(
+        &video,
+        SkiaFFramesRenderer::new(SkiaPipelineConfig::default(), &ctx),
+    );
+    save(&gpu, name);
+    assert!(
+        video.b_on_gpu.load(Ordering::Relaxed),
+        "B must stay on the GPU"
+    );
+    assert_landmarks(&gpu, name);
+    let difference = gpu.mean_difference(&cpu);
+    assert!(
+        difference < 1.0,
+        "{name} differs from CPU by {difference} on average"
+    );
+    eprintln!(
+        "mean difference to CPU is {:.3} for Skia CPU and {difference:.3} for {name}",
+        skia_cpu.mean_difference(&cpu)
+    );
 }

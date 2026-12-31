@@ -4,13 +4,49 @@ use std::f32::consts::PI;
 
 use glam::{Vec2, Vec3, Vec4};
 
-use super::prepare::{Draw, LightKind, Lights};
+use super::prepare::{Draw, LightInfo, LightKind, Lights};
 use super::reflection::ReflectionMap;
 use super::shadow::ShadowMap;
 use crate::material::Shading;
 use crate::math::smoothstep;
 use crate::scene::{Background, Fog};
 use crate::{Blending, Environment};
+
+impl LightInfo {
+    /// Direction to the source, incident radiance and distance. Shared between
+    /// the shadow-map and ray visibility paths.
+    pub(crate) fn sample(&self, point: Vec3) -> (Vec3, Vec3, f32) {
+        let local = |position: Vec3, distance: f32, decay: f32| {
+            let d = position - point;
+            let dist = d.length();
+            (
+                d / dist.max(1e-6),
+                self.color * attenuation(dist, distance, decay),
+                dist,
+            )
+        };
+        match self.kind {
+            LightKind::Directional { direction, .. } => (-direction, self.color, f32::INFINITY),
+            LightKind::Point {
+                position,
+                distance,
+                decay,
+            } => local(position, distance, decay),
+            LightKind::Spot {
+                position,
+                direction,
+                distance,
+                decay,
+                cos_outer,
+                cos_inner,
+            } => {
+                let (l, radiance, dist) = local(position, distance, decay);
+                let cone = smoothstep(cos_outer, cos_inner, (-l).dot(direction));
+                (l, radiance * cone, dist)
+            }
+        }
+    }
+}
 
 /// What the shading of one view needs: the lights, the environment and the camera.
 pub(crate) struct ShadeContext<'a> {
@@ -161,7 +197,7 @@ pub(crate) fn shade(ctx: &ShadeContext, draw: &Draw, s: &Surface) -> Vec4 {
 
 /// The normal `n` bent by the normal map `texel`. `dpdu` and `dpdv` are the directions of
 /// +U and +V. Green points up in the image, that is to -V.
-fn bend(n: Vec3, dpdu: Vec3, dpdv: Vec3, texel: Vec4, scale: f32) -> Vec3 {
+pub(crate) fn bend(n: Vec3, dpdu: Vec3, dpdv: Vec3, texel: Vec4, scale: f32) -> Vec3 {
     let m = texel.truncate() * 2.0 - 1.0;
     let t = (dpdu - n * n.dot(dpdu)).normalize_or_zero();
     let b = (dpdv - n * n.dot(dpdv)).normalize_or_zero();
@@ -223,46 +259,14 @@ fn standard(
 
     let mut direct = Vec3::ZERO;
     for light in &ctx.lights.direct {
-        let (l, radiance) = match &light.kind {
-            LightKind::Directional { direction, shadow } => {
-                let l = -*direction;
-                let mut radiance = light.color;
-                let n_dot_l = face.dot(l);
-                if draw.receive_shadow
-                    && n_dot_l > 0.0
-                    && let Some(map) = ctx.shadow(*shadow)
-                {
-                    radiance *= map.visibility(s.position, face, n_dot_l);
-                }
-                (l, radiance)
-            }
-            LightKind::Point {
-                position,
-                distance,
-                decay,
-            } => {
-                let d = *position - s.position;
-                let dist = d.length();
-                (
-                    d / dist.max(1e-6),
-                    light.color * attenuation(dist, *distance, *decay),
-                )
-            }
-            LightKind::Spot {
-                position,
-                direction,
-                distance,
-                decay,
-                cos_outer,
-                cos_inner,
-            } => {
-                let d = *position - s.position;
-                let dist = d.length();
-                let l = d / dist.max(1e-6);
-                let cone = smoothstep(*cos_outer, *cos_inner, (-l).dot(*direction));
-                (l, light.color * attenuation(dist, *distance, *decay) * cone)
-            }
-        };
+        let (l, mut radiance, _) = light.sample(s.position);
+        if let LightKind::Directional { shadow, .. } = &light.kind
+            && draw.receive_shadow
+            && face.dot(l) > 0.0
+            && let Some(map) = ctx.shadow(*shadow)
+        {
+            radiance *= map.visibility(s.position, face, face.dot(l));
+        }
         let n_dot_l = n.dot(l);
         if n_dot_l <= 0.0 || radiance.max_element() <= 0.0 {
             continue;
@@ -346,7 +350,7 @@ pub(crate) fn attenuation(distance: f32, cutoff: f32, decay: f32) -> f32 {
 }
 
 #[inline]
-fn ggx(n_dot_h: f32, alpha: f32) -> f32 {
+pub(crate) fn ggx(n_dot_h: f32, alpha: f32) -> f32 {
     let a2 = alpha * alpha;
     let d = n_dot_h * n_dot_h * (a2 - 1.0) + 1.0;
     a2 / (PI * d * d)
@@ -354,7 +358,7 @@ fn ggx(n_dot_h: f32, alpha: f32) -> f32 {
 
 /// The height correlated Smith visibility, with the 1 / (4 `NdotL` `NdotV`) term.
 #[inline]
-fn smith_visibility(n_dot_l: f32, n_dot_v: f32, alpha: f32) -> f32 {
+pub(crate) fn smith_visibility(n_dot_l: f32, n_dot_v: f32, alpha: f32) -> f32 {
     let a2 = alpha * alpha;
     let gv = n_dot_l * (n_dot_v * n_dot_v * (1.0 - a2) + a2).sqrt();
     let gl = n_dot_v * (n_dot_l * n_dot_l * (1.0 - a2) + a2).sqrt();
