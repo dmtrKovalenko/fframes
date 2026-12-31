@@ -134,8 +134,8 @@ struct VideoStreamInfo {
     display_height: i32,
     color_space: AVColorSpace,
     color_range: AVColorRange,
-    average_frame_rate: AVRational,
     time_base: AVRational,
+    average_frame_rate: AVRational,
     frame_rate: AVRational,
     duration: i64,
 }
@@ -1039,10 +1039,10 @@ impl FFmpegDecoder {
                     display_height,
                     color_space: (*video_dec_ctx).colorspace,
                     color_range: (*video_dec_ctx).color_range,
-                    average_frame_rate: (*stream).avg_frame_rate,
                     time_base: (*stream).time_base,
                     duration: stream_duration(fmt_ctx, stream),
                     frame_rate: (*stream).r_frame_rate,
+                    average_frame_rate: (*stream).avg_frame_rate,
                 },
                 gpu_frames,
             ))
@@ -1887,8 +1887,8 @@ mod color_tests {
             display_height: height,
             color_space: space,
             color_range: range,
-            average_frame_rate: AVRational { num: 30, den: 1 },
             time_base: AVRational { num: 1, den: 30 },
+            average_frame_rate: AVRational { num: 30, den: 1 },
             frame_rate: AVRational { num: 30, den: 1 },
             duration: 1,
         })
@@ -2169,10 +2169,15 @@ mod color_tests {
 
 #[test]
 fn source_fps_falls_back_when_the_stream_average_is_unknown() {
-    let base = AVRational { num: 25, den: 1 };
+    let fractional = AVRational {
+        num: 30_000,
+        den: 1_001,
+    };
+    let expected = 30_000.0 / 1_001.0;
     for (num, den) in [(0, 0), (0, 1), (1, 0), (-1, 1), (1, -1)] {
         let unknown = AVRational { num, den };
-        assert_eq!(source_fps(unknown, base), 25.0);
+        assert_eq!(source_fps(unknown, fractional), expected);
+        assert_eq!(source_fps(fractional, unknown), expected);
         assert_eq!(source_fps(unknown, unknown), 0.0);
     }
 }
