@@ -357,6 +357,28 @@ impl<'a> VideoEncoderInfo<'a> {
             .is_none_or(|formats| formats.contains(&format))
     }
 
+    /// `libx264` and `libx265` refuse frames that cut a chroma sample, with an error that
+    /// does not name the size. Other encoders, such as FFV1, take them.
+    fn check_chroma_dimensions(&self, format: AVPixelFormat) -> RenderEncodingResult<()> {
+        let descriptor = unsafe { av_pix_fmt_desc_get(format).as_ref() };
+        let Some(descriptor) = descriptor.filter(|_| matches!(self.name(), "libx264" | "libx265"))
+        else {
+            return Ok(());
+        };
+        let align = |size: i32, log2: u8| (size as u32).next_multiple_of(1 << log2);
+        let width = align(self.width, descriptor.log2_chroma_w);
+        let height = align(self.height, descriptor.log2_chroma_h);
+        if (width, height) == (self.width as u32, self.height as u32) {
+            return Ok(());
+        }
+        Err(RenderEncodingError::Internal(format!(
+            "{} can not encode {}x{} as {format:?}, use for example {width}x{height}",
+            self.name(),
+            self.width,
+            self.height,
+        )))
+    }
+
     /// Opens the encoder for `input` the way the render will and closes it again. This is
     /// how a backend finds out that hardware frames it could deliver are not accepted on
     /// this machine (no such encoder in the driver, unsupported size or format) while it
@@ -437,12 +459,13 @@ impl EncoderInput {
         }
     }
 
-    /// The pixel format the user requested, as long as the encoder takes it.
+    /// The pixel format the user requested, as long as the encoder takes it in this size.
     pub fn requested(encoder: &VideoEncoderInfo<'_>) -> RenderEncodingResult<Self> {
         let format = encoder.requested_pixel_format();
         if !encoder.supports(format) {
             return Err(RenderEncodingError::InvalidPixFmt(format));
         }
+        encoder.check_chroma_dimensions(format)?;
         Ok(Self::for_options(encoder.options))
     }
 
@@ -1085,6 +1108,32 @@ mod tests {
         assert_eq!(releases, 0);
         drop(frame);
         assert_eq!(releases, 1);
+    }
+
+    #[cfg(feature = "h264")]
+    #[test]
+    fn libx264_needs_whole_chroma_samples() {
+        use AVPixelFormat::{AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUV444P};
+
+        for (encoder, pixel_format, suggestion) in [
+            ("libx264", AV_PIX_FMT_YUV420P, Some("1200x676")),
+            ("libx264", AV_PIX_FMT_YUV444P, None),
+            ("ffv1", AV_PIX_FMT_YUV420P, None),
+        ] {
+            let options = EncoderOptions {
+                preferred_encoder: Some(encoder),
+                pixel_format,
+                ..Default::default()
+            };
+            let info =
+                VideoEncoderInfo::for_output(Path::new("out.mkv"), (1200, 675, 30), &options)
+                    .unwrap();
+            match (EncoderInput::requested(&info), suggestion) {
+                (Ok(_), None) => {}
+                (Err(error), Some(size)) => assert!(error.to_string().contains(size), "{error}"),
+                (result, _) => panic!("{encoder} {pixel_format:?}: {result:?}"),
+            }
+        }
     }
 
     fn is_hardware(encoder: &str) -> bool {
