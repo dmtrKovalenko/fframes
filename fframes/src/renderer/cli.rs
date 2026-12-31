@@ -1427,10 +1427,12 @@ fn inspect<'a, 'm: 'a, V: Video>(
             |report, snapshot| {
                 let frame = report.frame;
                 if let Some(snapshot) = snapshot {
-                    let cut = timeline
-                        .scenes
-                        .iter()
-                        .any(|s| s.frames.start == frame || s.frames.end == frame);
+                    // sampled frames have no motion checks, also where two of them are neighbors
+                    let cut = step > 1
+                        || timeline
+                            .scenes
+                            .iter()
+                            .any(|s| s.frames.start == frame || s.frames.end == frame);
                     audit.check(snapshot, &report, cut, &mut findings);
                 }
                 for diagnostic in report.diagnostics {

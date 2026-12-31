@@ -429,8 +429,10 @@ struct Layout<'a> {
     glyphs: Vec<Ink>,
     // An unknown paint obscures earlier colors wherever its box intersects a word.
     layers: Vec<(Rect, Option<Color>)>,
-    /// Filled paths in one opaque color.
-    shapes: Vec<(&'a usvgr::Path, Color)>,
+    /// Filled paths in one opaque color, with the index of their layer.
+    shapes: Vec<(&'a usvgr::Path, Color, usize)>,
+    /// Words with a low contrast and the number of layers painted before them.
+    faint: Vec<(usize, Rect, Hit)>,
     ids: BTreeSet<&'a str>,
     snapshot: Snapshot,
 }
@@ -453,6 +455,7 @@ pub(super) fn scan(
         glyphs: Vec::new(),
         layers: vec![(canvas, color)],
         shapes: Vec::new(),
+        faint: Vec::new(),
         ids: BTreeSet::new(),
         snapshot: Snapshot {
             diagonal: size.width().hypot(size.height()),
@@ -460,6 +463,7 @@ pub(super) fn scan(
         },
     };
     layout.visit(tree.root(), 1.);
+    layout.low_contrast();
     layout.collisions();
     layout.merged_shapes();
     layout.snapshot
@@ -486,16 +490,28 @@ impl<'a> Layout<'a> {
                 Node::Path(p) => opacity * p.fill().map_or(1., |f| f.opacity().get()),
                 _ => opacity,
             };
+            // what a viewer sees of the element, with its fill and stroke
+            let visible = match node {
+                Node::Path(p) => opacity * paint_opacity(p.fill(), p.stroke()),
+                Node::Text(t) => {
+                    let spans = t.layouted().iter();
+                    opacity
+                        * spans
+                            .map(|s| paint_opacity(s.fill.as_ref(), s.stroke.as_ref()))
+                            .fold(0., f32::max)
+                }
+                _ => alpha,
+            };
             if !id.is_empty() {
                 self.snapshot.poses.insert(
                     id.to_owned(),
                     Pose {
                         rect,
-                        opacity: alpha,
+                        opacity: visible,
                     },
                 );
             }
-            if alpha == 0. && !matches!(node, Node::Group(_)) {
+            if visible == 0. && !matches!(node, Node::Group(_)) {
                 continue;
             }
             match node {
@@ -516,7 +532,7 @@ impl<'a> Layout<'a> {
                     if alpha == 1.
                         && let Some(Paint::Color(color)) = path.fill().map(usvgr::Fill::paint)
                     {
-                        self.shapes.push((path, *color));
+                        self.shapes.push((path, *color, self.layers.len() - 1));
                     }
                 }
                 _ => self.layers.push((rect, None)),
@@ -580,7 +596,7 @@ impl<'a> Layout<'a> {
                 {
                     let ratio = contrast(color, bg);
                     if ratio < MIN_CONTRAST {
-                        self.snapshot.hits.push(Hit {
+                        let hit = Hit {
                             key: format!("contrast:{key}"),
                             // the fix is a color, so words in the same colors are one finding
                             group: format!("contrast:{color:?}:{bg:?}"),
@@ -595,8 +611,10 @@ impl<'a> Layout<'a> {
                                 ratio,
                                 minimum: MIN_CONTRAST,
                             }),
-                            position: center(rect), tolerance: HOLD_DISTANCE,
-                        });
+                            position: center(rect),
+                            tolerance: HOLD_DISTANCE,
+                        };
+                        self.faint.push((self.layers.len(), rect, hit));
                     }
                 }
                 self.words.push(Word {
@@ -627,11 +645,19 @@ impl<'a> Layout<'a> {
         }
     }
 
-    /// A solid rectangle between the two words hides the part of the lower one.
-    fn hidden_between(&self, a: &Word, b: &Word, hit: Rect) -> bool {
-        self.layers[a.layer.min(b.layer)..a.layer.max(b.layer)]
+    /// A solid rectangle covers `area` after the first `layer` layers.
+    fn hidden_after(&self, layer: usize, area: Rect) -> bool {
+        self.layers[layer..]
             .iter()
-            .any(|(rect, color)| color.is_some() && rect.intersect(&hit) == Some(hit))
+            .any(|(rect, color)| color.is_some() && rect.intersect(&area) == Some(area))
+    }
+
+    fn low_contrast(&mut self) {
+        for (layer, rect, hit) in std::mem::take(&mut self.faint) {
+            if !self.hidden_after(layer, rect) {
+                self.snapshot.hits.push(hit);
+            }
+        }
     }
 
     /// Letters of the two words paint the same pixels.
@@ -669,7 +695,7 @@ impl<'a> Layout<'a> {
                 // a word over its own copy is a shadow, an outline or a cross-fade
                 if a.text != b.text
                     && let Some(hit) = a.rect.intersect(&b.rect)
-                    && !self.hidden_between(a, b, hit)
+                    && !self.hidden_after(a.layer.min(b.layer), hit)
                     && self.collide(a, b)
                 {
                     let (low, top) = if a.order < b.order { (a, b) } else { (b, a) };
@@ -705,7 +731,7 @@ impl<'a> Layout<'a> {
     /// shape, like a period that lands on the last letter.
     fn merged_shapes(&mut self) {
         let mut hits = Vec::new();
-        for &(path, color) in &self.shapes {
+        for &(path, color, layer) in &self.shapes {
             let near = |word: &&Word| {
                 word.opacity == 1.
                     && word.color.is_some_and(|c| contrast(c, color) < 1.1)
@@ -722,6 +748,28 @@ impl<'a> Layout<'a> {
                 continue;
             };
             for word in words {
+                let Some(hit) = shape.rect.intersect(&word.rect) else {
+                    continue;
+                };
+                // A panel over the lower one of the two. In the color of the shape it is
+                // like the shape itself, until it covers the word.
+                let first = word.layer.min(layer + 1);
+                let hidden = self
+                    .layers
+                    .iter()
+                    .enumerate()
+                    .skip(first)
+                    .any(|(i, (rect, c))| {
+                        let area = match c {
+                            Some(c) if contrast(*c, color) >= 1.1 => hit,
+                            Some(_) => word.rect,
+                            None => return false,
+                        };
+                        i != layer && rect.intersect(&area) == Some(area)
+                    });
+                if hidden {
+                    continue;
+                }
                 let merges = self.glyphs[word.glyphs.clone()].iter().any(|glyph| {
                     let (small, large) = by_size(glyph, &shape);
                     // all of it: the shape is invisible, or the letter is
@@ -751,6 +799,11 @@ impl<'a> Layout<'a> {
         }
         self.snapshot.hits.append(&mut hits);
     }
+}
+
+fn paint_opacity(fill: Option<&usvgr::Fill>, stroke: Option<&usvgr::Stroke>) -> f32 {
+    let fill = fill.map_or(0., |f| f.opacity().get());
+    fill.max(stroke.map_or(0., |s| s.opacity().get()))
 }
 
 fn solid_rect(path: &usvgr::Path, opacity: f32) -> Option<Color> {
@@ -874,6 +927,22 @@ mod tests {
                 r#"<text x="10" y="48">Behind</text><rect width="400" height="100" fill="white"/><text x="10" y="48">Title</text>"#,
             ),
             (
+                "a panel over both words",
+                r#"<text x="10" y="45">one two</text><text x="82" y="45">three</text><rect width="400" height="100" fill="white"/>"#,
+            ),
+            (
+                "a panel over faint text",
+                r#"<text x="10" y="48" fill="white">Title</text><rect width="400" height="100" fill="white"/>"#,
+            ),
+            (
+                "a panel over a dot",
+                r#"<rect x="54" y="72" width="16" height="16"/><rect width="400" height="100" fill="white"/><text x="10" y="90" font-size="100">U</text>"#,
+            ),
+            (
+                "a panel in the color of the text",
+                r#"<text x="10" y="90" font-size="100">U</text><rect x="54" y="72" width="16" height="16"/><rect width="400" height="100"/>"#,
+            ),
+            (
                 "an underline",
                 r#"<text x="10" y="48">gypsy</text><rect x="10" y="50" width="90" height="2"/>"#,
             ),
@@ -946,6 +1015,9 @@ mod tests {
         };
         assert_eq!(change(boxes([0, 0, 300, 300])), ["position jump"]);
         assert_eq!(change(boxes([0, 10, 0, 0])), ["one-frame jitter"]);
+        let fill = ["0.1", "0.1", "1", "1"]
+            .map(|o| format!(r#"<text id="title" x="10" y="48" fill-opacity="{o}">Title</text>"#));
+        assert_eq!(change(fill), ["opacity jump"]);
         // two instances of a scene, one of them leaves the canvas
         let mut twice = boxes([0, 0, 300, 300]);
         twice[1].push_str(r#"<rect id="box" x="300" width="40" height="40"/>"#);
