@@ -93,6 +93,46 @@ fn frame_command_keeps_outputs_for_colliding_time_specs() {
     std::fs::remove_dir_all(output).unwrap();
 }
 
+#[cfg(feature = "cli")]
+#[test]
+fn frame_command_plots_the_saved_pixels_only_when_requested() {
+    use crate::cli::{self, Cli, NoArgs};
+    use clap::Parser;
+
+    let output = std::env::temp_dir().join(format!("fframes-parade-{}", uuid::Uuid::new_v4()));
+    let run = |times, flags: &[&str]| {
+        let args = Cli::<NoArgs>::try_parse_from(
+            ["video", "frame", times, "-o", output.to_str().unwrap()]
+                .into_iter()
+                .chain(flags.iter().copied()),
+        )
+        .unwrap();
+        let status = cli::new(&TwoScenes, RenderOptions::default())
+            .args(args)
+            .run();
+        assert_eq!(status, std::process::ExitCode::SUCCESS);
+    };
+    let read = |name| std::fs::read(output.join(name)).unwrap();
+    run("1", &[]);
+    let original = read("1.png");
+    assert!(!output.join("1~rgb.png").exists());
+
+    // Frame 1 has a red left half. The second scene (#1) is entirely blue.
+    run("1,#1,1", &["--rgb-parade"]);
+    assert_eq!(read("1.png"), original);
+    let blue = read("1~2~rgb.png");
+    assert_ne!(read("1~rgb.png"), blue);
+    assert_eq!(read("1~rgb.png"), read("1~3~rgb.png"));
+
+    // Cropping to the right half leaves only the blue background.
+    run(
+        "1",
+        &["--rgb-parade", "--crop", "20,0,20,20", "--zoom", "2"],
+    );
+    assert_eq!(read("1~rgb.png"), blue);
+    std::fs::remove_dir_all(output).unwrap();
+}
+
 #[test]
 fn previews_paint_the_background_and_fit_the_output_size() {
     let video = TwoScenes;

@@ -38,6 +38,7 @@ use std::time::Instant;
 
 pub use clap;
 mod params;
+mod rgb_parade;
 pub use crate::params::ArgExt;
 
 const TIME_SPECS: &str = "\
@@ -195,6 +196,11 @@ pub struct FrameArgs {
     /// Outline every element that has an `id` and label it with its id (listed in --json).
     #[arg(long)]
     pub ids: bool,
+    /// Also write a side-by-side RGB waveform (~rgb.png) for each frame or crop.
+    /// Plots rendered pixels as full-range SDR RGB8 (0–255) before video encoding.
+    /// Skips fully transparent pixels.
+    #[arg(long, conflicts_with = "ids")]
+    pub rgb_parade: bool,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -836,6 +842,8 @@ struct FrameResult {
     spec: String,
     path: PathBuf,
     svg: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rgb_parade: Option<rgb_parade::Report>,
     /// Elements with an `id` in the frame (or the crop), with `--ids`.
     #[serde(skip_serializing_if = "Option::is_none")]
     elements: Option<Vec<LabelledElement>>,
@@ -948,11 +956,15 @@ fn frame<'a, 'm: 'a, V: Video>(
         } else {
             None
         };
-        images.push(pixels);
+        let parade = args
+            .rgb_parade
+            .then(|| args.output.join(format!("{name}~rgb.png")));
+        images.push((pixels, parade));
         results.push(FrameResult {
             spec,
             path,
             svg,
+            rgb_parade: None,
             elements,
             report,
         });
@@ -961,9 +973,15 @@ fn frame<'a, 'm: 'a, V: Video>(
     {
         use rayon::prelude::*;
         images
-            .par_iter()
-            .zip(&results)
-            .try_for_each(|(pixels, result)| pixels.save_png(&result.path))
+            .into_par_iter()
+            .zip(&mut results)
+            .try_for_each(|((pixels, parade), result)| {
+                pixels.save_png(&result.path)?;
+                if let Some(path) = parade {
+                    result.rgb_parade = Some(rgb_parade::save(&pixels, path)?);
+                }
+                Ok::<_, FFramesRendererError>(())
+            })
             .map_err(err)?;
     }
 
@@ -981,6 +999,17 @@ fn frame<'a, 'm: 'a, V: Video>(
                     r.path.display(),
                     diagnostics_text(&r.report, "  ")
                 );
+                if let Some(parade) = &r.rgb_parade {
+                    let _ = writeln!(
+                        text,
+                        "  RGB parade -> {}\n  {}: {} pixels, RGB at 0 {:?}, at 255 {:?}",
+                        parade.path.display(),
+                        parade.scale,
+                        parade.sampled_pixels,
+                        parade.at_0,
+                        parade.at_255
+                    );
+                }
                 if let Some(elements) = &r.elements {
                     text.push_str(&elements_text(elements));
                 }
@@ -1927,6 +1956,11 @@ mod tests {
         );
         assert_eq!(args.zoom, Some(3.));
         assert!(args.ids);
+        assert!(!args.rgb_parade);
+        // Diagnostic outlines and labels would change the measured colors.
+        let error = Cli::<NoArgs>::try_parse_from(["video", "frame", "0", "--ids", "--rgb-parade"])
+            .unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
 
         let cli = Cli::<NoArgs>::try_parse_from([
             "video",

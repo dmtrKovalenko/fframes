@@ -457,6 +457,29 @@ can run more of these encoders in parallel. If memory is limited, lower
 `SkiaPipelineConfig::encoder_threads` or set `FFRAMES_NUM_THREADS` when using the default
 configuration. This keeps the same segment boundaries and codec settings.
 
+### Compare color across frames
+
+Run this in a video project to check color balance at two points in time.
+
+```sh
+cargo run --release -- frame 1s,50% --rgb-parade --json
+```
+
+Alongside each frame PNG, `--rgb-parade` writes a separate waveform such as
+`frames/1s~rgb.png`. Each panel reads left to right across the image. Trace height shows
+the channel value. Brighter traces mean a larger share of pixels at that value. A neutral
+gray patch lines up across all three panels. Use `--crop x,y,width,height` to isolate
+a patch. Crops zoom in by default. Add `--zoom 1` to keep the frame's scale.
+Run `--ids` separately because its labels change the colors.
+
+The scope treats the pixels written to the frame PNG or crop as **display-referred
+SDR RGB8, full range (0–255)**. It applies no transfer function or video range conversion.
+It skips fully transparent pixels and counts each remaining pixel once at its straight
+RGB values. With `--json`, each `rgb_parade` includes the path, scale, `sampled_pixels`
+and per-channel `at_0` and `at_255` counts in RGB order. White titles can legitimately hit
+255. These counts alone cannot tell you whether source highlights clipped, measure HDR
+brightness or check the encoded video's legal range.
+
 ## Requirements
 
 [Rust](https://www.rust-lang.org/learn/get-started) and, for working on the editor, [NodeJS](https://nodejs.org/en/download/).
