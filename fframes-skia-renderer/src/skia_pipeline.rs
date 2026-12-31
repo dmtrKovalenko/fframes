@@ -250,6 +250,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
     };
     let gpu_video_frames = gpu_video_frames && skia.shares_device_with_decoders(&encoder_input);
     let writer = writer.with_encoder_input(encoder_input);
+    writer.check_video_sources(&scheduler, output)?;
 
     #[cfg(feature = "debug")]
     let metrics = crate::metrics::PipelineMetrics::new(

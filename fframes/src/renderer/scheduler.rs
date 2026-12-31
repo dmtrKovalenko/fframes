@@ -133,6 +133,11 @@ pub struct FrameScheduler {
 }
 
 impl FrameScheduler {
+    /// The first frame of each segment, independent of worker assignment.
+    pub(super) fn segment_starts(&self) -> impl Iterator<Item = usize> {
+        (0..self.segments.count).map(|index| self.segments.start(index))
+    }
+
     pub fn new(total_frames: usize, workers: usize, min_segment_frames: usize) -> Self {
         Self::with_max_runs(total_frames, workers, min_segment_frames, workers)
     }

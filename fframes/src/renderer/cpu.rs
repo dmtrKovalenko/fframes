@@ -338,6 +338,7 @@ impl FFramesRenderBackend for CpuRenderingBackend {
             &logger,
         )
         .with_encoder_input(encoder_input);
+        writer.check_video_sources(&scheduler, output)?;
         let failed = AtomicBool::new(false);
         let svgr_images = SvgrImages::new(self.svgr_rasterizer());
         // When there are more workers than segments, let helpers share a segment's

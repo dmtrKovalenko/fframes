@@ -182,6 +182,10 @@ fn a_render_cannot_replace_its_source_video() {
                 media,
                 logger: fframes::fframes_logger::FFramesLoggerVariant::Silent,
                 tmp_files_directory: Some(chunks),
+                video_encoder_options: fframes::EncoderOptions {
+                    segment_frames: Some(FPS),
+                    ..Default::default()
+                },
                 ..Default::default()
             },
         )
@@ -259,11 +263,47 @@ fn a_render_cannot_replace_its_source_video() {
         }
     }
 
+    #[cfg(unix)]
+    {
+        let scratch = dir.join("scratch");
+        let output = dir.join("dangling.mp4");
+        std::os::unix::fs::symlink("scratch/../source.mp4", &output).unwrap();
+        assert!(!output.exists());
+        let message = render(&output, &scratch, Some(&nested))
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("source video"), "{message}");
+        assert!(fs::read_dir(&scratch).unwrap().next().is_none());
+        assert!(fs::read(&source).unwrap() == original);
+    }
+
+    // Check every planned chunk before opening even the first one. A retained
+    // segment might itself have become an input to a subsequent render.
+    let retained = dir.join("retained");
+    fs::create_dir(&retained).unwrap();
+    let first = retained.join("0000000000.mp4");
+    let second = retained.join("0000000010.mp4");
+    let target = dir.join("result.mp4");
+    fs::write(&target, b"previous export").unwrap();
+    fs::write(&first, b"previous segment").unwrap();
+    fs::hard_link(&source, &second).unwrap();
+    let message = render(&target, &retained, Some(&nested))
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("source video"), "{message}");
+    assert!(message.contains("input"), "{message}");
+    assert!(message.contains("0000000010.mp4"), "{message}");
+    assert_eq!(fs::read(&target).unwrap(), b"previous export");
+    assert_eq!(fs::read(&first).unwrap(), b"previous segment");
+    assert!(fs::read(&source).unwrap() == original);
+
     // Re-rendering to a different, existing file with the same name is safe.
     let separate = dir.join("exports");
     fs::create_dir(&separate).unwrap();
     let output = separate.join("source.mp4");
     fs::write(&output, b"previous export").unwrap();
+    // Only scheduled segment names count, even when the directory is reused.
+    fs::hard_link(&source, chunks.join("0000000001.mp4")).unwrap();
     render(&output, &chunks, Some(&nested)).unwrap();
     assert!(fs::metadata(&output).unwrap().len() > 100);
     assert!(fs::read(&source).unwrap() == original);

@@ -27,8 +27,9 @@ pub struct RenderOptions<'a, 'media> {
     /// in this range. A previous export imported as media also counts. Keep
     /// exports and temporary segments outside imported media directories.
     /// Non-Unicode names also protect the UTF-8 replacement spelling used
-    /// by `FFmpeg`. Only the final destination is checked. Unlisted sources
-    /// and concurrent changes to the paths cannot be protected.
+    /// by `FFmpeg`. The CPU and Skia backends also check scheduled segments
+    /// in a supplied temporary directory. Unlisted sources and concurrent
+    /// changes to the paths cannot be protected.
     pub media: Option<&'media dyn MediaProvider<'media>>,
     pub logger: FFramesLoggerVariant,
     pub audio_encoder_options: EncoderOptions<'a>,
@@ -236,7 +237,7 @@ pub fn render<
 
     let output = PathBuf::from(output.as_ref());
     if let Some(media) = options.media {
-        check_video_sources(&output, media)?;
+        check_video_sources([&output], media)?;
     }
     let scenes = video.define_scenes();
 
@@ -414,22 +415,35 @@ pub fn get_thread_count() -> usize {
     rayon::current_num_threads()
 }
 
-fn check_video_sources(output: &Path, media: &dyn MediaProvider) -> FFramesRendererResult<()> {
+pub(super) fn check_video_sources(
+    outputs: impl IntoIterator<Item = impl AsRef<Path>>,
+    media: &dyn MediaProvider,
+) -> FFramesRendererResult<()> {
     let videos = media.get_all_video_data();
     if videos.is_empty() {
         return Ok(());
     }
-    let destination = local_file_ids(output)?.collect::<Vec<_>>();
-    if destination.is_empty() {
+    // Index the bounded set of planned files. Check each source only once
+    // and release any Windows metadata handles before rendering starts.
+    let mut destinations = HashMap::new();
+    for output in outputs {
+        let path = output.as_ref();
+        for id in local_file_ids(path)? {
+            destinations.insert(id, path.to_owned());
+        }
+    }
+    if destinations.is_empty() {
         return Ok(());
     }
     for (source, name) in videos {
-        if local_file_ids(&source.path)?.any(|id| destination.contains(&id)) {
-            return Err(super::FFramesRendererError::Custom(format!(
-                "Cannot render to {} because it would overwrite registered source video '{name}' ({}). Choose an output outside your imported media folder.",
-                output.display(),
-                source.path.display()
-            )));
+        for id in local_file_ids(&source.path)? {
+            if let Some(output) = destinations.get(&id) {
+                return Err(super::FFramesRendererError::Custom(format!(
+                    "Cannot render to {} because it would overwrite registered source video '{name}' ({}). Keep the output and temporary segments outside your imported media folder.",
+                    output.display(),
+                    source.path.display()
+                )));
+            }
         }
     }
     Ok(())
