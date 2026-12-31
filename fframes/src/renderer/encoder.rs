@@ -184,6 +184,9 @@ pub struct EncoderOptions<'a> {
     ///
     /// Intermediate segments encode in parallel and default to one codec thread each.
     /// Override this with `("threads", "N")`, or `("threads", "0")` for automatic sizing.
+    /// On the CPU backend, eight or more concurrent libx265 encoders also default
+    /// to four row workers per encoder. An explicit `threads` or `x265-params`
+    /// setting for the pool takes precedence.
     ///
     /// You can pass this set of options like:
     /// ```rust

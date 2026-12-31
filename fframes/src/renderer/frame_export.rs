@@ -143,6 +143,16 @@ impl VideoFrame {
         NonNull::new(frame).map(Self)
     }
 
+    /// An independent header (in particular, PTS) referencing the same pixel
+    /// buffers. Only used with immutable software frames on their way to the encoder.
+    #[cfg(feature = "cpu_renderer")]
+    #[inline(never)]
+    pub(super) fn share_pixels(&self) -> Option<Self> {
+        // SAFETY: The live frame owns its buffers. av_frame_clone returns
+        // either a new owned AVFrame referencing them or null on failure.
+        unsafe { Self::from_raw(av_frame_clone(self.as_ptr())) }
+    }
+
     /// A frame of a hardware frames pool (`av_hwframe_get_buffer`). What its `data` points
     /// to depends on the hardware format, e.g. `data[3]` is the `CVPixelBufferRef` of a
     /// `VideoToolbox` frame and `data[0]` the `AVVkFrame` of a Vulkan one.

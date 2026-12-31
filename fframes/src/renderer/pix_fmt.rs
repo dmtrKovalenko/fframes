@@ -16,13 +16,22 @@ fn has_partial_alpha(block: &[[u8; 4]; ALPHA_BLOCK]) -> bool {
 }
 
 fn unpremultiply(pixels: &mut [[u8; 4]]) {
-    for [r, g, b, a] in pixels {
-        // Preserve RGB at zero alpha. Division in f32 vectorizes and rounds
-        // identically to integer division for every pair of 8-bit inputs.
-        let alpha = f32::from(if *a == 0 { 255 } else { *a });
-        for channel in [r, g, b] {
-            *channel = (f32::from(*channel) * 255.0 / alpha + 0.5) as u8;
-        }
+    for pixel in pixels {
+        // Packed words let the compiler vectorize across pixels. Leave RGB
+        // unchanged at zero alpha. Share one division across all channels.
+        let rgba = u32::from_le_bytes(*pixel);
+        let a = rgba >> 24;
+        // Bias exact halves up. Including f32 roundoff, the bias below 255
+        // is under 0.0002. Other ratios miss a half by at least 1/(2*255).
+        let scale = 255.0001 / (if a == 0 { 255 } else { a }) as f32;
+        let channel = |v: u32| {
+            let value = ((v & 255) as f32 * scale).min(255.0);
+            // At 2^23, adjacent floats differ by one. Adding it rounds
+            // to the nearest integer and leaves that integer in the low byte.
+            (value + 8_388_608.0).to_bits() & 255
+        };
+        let rgb = channel(rgba) | (channel(rgba >> 8) << 8) | (channel(rgba >> 16) << 16);
+        *pixel = (rgb | (a << 24)).to_le_bytes();
     }
 }
 
@@ -190,8 +199,14 @@ pub fn fill_yuv420_from_rgba_pixmap_base(
     }
 }
 
-/// ! Publicly exported only for benchmarking.
-/// Accelerated version of the yuv420 for neon using SIMD instructions.
+/// Converts packed RGBA to planar YUV420 with NEON.
+///
+/// # Safety
+/// For positive dimensions the input must hold `width * height * 4` bytes.
+/// The destination planes must be disjoint, writable and separate from the
+/// input. Each stride must cover the active row, and
+/// each plane must extend through the last pixel of its last row. Chroma
+/// dimensions are half of the respective luma dimensions rounded up.
 #[cfg(target_feature = "neon")]
 pub unsafe fn fill_yuv420_from_rgba_pixmap_accelerated(
     matrix: YuvMatrix,
@@ -359,6 +374,17 @@ pub unsafe fn fill_yuv420_from_rgba_pixmap_accelerated(
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+mod avx2;
+
+/// Converts packed RGBA to planar YUV420, using AVX2 where available.
+///
+/// # Safety
+/// For positive dimensions the input must hold `width * height * 4` bytes.
+/// The destination planes must be disjoint, writable and separate from the
+/// input. Each stride must cover the active row, and
+/// each plane must extend through the last pixel of its last row. Chroma
+/// dimensions are half of the respective luma dimensions rounded up.
 #[cfg(not(target_feature = "neon"))]
 pub unsafe fn fill_yuv420_from_rgba_pixmap_accelerated(
     matrix: YuvMatrix,
@@ -372,6 +398,26 @@ pub unsafe fn fill_yuv420_from_rgba_pixmap_accelerated(
     cb_pixels_destination: *mut u8,
     cr_pixels_destination: *mut u8,
 ) {
+    #[cfg(target_arch = "x86_64")]
+    if width >= 32 && height > 0 && std::is_x86_feature_detected!("avx2") {
+        // SAFETY: The feature check guards the AVX2 intrinsics. The caller
+        // supplies the same writable planes and strides as for the base path.
+        unsafe {
+            avx2::convert(
+                matrix,
+                width as usize,
+                height as usize,
+                [y_linesize, cb_linesize, cr_linesize].map(|s| s as usize),
+                rgba_pixels,
+                [
+                    y_pixels_destination,
+                    cb_pixels_destination,
+                    cr_pixels_destination,
+                ],
+            );
+        }
+        return;
+    }
     fill_yuv420_from_rgba_pixmap_base(
         matrix,
         width,
