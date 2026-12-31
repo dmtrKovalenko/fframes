@@ -606,7 +606,9 @@ impl StudioLayout {
 
     fn frame_position(&self, frame: usize, duration: usize) -> f32 {
         let (start, length) = self.time_bounds();
-        start + length * (frame.min(duration) as f32 / duration.max(1) as f32)
+        // Round only the final coordinate so exact pixel boundaries stay exact.
+        let offset = f64::from(length) * frame.min(duration) as f64 / duration.max(1) as f64;
+        (f64::from(start) + offset) as f32
     }
 
     pub fn review_at(&self, review: &Review, point: Point, duration: usize) -> Option<usize> {
@@ -633,9 +635,24 @@ impl StudioLayout {
     }
 
     pub fn frame_at(&self, position: f32, duration: usize) -> usize {
-        let (start, length) = self.time_bounds();
-        let fraction = ((position - start) / length).clamp(0., 1.);
-        ((fraction * duration as f32).floor() as usize).min(duration.saturating_sub(1))
+        // On very long timelines several frames can share the first coordinate.
+        let (start, _) = self.time_bounds();
+        if position <= start {
+            return 0;
+        }
+        // Find the last frame whose drawn start is at or before the pointer.
+        // Inverting the rounded coordinate can otherwise land one frame before a cut.
+        let mut frame = 0;
+        let mut end = duration;
+        while end - frame > 1 {
+            let mid = usize::midpoint(frame, end);
+            if self.frame_position(mid, duration) <= position {
+                frame = mid;
+            } else {
+                end = mid;
+            }
+        }
+        frame
     }
 
     fn in_scene_lane(&self, point: Point) -> bool {
@@ -2022,6 +2039,73 @@ mod tests {
                 assert!(layout.buttons().all(|(_, rect)| !rect.intersects(button)));
                 review.view(0);
                 assert_eq!(layout.copy_button(&review), Some(button));
+            }
+        }
+    }
+
+    #[test]
+    fn scene_clicks_and_scrubbing_agree_at_exact_cuts() {
+        for (width, height, aspect, duration, cut, position) in [
+            (1024., 700., 16. / 9., 300, 63, 255.5_f32),
+            (1024., 700., 16. / 9., 300, 126, 455.),
+            (1280., 720., 16. / 9., 90, 25, 391.),
+            (1280., 1034., 9. / 16., 300, 63, 273.5),
+        ] {
+            let mut model = studio();
+            model.index.duration_in_frames = duration;
+            model.index.scenes.truncate(2);
+            model.index.scenes[0].frames = 0..cut;
+            model.index.scenes[1].frames = cut..duration;
+            let ui = StudioLayout::new(width, height, model.tracks(), aspect, None).unwrap();
+            assert_eq!(ui.frame_position(cut, duration), position);
+
+            for (at, frame, scene_start) in
+                [(position.next_down(), cut - 1, 0), (position, cut, cut)]
+            {
+                let (scene, scrub) = if ui.portrait {
+                    let (film, scenes, _) = ui.portrait_columns();
+                    (
+                        Point::new(scenes.center_x(), at),
+                        Point::new(film.center_x(), at),
+                    )
+                } else {
+                    let top = ui.tracks().top;
+                    (
+                        Point::new(at, top + RULER + SCENE_HEIGHT / 2.),
+                        Point::new(at, top + 10.),
+                    )
+                };
+                assert_eq!(ui.hit(scene, &model), Some(Control::Scene(scene_start)));
+                assert_eq!(ui.hit(scrub, &model), Some(Control::Timeline));
+                assert_eq!(ui.frame_at(ui.time_axis(scrub), duration), frame);
+            }
+        }
+    }
+
+    #[test]
+    fn drawn_frame_boundaries_start_half_open_intervals_on_both_axes() {
+        for (width, height, aspect) in [
+            (320., 240., 16. / 9.),
+            (1280., 720., 16. / 9.),
+            (405., 720., 9. / 16.),
+            (768., 1024., 9. / 16.),
+        ] {
+            let ui = StudioLayout::new(width, height, tracks(2), aspect, None).unwrap();
+            let (start, length) = ui.time_bounds();
+            for duration in [0, 1, 300, usize::MAX] {
+                assert_eq!(ui.frame_at(start - 1., duration), 0);
+                assert_eq!(ui.frame_at(start, duration), 0);
+                let last = duration.saturating_sub(1);
+                assert_eq!(ui.frame_at(start + length, duration), last);
+                assert_eq!(ui.frame_at(start + length + 1., duration), last);
+            }
+            for duration in [90, 300, 1001] {
+                for frame in 1..duration {
+                    let at = ui.frame_position(frame, duration);
+                    assert_eq!(ui.frame_at(at.next_down(), duration), frame - 1);
+                    assert_eq!(ui.frame_at(at, duration), frame);
+                    assert_eq!(ui.frame_at(at.next_up(), duration), frame);
+                }
             }
         }
     }
