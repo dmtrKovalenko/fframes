@@ -97,6 +97,28 @@ impl AudioData {
             sample_rate: preloaded_data.sample_rate,
         }
     }
+
+    /// One peak per source frame for the timeline. Keep the ordinary PCM
+    /// downmix available to bridges that also use it for playback.
+    pub(crate) fn waveform(audio: &fframes::AudioData, name: &'static str) -> Self {
+        if let fframes::AudioData::Preloaded(data) = audio
+            && let Some(right) = &data.right
+        {
+            let peaks: Vec<f32> = data
+                .samples
+                .iter()
+                .zip(right.iter())
+                .map(|(l, r)| l.abs().max(r.abs()))
+                .collect();
+            Self {
+                name,
+                sample_rate: data.sample_rate,
+                fltp_data: js_sys::Float32Array::from(peaks.as_slice()),
+            }
+        } else {
+            Self::new(audio, name)
+        }
+    }
 }
 
 #[wasm_bindgen]

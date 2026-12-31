@@ -192,3 +192,27 @@ test("slow shader frames advance and a seek discards only pending draws", t => {
   loads.get(601)();
   assert.equal(show(505), "502");
 });
+
+test("only a bridge with a mixer can supply display-only audio", async t => {
+  for (const mixer of [false, true]) {
+    for (const waveform of [false, true]) {
+      const controller = bridge();
+      const reads = [];
+      controller.get_static_audio_data_by_index = function (index) {
+        assert.equal(this, controller);
+        reads.push(["pcm", index]);
+      };
+      if (mixer) controller.create_audio_mixer = () => {};
+      if (waveform)
+        controller.get_static_audio_waveform_by_index = function (index) {
+          assert.equal(this, controller);
+          reads.push(["waveform", index]);
+        };
+      const renderer = createRenderer(controller);
+      t.after(() => renderer.dispose());
+      await renderer.ready;
+      // The selected method returns undefined at EOF. Do not retry as PCM.
+      assert.deepEqual(reads, [[mixer && waveform ? "waveform" : "pcm", 0]]);
+    }
+  }
+});

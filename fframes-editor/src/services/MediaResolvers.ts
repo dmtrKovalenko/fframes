@@ -1,5 +1,6 @@
 import { ALL_FORMATS, BufferSource, Input } from "mediabunny";
 import { abortable } from "./abortable";
+import { registerWaveform } from "./AudioMixer";
 import { assets, dataUrl, type Assets } from "./FrameRenderer";
 import { registry } from "./ProjectRegistry";
 import type {
@@ -135,19 +136,37 @@ async function audioDecoder(bytes: ArrayBuffer) {
 
 function resolveStaticAudio(wasmController: VideoController) {
   const project = assets(wasmController);
-  for (let i = 0; ; i++) {
-    const audio = wasmController.get_static_audio_data_by_index(i);
-    if (!audio) break;
+  // Legacy bridges play these same buffers and need the original PCM.
+  const waveform =
+    wasmController.create_audio_mixer &&
+    wasmController.get_static_audio_waveform_by_index;
+  const pcm = wasmController.get_static_audio_data_by_index;
+  function load(read: typeof pcm, index: number) {
+    const audio = read.call(wasmController, index);
+    if (!audio) return;
     const { fltp_data, sample_rate, name } = audio;
     audio.free?.();
-    const audioBuffer = new AudioBuffer({
+    const buffer = new AudioBuffer({
       numberOfChannels: 1,
       length: fltp_data.length,
       sampleRate: sample_rate,
     });
-    audioBuffer.copyToChannel(fltp_data, 0);
+    buffer.copyToChannel(fltp_data, 0);
+    return { name, buffer };
+  }
 
-    project.addAudio(name, audioBuffer);
+  for (let i = 0; ; i++) {
+    const item = load(waveform ?? pcm, i);
+    if (!item) break;
+    const { name, buffer } = item;
+    if (waveform) {
+      registerWaveform(buffer, () => {
+        const source = load(pcm, i);
+        if (source?.name !== name) throw new Error("Missing audio: " + name);
+        return source.buffer;
+      });
+    }
+    project.addAudio(name, buffer);
   }
 }
 

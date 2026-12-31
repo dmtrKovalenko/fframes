@@ -27,6 +27,15 @@ export function openPreviewMixer(meta: VideoMeta) {
 
 export const sampleRate = 48000;
 
+// A custom export snapshot may omit its parent's mixer. Resolve the original
+// PCM only on that legacy path, never play the display peaks as samples.
+const originals = new WeakMap<AudioBuffer, () => AudioBuffer>();
+
+export function registerWaveform(buffer: AudioBuffer, load: () => AudioBuffer) {
+  let pcm: AudioBuffer | undefined;
+  originals.set(buffer, () => (pcm ??= load()));
+}
+
 /** Schedule the same slice of a legacy track for live and offline Web Audio. */
 export function playClip(
   track: AudioRange,
@@ -43,6 +52,7 @@ export function playClip(
   const until = Math.min(end, track.end / fps);
   if (until <= from) return;
   if (!buffer) throw new Error("Missing audio: " + track.name);
+  buffer = originals.get(buffer)?.() ?? buffer;
   const speed = track.rate ?? 1;
   const offset = (track.offset ?? 0) + (from - start) * speed;
   if (offset >= buffer.duration) return;
