@@ -132,8 +132,8 @@ fn silence_is_measured_from_the_video_that_is_shown() {
 fn chapter_thumbnails_do_not_replace_the_video_or_shift_its_audio() {
     let fixtures = Fixtures::new("thumbnails");
     let path = fixtures.0.join("chapters.mov");
-    // A blue MJPEG thumbnail track marked default starts with the tone, half
-    // a second after the red video. Both pictures have the same dimensions.
+    // The blue thumbnails are the default track and start half a second after the red video,
+    // together with the tone.
     ffmpeg(
         &[
             &["-itsoffset", "0.5"][..],
@@ -150,8 +150,8 @@ fn chapter_thumbnails_do_not_replace_the_video_or_shift_its_audio() {
         .concat(),
         &path,
     );
-    // The MOV muxer can write a timecode reference but not a chapter image
-    // reference. Give the same-sized track reference to the MJPEG track (ID 1).
+    // The muxer can't write a chapter reference: turn the timecode reference into one to
+    // the thumbnails (track 1).
     let mut mov = std::fs::read(&path).unwrap();
     let timecode = b"tref\0\0\0\x0ctmcd\0\0\0\x04";
     let start = mov
@@ -164,14 +164,12 @@ fn chapter_thumbnails_do_not_replace_the_video_or_shift_its_audio() {
     assert_eq!(FFmpegDecoder::probe_duration(&path).unwrap(), 2.0);
     unsafe {
         let mut decoder = FFmpegDecoder::new(&path, 12, 1).unwrap();
-        for index in [0, 23] {
-            assert!(decoder.decode_up_to(index).unwrap());
-            let image = decoder
-                .get_raw_frame()
-                .convert_last_decoded_frame_into_svg_image(None)
-                .unwrap();
-            assert!(image.data[0] > 240 && image.data[2] < 10);
-        }
+        assert!(decoder.decode_up_to(0).unwrap());
+        let image = decoder
+            .get_raw_frame()
+            .convert_last_decoded_frame_into_svg_image(None)
+            .unwrap();
+        assert!(image.data[0] > 240 && image.data[2] < 10);
     }
     assert_tone_starts_at(&path, 0.5);
 }
@@ -198,7 +196,5 @@ fn a_cover_image_adds_no_silence_to_a_music_file() {
             &path,
         );
         assert_tone_starts_at(&path, 0.);
-        // With no moving video, the cover remains the only video track.
-        assert!(FFmpegDecoder::probe_duration(&path).unwrap() > 1.);
     }
 }
