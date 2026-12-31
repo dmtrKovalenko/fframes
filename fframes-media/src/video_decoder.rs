@@ -134,6 +134,7 @@ struct VideoStreamInfo {
 
 #[derive(Debug)]
 struct SwsScaler {
+    // Conversion writes rows in storage order. Only the final image uses display axes.
     width: i32,
     height: i32,
     sws_ctx: *mut SwsContext,
@@ -275,7 +276,7 @@ impl SwsScaler {
     }
 
     fn new(video_stream_info: VideoStreamInfo) -> Self {
-        let (width, height) = (
+        let (width, height) = video_stream_info.orientation.dimensions(
             video_stream_info.display_width,
             video_stream_info.display_height,
         );
@@ -294,6 +295,12 @@ impl SwsScaler {
             source_color: None,
             video_stream_info,
         }
+    }
+
+    fn display_size(&self) -> (i32, i32) {
+        self.video_stream_info
+            .orientation
+            .dimensions(self.width, self.height)
     }
 
     unsafe fn reinit_sws_context(
@@ -329,8 +336,8 @@ impl SwsScaler {
         self.source_has_alpha =
             !desc.is_null() && unsafe { (*desc).flags } & AV_PIX_FMT_FLAG_ALPHA as u64 != 0;
         self.source_color = Some(source_color);
-        self.width = new_width;
-        self.height = new_height;
+        self.width = scale_width;
+        self.height = scale_height;
         self.options = options;
 
         self.frame_data_len = new_width as usize * new_height as usize * PIX_FMT_SIZE;
@@ -365,18 +372,31 @@ impl SwsScaler {
         }
 
         let orientation = self.video_stream_info.orientation;
-        let scaled = if orientation.transpose {
-            &mut self.transpose_buffer
+        if orientation.transpose {
+            let mut scratch = std::mem::take(&mut self.transpose_buffer);
+            let result = self.scale(source_frame, &mut scratch);
+            self.transpose_buffer = scratch;
+            result?;
         } else {
-            &mut *rgba_dst
-        };
+            self.scale(source_frame, rgba_dst)?;
+        }
+        orientation.apply(
+            rgba_dst,
+            self.display_size().0 as usize,
+            &self.transpose_buffer,
+        );
+        Ok(())
+    }
+
+    // Every conversion path produces the same row layout before orientation.
+    unsafe fn scale(&mut self, source_frame: *mut AVFrame, rgba_dst: &mut Vec<u8>) -> Result<()> {
         // Reserve the SIMD tail without zeroing a full frame before swscale fills it.
         let capacity = self.frame_data_len + SWS_DST_PADDING;
-        scaled.reserve(capacity.saturating_sub(scaled.len()));
+        rgba_dst.reserve(capacity.saturating_sub(rgba_dst.len()));
 
         // sws_scale reads four plane pointers even for packed RGBA.
         let mut planes = [ptr::null_mut(); 4];
-        planes[0] = scaled.as_mut_ptr();
+        planes[0] = rgba_dst.as_mut_ptr();
         let ret = sws_scale(
             self.sws_ctx,
             (*source_frame).data.as_ptr().cast::<*const u8>(),
@@ -387,17 +407,18 @@ impl SwsScaler {
             self.linesize.as_ptr(),
         );
 
-        let (_, rows) = orientation.dimensions(self.width, self.height);
-        if ret != rows {
+        if ret != self.height {
             return Err(FFramesMediaError::LibAVAudioDecodingError((
                 ret,
-                format!("Expected {rows} output rows from sws_scale, got {ret}"),
+                format!(
+                    "Expected {} output rows from sws_scale, got {ret}",
+                    self.height
+                ),
             )));
         }
         // SAFETY: sws_scale initialized every RGBA row with width * 4 stride.
         // The tail padding lies inside the allocation but outside the image.
-        unsafe { scaled.set_len(self.frame_data_len) };
-        orientation.apply(rgba_dst, self.width as usize, &self.transpose_buffer);
+        unsafe { rgba_dst.set_len(self.frame_data_len) };
 
         Ok(())
     }
@@ -579,11 +600,11 @@ impl FFmpegFrameBuf {
     }
 
     pub fn get_width(&self) -> u32 {
-        self.converted.lock().unwrap().scaler.width as u32
+        self.converted.lock().unwrap().scaler.display_size().0 as u32
     }
 
     pub fn get_height(&self) -> u32 {
-        self.converted.lock().unwrap().scaler.height as u32
+        self.converted.lock().unwrap().scaler.display_size().1 as u32
     }
 
     /// Converts the current frame to an immutable, premultiplied RGBA image.
@@ -612,10 +633,11 @@ impl FFmpegFrameBuf {
         if scaler.source_has_alpha {
             premultiply_alpha(&mut pixels);
         }
+        let (width, height) = scaler.display_size();
         let image = Arc::new(PreloadedImageData {
             id: encode_video_resource(&self.resource_name, pts),
-            width: scaler.width as u32,
-            height: scaler.height as u32,
+            width: width as u32,
+            height: height as u32,
             data: Cow::Owned(pixels),
         });
         converted.images.push_back(ScaledFrameImage {

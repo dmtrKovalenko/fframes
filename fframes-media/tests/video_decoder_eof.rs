@@ -448,7 +448,13 @@ fn check_display_matrix(
             (frame.get_stream_width(), frame.get_stream_height()),
             display
         );
-        for (index, size) in [(0, None), (0, Some((23, 39))), (1, None)] {
+        assert_eq!((frame.get_width(), frame.get_height()), display);
+        for (index, size) in [
+            (0, None),
+            (0, Some((23, 39))),
+            (0, Some((96, 64))),
+            (1, None),
+        ] {
             assert!(decoder.decode_up_to(index).unwrap());
             let options = size.map(|(width, height)| FrameConvertOptions {
                 resize: ResizeVideoFrame { width, height },
