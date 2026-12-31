@@ -454,7 +454,8 @@ impl Video for MyVideo<'_> {
 ```
 
 Scenes must be zero-sized or borrowed from `&self`. `Overlap::{Previous, Next, PreviousAndNext}`
-lets scenes cross-fade; `ctx.get_scene_info(&scene)` gives the resolved frame range.
+lets scenes cross-fade. In `Scene::render_frame`, use `frame.scene_info(ctx)` for this
+occurrence's range and index, even when the same scene appears more than once.
 
 ### 7. Video sources, audio visualisation, subtitles
 

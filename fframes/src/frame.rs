@@ -1,5 +1,5 @@
 use fframes_media::{FFramesSubtitles, FFramesSubtitlesCue};
-use std::sync::Arc;
+use std::{num::NonZeroUsize, sync::Arc};
 use usvgr::svgtree::SvgAttributeValue;
 
 use crate::{
@@ -23,6 +23,8 @@ pub struct Frame {
     pub fps: usize,
     text_cache: Option<TextCache>,
     worker_local_video_decoders: VideoDecodersWorker,
+    // One-based so an optional occurrence takes one word, even for scene zero.
+    scene_number: Option<NonZeroUsize>,
 }
 
 pub struct AnimateRuntimeInput<'a, TValue: animation::Animatable> {
@@ -47,6 +49,7 @@ impl Frame {
             fps,
             text_cache: None,
             worker_local_video_decoders: VideoDecodersWorker::default(),
+            scene_number: None,
         }
     }
 
@@ -68,6 +71,7 @@ impl Frame {
             fps,
             text_cache: breaks_lru_cache,
             worker_local_video_decoders: worker_local_decoders,
+            scene_number: None,
         }
     }
 
@@ -80,7 +84,29 @@ impl Frame {
             fps: frame.fps,
             text_cache: frame.text_cache.clone(),
             worker_local_video_decoders: frame.worker_local_video_decoders.clone(),
+            scene_number: None,
         }
+    }
+
+    pub(crate) fn for_scene(&self, info: &crate::SceneInfo) -> Self {
+        let mut local = Self::clone_with_scene_offset(self, info.start_frame);
+        local.scene_number = NonZeroUsize::new(info.index + 1);
+        local
+    }
+
+    /// The exact occurrence being drawn by [`render_scenes`](crate::FFramesContext::render_scenes).
+    /// Pass the context received alongside this frame in [`Scene::render_frame`](crate::Scene::render_frame).
+    /// Even overlapping copies of the same scene have distinct indices.
+    ///
+    /// Clones keep the occurrence even if you change [`index`](Self::index).
+    /// Returns `None` on top-level video frames and after
+    /// [`clone_with_scene_offset`](Self::clone_with_scene_offset) or [`into_global`](Self::into_global).
+    pub fn scene_info<'a>(
+        &self,
+        ctx: &crate::FFramesContext<'a, '_>,
+    ) -> Option<&'a crate::SceneInfo> {
+        let index = self.scene_number?.get() - 1;
+        ctx.scenes?.timeline.get(index).map(|(_, info, _)| info)
     }
 
     /// Borrows the frame into the same one, but removes relative index in favor of global one.
@@ -88,6 +114,7 @@ impl Frame {
     pub fn into_global(self) -> Self {
         Self {
             index: self.global_index,
+            scene_number: None,
             ..self
         }
     }

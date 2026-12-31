@@ -140,12 +140,7 @@ impl<'a, 'media: 'a> FFramesContext<'a, 'media> {
             scenes
                 .iter()
                 .filter(|&(range, _, _scene)| range.contains(&global_frame.index))
-                .map(|(range, _, scene)| {
-                    scene.render_frame(
-                        Frame::clone_with_scene_offset(global_frame, range.start),
-                        self,
-                    )
-                })
+                .map(|(_, info, scene)| scene.render_frame(global_frame.for_scene(info), self))
                 .collect::<Svgr>()
         } else {
             Svgr::default()
@@ -315,7 +310,9 @@ impl<'a, 'media: 'a> FFramesContext<'a, 'media> {
         images
     }
 
-    /// Finds the scene layout and duration information based on the layout of defined in `define_scenes` of the `Video`.
+    /// Finds the first scheduled scene at this address. Repeated references and
+    /// zero-sized scenes can share an address. Inside a scene's render function,
+    /// use [`Frame::scene_info`] to get the occurrence being drawn.
     pub fn get_scene_info<T: crate::Scene>(&self, scene: &T) -> Option<&crate::SceneInfo> {
         let scenes = self.scenes.as_ref()?;
         scenes.iter().find_map(|(_, info, boxed_scene)| {
