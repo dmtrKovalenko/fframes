@@ -18,12 +18,16 @@ use crate::{Duration, FFramesContext, Frame, Svgr, svgr};
 
 pub use velato::Error as LottieError;
 
+#[cfg(all(test, feature = "cpu_renderer", not(target_arch = "wasm32")))]
+mod opacity_tests;
+
 /// A parsed Lottie animation. Put `.json` files into the media folder (`include_media_dir!` or
 /// `MediaDirectory`) and play them with [`Frame::play_lottie`]. `include_media_dir!` also makes
 /// each file a field of the media struct.
 #[derive(Debug, Clone)]
 pub struct Lottie {
     composition: velato::Composition,
+    opacity_tracks: Vec<LayerOpacity>,
 }
 
 impl Lottie {
@@ -36,7 +40,11 @@ impl Lottie {
         join_group_positions(&mut json)?;
         let mut composition = velato::Composition::from_json(json)?;
         clip_precompositions(&mut composition);
-        Ok(Self { composition })
+        let opacity_tracks = take_layer_opacities(&mut composition);
+        Ok(Self {
+            composition,
+            opacity_tracks,
+        })
     }
 
     /// Width of the animation in its own units.
@@ -69,7 +77,7 @@ impl Lottie {
         let lottie_frame = (frames.start + f64::from(seconds) * self.composition.frame_rate)
             .clamp(frames.start, frames.end - 0.001);
 
-        let mut sink = SvgrSink::new();
+        let mut sink = SvgrSink::new(&self.opacity_tracks, lottie_frame);
         Renderer::new().append(
             &self.composition,
             lottie_frame,
@@ -199,6 +207,59 @@ impl Frame {
     }
 }
 
+/// The opacity of a layer and the time of the precomposition in it.
+#[derive(Debug, Clone)]
+struct LayerOpacity {
+    /// The number of the layer list that holds the layer: the animation or an asset.
+    composition: usize,
+    opacity: velato::model::Value<f64>,
+    start_frame: f64,
+    stretch: f64,
+}
+
+/// velato multiplies the opacity of a layer into every brush, so overlapping shapes show through
+/// each other. This takes the opacities out of the layers. [`SvgrSink`] puts them on groups.
+/// Empty when no layer needs a group.
+fn take_layer_opacities(animation: &mut velato::Composition) -> Vec<LayerOpacity> {
+    use velato::model::{Content, Value};
+
+    let mut layers = animation
+        .layers
+        .iter()
+        .chain(animation.assets.values().flatten());
+    if !layers.any(|layer| {
+        matches!(layer.content, Content::Shape(_) | Content::Instance { .. })
+            && !matches!(layer.opacity, Value::Fixed(0.0 | 100.0))
+    }) {
+        return Vec::new();
+    }
+
+    let mut tracks = Vec::new();
+    let sets = std::iter::once(&mut animation.layers).chain(animation.assets.values_mut());
+    for (composition, layers) in sets.enumerate() {
+        for layer in layers {
+            // velato gives the sink the name of a layer, but no usable index in an asset.
+            layer.name = tracks.len().to_string();
+            tracks.push(LayerOpacity {
+                composition,
+                opacity: std::mem::replace(&mut layer.opacity, Value::Fixed(100.0)),
+                start_frame: layer.start_frame,
+                stretch: layer.stretch,
+            });
+        }
+    }
+    tracks
+}
+
+/// A layer that velato is drawing.
+struct ActiveLayer {
+    /// The index in [`SvgrSink::opacity_tracks`].
+    track: usize,
+    /// The time in the composition of the layer.
+    frame: f64,
+    grouped: bool,
+}
+
 enum Layer {
     /// velato pushes a layer for opacity and for track mattes. It does not draw blend modes.
     Group {
@@ -216,20 +277,26 @@ enum Layer {
 }
 
 /// Writes the draw calls of velato as `svgr!` nodes. Each open layer keeps its children.
-struct SvgrSink {
+struct SvgrSink<'a> {
     stack: Vec<(Layer, Vec<Svgr<'static>>)>,
+    opacity_tracks: &'a [LayerOpacity],
+    active_layers: Vec<ActiveLayer>,
+    frame: f64,
     id_prefix: String,
     next_id: usize,
 }
 
-impl SvgrSink {
-    fn new() -> Self {
+impl<'a> SvgrSink<'a> {
+    fn new(opacity_tracks: &'a [LayerOpacity], frame: f64) -> Self {
         // Ids must be unique in the frame, also when the frame shows more than one animation.
         static NEXT_RENDER: AtomicU64 = AtomicU64::new(0);
         let render = NEXT_RENDER.fetch_add(1, Ordering::Relaxed);
 
         Self {
             stack: vec![(Layer::Group { opacity: 1.0 }, Vec::new())],
+            opacity_tracks,
+            active_layers: Vec::new(),
+            frame,
             id_prefix: format!("lottie{render}-"),
             next_id: 0,
         }
@@ -277,7 +344,43 @@ impl SvgrSink {
     }
 }
 
-impl RenderSink for SvgrSink {
+impl RenderSink for SvgrSink<'_> {
+    fn begin_layer_group(&mut self, name: &str, _index: usize) {
+        if self.opacity_tracks.is_empty() {
+            return;
+        }
+        let track = name
+            .parse::<usize>()
+            .expect("the name set in take_layer_opacities");
+        let layer = &self.opacity_tracks[track];
+        let frame = self.active_layers.last().map_or(self.frame, |parent| {
+            let owner = &self.opacity_tracks[parent.track];
+            if layer.composition == owner.composition {
+                // the track matte of the parent
+                parent.frame
+            } else {
+                // the same calculation as in velato
+                parent.frame / owner.stretch - owner.start_frame / owner.stretch
+            }
+        });
+        let opacity = (layer.opacity.evaluate(frame) / 100.0) as f32;
+        let grouped = opacity < 1.0;
+        if grouped {
+            self.stack.push((Layer::Group { opacity }, Vec::new()));
+        }
+        self.active_layers.push(ActiveLayer {
+            track,
+            frame,
+            grouped,
+        });
+    }
+
+    fn end_layer_group(&mut self) {
+        if self.active_layers.pop().is_some_and(|layer| layer.grouped) {
+            self.pop_layer();
+        }
+    }
+
     fn push_layer(
         &mut self,
         blend: impl Into<BlendMode>,
