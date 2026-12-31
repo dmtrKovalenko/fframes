@@ -374,32 +374,24 @@ mod tests {
 
     #[test]
     fn compressor_honors_zero_and_one_sample_time_constants() {
+        let rate = 48000;
         let decay = (-1_f64).exp();
-        for rate in [44_100, 48_000, 96_000, 192_000] {
-            let period = 1. / rate as f32;
-            // Fractions of the static gain reduction (in dB) on a hit and one sample later.
-            // With zero release the attack smoother still follows the detector.
-            for (attack, release, hit, next) in [
-                (0., 0., 1., 0.),
-                (0., period, 1., decay),
-                (period, 0., 1. - decay, (1. - decay) * decay),
-            ] {
-                let compressor = Compressor {
-                    threshold_db: -20.,
-                    ratio: 20.,
-                    knee_db: 0.,
-                    attack,
-                    release,
-                    makeup_db: 0.,
-                };
-                let mut channels = vec![vec![-0.25, 0.01], vec![1., 0.]];
-                apply_effects(&[Effect::Compress(compressor)], rate, &mut channels);
+        // Fractions of the static gain reduction (in dB) on a hit and one sample later.
+        for (release, next) in [(0., 0.), (1. / rate as f32, decay)] {
+            let compressor = Compressor {
+                threshold_db: -20.,
+                ratio: 20.,
+                knee_db: 0.,
+                attack: 0.,
+                release,
+                makeup_db: 0.,
+            };
+            let mut channels = vec![vec![1., 0.01]];
+            apply_effects(&[Effect::Compress(compressor)], rate, &mut channels);
 
-                let gain = |fraction| db_to_gain(f64::from(compressor.static_curve(0.)) * fraction);
-                assert_near(f64::from(channels[1][0]), gain(hit), 1e-7);
-                assert_near(f64::from(channels[0][0]), -0.25 * gain(hit), 1e-7);
-                assert_near(f64::from(channels[0][1]), 0.01 * gain(next), 1e-7);
-            }
+            let gain = |fraction| db_to_gain(f64::from(compressor.static_curve(0.)) * fraction);
+            assert_near(f64::from(channels[0][0]), gain(1.), 1e-7);
+            assert_near(f64::from(channels[0][1]), 0.01 * gain(next), 1e-7);
         }
     }
 

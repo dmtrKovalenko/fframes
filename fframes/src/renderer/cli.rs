@@ -337,7 +337,7 @@ fn crop_frame<V: Video>(frame: &RgbaFrame, region: Region) -> RgbaFrame {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum AudioCommand {
-    /// Mix the audio (or a range of it) to a stereo WAV file.
+    /// Mix the audio (or a range of it) to a stereo WAV file (RF64 above 4 GiB).
     Render {
         range: Option<String>,
         #[arg(short, long, default_value = "audio.wav")]
@@ -1557,13 +1557,9 @@ fn audio<'a, 'm: 'a, V: Video>(
             float,
         } => {
             let (mut mixer, samples) = mixer_for(previewer, resolve(&range)?);
-            let (left, right) = mixer.render_all();
             ensure_parent(&output)?;
-            std::fs::write(
-                &output,
-                crate::encode_wav(&left, &right, sample_rate, float),
-            )
-            .map_err(err)?;
+            let file = std::fs::File::create(&output).map_err(err)?;
+            mixer.write_wav(file, float).map_err(err)?;
             print(
                 json,
                 &serde_json::json!({
