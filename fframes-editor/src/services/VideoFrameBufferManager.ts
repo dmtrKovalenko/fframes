@@ -81,7 +81,8 @@ export class VideoFrameBufferManager {
     });
     const delta = pts - clip.requested;
     if (delta !== 0) {
-      // Rust keeps playback speed in thousandths but seeks in microseconds.
+      // Rust keeps playback speed in thousandths. Only seeks without a
+      // known track clock fall back to microseconds.
       // Don't multiply the rounding noise by the number of lookahead frames.
       const step = Math.round(delta * 1000) / 1000;
       const next = clip.position + step;
