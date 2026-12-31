@@ -171,6 +171,10 @@ pub struct RenderArgs {
     /// Fast low quality preview: half resolution (unless --scale) and fastest encoder preset.
     #[arg(long)]
     pub draft: bool,
+    /// Use ultrafast x264/x265 or realtime VP9 at the requested resolution and CRF.
+    /// File size and compression quality can change.
+    #[arg(long, conflicts_with = "draft")]
+    pub fast: bool,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -774,7 +778,7 @@ fn render<'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend>(
     json: bool,
     scale: Option<f64>,
     video: &'a V,
-    mut options: RenderOptions<'a, 'media>,
+    options: RenderOptions<'a, 'media>,
     args: RenderArgs,
     backend: B,
 ) -> CliResult {
@@ -786,8 +790,36 @@ fn render<'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend>(
         Some(spec) => timeline.resolve_range(spec).map_err(err)?,
         None => timeline.full_range(),
     };
+    let output = args.output.unwrap_or_else(|| PathBuf::from("out.mp4"));
+    let fast_params;
+    let mut options = options;
     options.frame_range = Some(range.clone());
-
+    if args.fast {
+        let encoder = &mut options.video_encoder_options;
+        // A project may leave encoder selection to the file extension. Use
+        // the same resolution as the writer, including its fallback codec.
+        let info = super::VideoEncoderInfo::for_output(
+            &output,
+            (V::WIDTH as i32, V::HEIGHT as i32, timeline.fps as i32),
+            encoder,
+        )
+        .map_err(err)?;
+        let name = info.name();
+        let params = encoder
+            .codec_params
+            .or_else(|| super::stream::default_codec_options(name))
+            .unwrap_or_default();
+        fast_params = match name {
+            "libx264" | "libx265" => ultrafast(params),
+            "libvpx-vp9" => realtime_vp9(params),
+            _ => {
+                return Err(format!(
+                    "--fast requires libx264, libx265 or libvpx-vp9, got {name}"
+                ));
+            }
+        };
+        encoder.codec_params = Some(&fast_params);
+    }
     if args.draft {
         if scale.is_none() {
             options.scale_resolution = 0.5;
@@ -799,7 +831,6 @@ fn render<'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend>(
         }
     }
 
-    let output = args.output.unwrap_or_else(|| PathBuf::from("out.mp4"));
     ensure_parent(&output)?;
     super::render(&output, video, backend, &options).map_err(err)?;
 
@@ -827,6 +858,20 @@ fn render<'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend>(
         )
     });
     Ok(ExitCode::SUCCESS)
+}
+
+fn ultrafast<'a>(params: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+    let mut params = params.to_vec();
+    params.retain(|(key, _)| *key != "preset");
+    params.push(("preset", "ultrafast"));
+    params
+}
+
+fn realtime_vp9<'a>(params: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+    let mut params = params.to_vec();
+    params.retain(|(key, _)| !matches!(*key, "deadline" | "cpu-used" | "quality" | "speed"));
+    params.extend([("deadline", "realtime"), ("cpu-used", "8")]);
+    params
 }
 
 #[derive(Serialize)]
@@ -1866,6 +1911,34 @@ mod tests {
         assert_eq!(spread(0..101, 5), vec![0, 25, 50, 75, 100]);
         assert_eq!(spread(10..11, 5), vec![10]);
         assert_eq!(spread(0..3, 10), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn fast_export_changes_only_the_preset() {
+        let cli = Cli::<NoArgs>::try_parse_from(["video", "render", "--fast"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Render(RenderArgs {
+                fast: true,
+                draft: false,
+                ..
+            }))
+        ));
+        assert!(Cli::<NoArgs>::try_parse_from(["video", "render", "--draft", "--fast"]).is_err());
+        assert_eq!(
+            ultrafast(&[("crf", "17"), ("preset", "slow"), ("tune", "film")]),
+            [("crf", "17"), ("tune", "film"), ("preset", "ultrafast")]
+        );
+        assert_eq!(ultrafast(&[]), [("preset", "ultrafast")]);
+    }
+
+    #[test]
+    fn fast_vp9_keeps_rate_control_and_removes_conflicting_speed_options() {
+        let options = [("quality", "best"), ("cpu-used", "0"), ("crf", "19")];
+        assert_eq!(
+            realtime_vp9(&options),
+            [("crf", "19"), ("deadline", "realtime"), ("cpu-used", "8")]
+        );
     }
 
     #[test]

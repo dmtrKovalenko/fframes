@@ -164,7 +164,9 @@ unsafe fn is_pixel_format_supported(codec: *const AVCodec, pixel_format: AVPixel
 }
 
 /// The options of the encoders fframes knows, when `EncoderOptions::codec_params` is not set.
-fn default_codec_options(encoder: &str) -> Option<&'static [(&'static str, &'static str)]> {
+pub(super) fn default_codec_options(
+    encoder: &str,
+) -> Option<&'static [(&'static str, &'static str)]> {
     match encoder {
         "libx264" => Some(&[
             ("preset", "ultrafast"),
