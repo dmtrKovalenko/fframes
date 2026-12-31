@@ -200,6 +200,18 @@ impl SwsScaler {
                 return Err(FFramesMediaError::LibAVAllocationError("scaling context"));
             }
 
+            // swscale scales RGB and converts its bit depth through YUV. Its defaults use
+            // the same matrix both ways, changing only one of them would tint the colors.
+            // Bayer mosaics have the RGB flag too.
+            let source_flags = av_pix_fmt_desc_get(source_pix_fmt)
+                .as_ref()
+                .map_or(0, |desc| desc.flags);
+            if source_flags & AV_PIX_FMT_FLAG_RGB as u64 != 0
+                && source_flags & AV_PIX_FMT_FLAG_BAYER as u64 == 0
+            {
+                return Ok(ctx);
+            }
+
             // sws_getContext defaults to BT.601, even for tagged BT.709 input.
             // Keep its pixel-format defaults (notably full-range YUVJ) when the
             // source does not specify a range. RGBA output always uses full range.
@@ -2045,6 +2057,38 @@ mod color_tests {
                 assert!(actual.abs_diff(expected) <= 2, "{pixel:?} != {expected:?}");
             }
             assert_eq!(pixel[3], 255);
+        }
+    }
+
+    #[test]
+    fn high_depth_rgb_ignores_the_yuv_matrix_tag() {
+        // DNxHR 444 is tagged BT.709 even when it holds RGB.
+        let mut scaler = scaler(
+            AVColorSpace::AVCOL_SPC_BT709,
+            AVColorRange::AVCOL_RANGE_UNSPECIFIED,
+        );
+        let frame = TestFrame::new(AVPixelFormat::AV_PIX_FMT_GBRP10LE);
+        for (plane, value) in [85u16, 213, 120].into_iter().enumerate() {
+            let row = (value << 2).to_le_bytes().repeat(WIDTH as usize);
+            for y in 0..HEIGHT {
+                unsafe {
+                    let start = (y * (*frame.0).linesize[plane]) as isize;
+                    ptr::copy_nonoverlapping(
+                        row.as_ptr(),
+                        (*frame.0).data[plane].offset(start),
+                        row.len(),
+                    );
+                }
+            }
+        }
+        let half = FrameConvertOptions {
+            resize: ResizeVideoFrame {
+                width: 16,
+                height: 8,
+            },
+        };
+        for options in [None, Some(half)] {
+            assert_conversion(&mut scaler, &frame, options, [120, 85, 213, 255]);
         }
     }
 
