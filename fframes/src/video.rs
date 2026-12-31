@@ -15,9 +15,10 @@ pub trait Video: Sync + Sized {
 
     /// Background color of the video. This allows to set a solid color background.
     ///
-    /// Make sure if you want to render a transparent video use `Color::TRANSPARENT` here
-    /// **and** set the proper encoder and `pixel_format` that supports transparency
-    /// (e.g. encoder libx265 with yuva420p pixel format) when rendering the video.
+    /// To keep transparent areas, use `Color::TRANSPARENT` and an encoder, pixel format
+    /// and profile that support alpha. For a `.mov` overlay, set `preferred_encoder`
+    /// to `Some("prores_ks")` and `pixel_format` to `AVPixelFormat::AV_PIX_FMT_YUVA444P10LE`.
+    /// With that format, the encoder automatically selects the `4444` profile.
     const BACKGROUND_COLOR: Color = Color::BLACK;
 
     /// Defines either dynamic or inferred duration of the video

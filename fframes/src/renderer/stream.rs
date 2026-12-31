@@ -199,6 +199,26 @@ unsafe fn encoder_name<'a>(codec: *const AVCodec) -> std::borrow::Cow<'a, str> {
     }
 }
 
+/// `prores_ks` accepts alpha input for every profile but discards its alpha plane
+/// below 4444. Only after opening the encoder does the context have the resolved
+/// profile, including automatic selection and numeric aliases.
+fn prores_profile_discarding_alpha(
+    encoder: &str,
+    format: Option<&AVPixFmtDescriptor>,
+    profile: i32,
+) -> Option<&'static str> {
+    if encoder != "prores_ks" || format?.flags & AV_PIX_FMT_FLAG_ALPHA as u64 == 0 {
+        return None;
+    }
+    match profile {
+        AV_PROFILE_PRORES_PROXY => Some("Proxy"),
+        AV_PROFILE_PRORES_LT => Some("LT"),
+        AV_PROFILE_PRORES_STANDARD => Some("Standard"),
+        AV_PROFILE_PRORES_HQ => Some("HQ"),
+        _ => None,
+    }
+}
+
 /// Opens the encoder with `options` and warns about the options that are not options of
 /// this encoder: libav leaves them in the dictionary and goes on. A failure carries the
 /// error line of libav.
@@ -399,7 +419,18 @@ pub(crate) unsafe fn open_video_encoder(
             )
         });
 
-        open_encoder(c, codec, codec_options.unwrap_or(&[]))
+        open_encoder(c, codec, codec_options.unwrap_or(&[]))?;
+        if let Some(profile) = prores_profile_discarding_alpha(
+            &encoder_name(codec),
+            pix_fmt_desc.as_ref(),
+            (*c).profile,
+        ) {
+            crate::log::warn!(
+                "prores_ks profile {profile} discards the alpha channel. For transparency, \
+                 use profile 4444 or 4444xq with alpha_bits set to 8 or 16."
+            );
+        }
+        Ok(())
     }
 }
 
@@ -543,6 +574,57 @@ impl Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prores_alpha_warning_uses_the_resolved_profile() {
+        let alpha = AVPixelFormat::AV_PIX_FMT_YUVA444P10LE;
+        let opaque = AVPixelFormat::AV_PIX_FMT_YUV422P10LE;
+
+        unsafe {
+            let codec = avcodec_find_encoder_by_name(c"prores_ks".as_ptr());
+            assert!(!codec.is_null());
+            for (format, profile, expected) in [
+                (alpha, "proxy", Some("Proxy")),
+                (alpha, "lt", Some("LT")),
+                (alpha, "standard", Some("Standard")),
+                (alpha, "hq", Some("HQ")),
+                (alpha, "3", Some("HQ")),
+                (alpha, "auto", None),
+                (alpha, "4444", None),
+                (alpha, "4", None),
+                (alpha, "4444xq", None),
+                (opaque, "hq", None),
+            ] {
+                let context = PendingCodec(avcodec_alloc_context3(codec));
+                assert!(!context.0.is_null());
+                let options = EncoderOptions {
+                    pixel_format: format,
+                    codec_params: Some(&[("profile", profile)]),
+                    ..Default::default()
+                };
+                open_video_encoder(
+                    context.0,
+                    codec,
+                    (64, 64, 24),
+                    false,
+                    &options,
+                    &EncoderInput::for_options(&options),
+                    1,
+                )
+                .unwrap();
+                let c = &*context.0;
+                assert_eq!(
+                    prores_profile_discarding_alpha(
+                        &encoder_name(c.codec),
+                        av_pix_fmt_desc_get(c.pix_fmt).as_ref(),
+                        c.profile,
+                    ),
+                    expected,
+                    "{format:?} profile {profile}",
+                );
+            }
+        }
+    }
 
     #[test]
     fn make_audio_preserves_codec_tag_after_copying_context_parameters() {
