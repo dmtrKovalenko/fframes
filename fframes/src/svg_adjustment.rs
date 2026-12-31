@@ -13,7 +13,9 @@ use crate::{Svgr, svgr};
 /// [`FFramesContext::render_svgr`](crate::FFramesContext::render_svgr) and pass
 /// an `<image>`. Filters can change how vector edges are sampled.
 ///
-/// ```rust
+/// ```rust,standalone_crate
+/// # use fframes::{Svgr, lazy_static, usvgr};
+/// # fn main() {
 /// use fframes::{SvgAdjustment, svgr};
 ///
 /// let tile = svgr!(<rect width="320" height="180" fill="tomato" fill-opacity="0.5"/>);
@@ -28,6 +30,7 @@ use crate::{Svgr, svgr};
 ///         <rect y="240" width="640" height="12" fill="gold"/>
 ///     </svg>
 /// );
+/// # }
 /// ```
 ///
 /// For an animated comparison or a local clip, run
