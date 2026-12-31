@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -5,7 +6,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{CursorIcon, Fullscreen, Window, WindowId};
 
 use crate::controls::{Control, ControlsState};
@@ -152,12 +153,13 @@ pub(crate) struct App<'s> {
     drag: Option<Control>,
     scene_press_axis: f32,
     divider: TimelineDivider,
-    /// The newest destination under the pointer while a native frame is being prepared.
+    /// The latest paused seek, including steps made while a frame is being prepared.
     scrub_target: Option<usize>,
     studio_open: bool,
     scroll: StudioScroll,
     review: Review,
     modifiers: ModifiersState,
+    inherited_keys: HashSet<PhysicalKey>,
 
     stats_since: Instant,
     /// New frames drawn into the window since `stats_since`. Frames taken from the
@@ -224,6 +226,7 @@ impl<'s> App<'s> {
             scroll: StudioScroll::default(),
             review: Review::new(now).with_output(config.review_output),
             modifiers: ModifiersState::default(),
+            inherited_keys: HashSet::new(),
             stats_since: now,
             frames_shown: 0,
             presented: None,
@@ -251,7 +254,8 @@ impl<'s> App<'s> {
 
     /// Seeks to `position`, reusing prepared scenes when possible.
     fn seek_to(&mut self, position: u64, playing: bool) {
-        self.scrub_target = None;
+        // Space and frame stepping start from here even before the picture arrives.
+        self.scrub_target = (!playing).then(|| self.scheduler.frame_of(position, self.looping));
         if !self.scheduler.seek_buffered(position, self.looping) {
             self.scheduler.seek(position, self.looping);
         }
@@ -271,8 +275,42 @@ impl<'s> App<'s> {
     }
 
     fn seek_to_frame(&mut self, frame: i64) {
-        let frame = frame.clamp(0, self.last_frame() as i64) as u64;
-        self.seek_to(frame, self.clock.is_playing());
+        let frame = frame.clamp(0, self.last_frame() as i64) as usize;
+        if self.clock.is_playing() {
+            self.seek_to(frame as u64, true);
+        } else {
+            self.seek_paused(frame);
+        }
+    }
+
+    /// Finish one frame before requesting the latest destination. Restarting the
+    /// workers for every key repeat or pointer move can starve the preview.
+    fn seek_paused(&mut self, frame: usize) {
+        if let Some(target) = &mut self.scrub_target {
+            *target = frame;
+        } else {
+            if !self.clock.is_playing()
+                && self.current.is_some()
+                && frame == self.current_frame()
+                && self.clock.position() == frame as u64
+            {
+                return;
+            }
+            self.seek_to(frame as u64, false);
+        }
+        self.needs_redraw = true;
+    }
+
+    fn toggle_looping(&mut self) {
+        let position = self.playhead() as u64;
+        // Without looping a position of a later lap would clamp to the last frame.
+        let frame = |p| self.scheduler.frame_of(p, self.looping) as u64;
+        if let Some((loaded, _)) = &mut self.current {
+            *loaded = frame(*loaded);
+        }
+        self.presented = self.presented.map(frame);
+        self.looping = !self.looping;
+        self.seek_to(position, self.clock.is_playing());
     }
 
     fn toggle_play(&mut self) {
@@ -281,10 +319,9 @@ impl<'s> App<'s> {
         let position = self.clock.position();
         if playing && !self.looping && frame >= self.last_frame() {
             self.seek_to(0, true);
-        } else if self.scrub_target.is_none()
-            && self.scheduler.frame_of(position, self.looping) == frame
-        {
-            // The workers have already prepared frames ahead of this position.
+        } else if self.scheduler.frame_of(position, self.looping) == frame {
+            // Keep the in-flight frame and any prepared frames ahead of it.
+            self.scrub_target = None;
             self.set_playback(position, playing);
         } else {
             self.seek_to(frame as u64, playing);
@@ -332,7 +369,6 @@ impl<'s> App<'s> {
         if let Some(target) = self.scrub_target.take() {
             if target != frame {
                 self.seek_to(target as u64, false);
-                self.scrub_target = Some(target);
             }
             self.needs_redraw = true;
         }
@@ -362,6 +398,41 @@ impl<'s> App<'s> {
             self.shown_fps = self.frames_shown as f64 / stats_elapsed;
             self.frames_shown = 0;
             self.stats_since = now;
+        }
+    }
+
+    // On focus gain winit synthesizes presses for keys held in the previous window.
+    // X11 can report the first real repeat as a fresh press, so wait for release.
+    fn inherited_key(&mut self, key: PhysicalKey, state: ElementState, synthetic: bool) -> bool {
+        // Windows reports both Enter keys as VK_RETURN on focus gain, then
+        // sends the extended scan code for a keypad release.
+        #[cfg(windows)]
+        let key = match key {
+            PhysicalKey::Code(winit::keyboard::KeyCode::NumpadEnter) => {
+                PhysicalKey::Code(winit::keyboard::KeyCode::Enter)
+            }
+            other => other,
+        };
+        match state {
+            ElementState::Released => self.inherited_keys.remove(&key),
+            ElementState::Pressed if synthetic => {
+                self.inherited_keys.insert(key);
+                true
+            }
+            ElementState::Pressed => self.inherited_keys.contains(&key),
+        }
+    }
+
+    fn can_repeat(&self, key: Key<&str>) -> bool {
+        match key {
+            Key::Named(NamedKey::Escape) => false,
+            Key::Named(NamedKey::Enter) => {
+                self.review.editing() && (self.modifiers.shift_key() || self.modifiers.alt_key())
+            }
+            Key::Named(NamedKey::Space) | Key::Character("q" | "r" | "f" | "b" | "t" | "T") => {
+                self.review.editing()
+            }
+            _ => true,
         }
     }
 
@@ -451,16 +522,12 @@ impl<'s> App<'s> {
             Key::Named(NamedKey::End) | Key::Character("G") => {
                 self.seek_to_frame(self.last_frame() as i64);
             }
-            Key::Character("r") => {
-                self.looping = !self.looping;
-                let playing = self.clock.is_playing();
-                self.seek_to(frame as u64, playing);
-            }
+            Key::Character("r") => self.toggle_looping(),
             Key::Character("b") => {
                 self.controls_enabled = !self.controls_enabled;
                 self.needs_redraw = true;
             }
-            Key::Character("t" | "T") if !event.repeat => {
+            Key::Character("t" | "T") => {
                 self.set_studio(!self.modifiers.shift_key() || self.is_fullscreen());
             }
             Key::Character("[" | "]") => {
@@ -480,8 +547,7 @@ impl<'s> App<'s> {
 
     /// Frame stepping always pauses.
     fn step(&mut self, frame: i64) {
-        let frame = frame.clamp(0, self.last_frame() as i64) as u64;
-        self.seek_to(frame, false);
+        self.seek_paused(frame.clamp(0, self.last_frame() as i64) as usize);
     }
 
     fn studio_layout(&self) -> Option<&StudioLayout> {
@@ -650,20 +716,7 @@ impl<'s> App<'s> {
             if let Some(ui) = self.studio_layout() {
                 let frame =
                     ui.frame_at(ui.time_axis(self.pointer()), self.config.duration_in_frames);
-                // Finish the in-flight frame before requesting the newest pointer
-                // position. Starting a fresh generation on every move can starve it.
-                if self.scrub_target.is_none() {
-                    if !self.clock.is_playing()
-                        && self.current.is_some()
-                        && frame == self.current_frame()
-                        && self.clock.position() == frame as u64
-                    {
-                        return;
-                    }
-                    self.seek_to(frame as u64, false);
-                }
-                self.scrub_target = Some(frame);
-                self.needs_redraw = true;
+                self.seek_paused(frame);
             }
             return;
         }
@@ -838,11 +891,7 @@ impl<'s> App<'s> {
                 self.set_drag(Some(control));
             }
             Some(Control::Focus) => self.set_studio(true),
-            Some(Control::Loop) => {
-                self.looping = !self.looping;
-                let playing = self.clock.is_playing();
-                self.seek_to(frame as u64, playing);
-            }
+            Some(Control::Loop) => self.toggle_looping(),
             Some(Control::Fullscreen) => self.toggle_fullscreen(),
             Some(Control::CopyAll) => self.review.act(Action::CopyAll),
             Some(Control::Bar) => {}
@@ -1004,6 +1053,17 @@ impl ApplicationHandler<FrameReady> for App<'_> {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if let WindowEvent::KeyboardInput {
+            event,
+            is_synthetic,
+            ..
+        } = &event
+            && (self.inherited_key(event.physical_key, event.state, *is_synthetic)
+                || (event.repeat && !self.can_repeat(event.logical_key.as_ref())))
+        {
+            return;
+        }
+
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
@@ -1060,6 +1120,7 @@ impl ApplicationHandler<FrameReady> for App<'_> {
                 }
             }
             WindowEvent::Focused(false) => {
+                self.inherited_keys.clear();
                 self.divider.last_press = None;
                 self.set_drag(None);
                 if let Some(action) = self.review.focus_lost() {
@@ -1145,6 +1206,13 @@ mod tests {
         )
     }
 
+    fn load_frame(app: &mut App<'_>, expected: usize) {
+        assert_eq!(app.scheduler.prepare_next_frame(), expected);
+        app.tick();
+        assert!(app.current.is_some());
+        assert_eq!(app.current_frame(), expected);
+    }
+
     #[test]
     fn divider_drag_keeps_the_grab_offset_and_double_click_resets_only_in_place() {
         let mut divider = TimelineDivider::default();
@@ -1227,6 +1295,51 @@ mod tests {
     }
 
     #[test]
+    fn paused_steps_count_from_the_latest_request_while_a_frame_is_pending() {
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        load_frame(&mut app, 0);
+        for _ in 0..3 {
+            app.step(app.playhead() as i64 + 1);
+        }
+        app.seek_to_frame(app.playhead() as i64 + app.config.fps as i64);
+        // The first request stays in flight instead of restarting for every key.
+        assert!(scheduler.is_current_seek(1, 2));
+        assert_eq!(app.playhead(), 33);
+        load_frame(&mut app, 1);
+        assert_eq!(app.playhead(), 33);
+        load_frame(&mut app, 33);
+        assert_eq!(app.scrub_target, None);
+    }
+
+    #[test]
+    fn stepping_or_resuming_before_a_jump_arrives_starts_from_its_destination() {
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        load_frame(&mut app, 0);
+        app.seek_to(12, false);
+        app.step(app.playhead() as i64 + 1);
+        load_frame(&mut app, 12);
+        load_frame(&mut app, 13);
+        app.seek_to(80, false);
+        app.toggle_play();
+        assert_eq!(app.clock.anchor_position, 80.);
+    }
+
+    #[test]
+    fn turning_off_looping_keeps_the_frames_of_a_later_lap() {
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        app.toggle_looping();
+        app.seek_to(111, false);
+        load_frame(&mut app, 11);
+        app.presented = Some(110);
+        app.toggle_looping();
+        assert_eq!(app.current_frame(), 11);
+        assert_eq!(app.presented, Some(10));
+    }
+
+    #[test]
     fn failed_scrub_continues_at_the_latest_pointer_position() {
         let scheduler = Scheduler::new(100, 3, false, 0, false);
         let mut app = paused_app(&scheduler);
@@ -1264,5 +1377,35 @@ mod tests {
         app.on_pointer_released(MouseButton::Left);
         assert!(!scheduler.is_scrubbing());
         assert_eq!(app.drag, None);
+    }
+
+    #[test]
+    fn keys_held_across_a_focus_change_wait_for_their_release() {
+        use winit::event::ElementState::{Pressed, Released};
+        use winit::keyboard::KeyCode;
+
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        let key = PhysicalKey::Code(KeyCode::KeyQ);
+        assert!(app.inherited_key(key, Pressed, true));
+        assert!(app.inherited_key(key, Pressed, false));
+        assert!(!app.inherited_key(PhysicalKey::Code(KeyCode::Period), Pressed, false));
+        app.inherited_key(key, Released, false);
+        assert!(!app.inherited_key(key, Pressed, false));
+    }
+
+    #[test]
+    fn toggles_repeat_only_as_text_in_a_draft() {
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        let (q, enter) = (Key::Character("q"), Key::Named(NamedKey::Enter));
+        assert!(!app.can_repeat(q.clone()));
+        assert!(app.can_repeat(Key::Character(".")));
+        app.review_action(Action::New);
+        assert!(app.can_repeat(q));
+        assert!(!app.can_repeat(Key::Named(NamedKey::Escape)));
+        assert!(!app.can_repeat(enter.clone()));
+        app.modifiers = ModifiersState::SHIFT;
+        assert!(app.can_repeat(enter));
     }
 }

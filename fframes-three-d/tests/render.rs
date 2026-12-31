@@ -229,6 +229,26 @@ fn camera_at_its_target_renders() {
     assert!(corner[2] > corner[0], "{corner:?}");
 }
 
+#[test]
+fn camera_right_follows_roll() {
+    let camera = Camera::orthographic(4.0).roll(std::f32::consts::FRAC_PI_2);
+    let mut scene = Scene::new();
+    // A quarter turn puts world +X at the top. Camera right stays on the right.
+    scene.add(
+        Node::mesh(Geometry::plane(0.5, 0.5), Material::unlit(0xff0000)).with_position(Vec3::X),
+    );
+    scene.add(
+        Node::mesh(Geometry::plane(0.5, 0.5), Material::unlit(0x0000ff))
+            .with_position(camera.right()),
+    );
+    let pixels = Renderer::new(96, 64).cpu().render_pixels(&scene, &camera);
+    let (top, right) = (pixels.get(48, 16), pixels.get(64, 32));
+    assert!(
+        top[0] > 200 && top[2] < 50 && right[2] > 200 && right[0] < 50,
+        "top {top:?}, right {right:?}"
+    );
+}
+
 /// An orthographic camera leaves out a particle behind it and blends transparent surfaces
 /// from back to front, like a perspective camera. Both renderers.
 #[test]
