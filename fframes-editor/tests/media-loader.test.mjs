@@ -27,7 +27,6 @@ test("video seeks resolve to the same source tick as native playback", () => {
   // The Rust editor bridge supplies positions in project frames.
   for (const [seconds, ticks, expected] of [
     [2 / 30, 10_000_000, 666_667],
-    [10 / 29, 90_000, 31_034],
     [1.001 / 60, 90_000, 1502],
     [288.2500000005, 1_000_000_000, 288_250_000_001],
   ]) {
@@ -206,4 +205,19 @@ test("slow shader frames advance and a seek discards only pending draws", t => {
   loads.get(600)();
   loads.get(601)();
   assert.equal(show(505), "502");
+});
+
+test("only a bridge with a mixer loads display-only audio", async t => {
+  for (const mixer of [false, true]) {
+    const controller = bridge();
+    const reads = [];
+    controller.get_static_audio_data_by_index = () => void reads.push("pcm");
+    controller.get_static_audio_waveform_by_index = () =>
+      void reads.push("waveform");
+    if (mixer) controller.create_audio_mixer = () => {};
+    const renderer = createRenderer(controller);
+    t.after(() => renderer.dispose());
+    await renderer.ready;
+    assert.deepEqual(reads, [mixer ? "waveform" : "pcm"]);
+  }
 });

@@ -111,8 +111,7 @@ export class VideoFrameDecoder {
     // Normalize on the source clock. Rounding project frames first can
     // turn an exact half tick into a value just below the FFmpeg boundary.
     const ticks = (pts / fps) * this.ticks;
-    // Match video_frame_tick. Scaling the full timestamp loses precision on
-    // fine clocks, so apply the half-millionth tolerance only to the fraction.
+    // The same rounding as video_frame_tick in fframes-media.
     const whole = Math.trunc(ticks);
     const fraction = ticks - whole;
     return Math.abs(fraction) >= 0.5 - 0.5e-6
