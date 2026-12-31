@@ -1,7 +1,8 @@
+use std::collections::BinaryHeap;
 use std::ops::{Index, IndexMut};
 use std::sync::Arc;
 
-use glam::{Mat4, Quat, Vec3, Vec4};
+use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 
 use crate::math::{Aabb, euler};
 use crate::{Blending, Environment, Geometry, Light, Material, Rgb};
@@ -109,11 +110,22 @@ impl Instances {
 ///
 /// A vertex moves by the world matrices of its joints times their inverse bind matrices.
 /// The transform of the mesh node has no effect, as in glTF.
+///
+/// Triangle winding follows the global transform of the joints' lowest
+/// common ancestor. A glTF node keeps its explicit `skeleton` instead while
+/// the ordered joint list stays the same, even if the inverse binds change.
 #[derive(Debug, Clone)]
 pub struct Skin {
     pub joints: Vec<NodeId>,
     /// One matrix for each joint, from mesh space to the rest space of the joint.
     pub inverse_bind_matrices: Arc<Vec<Mat4>>,
+}
+
+/// The imported skeleton root and the joint list to which it applies.
+#[derive(Debug, Clone)]
+pub(crate) struct SkinRoot {
+    pub node: NodeId,
+    pub joints: Vec<NodeId>,
 }
 
 /// Round sprites that emit light, three.js `Points` with `sizeAttenuation`: sparks, embers,
@@ -187,6 +199,7 @@ pub struct Node {
     pub optics: Option<Arc<crate::Optics>>,
     pub(crate) parent: Option<NodeId>,
     pub(crate) children: Vec<NodeId>,
+    pub(crate) skin_root: Option<Arc<SkinRoot>>,
 }
 
 impl Node {
@@ -202,6 +215,7 @@ impl Node {
             optics: None,
             parent: None,
             children: Vec::new(),
+            skin_root: None,
         }
     }
 
@@ -561,11 +575,24 @@ impl Scene {
     pub fn append(&mut self, parent: Option<NodeId>, other: &Scene) -> u32 {
         let offset = self.nodes.len() as u32;
         let shift = |id: &mut NodeId| id.0 += offset;
+        let shift_joint = |id: &mut NodeId| {
+            if id.index() < other.len() {
+                shift(id);
+            } else {
+                // A missing joint must not resolve to another mesh's node.
+                *id = NodeId(u32::MAX);
+            }
+        };
         for node in &other.nodes {
             let mut node = node.clone();
             node.children.iter_mut().for_each(shift);
             if let Some(skin) = node.mesh_mut().and_then(|mesh| mesh.skin.as_mut()) {
-                skin.joints.iter_mut().for_each(shift);
+                skin.joints.iter_mut().for_each(shift_joint);
+            }
+            if let Some(root) = &mut node.skin_root {
+                let root = Arc::make_mut(root);
+                shift_joint(&mut root.node);
+                root.joints.iter_mut().for_each(shift_joint);
             }
             if let Some(own) = &mut node.parent {
                 shift(own);
@@ -661,6 +688,47 @@ impl Scene {
             out.push(world);
         }
         out
+    }
+
+    /// A parent always has a smaller id. Replacing the largest pending id by
+    /// its parent merges the joint paths, visiting each ancestor at most once.
+    pub(crate) fn common_ancestor(&self, joints: &[NodeId]) -> Option<NodeId> {
+        let mut pending = BinaryHeap::from(joints.to_vec());
+        while let Some(id) = pending.pop() {
+            let node = self.nodes.get(id.index())?;
+            while pending.peek() == Some(&id) {
+                pending.pop();
+            }
+            if pending.is_empty() {
+                return Some(id);
+            }
+            pending.push(node.parent?);
+        }
+        None
+    }
+
+    /// glTF uses the skeleton's current global transform for winding, even
+    /// when joints contributing to the same vertex have different signs.
+    pub(crate) fn mesh_mirrored(
+        &self,
+        id: NodeId,
+        mesh: &Mesh,
+        transform: &Mat4,
+        worlds: &[Mat4],
+    ) -> bool {
+        let (Some(skin), Some(_)) = (&mesh.skin, &mesh.geometry.skin) else {
+            return transform.determinant() < 0.0;
+        };
+        self[id]
+            .skin_root
+            .as_ref()
+            .filter(|root| root.joints == skin.joints)
+            .map(|root| root.node)
+            .or_else(|| self.common_ancestor(&skin.joints))
+            .and_then(|id| worlds.get(id.index()))
+            // A small skeleton's f32 determinant can underflow even when its
+            // inverse binds bring the deformed vertices back to unit scale.
+            .is_some_and(|world| Mat3::from_mat4(*world).as_dmat3().determinant() < 0.0)
     }
 
     /// For each node, whether the node and all its ancestors are visible.

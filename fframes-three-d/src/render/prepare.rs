@@ -122,7 +122,7 @@ pub(crate) fn build_world(scene: &Scene) -> (World<'_>, Lights) {
         let m = worlds[id.index()];
         match &node.object {
             Object::Group => {}
-            Object::Mesh(mesh) => push_mesh(&mut world, id, mesh, &m, &worlds),
+            Object::Mesh(mesh) => push_mesh(&mut world, scene, id, mesh, &worlds),
             Object::Light(light) => push_light(&mut lights, light, &m),
             Object::Particles(particles) => {
                 let scale = m.x_axis.truncate().length();
@@ -191,9 +191,15 @@ pub(crate) fn push_light(lights: &mut Lights, light: &Light, m: &Mat4) {
     }
 }
 
-/// Adds `mesh` with the world matrix `m`. `worlds` holds the world matrices of all nodes,
-/// for the joints of skinned meshes.
-fn push_mesh<'s>(world: &mut World<'s>, node: NodeId, mesh: &'s Mesh, m: &Mat4, worlds: &[Mat4]) {
+/// Adds `mesh` using the world matrices of the node and its skin joints.
+fn push_mesh<'s>(
+    world: &mut World<'s>,
+    scene: &Scene,
+    node: NodeId,
+    mesh: &'s Mesh,
+    worlds: &[Mat4],
+) {
+    let m = &worlds[node.index()];
     let g = &*mesh.geometry;
     if g.indices.is_empty() || g.positions.is_empty() {
         return;
@@ -243,8 +249,7 @@ fn push_mesh<'s>(world: &mut World<'s>, node: NodeId, mesh: &'s Mesh, m: &Mat4, 
             s.col.extend(std::iter::repeat_n(tint, count));
         }
 
-        // A mirroring world matrix turns the winding around. Skinned vertices do not use it.
-        let mirrored = mesh.skin.is_none() && m.determinant() < 0.0;
+        let mirrored = scene.mesh_mirrored(node, mesh, &m, worlds);
         let tris = g.indices.as_chunks::<3>().0.iter();
         world.tris.extend(
             tris.filter(|t| t.iter().all(|&i| (i as usize) < count))
