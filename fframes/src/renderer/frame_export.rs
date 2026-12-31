@@ -277,7 +277,7 @@ pub struct VideoEncoderInfo<'a> {
 }
 
 impl<'a> VideoEncoderInfo<'a> {
-    /// The encoder that will be opened for `output` (only the extension matters).
+    /// The encoder that will be opened for `output` (only the extension matters) and `options`.
     pub fn for_output(
         output: &Path,
         (width, height, fps): (i32, i32, i32),
@@ -293,7 +293,11 @@ impl<'a> VideoEncoderInfo<'a> {
             }
 
             (
-                stream::find_encoder(options.preferred_encoder, (*format).video_codec, false)?,
+                stream::find_encoder(
+                    options.preferred_encoder,
+                    options.codec.unwrap_or((*format).video_codec),
+                    false,
+                )?,
                 (*format).flags & AVFMT_GLOBALHEADER != 0,
             )
         };
@@ -369,7 +373,11 @@ impl<'a> VideoEncoderInfo<'a> {
             let result = stream::open_video_encoder(
                 context,
                 self.codec,
-                (self.width, self.height, self.fps),
+                (
+                    self.width,
+                    self.height,
+                    stream::EncoderRate::Integer(self.fps),
+                ),
                 self.global_header,
                 self.options,
                 input,
@@ -1096,6 +1104,27 @@ mod tests {
         assert!(!is_hardware("libx264"));
         #[cfg(feature = "h265")]
         assert!(!is_hardware("libx265"));
+    }
+
+    #[cfg(any(feature = "h264", feature = "h265"))]
+    #[test]
+    fn default_options_encode_full_chroma() {
+        for encoder in [
+            #[cfg(feature = "h264")]
+            "libx264",
+            #[cfg(feature = "h265")]
+            "libx265",
+        ] {
+            let options = EncoderOptions {
+                preferred_encoder: Some(encoder),
+                pixel_format: AVPixelFormat::AV_PIX_FMT_YUV444P,
+                ..Default::default()
+            };
+            let info =
+                VideoEncoderInfo::for_output(Path::new("out.mp4"), (64, 64, 30), &options).unwrap();
+            info.try_open(&EncoderInput::for_options(&options))
+                .unwrap_or_else(|err| panic!("{encoder}: {err}"));
+        }
     }
 
     // `FFmpeg` 9 marks them `AV_CODEC_CAP_HYBRID`, `FFmpeg` 8 gave `h264_videotoolbox` no flag

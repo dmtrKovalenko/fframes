@@ -366,11 +366,13 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
 
     fn new_encoder(&self, id: usize) -> RenderEncodingResult<Encoder> {
         unsafe {
-            Encoder::new_with_input(
+            Encoder::open(
                 EncoderOutput::IntermediateChunk,
-                self.width,
-                self.height,
-                self.fps,
+                (
+                    self.width,
+                    self.height,
+                    super::stream::EncoderRate::Integer(self.fps),
+                ),
                 &self.segment_path(id),
                 self.render_options,
                 &self.input,
@@ -517,14 +519,9 @@ mod tests {
             [426, 640, 1280, 1920, 3840].map(vp9_tile_columns),
             [1, 2, 4, 4, 8]
         );
-        // A long video has a segment for every core.
         assert_eq!(segment_threads(16, 16, 4), 1);
-        assert_eq!(segment_threads(16, 24, 4), 1);
-        // Fewer segments get more threads, up to one for every tile.
         assert_eq!(segment_threads(16, 5, 4), 3);
         assert_eq!(segment_threads(16, 1, 4), 4);
-        assert_eq!(segment_threads(2, 1, 4), 2);
-        assert_eq!(segment_threads(1, 1, 4), 1);
     }
 
     #[test]

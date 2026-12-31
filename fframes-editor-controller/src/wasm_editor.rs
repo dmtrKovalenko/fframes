@@ -533,6 +533,17 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
         fonts.static_fonts.get(index).cloned()
     }
 
+    /// Display samples only. The mixer reads the original stereo source.
+    pub fn get_static_audio_waveform_by_index(
+        &self,
+        index: usize,
+    ) -> Option<wasm_audio::AudioData> {
+        self.static_media
+            .get_all_audio_data()
+            .get(index)
+            .map(|(audio, name)| wasm_audio::AudioData::waveform(audio, name))
+    }
+
     pub fn get_static_audio_data_by_index(&self, index: usize) -> Option<wasm_audio::AudioData> {
         let audios = self.static_media.get_all_audio_data();
 

@@ -391,29 +391,32 @@ impl FFramesRenderBackend for CpuRenderingBackend {
                 }
 
                 let video_frame = claim.frame + frame_offset;
-                let svg = super::render_frame_guarded(
-                    video,
-                    Frame::__internal_make_for_renderer(
-                        video_frame,
-                        video_frame,
-                        ctx.time_base.fps,
-                        break_lines_cache.clone(),
-                        shared.as_deref().unwrap_or(&worker_local_decoders).clone(),
-                    ),
-                    ctx,
-                )?;
+                let frame = svgr_images.enter_frame(usvg_options, font_db, || {
+                    let svg = super::render_frame_guarded(
+                        video,
+                        Frame::__internal_make_for_renderer(
+                            video_frame,
+                            video_frame,
+                            ctx.time_base.fps,
+                            break_lines_cache.clone(),
+                            shared.as_deref().unwrap_or(&worker_local_decoders).clone(),
+                        ),
+                        ctx,
+                    )?;
 
-                // The SVG owns its images. Drawing and encoding can run in parallel.
-                drop(shared);
-                let mut draw = |svg: &Svgr<'_>| {
-                    let tree = svg.to_svg_tree(usvg_options, &mut converter_cache, font_db)?;
-                    renderer.render_tree(&tree, TVideo::BACKGROUND_COLOR)
-                };
-                let frame = if self.cache_capacity != 0 {
-                    pictures.render(svg, draw)?
-                } else {
-                    draw(&svg)?
-                };
+                    // The images are retained until conversion. Release the decoder lock
+                    // so other workers can prepare frames while this one draws.
+                    drop(shared);
+                    let mut draw = |svg: &Svgr<'_>| {
+                        let tree = svg.to_svg_tree(usvg_options, &mut converter_cache, font_db)?;
+                        renderer.render_tree(&tree, TVideo::BACKGROUND_COLOR)
+                    };
+                    if self.cache_capacity != 0 {
+                        pictures.render(svg, draw)
+                    } else {
+                        draw(&svg)
+                    }
+                })?;
 
                 writer
                     .submit_frame(claim, frame)
@@ -428,11 +431,9 @@ impl FFramesRenderBackend for CpuRenderingBackend {
         let audio = std::thread::scope(|scope| {
             let workers: Vec<_> = (0..scheduler.workers())
                 .map(|worker| {
-                    let (render_worker, failed, svgr_images) =
-                        (&render_worker, &failed, &svgr_images);
+                    let (render_worker, failed) = (&render_worker, &failed);
                     scope.spawn(move || {
-                        let result =
-                            svgr_images.enter(usvg_options, font_db, || render_worker(worker));
+                        let result = render_worker(worker);
                         if result.is_err() {
                             failed.store(true, Ordering::Relaxed);
                         }
@@ -515,10 +516,14 @@ impl FFramesRenderBackend for CpuRenderingBackend {
     ) -> FFramesRendererResult<Vec<u8>> {
         let mut converter_cache = usvgr::Cache::default();
         let svgr_images = SvgrImages::new(self.svgr_rasterizer());
-        let svgr = svgr_images.enter(usvg_options, font_db, || {
-            super::render_frame_guarded(video, frame, &ctx)
+        let rtree = svgr_images.enter_frame(usvg_options, font_db, || {
+            let svgr = super::render_frame_guarded(video, frame, &ctx)?;
+            FFramesRendererResult::Ok(svgr.into_svg_tree(
+                usvg_options,
+                &mut converter_cache,
+                font_db,
+            )?)
         })?;
-        let rtree = svgr.into_svg_tree(usvg_options, &mut converter_cache, font_db)?;
 
         let frame = super::CpuFrameRenderer::new(0).render_tree(
             &rtree,
