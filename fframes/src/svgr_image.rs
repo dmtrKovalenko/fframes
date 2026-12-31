@@ -98,27 +98,39 @@ impl<'a> SvgrImages<'a> {
         font_db: &usvgr::fontdb::Database,
         f: impl FnOnce() -> R,
     ) -> R {
-        self.enter_inner(options, font_db, false, f)
+        self.enter_scope(
+            &Scope {
+                images: self,
+                options,
+                font_db,
+                #[cfg(not(feature = "compile-time-svgtree"))]
+                hrefs: None,
+            },
+            f,
+        )
     }
 
-    /// Keep the images of a string SVG alive from `render_frame` through conversion.
-    /// An ordinary `enter` can span many frames and must not collect their pixels.
+    /// [`Self::enter`] for one frame, from `render_frame` through the conversion of its
+    /// tree. Keeps the images in the `<image href>`s of a string SVG until then.
     pub(crate) fn enter_frame<R>(
         &self,
         options: &usvgr::Options,
         font_db: &usvgr::fontdb::Database,
         f: impl FnOnce() -> R,
     ) -> R {
-        self.enter_inner(options, font_db, true, f)
+        self.enter_scope(
+            &Scope {
+                images: self,
+                options,
+                font_db,
+                #[cfg(not(feature = "compile-time-svgtree"))]
+                hrefs: Some(runtime::Images::default()),
+            },
+            f,
+        )
     }
 
-    fn enter_inner<R>(
-        &self,
-        options: &usvgr::Options,
-        font_db: &usvgr::fontdb::Database,
-        one_frame: bool,
-        f: impl FnOnce() -> R,
-    ) -> R {
+    fn enter_scope<R>(&self, scope: &Scope<'_>, f: impl FnOnce() -> R) -> R {
         /// Puts the previous scope back, also when `f` panics.
         struct Restore(*const ());
         impl Drop for Restore {
@@ -127,16 +139,7 @@ impl<'a> SvgrImages<'a> {
             }
         }
 
-        #[cfg(feature = "compile-time-svgtree")]
-        let _ = one_frame;
-        let scope = Scope {
-            images: self,
-            options,
-            font_db,
-            #[cfg(not(feature = "compile-time-svgtree"))]
-            hrefs: one_frame.then(runtime::Images::default),
-        };
-        let _restore = Restore(ACTIVE.replace(std::ptr::from_ref(&scope).cast()));
+        let _restore = Restore(ACTIVE.replace(std::ptr::from_ref(scope).cast()));
         #[cfg(all(feature = "wgpu", not(target_arch = "wasm32")))]
         if let Some(gpu) = &self.gpu {
             return gpu.enter(f);

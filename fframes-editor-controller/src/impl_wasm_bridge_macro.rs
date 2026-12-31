@@ -246,6 +246,15 @@ macro_rules! internal_impl_wasm_bridge {
                 $crate::fframes::media::embedded_web_image(href).map(<[u8]>::to_vec)
             }
 
+            /// Single-channel waveform for display only. Use create_audio_mixer for playback.
+            #[wasm_bindgen]
+            pub fn get_static_audio_waveform_by_index(
+                &self,
+                index: usize,
+            ) -> Option<wasm_audio::AudioData> {
+                self.0.get_static_audio_waveform_by_index(index)
+            }
+
             #[wasm_bindgen]
             pub fn get_static_audio_data_by_index(
                 &self,

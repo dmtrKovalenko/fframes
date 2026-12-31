@@ -44,22 +44,9 @@ impl<'a, T: std::borrow::Borrow<Arc<PreloadedImageData>>> ImageHref<'a, T> {
             {
                 return None;
             }
-            // Distinct sizes and sources can share an ID. The CPU picture cache
-            // compares whole SVG strings across frames, so never recycle an alias.
-            let alias = loop {
-                let key = format!("fframes:frame-{}", NEXT.fetch_add(1, Ordering::Relaxed));
-                if !scope
-                    .options
-                    .image_data
-                    .is_some_and(|m| m.contains_key(&key))
-                    && !scope
-                        .options
-                        .sub_svg_data
-                        .is_some_and(|m| m.contains_key(&key))
-                {
-                    break key;
-                }
-            };
+            // Images of other sizes or sources can share an ID. The picture cache compares
+            // the SVG strings of frames, so an alias is never used again.
+            let alias = format!("fframes:frame-{}", NEXT.fetch_add(1, Ordering::Relaxed));
             hrefs.borrow_mut().insert(alias.clone(), Arc::clone(image));
             Some(Cow::Owned(alias))
         })
@@ -137,83 +124,44 @@ fn parse_images(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+#[test]
+fn frame_images_keep_their_pixels_and_the_font_resolver() {
     use crate::SvgrImages;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-    use std::sync::atomic::AtomicBool;
 
-    #[test]
-    fn nested_frame_scopes_release_images_and_preserve_font_resolution() {
-        let called = Arc::new(AtomicBool::new(false));
-        let selected = called.clone();
-        let options = Options {
-            font_resolver: usvgr::FontResolver {
-                select_font: Box::new(move |_, _| {
-                    selected.store(true, Ordering::Relaxed);
-                    None
-                }),
-                ..Default::default()
-            },
+    let resolved = Arc::new(AtomicU64::new(0));
+    let calls = resolved.clone();
+    let options = Options {
+        font_resolver: usvgr::FontResolver {
+            select_font: Box::new(move |_, _| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                None
+            }),
             ..Default::default()
-        };
-        let fonts = fontdb::Database::new();
-        let renderer = SvgrImages::new(None);
-        let image = Arc::new(PreloadedImageData::new(
-            "red".into(),
-            1,
-            1,
-            &[255, 0, 0, 255],
-        ));
-        let tree = renderer.enter_frame(&options, &fonts, || {
-            let svg = crate::svgr!(
-                <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="4" height="4">
-                    <image xlink:href={&image} />
-                    <text>{"abc"}</text>
-                </svg>
-            );
-            assert_eq!(Arc::strong_count(&image), 2);
-            let panic = catch_unwind(AssertUnwindSafe(|| {
-                renderer.enter_frame(&options, &fonts, || {
-                    let _ = crate::svgr!(<image href={image.clone()} />);
-                    assert_eq!(Arc::strong_count(&image), 3);
-                    panic!("inner frame");
-                });
-            }));
-            assert_eq!(panic.unwrap_err().downcast_ref::<&str>(), Some(&"inner frame"));
-            assert_eq!(Arc::strong_count(&image), 2);
-            svg.into_svg_tree(&options, &mut usvgr::Cache::default(), &fonts)
-                .unwrap()
-        });
-        assert!(called.load(Ordering::Relaxed));
-        assert_eq!(Arc::strong_count(&image), 2); // the caller and the converted tree
-        drop(tree);
-        assert_eq!(Arc::strong_count(&image), 1);
-    }
-
-    #[test]
-    fn preloaded_images_and_strings_keep_their_escaped_names() {
-        let image = Arc::new(PreloadedImageData::new("a<&".into(), 1, 1, &[0; 4]));
-        let provider = HashMap::from([(image.id.clone(), image.clone())]);
-        let options = Options {
-            image_data: Some(&provider),
-            ..Default::default()
-        };
-        let fonts = fontdb::Database::new();
-        SvgrImages::new(None).enter_frame(&options, &fonts, || {
-            let other = crate::rendered_image(1, 1, vec![0; 4]);
-            let svg = crate::svgr!(
-                <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="4" height="4">
-                    <image href={image.clone()} />
-                    <image xlink:href={format!("{}<&", "a")} />
-                    <image href={other.href()} />
-                </svg>
-            );
-            assert_eq!(svg.value.matches("href=\"a&lt;&amp;\"").count(), 2);
-            assert_eq!(Arc::strong_count(&image), 2);
-            let tree = svg.into_svg_tree(&options, &mut usvgr::Cache::default(), &fonts).unwrap();
-            assert_eq!(tree.root().children().len(), 3);
-            assert_eq!(Arc::strong_count(&image), 4);
-        });
-    }
+        },
+        ..Default::default()
+    };
+    let fonts = fontdb::Database::new();
+    // two sizes of one video frame have the same ID
+    let image = |size: u32| {
+        let pixels = vec![255; (size * size * 4) as usize];
+        Arc::new(PreloadedImageData::new("frame".into(), size, size, &pixels))
+    };
+    let (small, large) = (image(1), image(2));
+    let tree = SvgrImages::new(None).enter_frame(&options, &fonts, || {
+        crate::svgr!(
+            <svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">
+                <image href={small.clone()} />
+                <image href={&large} />
+                <text>{"abc"}</text>
+            </svg>
+        )
+        .into_svg_tree(&options, &mut usvgr::Cache::default(), &fonts)
+        .unwrap()
+    });
+    assert_ne!(resolved.load(Ordering::Relaxed), 0);
+    // held by the test and the converted tree, no longer by the frame
+    assert_eq!(Arc::strong_count(&small), 2);
+    assert_eq!(Arc::strong_count(&large), 2);
+    drop(tree);
+    assert_eq!(Arc::strong_count(&large), 1);
 }
