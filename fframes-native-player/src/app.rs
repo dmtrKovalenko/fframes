@@ -132,6 +132,8 @@ pub(crate) struct App<'s> {
     pub(crate) error: Option<PlayerError>,
 
     clock: Clock,
+    /// Frame where playback began, unchanged by seeks while playing.
+    playback_start: usize,
     looping: bool,
     /// Toggled with `b`.
     controls_enabled: bool,
@@ -195,6 +197,7 @@ impl<'s> App<'s> {
             redraw_pending: false,
             error: None,
             clock,
+            playback_start: 0,
             current: None,
             controls_enabled: true,
             controls_visible: true,
@@ -262,6 +265,9 @@ impl<'s> App<'s> {
     }
 
     fn set_playback(&mut self, position: u64, playing: bool) {
+        if playing && !self.clock.is_playing() {
+            self.playback_start = self.scheduler.frame_of(position, self.looping);
+        }
         self.clock.set(position, playing);
         #[cfg(feature = "audio")]
         if let Some(audio) = self.audio {
@@ -476,6 +482,9 @@ impl<'s> App<'s> {
         let second = self.config.fps as i64;
         match event.logical_key.as_ref() {
             Key::Named(NamedKey::Space) => self.toggle_play_with_flash(),
+            Key::Named(NamedKey::Enter) if self.modifiers.is_empty() => {
+                self.pause_and_return();
+            }
             Key::Named(NamedKey::Escape) | Key::Character("q") => event_loop.exit(),
             Key::Named(NamedKey::ArrowLeft) | Key::Character("h") => {
                 self.seek_to_frame(frame - second);
@@ -627,6 +636,16 @@ impl<'s> App<'s> {
     fn toggle_play_with_flash(&mut self) {
         self.toggle_play();
         self.motion.flash(self.clock.is_playing(), Instant::now());
+        self.needs_redraw = true;
+    }
+
+    fn pause_and_return(&mut self) {
+        if !self.clock.is_playing() {
+            return;
+        }
+        self.seek_to(self.playback_start as u64, false);
+        // Space can resume before the worker delivers the returned frame.
+        self.scrub_target = Some(self.playback_start);
         self.needs_redraw = true;
     }
 
@@ -1159,8 +1178,13 @@ impl ApplicationHandler<FrameReady> for App<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fframes::usvgr;
 
     fn paused_app(scheduler: &Scheduler) -> App<'_> {
+        test_app(scheduler, 0, false)
+    }
+
+    fn test_app(scheduler: &Scheduler, start_frame: usize, autoplay: bool) -> App<'_> {
         static BACKEND: WorkerBackend = WorkerBackend::new();
         let timeline = fframes::ResolvedRenderingTimeline {
             audio_map: None,
@@ -1185,8 +1209,8 @@ mod tests {
                 duration_in_frames: timeline.duration_in_frames,
                 background: fframes::Color::BLACK,
                 looping: false,
-                autoplay: false,
-                start_frame: 0,
+                autoplay,
+                start_frame,
             },
             scheduler,
             &BACKEND,
@@ -1210,6 +1234,58 @@ mod tests {
         assert!(!divider.press(end, 328., now + Duration::from_secs(1)));
         assert!(divider.press(end, 328., now + Duration::from_millis(1200)));
         assert!(!divider.press(end, 328., now + Duration::from_millis(1300)));
+    }
+
+    #[test]
+    fn space_resumes_at_the_autoplay_start_before_the_returned_frame_is_ready() {
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = test_app(&scheduler, 15, true);
+        app.seek_to_frame(68);
+        let tree = usvgr::Tree::from_str(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>"#,
+            &usvgr::Options::default(),
+            &usvgr::fontdb::Database::new(),
+        )
+        .unwrap();
+        app.current = Some((68, tree));
+        app.pause_and_return();
+        assert!(!app.clock.is_playing());
+        assert_eq!(app.playhead(), 15);
+        assert_eq!(app.current_frame(), 68);
+        assert!(scheduler.is_current_seek(15, 3));
+
+        app.toggle_play();
+        assert!(app.clock.is_playing());
+        assert_eq!(app.clock.anchor_position, 15.);
+        assert!(app.scrub_target.is_none());
+
+        // Space pauses on the picture. A new run now starts there.
+        app.toggle_play();
+        app.pause_and_return();
+        assert_eq!(app.clock.position(), 68);
+        assert!(!app.clock.is_playing());
+        app.toggle_play();
+        app.seek_to_frame(82);
+        app.pause_and_return();
+        assert_eq!(app.clock.position(), 68);
+    }
+
+    #[test]
+    fn enter_uses_the_restarted_or_looped_frame() {
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = test_app(&scheduler, 99, false);
+        app.toggle_play();
+        app.seek_to_frame(60);
+        app.pause_and_return();
+        assert_eq!(app.clock.position(), 0);
+
+        app.looping = true;
+        app.seek_to(217, false);
+        app.toggle_play();
+        app.looping = false;
+        app.seek_to(43, true);
+        app.pause_and_return();
+        assert_eq!(app.clock.position(), 17);
     }
 
     #[test]

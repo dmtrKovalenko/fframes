@@ -344,6 +344,8 @@ the resize handle. Drag to resize the filmstrip and waveforms, or double-click t
 edge to restore automatic sizing.
 Drag the filmstrip to scrub, or click a scene marker to pause on its first frame. Use `[` and `]`
 to jump between scenes and `,` and `.` to step one frame. Press `Space` to play or pause.
+To check the timing of a cut, start playback with `Space`, then press `Enter` while playing
+to pause and return to the frame where playback started. Adjust by a frame and play again.
 Fullscreen keeps the timeline visible. In a window, press `Shift+T` to hide the timeline and
 `T` to bring it back.
 

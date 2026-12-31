@@ -17,6 +17,7 @@
 //!
 //! Controls (vim keys or arrows):
 //! - `Space` (or click the video): play/pause
+//! - Press `Enter` while playing to pause and return to the frame where playback started.
 //! - `h`/`l` or `←`/`→`: seek one second back/forward
 //! - `j`/`k` or `↓`/`↑` (also `,`/`.`): step one frame back/forward, pauses
 //! - `g`/`G` or `Home`/`End`: first/last frame, `0`-`9`: jump to 0-90%
@@ -30,7 +31,7 @@
 //! - Right-click to comment or right-drag to draw. Shift-drag selects a rectangle.
 //!   Left-drag to draw. Cmd/Ctrl+Z undoes text and marks, Cmd/Ctrl+Shift+Z redoes them.
 //!   Click away to discard a blank draft. Option+Delete and Ctrl+W delete a word.
-//! - Enter sends, Shift+Enter or Option+Enter adds a line, Esc closes and discards an unsent draft.
+//! - In a draft, `Enter` sends and `Esc` discards. `Shift+Enter` or `Option+Enter` adds a line.
 //!   A terminal displays each review as a note. Piping stdout or passing `--json`
 //!   flushes one `fframes.review` JSON line per submission. Copy all above the
 //!   timeline or Cmd/Ctrl+Shift+C copies every sent JSON line in submission order.
