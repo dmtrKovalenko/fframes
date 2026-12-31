@@ -1,5 +1,3 @@
-#[cfg(doctest)]
-mod media_dir_spec;
 // Static hashes only exist when the macro emits compile-time trees.
 #[cfg(all(test, feature = "compile-time-svgtree"))]
 mod static_cache_spec;

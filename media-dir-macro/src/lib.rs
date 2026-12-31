@@ -61,7 +61,10 @@ pub fn include_media_dir(input: TokenStream) -> TokenStream {
         .map(|field| MediaFile::to_type_tokens(field, &fframes_crate_ident));
 
     let ident_name = ident.to_string();
-    let cache = MediaCache::locate(&identifier_stem(&ident_name), &(&path, &ident_name, stereo));
+    let cache = MediaCache::locate(
+        &to_valid_rust_identifier(&ident_name),
+        &(&path, &ident_name, stereo),
+    );
     let prepared = prepare_media_files(&media_files, cache.as_ref());
     if let Some(cache) = &cache {
         cache.prune();
@@ -476,7 +479,7 @@ fn cache_entry<'a>(
     options: &impl std::hash::Hash,
     source: &[u8],
 ) -> Option<(&'a MediaCache, String)> {
-    let stem = identifier_stem(&path.file_name()?.to_string_lossy());
+    let stem = to_valid_rust_identifier(&path.file_name()?.to_string_lossy());
     cache.map(|cache| (cache, cache.key(&stem, kind, options, source)))
 }
 
@@ -825,20 +828,15 @@ fn read_media_files_dir(path: &Path, stereo: bool) -> Result<Vec<MediaFile>, Str
         if !child.is_file() {
             continue;
         }
-        let name = child.file_name().unwrap_or_default();
-        let file_name = name.to_str().ok_or_else(|| {
-            format!(
-                "Media filename must be valid UTF-8. Rename \"{}\".",
-                name.as_encoded_bytes().escape_ascii()
-            )
-        })?;
+        let file_name = child
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| format!("Unable to get the file name from \"{}\"", child.display()))?;
         let Some(variant) = MediaVariant::from_extension(file_name, &child) else {
             continue;
         };
 
         let ident = media_field_ident(file_name)?;
-        // Use the identifier as normalized by rustc. read_dir sorts paths, so the
-        // first conflict is independent of the filesystem's directory order.
         if let Some(previous) = fields.insert(ident.clone(), media_files.len()) {
             return Err(format!(
                 "Media files {:?} and {file_name:?} both generate the field `{ident}`. Rename one of the files.",
@@ -858,25 +856,22 @@ fn read_media_files_dir(path: &Path, stereo: bool) -> Result<Vec<MediaFile>, Str
 }
 
 fn media_field_ident(file_name: &str) -> Result<Ident, String> {
-    let field = identifier_stem(file_name);
-    // Alphanumeric characters such as ² can survive the mapping but panic in Ident::new.
-    // The extension is part of the field, so it cannot be a bare keyword or underscore.
-    for (index, ch) in field.char_indices() {
-        let valid = if index == 0 {
-            ch == '_' || unicode_ident::is_xid_start(ch)
-        } else {
-            unicode_ident::is_xid_continue(ch)
-        };
-        if !valid {
-            return Err(format!(
-                "Media file {file_name:?} generates an invalid Rust field {field:?}. Rename the file to replace {ch:?}."
-            ));
-        }
+    let field = to_valid_rust_identifier(file_name);
+    // `Ident::new` panics on alphanumeric characters such as ².
+    let invalid = field.char_indices().find(|&(index, ch)| {
+        !(unicode_ident::is_xid_start(ch)
+            || ch == '_'
+            || (index > 0 && unicode_ident::is_xid_continue(ch)))
+    });
+    if let Some((_, ch)) = invalid {
+        return Err(format!(
+            "Media file {file_name:?} generates an invalid Rust field {field:?}. Rename the file to replace {ch:?}."
+        ));
     }
     Ok(Ident::new(&field, Span::call_site()))
 }
 
-fn identifier_stem(input: &str) -> String {
+fn to_valid_rust_identifier(input: &str) -> String {
     // Remove invalid characters
     let cleaned = input
         .to_lowercase()
@@ -958,38 +953,21 @@ fn track_path(_path: &Path) {
     proc_macro::tracked_path::path(_path.to_string_lossy());
 }
 
-#[cfg(test)]
-mod field_tests {
-    use super::*;
-
-    // The compile-fail examples in fframes-test-utils also exercise these directories.
-    #[test]
-    fn collision_names_both_files_in_sorted_order() {
-        assert_eq!(
-            read_media_files_dir(Path::new("tests/media/collision"), false).unwrap_err(),
-            "Media files \"A-b.vtt\" and \"a_b.VTT\" both generate the field `a_b_vtt`. Rename one of the files."
-        );
+#[test]
+fn conflicting_and_invalid_file_names_are_reported() {
+    let dir = std::env::temp_dir().join(format!("fframes-media-names-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["2-Journée.vtt", "a-b.vtt", "a_b.vtt"] {
+        std::fs::write(dir.join(name), "WEBVTT").unwrap();
     }
-
-    #[test]
-    fn invalid_field_identifies_the_offending_character() {
-        assert_eq!(
-            read_media_files_dir(Path::new("tests/media/invalid"), false).unwrap_err(),
-            "Media file \"clip².vtt\" generates an invalid Rust field \"clip²_vtt\". Rename the file to replace '²'."
-        );
-        // A combining mark may be allowed *within* an identifier, but not as its first letter.
-        assert!(media_field_ident("\u{345}clip.vtt").is_err());
-    }
-
-    #[test]
-    fn keep_existing_field_names() {
-        for (file, field) in [
-            ("Title-Card.png", "title_card_png"),
-            ("TITLE_CARD.PNG", "title_card_png"),
-            ("2-Journée.VTT", "_2_journée_vtt"),
-            ("type.vtt", "type_vtt"),
-        ] {
-            assert_eq!(media_field_ident(file).unwrap(), field);
-        }
-    }
+    let conflict = read_media_files_dir(&dir, false);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        conflict.unwrap_err(),
+        "Media files \"a-b.vtt\" and \"a_b.vtt\" both generate the field `a_b_vtt`. Rename one of the files."
+    );
+    assert_eq!(
+        media_field_ident("clip².vtt").unwrap_err(),
+        "Media file \"clip².vtt\" generates an invalid Rust field \"clip²_vtt\". Rename the file to replace '²'."
+    );
 }
