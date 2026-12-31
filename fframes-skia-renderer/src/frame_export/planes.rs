@@ -9,7 +9,7 @@ use skia_safe::{
     RuntimeEffect, SamplingOptions, Surface, TileMode, gpu,
 };
 
-/// A channel of the encoded picture as weights of the premultiplied RGBA the renderer draws.
+/// A channel of the encoded picture as weights of RGBA, straight when retaining alpha.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Channel {
     Y,
@@ -182,10 +182,29 @@ uniform float4 evenWeights;
 uniform float4 oddWeights;
 uniform float2 offsets;
 
-// The center of a subsampled sample is the corner between the frame pixels it covers,
-// where bilinear filtering returns their average.
+float4 straight(float2 p) {
+    float4 c = float4(frame.eval(p));
+    if (c.a > 0.0) {
+        c.rgb = min(c.rgb / c.a, float3(1.0));
+    }
+    return c;
+}
+
 float4 color(float index, float row) {
-    return float4(frame.eval(float2(index + 0.5, row) * subsampling));
+    float2 p = float2(index + 0.5, row) * subsampling;
+    // Without alpha, bilinear filtering averages the colors over black.
+    if (!straightAlpha || evenWeights.w > 0.0) {
+        return float4(frame.eval(p));
+    }
+    if (subsampling.x == 1.0) {
+        return straight(p);
+    }
+    // YUVA420P needs the straight color of each pixel before averaging.
+    // Filtered premultiplied samples would weight chroma by opacity.
+    return 0.25 * (straight(p + float2(-0.5, -0.5)) +
+                   straight(p + float2( 0.5, -0.5)) +
+                   straight(p + float2(-0.5,  0.5)) +
+                   straight(p + float2( 0.5,  0.5)));
 }
 
 half4 main(float2 coord) {
@@ -239,6 +258,7 @@ enum Target {
 struct Conversion {
     effect: RuntimeEffect,
     planes: Vec<(PlacedPlane, Data)>,
+    straight_alpha: bool,
 }
 
 impl PlaneExporter {
@@ -259,16 +279,7 @@ impl PlaneExporter {
             None,
         );
         let layout = packing.frame_layout();
-        let effect = RuntimeEffect::make_for_shader(PLANE_SHADER, None).ok()?;
-        let planes = packing
-            .planes
-            .into_iter()
-            .map(|plane| {
-                let data = Conversion::uniforms(&effect, matrix, &plane).ok()?;
-                Some((plane, data))
-            })
-            .collect::<Option<_>>()?;
-        let conversion = Conversion { effect, planes };
+        let conversion = Conversion::new(packing, matrix)?;
 
         #[cfg(feature = "metal")]
         if let Some(queue) = metal_queue
@@ -352,6 +363,29 @@ impl PlaneExporter {
 }
 
 impl Conversion {
+    fn new(packing: Packing, matrix: YuvMatrix) -> Option<Self> {
+        // Specialize once so formats without alpha keep the single filtered sample.
+        let straight_alpha = packing
+            .planes
+            .iter()
+            .any(|p| p.spec.channels.0 == Channel::A);
+        let shader = format!("const bool straightAlpha = {straight_alpha};\n{PLANE_SHADER}");
+        let effect = RuntimeEffect::make_for_shader(&shader, None).ok()?;
+        let planes = packing
+            .planes
+            .into_iter()
+            .map(|plane| {
+                let data = Self::uniforms(&effect, matrix, &plane).ok()?;
+                Some((plane, data))
+            })
+            .collect::<Option<_>>()?;
+        Some(Self {
+            effect,
+            planes,
+            straight_alpha,
+        })
+    }
+
     fn uniforms(
         effect: &RuntimeEffect,
         matrix: YuvMatrix,
@@ -405,7 +439,11 @@ impl Conversion {
                 .ok_or_else(|| skia_error("can not sample the rendered frame"))
         };
         let full_resolution = shader_with(FilterMode::Nearest)?;
-        let subsampled = shader_with(FilterMode::Linear)?;
+        let subsampled = if self.straight_alpha {
+            full_resolution.clone()
+        } else {
+            shader_with(FilterMode::Linear)?
+        };
 
         for (plane, uniforms) in &self.planes {
             let frame = if plane.spec.subsampling == (1, 1) {
@@ -437,13 +475,83 @@ impl Conversion {
     }
 }
 
-#[cfg(all(test, feature = "metal"))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{SkiaBackend, metal::SkiaMetalCtx};
+
+    // Run the actual packing shader on Skia raster surfaces, without a GPU.
+    fn render_planes(format: AVPixelFormat) -> Vec<Vec<u8>> {
+        let red = [255, 0, 0, 255];
+        let green = [0, 64, 0, 64];
+        let blue = [0, 0, 1, 1];
+        // Dividing by alpha recovers RGB (0.5, 0.25, 0.125) even when no channel is saturated.
+        let muted = [32, 16, 8, 64];
+        let clear = [0; 4];
+        let mut pixels = [red, green, clear, red, green, clear, muted, clear, blue];
+        let packing = Packing::new(plane_specs(format).unwrap(), 3, 3);
+        let stride = packing.width as usize;
+        let mut bytes = vec![0; stride * packing.height as usize];
+        let info = |size| ImageInfo::new(size, ColorType::RGBA8888, AlphaType::Premul, None);
+        let output = info((packing.width / Packing::TEXEL_BYTES, packing.height));
+        let conversion = Conversion::new(packing, YuvMatrix::Bt709).unwrap();
+        {
+            use skia_safe::surfaces::wrap_pixels;
+            let mut src =
+                wrap_pixels(&info((3, 3)), pixels.as_flattened_mut(), None, None).unwrap();
+            let mut dst = wrap_pixels(&output, &mut bytes, None, None).unwrap();
+            conversion.draw(&mut src, &mut dst).unwrap();
+        }
+        conversion
+            .planes
+            .iter()
+            .map(|(plane, _)| {
+                let offset = plane.y as usize * stride + plane.x as usize;
+                bytes[offset..]
+                    .chunks(stride)
+                    .take(plane.height as usize)
+                    .flat_map(|row| &row[..plane.width as usize])
+                    .copied()
+                    .collect()
+            })
+            .collect()
+    }
 
     #[test]
+    fn yuva_uses_straight_color_before_subsampling() {
+        let planes = render_planes(AV_PIX_FMT_YUVA420P);
+        let check = |channel: usize, expected: &[u8]| {
+            let actual = &planes[channel];
+            assert_eq!(actual.len(), expected.len());
+            assert!(
+                actual
+                    .iter()
+                    .zip(expected)
+                    .all(|(a, b)| a.abs_diff(*b) <= 1),
+                "{actual:?}"
+            );
+        };
+        check(0, &[63, 172, 16, 63, 172, 16, 80, 16, 32]);
+        // Red and green contribute equally to chroma despite different opacity.
+        // The bottom row repeats, averaging the muted pixel with transparent black.
+        // The lone blue corner is replicated at both odd edges.
+        check(1, &[72, 128, 118, 240]);
+        check(2, &[133, 128, 143, 118]);
+        assert_eq!(planes[3], [255, 64, 0, 255, 64, 0, 64, 0, 1]);
+    }
+
+    #[test]
+    fn yuv_without_alpha_still_composites_over_black() {
+        let planes = render_planes(AV_PIX_FMT_YUV420P);
+        assert!(planes[0][1].abs_diff(55) <= 1);
+        assert!(planes[1][0].abs_diff(104) <= 1);
+        assert!(planes[2][0].abs_diff(171) <= 1);
+    }
+
+    #[cfg(feature = "metal")]
+    #[test]
     fn linear_frames_match_readback_and_outlive_the_exporter() {
+        use crate::{SkiaBackend, metal::SkiaMetalCtx};
+
         let Some(device) = metal_rs::Device::system_default() else {
             return;
         };
