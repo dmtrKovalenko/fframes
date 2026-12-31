@@ -1,5 +1,5 @@
 use fframes_media::{FFramesSubtitles, FFramesSubtitlesCue};
-use std::{num::NonZeroUsize, sync::Arc};
+use std::sync::Arc;
 use usvgr::svgtree::SvgAttributeValue;
 
 use crate::{
@@ -23,15 +23,14 @@ pub struct Frame {
     pub fps: usize,
     text_cache: Option<TextCache>,
     worker_local_video_decoders: VideoDecodersWorker,
-    // One-based so an optional occurrence takes one word, even for scene zero.
-    scene_number: Option<NonZeroUsize>,
+    scene_index: Option<usize>,
 }
 
 pub struct AnimateRuntimeInput<'a, TValue: animation::Animatable> {
     /// The second when animation should start.
     /// If you want to animate based on frames then use `frame.animate_runtime(AnimateRuntimeInput { on_second: frame.frame_to_second(10), .. })`
     ///
-    /// If current frame is before this second then `from` value will be returned.
+    /// Before this second the value is `from`. A rotation already has the pivot of `to`.
     pub on_second: f32,
     /// The value to animate from.
     pub from: TValue,
@@ -49,7 +48,7 @@ impl Frame {
             fps,
             text_cache: None,
             worker_local_video_decoders: VideoDecodersWorker::default(),
-            scene_number: None,
+            scene_index: None,
         }
     }
 
@@ -71,7 +70,7 @@ impl Frame {
             fps,
             text_cache: breaks_lru_cache,
             worker_local_video_decoders: worker_local_decoders,
-            scene_number: None,
+            scene_index: None,
         }
     }
 
@@ -84,29 +83,26 @@ impl Frame {
             fps: frame.fps,
             text_cache: frame.text_cache.clone(),
             worker_local_video_decoders: frame.worker_local_video_decoders.clone(),
-            scene_number: None,
+            scene_index: None,
         }
     }
 
     pub(crate) fn for_scene(&self, info: &crate::SceneInfo) -> Self {
         let mut local = Self::clone_with_scene_offset(self, info.start_frame);
-        local.scene_number = NonZeroUsize::new(info.index + 1);
+        local.scene_index = Some(info.index);
         local
     }
 
-    /// The exact occurrence being drawn by [`render_scenes`](crate::FFramesContext::render_scenes).
-    /// Pass the context received alongside this frame in [`Scene::render_frame`](crate::Scene::render_frame).
-    /// Even overlapping copies of the same scene have distinct indices.
-    ///
-    /// Clones keep the occurrence even if you change [`index`](Self::index).
-    /// Returns `None` on top-level video frames and after
-    /// [`clone_with_scene_offset`](Self::clone_with_scene_offset) or [`into_global`](Self::into_global).
+    /// The position of the scene that is being rendered, also when the same scene is on the
+    /// timeline more than once. `ctx` is the context passed to
+    /// [`Scene::render_frame`](crate::Scene::render_frame) with this frame.
+    /// `None` outside of a scene.
     pub fn scene_info<'a>(
         &self,
         ctx: &crate::FFramesContext<'a, '_>,
     ) -> Option<&'a crate::SceneInfo> {
-        let index = self.scene_number?.get() - 1;
-        ctx.scenes?.timeline.get(index).map(|(_, info, _)| info)
+        let (_, info, _) = ctx.scenes?.timeline.get(self.scene_index?)?;
+        Some(info)
     }
 
     /// Borrows the frame into the same one, but removes relative index in favor of global one.
@@ -114,7 +110,7 @@ impl Frame {
     pub fn into_global(self) -> Self {
         Self {
             index: self.global_index,
-            scene_number: None,
+            scene_index: None,
             ..self
         }
     }
@@ -157,7 +153,9 @@ impl Frame {
             animation_runtime,
         }: AnimateRuntimeInput<TValue>,
     ) -> TValue {
-        animation_runtime.sample(from, to, on_second, self.seconds())
+        let second = self.seconds();
+        let end = animation_runtime.end_near(on_second, second);
+        animation_runtime.sample(from, to, on_second, end, second)
     }
 
     fn animate_impl<T: animation::Animatable + Default>(
@@ -175,12 +173,7 @@ impl Frame {
             return animation.final_value;
         };
 
-        keyframe.animation_runtime.sample(
-            keyframe.from,
-            keyframe.to,
-            keyframe.seconds_range.start,
-            second,
-        )
+        keyframe.sample(second)
     }
 
     /// Samples a timeline at the current scene time. Holds the first `from`

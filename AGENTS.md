@@ -376,7 +376,7 @@ let slide = frame.animate(&fframes::timeline!(
 let opacity = frame.animate(&fframes::timeline!(at 0.0 => 0.3, animate 0.0_f32 => 1.0, Easing::EaseOut));
 ```
 
-- Before the first keyframe the value is `from`; after the last it stays at `to`.
+- Before the first keyframe the value is `from` (a rotation already has the pivot of `to`); after the last it stays at `to`.
 - `frame.animate_loop(&anim)` wraps the time around the animation's total duration.
 - Easings: `Linear`, `EaseIn`, `EaseOut`, `EaseInOut`, `CubicBezier(x1, y1, x2, y2)`,
   `Spring { mass, stiffness, damping }`. A spring computes its own settle time; an explicit
@@ -454,8 +454,8 @@ impl Video for MyVideo<'_> {
 ```
 
 Scenes must be zero-sized or borrowed from `&self`. `Overlap::{Previous, Next, PreviousAndNext}`
-lets scenes cross-fade. In `Scene::render_frame`, use `frame.scene_info(ctx)` for this
-occurrence's range and index, even when the same scene appears more than once.
+lets scenes cross-fade; `frame.scene_info(ctx)` gives the index and frame range of the scene
+being rendered, `ctx.get_scene_info(&scene)` those of any other scene.
 
 ### 7. Video sources, audio visualisation, subtitles
 

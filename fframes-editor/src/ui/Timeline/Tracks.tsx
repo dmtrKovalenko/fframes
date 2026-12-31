@@ -5,6 +5,7 @@ import type { AudioRange, TimelineRange } from "../../renderer";
 import { useSize } from "../useSize";
 import { Filmstrip } from "./Filmstrip";
 import { clamp, ruler, visibleScenes } from "./time";
+import { drawWaveform } from "./waveform";
 
 const colors = [
   "#94aeff",
@@ -57,25 +58,13 @@ function Waveform({
     const visible =
       Math.min(start + span, clip.end) - Math.max(start, clip.start);
     const stride = (visible * samplesPerFrame) / length;
-    const channels = Array.from({ length: buffer.numberOfChannels }, (_, i) =>
-      buffer.getChannelData(i)
-    );
     ctx.fillStyle = "#60bea5";
-    for (let i = 0; i < length; i++) {
-      const from = Math.floor(offset + stride * i);
-      const to = Math.min(buffer.length, Math.ceil(offset + stride * (i + 1)));
-      let peak = 0;
-      // Bound the work for hours of audio in a narrow viewport.
-      const step = Math.max(1, Math.floor(stride / 256));
-      for (const samples of channels) {
-        for (let j = from; j < to; j += step)
-          peak = Math.max(peak, Math.abs(samples[j]));
-      }
+    return drawWaveform(buffer, offset, stride, length, (i, peak) => {
       const extent = clamp(peak * size, 1, size);
       const edge = (size - extent) / 2;
       if (vertical) ctx.fillRect(edge, i, extent, 1);
       else ctx.fillRect(i, edge, 1, extent);
-    }
+    });
   }, [controller, video, clip, width, height, vertical, start, span]);
   return <canvas aria-hidden ref={ref} />;
 }
