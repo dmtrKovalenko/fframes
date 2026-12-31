@@ -55,10 +55,23 @@ impl Drop for AvPacketAutoFree {
     }
 }
 
-unsafe fn open_file_stream(
+/// The video stream to copy: the first one that is not cover art. The parameters and the
+/// packets of the output come from the same one.
+unsafe fn video_stream(input: *const AVFormatContext) -> Option<*mut AVStream> {
+    unsafe {
+        std::slice::from_raw_parts((*input).streams, (*input).nb_streams as usize)
+            .iter()
+            .copied()
+            .find(|&stream| {
+                (*(*stream).codecpar).codec_type == AVMediaType::AVMEDIA_TYPE_VIDEO
+                    && (*stream).disposition & AV_DISPOSITION_ATTACHED_PIC == 0
+            })
+    }
+}
+
+unsafe fn open_video_stream(
     filename: &Path,
     input_format_ctx: &mut *mut AVFormatContext,
-    codec_type: AVMediaType,
 ) -> RenderEncodingResult<*mut AVStream> {
     unsafe {
         let input_file = CString::new(filename.to_string_lossy().as_ref())
@@ -79,28 +92,8 @@ unsafe fn open_file_stream(
             RenderEncodingError::CantOpenFile(filename.to_owned())
         );
 
-        let streams = std::slice::from_raw_parts_mut(
-            (*(*input_format_ctx)).streams,
-            (*(*input_format_ctx)).nb_streams as usize,
-        );
-
-        let mut input_stream = std::ptr::null_mut();
-        for stream in streams {
-            let codec = (*stream.to_owned()).codecpar;
-
-            if (*codec).codec_type == codec_type {
-                input_stream = *stream;
-                break;
-            }
-        }
-
-        if input_stream.is_null() {
-            Err(RenderEncodingError::MissingVideoStreamInFile(
-                filename.to_owned(),
-            ))
-        } else {
-            Ok(input_stream)
-        }
+        video_stream(*input_format_ctx)
+            .ok_or_else(|| RenderEncodingError::MissingVideoStreamInFile(filename.to_owned()))
     }
 }
 
@@ -202,9 +195,8 @@ unsafe fn copy_segments(
             .map_err(RenderEncodingError::CStringError)?;
         let output_video_stream = encoder.video_stream.st;
         let mut input_format_ctx = std::ptr::null_mut();
-        let input_video_stream =
-            open_file_stream(file, &mut input_format_ctx, AVMediaType::AVMEDIA_TYPE_VIDEO)
-                .inspect_err(|_| avformat_close_input(&raw mut input_format_ctx))?;
+        let input_video_stream = open_video_stream(file, &mut input_format_ctx)
+            .inspect_err(|_| avformat_close_input(&raw mut input_format_ctx))?;
         (*output_video_stream).time_base = (*input_video_stream).time_base;
         crate::media::libav_log::clear_last_error();
         let mut status = avcodec_parameters_copy(
@@ -311,30 +303,12 @@ impl Encoder {
                     );
                 }
 
-                let streams = std::slice::from_raw_parts_mut(
-                    (*input_format_ctx).streams,
-                    (*input_format_ctx).nb_streams as usize,
-                );
-
-                let mut input_video_stream = std::ptr::null_mut();
-                let mut input_audio_stream = std::ptr::null_mut();
-
-                // Find video and audio streams
-                for stream in streams {
-                    let codec = (*stream.to_owned()).codecpar;
-                    match (*codec).codec_type {
-                        AVMediaType::AVMEDIA_TYPE_VIDEO => input_video_stream = *stream,
-                        AVMediaType::AVMEDIA_TYPE_AUDIO => input_audio_stream = *stream,
-                        _ => {}
-                    }
-                }
-
-                if input_video_stream.is_null() {
+                let Some(input_video_stream) = video_stream(input_format_ctx) else {
                     avformat_close_input(&raw mut input_format_ctx);
                     return Err(RenderEncodingError::MissingVideoStreamInFile(
                         file.to_owned(),
                     ));
-                }
+                };
 
                 let mut video_shift: Option<i64> = None;
                 let mut file_video_end = next_video_start;
@@ -359,7 +333,7 @@ impl Encoder {
                     let codec_type = (*(*input_stream).codecpar).codec_type;
 
                     match codec_type {
-                        AVMediaType::AVMEDIA_TYPE_VIDEO => {
+                        AVMediaType::AVMEDIA_TYPE_VIDEO if input_stream == input_video_stream => {
                             // Handle video packet (preserve original keyframe flags)
                             packet.get_mut().stream_index = (*self.video_stream.st).index;
 
@@ -416,9 +390,7 @@ impl Encoder {
                         }
                         AVMediaType::AVMEDIA_TYPE_AUDIO => {
                             // Handle audio packet if we have an audio stream
-                            if !input_audio_stream.is_null()
-                                && let Some(audio_stream) = self.audio_stream.as_ref()
-                            {
+                            if let Some(audio_stream) = self.audio_stream.as_ref() {
                                 packet.get_mut().stream_index = (*audio_stream.st).index;
 
                                 // Apply DTS validation for audio packets too
@@ -429,7 +401,7 @@ impl Encoder {
 
                                 av_packet_rescale_ts(
                                     packet.get(),
-                                    (*input_audio_stream).time_base,
+                                    (*input_stream).time_base,
                                     (*audio_stream.st).time_base,
                                 );
                                 let ret = av_interleaved_write_frame(self.oc, packet.get());
@@ -444,9 +416,7 @@ impl Encoder {
                                 }
                             }
                         }
-                        _ => {
-                            // Skip other types of packets
-                        }
+                        _ => av_packet_unref(packet.get()),
                     }
                 }
 
@@ -493,8 +463,7 @@ mod tests {
     fn read_packets(path: &Path) -> Vec<(i64, i64, i64, Vec<u8>)> {
         unsafe {
             let mut input = std::ptr::null_mut();
-            let stream =
-                open_file_stream(path, &mut input, AVMediaType::AVMEDIA_TYPE_VIDEO).unwrap();
+            let stream = open_video_stream(path, &mut input).unwrap();
             let mut packet = AvPacketAutoFree::new();
             let mut packets = Vec::new();
             while av_read_frame(input, packet.get()) >= 0 {
@@ -607,5 +576,80 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn concat_copies_packets_only_from_the_first_video() {
+        use std::ptr::{null, null_mut};
+
+        let dir = std::env::temp_dir().join(format!("fframes-tracks-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let input = dir.join("two.mov");
+        let output = dir.join("one.mov");
+        let name = std::ffi::CString::new(input.to_str().unwrap()).unwrap();
+
+        // Two 4x2 RGB tracks with one distinct uncompressed picture each.
+        unsafe {
+            let mut oc = null_mut();
+            let status = avformat_alloc_output_context2(&raw mut oc, null(), null(), name.as_ptr());
+            assert_eq!(status, 0);
+            for den in [60_000, 30_000] {
+                let st = avformat_new_stream(oc, null());
+                assert!(!st.is_null());
+                (*st).time_base = AVRational { num: 1, den };
+                let codec = &mut *(*st).codecpar;
+                codec.codec_type = AVMediaType::AVMEDIA_TYPE_VIDEO;
+                codec.codec_id = AVCodecID::AV_CODEC_ID_RAWVIDEO;
+                codec.format = AVPixelFormat::AV_PIX_FMT_RGB24 as i32;
+                codec.width = 4;
+                codec.height = 2;
+            }
+            let status = avio_open(&raw mut (*oc).pb, name.as_ptr(), AVIO_FLAG_WRITE);
+            assert_eq!(status, 0);
+            assert!(avformat_write_header(oc, null_mut()) >= 0);
+            let mut packet = AvPacketAutoFree::new();
+            for (index, gray) in [32, 192].into_iter().enumerate() {
+                let p = packet.get_mut();
+                assert_eq!(av_new_packet(p, 24), 0);
+                std::ptr::write_bytes(p.data, gray, 24);
+                p.stream_index = index as i32;
+                p.flags = AV_PKT_FLAG_KEY;
+                p.pts = 0;
+                p.dts = 0;
+                p.duration = 1_000;
+                assert_eq!(av_interleaved_write_frame(oc, p), 0);
+            }
+            assert_eq!(av_write_trailer(oc), 0);
+            avio_closep(&raw mut (*oc).pb);
+            avformat_free_context(oc);
+        }
+
+        let ctx = FFramesContext {
+            mode: crate::FFramesMode::Renderer,
+            time_base: crate::TimeBase {
+                fps: FPS as usize,
+                sample_rate: 44100,
+            },
+            duration_in_frames: 1,
+            current_video_size: crate::VideoSize {
+                width: 4,
+                height: 2,
+            },
+            scenes: None,
+            media_source: None,
+            font_source: None,
+            abort_signal: None,
+        };
+        let logger = make_logger(FFramesLoggerVariant::Silent);
+        let options = RenderOptions::default();
+        unsafe {
+            concat_video_files_with_audio(&[input], &output, None, &options, &ctx, &logger)
+                .unwrap();
+        }
+        let packets = read_packets(&output);
+        assert_eq!(packets.len(), 1);
+        assert_eq!(packets[0].2, 1); // 1,000 ticks at 60,000 ticks per second.
+        assert_eq!(packets[0].3, [32; 24]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
