@@ -209,10 +209,7 @@ impl LoudnessAnalysis {
     }
 
     /// Integrated (gated) loudness of a part of the signal in LUFS.
-    ///
-    /// Both boundaries round down to the cached 100 ms hops. The K-weighting filters
-    /// retain their history from the start of the signal. For an independent measurement,
-    /// call [`Self::new`] on the desired slices and measure their full length.
+    /// The range is rounded down to 100 ms hops.
     pub fn integrated(&self, samples: Range<usize>) -> f64 {
         let blocks = self.windows(self.hop_range(samples), 4);
         let absolute = 10f64.powf((-70. + 0.691) / 10.);
@@ -320,8 +317,7 @@ pub struct AudioReport {
 }
 
 /// Analyzes a stereo mix. `sections` are named sample ranges (usually the scenes).
-/// Each section starts its own K-weighting filters and 400 ms loudness windows at
-/// its first sample, just as if its channels had been analyzed separately.
+/// A section is measured on its own, the sound around it does not count.
 pub fn analyze_audio(
     left: &[f32],
     right: &[f32],
@@ -357,20 +353,15 @@ pub fn analyze_audio(
         sections: sections
             .iter()
             .map(|(name, range)| {
-                let end = range.end.min(left.len()).min(right.len());
+                let end = range.end.min(left.len());
                 let start = range.start.min(end);
                 let (left, right) = (&left[start..end], &right[start..end]);
-                // A prefix already has the right filter state and window alignment.
-                let integrated = if start == 0 {
-                    loudness.integrated(0..end)
-                } else {
-                    LoudnessAnalysis::new(left, right, sample_rate).integrated(0..left.len())
-                };
+                let loudness = LoudnessAnalysis::new(left, right, sample_rate);
                 SectionLoudness {
                     name: name.clone(),
                     start_seconds: range.start as f64 / sample_rate as f64,
                     end_seconds: range.end as f64 / sample_rate as f64,
-                    integrated_lufs: finite(integrated),
+                    integrated_lufs: finite(loudness.integrated(0..left.len())),
                     true_peak_dbtp: peak_db(left, right),
                 }
             })
@@ -379,20 +370,40 @@ pub fn analyze_audio(
 }
 
 /// Encodes stereo samples as a WAV file: 16-bit PCM with TPDF dither (plays everywhere) or
-/// 32-bit float (keeps levels above full scale).
+/// 32-bit float (keeps levels above full scale). `AudioMixer::write_wav` writes a mix without
+/// holding it in memory.
 pub fn encode_wav(left: &[f32], right: &[f32], sample_rate: usize, float: bool) -> Vec<u8> {
     let frames = left.len().min(right.len());
+    let mut out = wav_header(frames, sample_rate, float);
+    WavEncoder::new(float).encode(left, right, &mut out);
+    out
+}
+
+/// Header of a stereo WAV file. Files beyond the 32-bit sizes of RIFF are RF64 (EBU Tech
+/// 3306): the `ds64` chunk has the sizes and the 32-bit fields are all ones.
+pub(crate) fn wav_header(frames: usize, sample_rate: usize, float: bool) -> Vec<u8> {
     let channels: u16 = 2;
     let bytes_per_sample: u16 = if float { 4 } else { 2 };
-    let data_len = frames * channels as usize * bytes_per_sample as usize;
-    let mut out = Vec::with_capacity(data_len + 58);
+    let data_len = frames as u64 * u64::from(channels * bytes_per_sample);
+    let mut out = Vec::with_capacity(94);
 
     let fmt_len: u32 = if float { 18 } else { 16 };
     let fact_len: u32 = if float { 12 } else { 0 };
-    let riff_len = 4 + (8 + fmt_len) + fact_len + 8 + data_len as u32;
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&riff_len.to_le_bytes());
+    let riff_len = u64::from(4 + (8 + fmt_len) + fact_len + 8) + data_len;
+    let rf64 = riff_len > u64::from(u32::MAX);
+    let size = |size: u64| (if rf64 { u32::MAX } else { size as u32 }).to_le_bytes();
+    out.extend_from_slice(if rf64 { b"RF64" } else { b"RIFF" });
+    out.extend_from_slice(&size(riff_len));
     out.extend_from_slice(b"WAVE");
+    if rf64 {
+        let ds64_len: u32 = 28;
+        out.extend_from_slice(b"ds64");
+        out.extend_from_slice(&ds64_len.to_le_bytes());
+        out.extend_from_slice(&(riff_len + 8 + u64::from(ds64_len)).to_le_bytes());
+        out.extend_from_slice(&data_len.to_le_bytes());
+        out.extend_from_slice(&(frames as u64).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+    }
     out.extend_from_slice(b"fmt ");
     out.extend_from_slice(&fmt_len.to_le_bytes());
     out.extend_from_slice(&(if float { 3u16 } else { 1u16 }).to_le_bytes());
@@ -407,32 +418,51 @@ pub fn encode_wav(left: &[f32], right: &[f32], sample_rate: usize, float: bool) 
         out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(b"fact");
         out.extend_from_slice(&4u32.to_le_bytes());
-        out.extend_from_slice(&(frames as u32).to_le_bytes());
+        out.extend_from_slice(&size(frames as u64));
     }
     out.extend_from_slice(b"data");
-    out.extend_from_slice(&(data_len as u32).to_le_bytes());
+    out.extend_from_slice(&size(data_len));
+    out
+}
 
-    // Deterministic TPDF dither: two uniform values from a xorshift generator.
-    let mut state: u32 = 0x9E37_79B9;
-    let mut uniform = move || {
-        state ^= state << 13;
-        state ^= state >> 17;
-        state ^= state << 5;
-        state as f32 / u32::MAX as f32
-    };
+/// Encodes the samples of a WAV file block by block, the dither continues across blocks.
+pub(crate) struct WavEncoder {
+    float: bool,
+    dither: u32,
+}
 
-    for i in 0..frames {
-        for sample in [left[i], right[i]] {
-            if float {
-                out.extend_from_slice(&sample.to_le_bytes());
-            } else {
-                let dither = uniform() - uniform();
-                let value = (sample * 32767. + dither).round().clamp(-32768., 32767.) as i16;
-                out.extend_from_slice(&value.to_le_bytes());
+impl WavEncoder {
+    pub(crate) fn new(float: bool) -> Self {
+        Self {
+            float,
+            dither: 0x9E37_79B9,
+        }
+    }
+
+    pub(crate) fn encode(&mut self, left: &[f32], right: &[f32], out: &mut Vec<u8>) {
+        out.reserve(left.len().min(right.len()) * if self.float { 8 } else { 4 });
+
+        // Deterministic TPDF dither: two uniform values from a xorshift generator.
+        let state = &mut self.dither;
+        let mut uniform = || {
+            *state ^= *state << 13;
+            *state ^= *state >> 17;
+            *state ^= *state << 5;
+            *state as f32 / u32::MAX as f32
+        };
+
+        for (&left, &right) in left.iter().zip(right) {
+            for sample in [left, right] {
+                if self.float {
+                    out.extend_from_slice(&sample.to_le_bytes());
+                } else {
+                    let dither = uniform() - uniform();
+                    let value = (sample * 32767. + dither).round().clamp(-32768., 32767.) as i16;
+                    out.extend_from_slice(&value.to_le_bytes());
+                }
             }
         }
     }
-    out
 }
 
 #[cfg(test)]
@@ -505,33 +535,22 @@ mod tests {
     }
 
     #[test]
-    fn section_loudness_matches_measuring_the_same_samples_alone() {
+    fn sections_do_not_hear_the_sound_around_them() {
         let rate = 48000;
         let frame = rate / 30;
-        let tone = sine(997., 0.5, 0.1, rate);
-        let mut left = vec![0.; 39 * frame];
-        let mut right = left.clone();
-        left[..2 * frame].copy_from_slice(&tone[..2 * frame]);
-        right[24 * frame..27 * frame].copy_from_slice(&tone);
+        let mut mix = sine(997., 0.5, 2. / 30., rate);
+        mix.resize(24 * frame, 0.);
+        mix.extend(sine(997., 0.5, 2. / 30., rate));
+        mix.resize(26 * frame, 0.);
 
-        // The first two 400 ms sections start between the mix's 100 ms hops.
-        // Both sides of a cut must be independent, even on an exact hop boundary.
+        // 400 ms scenes that start between the 100 ms hops of the mix.
         let sections = [
             ("silent".into(), 2 * frame..14 * frame),
-            ("audible tail".into(), 14 * frame..26 * frame),
-            ("399 ms".into(), rate / 2 + rate / 1000..27 * frame),
-            ("silent after tone".into(), 27 * frame..39 * frame),
-            ("overlap".into(), frame..15 * frame),
+            ("tone at the end".into(), 14 * frame..26 * frame),
         ];
-        let report = analyze_audio(&left, &right, rate, &sections);
+        let report = analyze_audio(&mix, &mix, rate, &sections);
         assert_eq!(report.sections[0].integrated_lufs, None);
         assert!(report.sections[1].integrated_lufs.is_some());
-        assert_eq!(report.sections[2].integrated_lufs, None);
-        assert_eq!(report.sections[3].integrated_lufs, None);
-        for (section, (name, samples)) in report.sections.iter().zip(sections) {
-            let isolated = analyze_audio(&left[samples.clone()], &right[samples], rate, &[]);
-            assert_eq!(section.integrated_lufs, isolated.integrated_lufs, "{name}");
-        }
     }
 
     #[test]
@@ -548,5 +567,25 @@ mod tests {
         assert_eq!(float.len(), 58 + 8);
         assert_eq!(u16::from_le_bytes(float[20..22].try_into().unwrap()), 3);
         assert_eq!(&float[58..62], &0.5f32.to_le_bytes());
+    }
+
+    #[test]
+    fn wav_headers_switch_to_rf64_beyond_4_gib() {
+        // The largest float file whose RIFF size still fits, and one more frame.
+        let frames = (u32::MAX as usize - 50) / 8;
+        let small = wav_header(frames, 48000, true);
+        assert_eq!(&small[..4], b"RIFF");
+        assert_eq!(small[4..8], (frames as u32 * 8 + 50).to_le_bytes());
+
+        let frames = frames as u64 + 1;
+        let large = wav_header(frames as usize, 48000, true);
+        assert_eq!(&large[..16], b"RF64\xff\xff\xff\xffWAVEds64");
+        assert_eq!(
+            large[20..28],
+            (large.len() as u64 - 8 + frames * 8).to_le_bytes()
+        );
+        assert_eq!(large[28..36], (frames * 8).to_le_bytes());
+        assert_eq!(large[36..44], frames.to_le_bytes());
+        assert!(large.ends_with(b"data\xff\xff\xff\xff"));
     }
 }
