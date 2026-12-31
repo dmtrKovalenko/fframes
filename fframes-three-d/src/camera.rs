@@ -200,7 +200,7 @@ impl Camera {
     /// The position of a world point on a `width` x `height` image.
     ///
     /// `x` and `y` are pixels. `z` is signed depth in meters, positive in front of
-    /// the camera. A perspective camera returns `None` at or behind the camera.
+    /// the camera. A perspective camera returns `None` at depths of 1 µm or less.
     /// An orthographic camera also projects points behind it.
     ///
     /// Coordinates can fall outside the image and the near and far planes.
@@ -242,7 +242,10 @@ impl Camera {
         clip_to_view: bool,
     ) -> Option<Vec3> {
         let clip = self.view_projection(width / height) * world.extend(1.0);
-        if clip.w <= 1e-6 {
+        // Keep the historical cutoff for `project`. For an inset, the near plane sets
+        // the minimum visible depth, even when it is less than one micrometer.
+        let min_w = if clip_to_view { 0.0 } else { 1e-6 };
+        if clip.w <= min_w {
             return None;
         }
         // The renderers clip x and y to [-w, w], but depth to [0, w].

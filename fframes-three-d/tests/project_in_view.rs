@@ -66,6 +66,28 @@ fn only_the_inset_projection_clips_to_the_view() {
 }
 
 #[test]
+fn perspective_inset_respects_submicrometer_near_planes() {
+    let camera = Camera::perspective(60.0)
+        .at(0.0, 0.0, 0.0)
+        .look_at(Vec3::NEG_Z)
+        .clip(1e-8, 1e-4);
+    let size = vec2(64.0, 64.0);
+    let origin = vec2(12.0, 16.0);
+    for depth in [5e-7, 1e-6] {
+        let anchor = Vec3::NEG_Z * depth;
+        assert_eq!(camera.project(anchor, size.x, size.y), None);
+        assert_eq!(
+            camera.project_in_view(anchor, origin, size),
+            Some(vec3(44.0, 48.0, depth))
+        );
+    }
+    assert_eq!(
+        camera.project_in_view(Vec3::NEG_Z * 5e-9, origin, size),
+        None
+    );
+}
+
+#[test]
 fn orthographic_clip_planes_include_their_boundaries() {
     // A negative near plane deliberately includes anchors behind the camera.
     let camera = Camera::orthographic(2.0).clip(-2.0, 6.0);
