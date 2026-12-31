@@ -80,7 +80,9 @@ let captions = Captions::from_media("speech.json", CaptionRect::new(120.0, 760.0
 
 `Captions::new(track, rect)` takes an owned `CaptionTrack` (not the `Result` of
 `CaptionTrack::new` or `parse`) instead of a media name.
-The rectangle is in composition pixels. Each phrase is wrapped to its width, lines are
+The rectangle is in composition pixels. Each phrase is wrapped to its width at spaces, and
+with the fframes feature `thai` also between Thai words (join words that belong together
+with `U+2060`). Lines are
 centred, and the block is anchored to the bottom edge of the rectangle; simultaneous cues
 are stacked in order. Nothing moves when the active word changes.
 
