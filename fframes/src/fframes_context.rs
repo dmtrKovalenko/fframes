@@ -204,36 +204,7 @@ impl<'a, 'media: 'a> FFramesContext<'a, 'media> {
             if let Some(image) = frames.and_then(|cache| cache.frames.lock().get(&key).cloned()) {
                 return Some(image);
             }
-            let empty = usvgr::fontdb::Database::new();
-            let fonts = self
-                .font_source
-                .and_then(FontSource::font_db)
-                .unwrap_or(&empty);
-            let xml = usvgr::roxmltree::Document::parse(&key.2)
-                .inspect_err(|e| crate::log::warn!("render_svgr cannot read the tree: {e}"))
-                .ok()?;
-            let images = self.nested_images(&xml, cache);
-            let options = usvgr::Options {
-                image_data: Some(&images),
-                ..Default::default()
-            };
-            let tree = usvgr::Tree::from_xmltree(&xml, &options, fonts)
-                .inspect_err(|e| crate::log::warn!("render_svgr cannot convert the tree: {e}"))
-                .ok()?;
-            let mut pixels = svgr::tiny_skia::Pixmap::new(width, height)?;
-            let context = svgr::Context::new_from_pixmap_unsafe(&pixels);
-            let size = tree.size();
-            svgr::render(
-                &tree,
-                usvgr::Transform::from_scale(
-                    width as f32 / size.width(),
-                    height as f32 / size.height(),
-                ),
-                &mut pixels.as_mut(),
-                &mut svgr::SvgrCache::none(),
-                &svgr::PixmapPool::new(),
-                &context,
-            );
+            let pixels = self.web_svg_pixels(&key.2, width, height, cache)?;
             let image = ImageData::from_web_png(&pixels.encode_png().ok()?, width, height);
             if let Some(cache) = frames
                 && image.web_url.len() <= 1024 * 1024
@@ -247,6 +218,48 @@ impl<'a, 'media: 'a> FFramesContext<'a, 'media> {
             let _ = (svgr, width, height);
             None
         }
+    }
+
+    // Keep intermediate motion blur samples in memory without encoding each as a PNG.
+    #[cfg(all(target_arch = "wasm32", feature = "cpu_renderer"))]
+    pub(crate) fn web_svg_pixels(
+        &self,
+        svg: &str,
+        width: u32,
+        height: u32,
+        cache: Option<&EditorSvgCache>,
+    ) -> Option<svgr::tiny_skia::Pixmap> {
+        let empty = usvgr::fontdb::Database::new();
+        let fonts = self
+            .font_source
+            .and_then(FontSource::font_db)
+            .unwrap_or(&empty);
+        let xml = usvgr::roxmltree::Document::parse(svg)
+            .inspect_err(|e| crate::log::warn!("render_svgr cannot read the tree: {e}"))
+            .ok()?;
+        let images = self.nested_images(&xml, cache);
+        let options = usvgr::Options {
+            image_data: Some(&images),
+            ..Default::default()
+        };
+        let tree = usvgr::Tree::from_xmltree(&xml, &options, fonts)
+            .inspect_err(|e| crate::log::warn!("render_svgr cannot convert the tree: {e}"))
+            .ok()?;
+        let mut pixels = svgr::tiny_skia::Pixmap::new(width, height)?;
+        let context = svgr::Context::new_from_pixmap_unsafe(&pixels);
+        let size = tree.size();
+        svgr::render(
+            &tree,
+            usvgr::Transform::from_scale(
+                width as f32 / size.width(),
+                height as f32 / size.height(),
+            ),
+            &mut pixels.as_mut(),
+            &mut svgr::SvgrCache::none(),
+            &svgr::PixmapPool::new(),
+            &context,
+        );
+        Some(pixels)
     }
 
     // On wasm svgr is a string. usvgr resolves its image hrefs through this map.
