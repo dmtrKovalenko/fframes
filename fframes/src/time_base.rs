@@ -4,6 +4,74 @@
 //! [`seconds_to_frames`]. Thus a time is the same frame in all of these: a duration,
 //! the audio timeline, a clip, a scene overlap and the command line.
 
+/// A positive, reduced number of frames per second for direct encoding.
+///
+/// Use the source's ratio, such as `30000/1001`, to time a sequence of frames by
+/// index. This clock is independent of the integer rate of [`crate::Video`].
+///
+/// ```rust
+/// use fframes::FrameRate;
+///
+/// let rate = FrameRate::new(30_000, 1_001).unwrap();
+/// assert_eq!(rate.seconds_at(30_000), 1_001.0);
+/// assert_eq!(rate.sample_at(30_000, 48_000), 48_048_000);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameRate {
+    numerator: i32,
+    denominator: i32,
+}
+
+impl FrameRate {
+    /// Returns `None` if either part is zero or negative.
+    pub fn new(numerator: i32, denominator: i32) -> Option<Self> {
+        if numerator <= 0 || denominator <= 0 {
+            return None;
+        }
+        let divisor = num::integer::gcd(numerator, denominator);
+        Some(Self {
+            numerator: numerator / divisor,
+            denominator: denominator / divisor,
+        })
+    }
+
+    /// Number of frames in [`Self::denominator`] seconds.
+    pub fn numerator(self) -> i32 {
+        self.numerator
+    }
+
+    /// Number of seconds for [`Self::numerator`] frames.
+    pub fn denominator(self) -> i32 {
+        self.denominator
+    }
+
+    /// The start of `frame` in seconds, computed from its absolute index.
+    pub fn seconds_at(self, frame: usize) -> f64 {
+        frame as f64 * f64::from(self.denominator) / f64::from(self.numerator)
+    }
+
+    /// The number of complete audio samples before `frame`, rounded down as in
+    /// [`crate::AudioTimelineSamples`] and saturated at [`usize::MAX`].
+    ///
+    /// Use `sample_at(start, hz)..sample_at(end, hz)` for each span. At 30000/1001 fps
+    /// and 48 kHz each frame spans either 1601 or 1602 samples.
+    pub fn sample_at(self, frame: usize, sample_rate: usize) -> usize {
+        let ticks = frame as u128 * self.denominator as u128;
+        let samples = ticks.saturating_mul(sample_rate as u128) / self.numerator as u128;
+        usize::try_from(samples).unwrap_or(usize::MAX)
+    }
+}
+
+impl std::fmt::Display for FrameRate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.numerator)?;
+        if self.denominator != 1 {
+            write!(f, "/{}", self.denominator)?;
+        }
+        Ok(())
+    }
+}
+
 /// The frame rate and the audio sample rate of a video.
 #[derive(Debug, Clone, Copy)]
 pub struct TimeBase {
@@ -126,5 +194,31 @@ mod tests {
         assert_eq!(seconds_to_frames(0.0, 30), 0);
         assert_eq!(seconds_to_frames(f64::INFINITY, 30), usize::MAX);
         assert_eq!(seconds_to_frames(10.0, 0), 0);
+    }
+
+    #[test]
+    fn rates_are_positive_and_reduced() {
+        for (num, den) in [(0, 1), (1, 0), (-1, 1), (1, -1), (i32::MIN, -1)] {
+            assert!(FrameRate::new(num, den).is_none());
+        }
+        assert_eq!(FrameRate::new(60_000, 2_002), FrameRate::new(30_000, 1_001));
+        let rate = FrameRate::new(60, 2).unwrap();
+        assert_eq!((rate.numerator(), rate.denominator()), (30, 1));
+        assert_eq!(rate.sample_at(30, 44_100), 44_100);
+        assert_eq!(rate.sample_at(usize::MAX, usize::MAX), usize::MAX);
+    }
+
+    #[test]
+    fn sample_boundaries_do_not_accumulate_rounding() {
+        let rate = FrameRate::new(30_000, 1_001).unwrap();
+        assert_eq!(
+            [0, 1, 2, 3, 4, 5].map(|i| rate.sample_at(i, 48_000)),
+            [0, 1601, 3203, 4804, 6406, 8008]
+        );
+        for frames in [24_000, 30_000, 60_000] {
+            let rate = FrameRate::new(frames, 1_001).unwrap();
+            assert_eq!(rate.seconds_at(frames as usize), 1_001.);
+            assert_eq!(rate.sample_at(frames as usize, 48_000), 48_048_000);
+        }
     }
 }
