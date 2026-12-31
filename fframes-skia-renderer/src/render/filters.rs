@@ -245,8 +245,7 @@ fn distant_light_direction(light: &filter::DistantLight) -> skia_safe::Point3 {
     )
 }
 
-/// CSS colors arrive in sRGB. Unlike image inputs, drop shadow and lighting
-/// constants never pass through `resolve_input`, so convert them here too.
+/// An sRGB color in the colorspace `cs` of the primitive that uses it.
 fn filter_color(color: usvgr::Color, cs: ColorInterpolation) -> skia_safe::Color4f {
     let channel = |v: u8| {
         let c = f32::from(v) / 255.0;
@@ -264,9 +263,8 @@ fn filter_color(color: usvgr::Color, cs: ColorInterpolation) -> skia_safe::Color
     )
 }
 
+/// Skia's lighting filters take byte channels.
 fn lighting_color(color: usvgr::Color, cs: ColorInterpolation) -> skia_safe::Color {
-    // Skia's lighting filters take byte channels. Round to the nearest level
-    // instead of truncating dark colors on the way into linear light.
     let c = filter_color(color, cs);
     let byte = |v: f32| (v * 255.0).round() as u8;
     skia_safe::Color::from_rgb(byte(c.r), byte(c.g), byte(c.b))
