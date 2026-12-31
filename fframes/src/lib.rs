@@ -95,6 +95,11 @@
 //! - Codecs `h264`, `h265`, `aac`, `mp3lame`, `opus`, `vpx`: compile the library into the static
 //!   `FFmpeg` build. Some of them need `libav-agree-gpl`, `libav-agree-nonfree` or
 //!   `libav-agree-version3`, which state that you accept the corresponding `FFmpeg` license terms.
+//!   For transparent VP8 and VP9 `WebM` clips, enable `vpx` or link an `FFmpeg` build with
+//!   libvpx. Native renderers decode tracks marked `alpha_mode=1` in software. Use 8-bit
+//!   4:2:0 video for broad alpha support. If libvpx is missing or cannot preserve the
+//!   alpha plane, [`Clip::frame`] logs a warning and returns `None` on encountering alpha
+//!   data. An opaque transcode that kept only the tag still plays.
 //! - Hardware acceleration `videotoolbox`, `audiotoolbox`, `vaapi`, `nvidia`, `qsv`, `vulkan`,
 //!   `mediacodec`: enable the platform encoders and decoders in `FFmpeg`.
 //!   With `vulkan` and the Skia Vulkan backend (`vulkan-video`), decoded video frames stay on the

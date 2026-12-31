@@ -71,16 +71,22 @@ fn render_and_decode(
 
     let pixel = unsafe {
         let mut decoder = FFmpegDecoder::new(&output, HalfRed::FPS, 1).unwrap();
-        assert!(decoder.decode_up_to(0).unwrap());
+        decode_center(&mut decoder, 0)
+    };
+    std::fs::remove_dir_all(directory).unwrap();
+    pixel
+}
+
+fn decode_center(decoder: &mut FFmpegDecoder, index: i64) -> [u8; 4] {
+    unsafe {
+        assert!(decoder.decode_up_to(index).unwrap());
         let image = decoder
             .get_raw_frame()
             .convert_last_decoded_frame_into_svg_image(None)
             .unwrap();
         let center = (32 * 64 + 32) * 4;
         image.data[center..center + 4].try_into().unwrap()
-    };
-    std::fs::remove_dir_all(directory).unwrap();
-    pixel
+    }
 }
 
 fn assert_close(actual: [u8; 4], expected: [u8; 4], tolerance: u8, profile: &str) {
@@ -193,6 +199,15 @@ fn joined_webm_preserves_alpha_and_the_frame_clock() {
         avformat_close_input(&raw mut input);
         assert!(has_alpha);
         assert_eq!(timestamps, [0, 1]);
+    }
+
+    // A tag alone does not prove that either segment decodes with alpha.
+    unsafe {
+        let mut decoder = FFmpegDecoder::new(&output, HalfRed::FPS, 1).unwrap();
+        for index in 0..2 {
+            let pixel = decode_center(&mut decoder, index);
+            assert_close(pixel, [128, 0, 0, 128], 5, "VP9 WebM");
+        }
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

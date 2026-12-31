@@ -406,6 +406,54 @@ pub enum DecodeMode {
     },
 }
 
+// A transcode can inherit alpha_mode=1 after dropping the alpha plane.
+// Require alpha only after seeing a WebM packet carrying it.
+#[derive(Debug)]
+enum WebmAlpha {
+    NoCheck,
+    CheckPackets {
+        missing_decoder: Option<&'static CStr>,
+    },
+    CheckFrames,
+    Failed((i32, String)),
+}
+
+impl WebmAlpha {
+    // libvpx sets the codec's output format for each decoded frame. For VP9
+    // profiles without an alpha format (e.g. 12-bit 4:2:0), FFmpeg can return
+    // opaque pixels or reject the unexpected fourth plane with AVERROR_BUG.
+    fn missing_alpha_plane(&self, status: i32, format: AVPixelFormat) -> bool {
+        if !matches!(self, Self::CheckFrames) || !matches!(status, 0 | AVERROR_BUG) {
+            return false;
+        }
+        let desc = unsafe { av_pix_fmt_desc_get(format) };
+        desc.is_null() || unsafe { (*desc).flags } & AV_PIX_FMT_FLAG_ALPHA as u64 == 0
+    }
+}
+
+unsafe fn webm_alpha_decoder(stream: *const AVStream) -> Option<&'static CStr> {
+    let name = match unsafe { (*(*stream).codecpar).codec_id } {
+        AVCodecID::AV_CODEC_ID_VP8 => c"libvpx",
+        AVCodecID::AV_CODEC_ID_VP9 => c"libvpx-vp9",
+        _ => return None,
+    };
+    let tag = unsafe { av_dict_get((*stream).metadata, c"alpha_mode".as_ptr(), ptr::null(), 0) };
+    (!tag.is_null() && unsafe { CStr::from_ptr((*tag).value) } == c"1").then_some(name)
+}
+
+unsafe fn packet_has_webm_alpha(packet: *const AVPacket) -> bool {
+    let mut size = 0;
+    let data = unsafe {
+        av_packet_get_side_data(
+            packet,
+            AVPacketSideDataType::AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL,
+            &raw mut size,
+        )
+    };
+    // Require a payload after the big-endian BlockAddID. Only 1 means alpha.
+    !data.is_null() && size > 8 && unsafe { data.cast::<[u8; 8]>().read() } == 1u64.to_be_bytes()
+}
+
 #[derive(Debug)]
 pub struct FFmpegDecoder {
     pub current_loop: i64,
@@ -419,6 +467,7 @@ pub struct FFmpegDecoder {
     video_stream_info: VideoStreamInfo,
     codec_ctx: *mut AVCodecContext,
     pkt: *mut AVPacket,
+    webm_alpha: WebmAlpha,
     /// Offsets are counted in this time base: `speed / target_fps` seconds per offset.
     custom_time_base: AVRational,
     target_fps: i32,
@@ -865,7 +914,7 @@ impl FFmpegDecoder {
                 .file_name()
                 .ok_or_else(|| FFramesMediaError::MediaDirectoryProvided)?;
             let (mut fmt_ctx, video_stream_idx) = Self::open_video_input(path)?;
-            let (mut codec_ctx, video_stream_info, gpu_frames) =
+            let (mut codec_ctx, video_stream_info, gpu_frames, webm_alpha) =
                 Self::open_codec_context(fmt_ctx, video_stream_idx, mode)
                     .inspect_err(|_| avformat_close_input(&raw mut fmt_ctx))?;
             let frame_buf = FFmpegFrameBuf::new(
@@ -888,6 +937,7 @@ impl FFmpegDecoder {
                 codec_ctx,
                 fmt_ctx,
                 pkt: ptr::null_mut(),
+                webm_alpha,
                 hw_frame: ptr::null_mut(),
                 map_videotoolbox: cfg!(target_os = "macos") && mode == DecodeMode::Preview,
                 recv_frame: ptr::null_mut(),
@@ -934,11 +984,29 @@ impl FFmpegDecoder {
     unsafe fn open_codec_context(
         fmt_ctx: *mut AVFormatContext,
         video_stream_idx: i32,
-        mode: DecodeMode,
-    ) -> Result<(*mut AVCodecContext, VideoStreamInfo, Option<GpuFrames>)> {
+        mut mode: DecodeMode,
+    ) -> Result<(
+        *mut AVCodecContext,
+        VideoStreamInfo,
+        Option<GpuFrames>,
+        WebmAlpha,
+    )> {
         unsafe {
             let stream = *(*fmt_ctx).streams.offset(video_stream_idx as isize);
-            let dec = avcodec_find_decoder((*(*stream).codecpar).codec_id);
+            let mut dec = avcodec_find_decoder((*(*stream).codecpar).codec_id);
+            let mut webm_alpha = WebmAlpha::NoCheck;
+            if let Some(name) = webm_alpha_decoder(stream) {
+                // The native VP8/VP9 decoders ignore the second, alpha bitstream.
+                // libvpx decodes both planes in software, even for a GPU render.
+                mode = DecodeMode::Software;
+                let libvpx = avcodec_find_decoder_by_name(name.as_ptr());
+                webm_alpha = WebmAlpha::CheckPackets {
+                    missing_decoder: libvpx.is_null().then_some(name),
+                };
+                if !libvpx.is_null() {
+                    dec = libvpx;
+                }
+            }
 
             if dec.is_null() {
                 return Err(FFramesMediaError::LibAVAudioDecodingError((
@@ -1028,6 +1096,7 @@ impl FFmpegDecoder {
                     frame_rate: (*stream).r_frame_rate,
                 },
                 gpu_frames,
+                webm_alpha,
             ))
         }
     }
@@ -1315,7 +1384,18 @@ impl FFmpegDecoder {
         }
     }
 
+    fn fail_webm_alpha(&mut self, code: i32, reason: &str) -> FFramesMediaError {
+        let file = &self.frame_buf.resource_name;
+        let error = (code, format!("{file} contains WebM alpha but {reason}"));
+        self.webm_alpha = WebmAlpha::Failed(error.clone());
+        FFramesMediaError::LibAVVideoDecodingError(error)
+    }
+
     unsafe fn decode_up_to_pts(&mut self, target_pts: i64) -> Result<bool> {
+        // A retry must not skip the unsupported packet and return opaque pixels.
+        if let WebmAlpha::Failed(error) = &self.webm_alpha {
+            return Err(FFramesMediaError::LibAVVideoDecodingError(error.clone()));
+        }
         unsafe {
             if (*self.frame_buf.latest_av_frame).pts == target_pts {
                 return Ok(true);
@@ -1363,6 +1443,15 @@ impl FFmpegDecoder {
                 // A previous call may have returned with more decoded frames queued.
                 // Consume them before sending another packet (which could return EAGAIN).
                 let ret = avcodec_receive_frame(self.codec_ctx, self.recv_frame);
+                let format = (*self.codec_ctx).pix_fmt;
+                if self.webm_alpha.missing_alpha_plane(ret, format) {
+                    av_frame_unref(self.recv_frame);
+                    let code = if ret == 0 { AVERROR(libc::ENOSYS) } else { ret };
+                    return Err(self.fail_webm_alpha(
+                        code,
+                        &format!("FFmpeg cannot preserve alpha in {format:?}. Use an 8-bit 4:2:0 WebM with alpha."),
+                    ));
+                }
                 match ret {
                     0 => {
                         // AVI stores no presentation times, so use libav's estimate.
@@ -1425,6 +1514,21 @@ impl FFmpegDecoder {
                 let packet = if read_result == AVERROR_EOF {
                     ptr::null()
                 } else {
+                    if let WebmAlpha::CheckPackets { missing_decoder } = self.webm_alpha
+                        && packet_has_webm_alpha(self.pkt)
+                    {
+                        if let Some(name) = missing_decoder {
+                            av_packet_unref(self.pkt);
+                            return Err(self.fail_webm_alpha(
+                                AVERROR_DECODER_NOT_FOUND,
+                                &format!(
+                                    "FFmpeg has no {} decoder. Enable the `vpx` feature or link FFmpeg built with libvpx.",
+                                    name.to_string_lossy()
+                                ),
+                            ));
+                        }
+                        self.webm_alpha = WebmAlpha::CheckFrames;
+                    }
                     self.pkt.cast_const()
                 };
                 let ret = avcodec_send_packet(self.codec_ctx, packet);
@@ -1848,6 +1952,31 @@ mod color_tests {
     impl Drop for TestFrame {
         fn drop(&mut self) {
             unsafe { av_frame_free(&raw mut self.0) }
+        }
+    }
+
+    #[test]
+    fn webm_alpha_checks_decoded_formats_only_after_an_alpha_packet() {
+        use AVPixelFormat::*;
+        let tagged = WebmAlpha::CheckPackets {
+            missing_decoder: None,
+        };
+        for format in [
+            AV_PIX_FMT_YUV420P12LE,
+            AV_PIX_FMT_YUV422P12LE,
+            AV_PIX_FMT_YUV440P,
+        ] {
+            assert!(!tagged.missing_alpha_plane(0, format));
+            assert!(!WebmAlpha::CheckFrames.missing_alpha_plane(AVERROR(EAGAIN), format));
+            assert!(WebmAlpha::CheckFrames.missing_alpha_plane(0, format));
+            assert!(WebmAlpha::CheckFrames.missing_alpha_plane(AVERROR_BUG, format));
+        }
+        for format in [
+            AV_PIX_FMT_YUVA420P,
+            AV_PIX_FMT_YUVA420P10LE,
+            AV_PIX_FMT_YUVA444P12LE,
+        ] {
+            assert!(!WebmAlpha::CheckFrames.missing_alpha_plane(0, format));
         }
     }
 
