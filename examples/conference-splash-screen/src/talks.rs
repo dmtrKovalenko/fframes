@@ -1,12 +1,15 @@
-//! Loads the talks of `sessions.json` and builds the video, media and render options that
-//! both binaries use.
-use conference_splash_screen::{ConferenceMedia, ConferenceVideo, SpeakerScene, SponsorScene};
+//! The CLI, batch renderer and web player share the same talks and scene builder.
+#[cfg(feature = "renderer")]
+use std::path::PathBuf;
+use std::sync::LazyLock;
+
+#[cfg(feature = "renderer")]
 use fframes::{
     CombinedMediaProvider, EncoderOptions, MediaDirectory, MediaProvider, RenderOptions,
 };
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
-use std::sync::LazyLock;
+
+use crate::{ConferenceMedia, ConferenceVideo, SpeakerScene, SponsorScene};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Talk {
@@ -20,8 +23,6 @@ pub struct Talk {
 
 pub static TALKS: LazyLock<Vec<Talk>> =
     LazyLock::new(|| serde_json::from_str(include_str!("../sessions.json")).unwrap());
-
-static TMP_FILES_DIRECTORY: LazyLock<PathBuf> = LazyLock::new(|| PathBuf::from("./test_video"));
 
 pub fn video<'a>(media: &'a ConferenceMedia, talk: &'a Talk) -> ConferenceVideo<'a> {
     ConferenceVideo {
@@ -37,11 +38,14 @@ pub fn video<'a>(media: &'a ConferenceMedia, talk: &'a Talk) -> ConferenceVideo<
     }
 }
 
+#[cfg(feature = "renderer")]
 pub fn dynamic_media() -> MediaDirectory {
     MediaDirectory::read_folder("./dynamic_media").unwrap()
 }
 
+#[cfg(feature = "renderer")]
 pub fn render_options<'a>(media: &'a CombinedMediaProvider<'a, 2>) -> RenderOptions<'a, 'a> {
+    static TMP_FILES_DIRECTORY: LazyLock<PathBuf> = LazyLock::new(|| PathBuf::from("./test_video"));
     RenderOptions {
         media: Some(media as &dyn MediaProvider),
         load_system_fonts: true,
@@ -59,6 +63,7 @@ pub fn render_options<'a>(media: &'a CombinedMediaProvider<'a, 2>) -> RenderOpti
     }
 }
 
+#[cfg(feature = "renderer")]
 pub fn backend() -> fframes::cpu::CpuRenderingBackend {
     fframes::cpu::CpuRenderingBackend {
         concurrency: 1,

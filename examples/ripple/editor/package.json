@@ -7,7 +7,9 @@
   },
   "type": "module",
   "dependencies": {
-    "@fframes/editor": "workspace:*"
+    "@fframes/editor": "workspace:*",
+    "react": "^19.x",
+    "react-dom": "^19.x"
   },
   "devDependencies": {
     "vite": "^5.4.2"

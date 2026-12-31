@@ -1,286 +1,273 @@
-import { VideoFrameDecoder } from "./VideoFrameDecoder";
+import { type PreviewFrame, VideoFrameDecoder } from "./VideoFrameDecoder";
+
+export interface VideoSource {
+  url: string;
+  width: number;
+  height: number;
+}
+
+interface Clip {
+  buffer: Map<number, PreviewFrame>;
+  requested: number;
+  position: number;
+  step: number;
+  held?: number;
+  loading: boolean;
+}
 
 interface VideoState {
   decoder: VideoFrameDecoder;
-  buffer: Map<number, string>; // pts -> blob URL
-  width: number;
-  height: number;
-  inFlightDecodes: Set<number>;
-  lastHeldFrame: { pts: number; url: string } | null;
-  posterFrame: { url: string; width: number; height: number } | null;
-  initPromise: Promise<void> | null;
-  videoUrl: string;
+  lifetime: AbortController;
+  ready: Promise<void>;
+  clips: Clip[];
+  visible: number;
 }
 
-interface FrameData {
-  url: string;
-  posterUrl?: string;
-  width: number;
-  height: number;
-}
-
-/** Frames after `currentPts` that a playback request queues for decoding. */
 const LOOKAHEAD_FRAMES = 8;
+const MAX_BUFFERED = 48;
 
+/** Playback may hold a previous image while the requested frame is decoding. */
 export class VideoFrameBufferManager {
-  private readonly fps: number;
-  /** Upper bound on decoded frames kept per video; see `evictOldFrames`. */
-  private readonly maxBufferSize: number;
-  private readonly maxInFlight: number;
-  private readonly videos: Map<string, VideoState> = new Map();
-  private readonly lastRequestedPts: Map<string, number> = new Map();
-  private readonly videoUrls: Map<string, string> = new Map();
+  private readonly videos = new Map<string, VideoState>();
+  private readonly unsupported = new Set<string>();
 
   constructor(
-    fps: number,
-    maxBufferSize: number = 48,
-    maxInFlight: number = 4
-  ) {
-    this.fps = fps;
-    this.maxBufferSize = maxBufferSize;
-    this.maxInFlight = maxInFlight;
+    private readonly sources: ReadonlyMap<string, VideoSource>,
+    private readonly fps: number,
+    private readonly onFrameReady: () => void,
+    private readonly onError: (error: Error) => void
+  ) {}
+
+  /** Only the requested frames count. Background lookahead can continue. */
+  get buffering() {
+    for (const { clips, decoder, visible } of this.videos.values())
+      for (let i = 0; i < visible; i++) {
+        const clip = clips[i];
+        if (
+          clip.loading &&
+          !clip.buffer.has(decoder.frameKey(clip.requested, this.fps))
+        )
+          return true;
+      }
+    return false;
   }
 
-  /** Makes a video known to the manager and starts decoding its first frames. */
-  registerVideo(filename: string, videoUrl: string): void {
-    this.videoUrls.set(filename, videoUrl);
-    this.schedulePreload(filename, videoUrl, 0);
+  render<T>(draw: () => T, playing = false): T {
+    const counts = new Map<string, number>();
+    const frame = withVideoResolver(this.requestFrame, draw, counts);
+    this.trim(counts, playing);
+    return frame;
   }
 
-  /**
-   * Frame to display for `pts`. Playback requests also steer the decode
-   * queue; timeline previews only read what is already buffered.
-   */
-  requestFrame(
-    filename: string,
-    pts: number,
-    preview: boolean
-  ): FrameData | null {
-    const videoUrl = this.videoUrls.get(filename);
-    if (videoUrl && !preview) {
-      this.schedulePreload(filename, videoUrl, pts);
-    }
-    return this.getFrame(filename, pts);
+  private open(name: string, source: VideoSource): VideoState {
+    const decoder = new VideoFrameDecoder();
+    const lifetime = new AbortController();
+    const ready = decoder.initialize(source.url, lifetime.signal);
+    const state = { lifetime, decoder, ready, clips: [], visible: 0 };
+    this.videos.set(name, state);
+    return state;
   }
 
-  getFrame(filename: string, pts: number): FrameData | null {
-    const state = this.videos.get(filename);
-    if (!state || state.width === 0 || state.height === 0) {
-      return null;
-    }
-
-    const frameData = (url: string): FrameData => ({
-      url,
-      posterUrl: state.posterFrame?.url,
-      width: state.width,
-      height: state.height,
+  private readonly requestFrame: Resolver = (name, pts, slot) => {
+    const source = this.sources.get(name);
+    if (!source || this.unsupported.has(name)) return null;
+    const state = this.videos.get(name) ?? this.open(name, source);
+    const clip = (state.clips[slot] ??= {
+      requested: pts,
+      position: pts,
+      step: 1,
+      buffer: new Map(),
+      loading: false,
     });
-
-    const exactFrame = state.buffer.get(pts);
-    if (exactFrame) {
-      state.lastHeldFrame = { pts, url: exactFrame };
-      return frameData(exactFrame);
-    }
-
-    // Otherwise hold the latest decoded frame before `pts`.
-    let bestPts = -1;
-    let bestUrl: string | null = null;
-    for (const [framePts, url] of state.buffer) {
-      if (framePts <= pts && framePts > bestPts) {
-        bestPts = framePts;
-        bestUrl = url;
+    const delta = pts - clip.requested;
+    if (delta !== 0) {
+      // Rust keeps playback speed in thousandths but seeks in microseconds.
+      // Don't multiply the rounding noise by the number of lookahead frames.
+      const step = Math.round(delta * 1000) / 1000;
+      const next = clip.position + step;
+      if (step && Math.abs(next - pts) <= this.fps / 1e6) {
+        clip.position = next;
+        if (Math.abs(step) <= LOOKAHEAD_FRAMES) clip.step = step;
+      } else {
+        clip.position = pts;
+        if (Math.abs(delta) <= LOOKAHEAD_FRAMES) clip.step = delta;
       }
     }
+    clip.requested = pts;
+    if (!clip.loading) void this.fill(name, state, clip, slot);
 
-    if (bestUrl) {
-      state.lastHeldFrame = { pts: bestPts, url: bestUrl };
-      return frameData(bestUrl);
-    }
-
-    if (state.lastHeldFrame) {
-      return frameData(state.lastHeldFrame.url);
-    }
-
-    return state.posterFrame;
-  }
-
-  schedulePreload(
-    filename: string,
-    videoUrl: string,
-    currentPts: number
-  ): void {
-    this.lastRequestedPts.set(filename, currentPts);
-
-    let state = this.videos.get(filename);
-
-    if (!state) {
-      const decoder = new VideoFrameDecoder();
-      state = {
-        decoder,
-        buffer: new Map(),
-        width: 0,
-        height: 0,
-        inFlightDecodes: new Set(),
-        lastHeldFrame: null,
-        posterFrame: null,
-        initPromise: null,
-        videoUrl,
-      };
-      this.videos.set(filename, state);
-    }
-
-    if (!state.decoder.isAvailable()) {
-      // Without WebCodecs nothing can ever be decoded; don't queue work.
-      return;
-    }
-
-    if (!state.initPromise) {
-      state.initPromise = this.initializeDecoder(state);
-    }
-
-    for (let i = 0; i <= LOOKAHEAD_FRAMES; i++) {
-      if (state.inFlightDecodes.size >= this.maxInFlight) {
-        break;
-      }
-
-      const targetPts = currentPts + i;
-
-      if (state.buffer.has(targetPts) || state.inFlightDecodes.has(targetPts)) {
-        continue;
-      }
-
-      state.inFlightDecodes.add(targetPts);
-      this.decodeFrame(filename, state, targetPts);
-    }
-
-    this.evictOldFrames(state, currentPts);
-  }
-
-  private async initializeDecoder(state: VideoState): Promise<void> {
-    try {
-      await state.decoder.initialize(state.videoUrl);
-      if (!state.decoder.isFailed()) {
-        state.width = state.decoder.getWidth();
-        state.height = state.decoder.getHeight();
-
-        const posterUrl = await state.decoder.decodeFrameAsDataUrl(0);
-        if (posterUrl) {
-          state.posterFrame = {
-            url: posterUrl,
-            width: state.width,
-            height: state.height,
-          };
-
-          window.dispatchEvent(new Event("fframes-poster-ready"));
+    const key = state.decoder.frameKey(pts, this.fps);
+    if (clip.buffer.has(key)) {
+      clip.held = key;
+    } else {
+      // A reverse clip trails the playhead at larger source timestamps.
+      let closest = Infinity;
+      for (const frame of clip.buffer.keys()) {
+        const distance = (key - frame) * Math.sign(clip.step);
+        if (distance >= 0 && distance < closest) {
+          closest = distance;
+          clip.held = frame;
         }
       }
-    } catch (error) {
-      console.error("Failed to initialize video decoder:", error);
     }
-  }
+    const url =
+      clip.held === undefined ? null : clip.buffer.get(clip.held)?.url;
+    return url ? { ...source, url } : null;
+  };
 
-  private async decodeFrame(
-    filename: string,
+  private async fill(
+    name: string,
     state: VideoState,
-    pts: number
-  ): Promise<void> {
+    clip: Clip,
+    slot: number
+  ) {
+    clip.loading = true;
+    let opened = false;
+    let failure: Error | undefined;
     try {
-      if (state.initPromise) {
-        await state.initPromise;
-      }
-
-      if (state.decoder.isFailed()) {
-        return;
-      }
-
-      const latestPts = this.lastRequestedPts.get(filename) ?? pts;
-      if (Math.abs(pts - latestPts) > this.fps) {
-        return;
-      }
-
-      const timeSeconds = pts / this.fps;
-      const blobUrl = await state.decoder.decodeFrameAtTime(timeSeconds);
-
-      if (blobUrl) {
-        if (this.videos.get(filename) !== state) {
-          // The manager was disposed/reset while decoding; nothing owns
-          // this frame any more.
-          URL.revokeObjectURL(blobUrl);
+      await state.ready;
+      opened = true;
+      const frameKey = (pts: number) => state.decoder.frameKey(pts, this.fps);
+      while (state.clips[slot] === clip) {
+        // Re-read the position after each await so a seek jumps the queue.
+        const { requested, position, step } = clip;
+        let pts = requested;
+        let ahead = 0;
+        while (clip.buffer.has(frameKey(pts))) {
+          if (slot >= state.visible || ++ahead > LOOKAHEAD_FRAMES) return;
+          pts = position + ahead * step;
+        }
+        const key = frameKey(pts);
+        if (key < 0) return;
+        let frame;
+        try {
+          frame = await state.decoder.decodeFrame(
+            pts,
+            this.fps,
+            slot,
+            clip.buffer.values()
+          );
+          if (!frame) throw new Error(`No frame at position ${pts}`);
+        } catch (cause) {
+          if (state.clips[slot] !== clip) return;
+          state.decoder.reset(slot);
+          // An old seek or speculative read must not drop the current picture.
+          if (requested !== clip.requested) continue;
+          if (ahead) return;
+          throw cause;
+        }
+        if (state.clips[slot] !== clip) {
+          URL.revokeObjectURL(frame.url);
           return;
         }
-        state.buffer.set(pts, blobUrl);
+        clip.buffer.set(key, frame);
+        if (clip.buffer.size > MAX_BUFFERED)
+          this.evictFurthest(clip, frameKey(clip.requested));
+        // A dense set of fractional positions can evict the lookahead frame
+        // we just decoded. Wait for another request instead of decoding it again.
+        if (requested === clip.requested && !clip.buffer.has(key)) return;
+        if (slot < state.visible && key === frameKey(clip.requested))
+          this.onFrameReady();
       }
-    } catch (error) {
-      console.error(
-        `Failed to decode frame at pts ${pts} for ${filename}:`,
-        error
-      );
+    } catch (cause) {
+      if (state.clips[slot] === clip) {
+        const visible = slot < state.visible;
+        if (!opened) {
+          // Only initialization failures affect every placement of a file.
+          if (
+            visible &&
+            cause instanceof DOMException &&
+            cause.name === "NotSupportedError"
+          )
+            this.unsupported.add(name);
+          this.trimVideo(name, state, 0);
+        }
+        if (!visible) return;
+        const message = cause instanceof Error ? cause.message : String(cause);
+        failure = new Error(`Failed to decode ${name}: ${message}`, { cause });
+      }
     } finally {
-      state.inFlightDecodes.delete(pts);
+      clip.loading = false;
     }
+    // A host can synchronously seek to a different frame in onError.
+    if (failure) this.onError(failure);
   }
 
-  /** Drops the frames furthest from `currentPts` until the buffer fits. */
-  private evictOldFrames(state: VideoState, currentPts: number): void {
-    if (state.buffer.size <= this.maxBufferSize) {
-      return;
+  private evictFurthest(clip: Clip, requested: number) {
+    let furthest = requested;
+    for (const frame of clip.buffer.keys()) {
+      if (
+        frame !== clip.held &&
+        Math.abs(frame - requested) > Math.abs(furthest - requested)
+      )
+        furthest = frame;
     }
-
-    const byDistance = [...state.buffer.keys()].sort(
-      (a, b) => Math.abs(b - currentPts) - Math.abs(a - currentPts)
-    );
-    const excess = state.buffer.size - this.maxBufferSize;
-
-    for (const pts of byDistance.slice(0, excess)) {
-      const url = state.buffer.get(pts);
-      if (url) {
-        URL.revokeObjectURL(url);
-      }
-      state.buffer.delete(pts);
-      if (state.lastHeldFrame?.pts === pts) {
-        // Never hand out a revoked blob URL.
-        state.lastHeldFrame = null;
-      }
-    }
+    const image = clip.buffer.get(furthest)!;
+    clip.buffer.delete(furthest);
+    if (!Array.from(clip.buffer.values()).includes(image))
+      URL.revokeObjectURL(image.url);
   }
 
-  dispose(): void {
-    for (const state of this.videos.values()) {
-      for (const url of state.buffer.values()) {
+  private trimVideo(name: string, state: VideoState, count: number) {
+    for (const clip of state.clips.splice(count))
+      for (const { url } of new Set(clip.buffer.values()))
         URL.revokeObjectURL(url);
-      }
-      state.buffer.clear();
+    if (count) state.decoder.trim(count);
+    else {
+      this.videos.delete(name);
+      state.lifetime.abort();
       state.decoder.dispose();
     }
-    this.videos.clear();
-    this.videoUrls.clear();
+  }
+
+  private trim(counts: ReadonlyMap<string, number>, playing = false) {
+    for (const [name, state] of this.videos) {
+      // Alternating layers must be able to finish opening a decoder. Keep
+      // just the previous frame's placements during playback, none on pause.
+      const previous = playing ? state.visible : 0;
+      state.visible = counts.get(name) ?? 0;
+      this.trimVideo(name, state, Math.max(previous, state.visible));
+    }
+  }
+
+  dispose() {
+    this.trim(new Map());
   }
 }
 
-let globalBufferManager: VideoFrameBufferManager | null = null;
-// Videos registered before the player (and thus the manager) exists.
-const pendingVideos = new Map<string, string>();
+type Resolver = (name: string, pts: number, slot: number) => VideoSource | null;
+
+declare global {
+  interface Window {
+    __fframes_get_video_frame?: (
+      name: string,
+      pts: number,
+      preview: boolean
+    ) => VideoSource | null;
+  }
+}
 
 /**
- * Creates the manager the WASM bridge calls into. The WASM side imports
- * `__fframes_get_video_frame` as a global function, so it is installed on
- * `window`; see `wasm_editor.rs`.
+ * The WASM callback is synchronous. Number repeated uses of the same file
+ * within each frame so independent positions never share a decode cursor.
  */
-export function initVideoFrameBufferManager(fps: number): void {
-  globalBufferManager?.dispose();
-  globalBufferManager = new VideoFrameBufferManager(fps);
-  for (const [filename, url] of pendingVideos) {
-    globalBufferManager.registerVideo(filename, url);
+export function withVideoResolver<T>(
+  resolve: Resolver,
+  render: () => T,
+  counts: Map<string, number>
+): T {
+  const previous = window.__fframes_get_video_frame;
+  counts.clear();
+  window.__fframes_get_video_frame = (name, pts) => {
+    if (!Number.isFinite(pts)) return null;
+    const slot = counts.get(name) ?? 0;
+    counts.set(name, slot + 1);
+    return resolve(name, pts, slot);
+  };
+  try {
+    return render();
+  } finally {
+    if (previous) window.__fframes_get_video_frame = previous;
+    else delete window.__fframes_get_video_frame;
   }
-
-  (window as any).__fframes_get_video_frame = (
-    filename: string,
-    pts: number,
-    preview: boolean
-  ) => globalBufferManager?.requestFrame(filename, pts, preview) ?? null;
-}
-
-export function registerVideo(filename: string, videoUrl: string): void {
-  pendingVideos.set(filename, videoUrl);
-  globalBufferManager?.registerVideo(filename, videoUrl);
 }

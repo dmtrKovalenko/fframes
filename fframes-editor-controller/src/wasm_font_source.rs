@@ -5,6 +5,16 @@ use fframes::{
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
 use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
 
+#[wasm_bindgen(typescript_custom_section)]
+const FONT_INFO: &str = r#"
+/** Font properties used to register a face in the browser. */
+export interface FontInfo {
+    readonly name: string;
+    readonly weight: number;
+    readonly style: string;
+}
+"#;
+
 #[derive(Debug, PartialEq, Eq, Hash, Clone, fframes::serde::Serialize)]
 #[serde(crate = "fframes::serde")] // https://github.com/serde-rs/serde/issues/1465
 pub struct FaceInfo {
@@ -31,7 +41,7 @@ impl StaticFontFace {
         js_sys::Uint8Array::from(self.data)
     }
 
-    #[wasm_bindgen(getter)]
+    #[wasm_bindgen(getter, unchecked_return_type = "FontInfo")]
     pub fn info(&self) -> JsValue {
         serde_wasm_bindgen::to_value(&self.info).unwrap()
     }
@@ -42,11 +52,13 @@ impl StaticFontFace {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 /// The fontdb implementation for wasm, which is a hashmap of the font options used in css queries (name, stretch, weight and style) to the raw font data coming from array buffer.
 pub struct WasmFontSource {
     pub static_fonts: Vec<StaticFontFace>,
     pub data: HashMap<FaceInfo, Cow<'static, [u8]>>,
+    db: std::sync::OnceLock<fframes::usvgr::fontdb::Database>,
+    pub(crate) svg_cache: std::sync::OnceLock<Arc<fframes::EditorSvgCache>>,
 }
 
 impl WasmFontSource {
@@ -54,6 +66,8 @@ impl WasmFontSource {
         Self {
             static_fonts: vec![],
             data: HashMap::new(),
+            db: std::sync::OnceLock::new(),
+            svg_cache: std::sync::OnceLock::new(),
         }
     }
 
@@ -78,9 +92,11 @@ impl WasmFontSource {
                 filename,
                 data: borrowed_data,
                 info: face_info.clone(),
-            })
+            });
         }
 
+        self.db.take();
+        self.svg_cache.take();
         self.data.insert(face_info.clone(), data);
         Some(face_info)
     }
@@ -114,6 +130,22 @@ impl<'a> fframes::FontFace<'a> for WasmFontFace<'a> {
 }
 
 impl<'a> fframes::FontSource<'a> for WasmFontSource {
+    fn editor_svg_cache(&self) -> Option<&fframes::EditorSvgCache> {
+        Some(self.svg_cache.get_or_init(Arc::default))
+    }
+
+    fn font_db(&self) -> Option<&fframes::usvgr::fontdb::Database> {
+        Some(self.db.get_or_init(|| {
+            let mut db = fframes::usvgr::fontdb::Database::new();
+            for data in self.data.values() {
+                db.load_font_source(fframes::usvgr::fontdb::Source::Binary(Arc::new(
+                    data.clone(),
+                )));
+            }
+            db
+        }))
+    }
+
     fn resolve_font(
         &'a self,
         font_name: &str,
@@ -121,15 +153,13 @@ impl<'a> fframes::FontSource<'a> for WasmFontSource {
         font_style: FontStyle,
         font_stretch: FontStretch,
     ) -> Option<Box<dyn fframes::FontFace<'a> + 'a>> {
-        let font = self.data.get(&FaceInfo {
-            name_bytes: font_name.as_bytes().to_vec(),
-            name: font_name.to_owned(),
-            stretch: font_stretch,
-            weight: font_weight,
-            style: font_style,
-        })?;
-
-        let face = ttf_parser::Face::parse(font, 0).ok()?;
+        let db = self.font_db()?;
+        let id = fframes::query_font(db, font_name, font_weight, font_style, font_stretch)?;
+        let info = db.face(id)?;
+        let fframes::usvgr::fontdb::Source::Binary(font) = &info.source else {
+            return None;
+        };
+        let face = ttf_parser::Face::parse(font.as_ref().as_ref(), info.index).ok()?;
 
         Some(Box::new(WasmFontFace {
             face,
@@ -153,30 +183,23 @@ pub fn parse_family_name<'a>(raw_face: &'a ttf_parser::RawFace) -> Option<Cow<'a
     let mut family = None;
     let mut wws_family = None;
 
-    for name in name_table.names.into_iter() {
+    for name in name_table.names {
         let clean_name = match (name.platform_id, name.encoding_id) {
-            // Unicode platform encodings
-            (PlatformId::Unicode, _) |
-            // Windows platform encodings
-            // Encoding ID 1 = UTF-16BE
-            (PlatformId::Windows, 1) |
-            // Encoding ID 10 = UTF-16BE (full Unicode range)
-            (PlatformId::Windows, 10) => decode_utf16be(name.name).unwrap_or_else(|| String::from_utf8_lossy(name.name)),
-            // Macintosh platform encodings
-            // Encoding ID 0 = Roman (usually ASCII or Mac Roman)
-            (PlatformId::Macintosh, 0) |
-            // Other Mac encodings may need specific handling
-            // ISO platform encodings (rarely used)
-            (PlatformId::Iso, _) => String::from_utf8_lossy(name.name),
-            // Default fallback - try UTF-8 first then decode as utf16be
-            _ => String::from_utf8(name.name.to_vec()).map(Cow::Owned).ok().or_else(|| decode_utf16be(name.name))?,
+            (PlatformId::Unicode, _) | (PlatformId::Windows, 1 | 10) => {
+                decode_utf16be(name.name).unwrap_or_else(|| String::from_utf8_lossy(name.name))
+            }
+            (PlatformId::Macintosh, 0) | (PlatformId::Iso, _) => String::from_utf8_lossy(name.name),
+            _ => std::str::from_utf8(name.name)
+                .map(Cow::Borrowed)
+                .ok()
+                .or_else(|| decode_utf16be(name.name))?,
         };
 
         match name.name_id {
             ttf_parser::name_id::TYPOGRAPHIC_FAMILY => typographic_family = Some(clean_name),
             ttf_parser::name_id::FAMILY => family = Some(clean_name),
             ttf_parser::name_id::WWS_FAMILY => wws_family = Some(clean_name),
-            _ => continue,
+            _ => {}
         }
     }
 
@@ -184,22 +207,10 @@ pub fn parse_family_name<'a>(raw_face: &'a ttf_parser::RawFace) -> Option<Cow<'a
 }
 
 fn decode_utf16be(data: &[u8]) -> Option<Cow<'_, str>> {
-    // Make sure we have an even number of bytes
-    if data.len() % 2 != 0 {
+    let (units, trailing) = data.as_chunks::<2>();
+    if !trailing.is_empty() {
         return None;
     }
-
-    // Convert bytes to UTF-16BE code units
-    let utf16_units: Vec<u16> = data
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|chunk| u16::from_be_bytes(*chunk))
-        .collect();
-
-    // Decode UTF-16BE to a Rust String
-    match String::from_utf16(&utf16_units) {
-        Ok(s) => Some(Cow::Owned(s)),
-        Err(_) => None,
-    }
+    let utf16: Vec<_> = units.iter().copied().map(u16::from_be_bytes).collect();
+    String::from_utf16(&utf16).ok().map(Cow::Owned)
 }

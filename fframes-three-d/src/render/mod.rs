@@ -149,11 +149,9 @@ fn straight([r, g, b, a]: [u8; 4]) -> [u8; 4] {
 
 impl Renderer {
     /// A renderer for `width` x `height` images with antialiasing, ACES tone mapping and no
-    /// bloom. It renders on the GPU with the `wgpu` feature of fframes. In the wasm editor the
-    /// size is halved, so the previews stay interactive.
+    /// bloom. It renders on the GPU with the `wgpu` feature of fframes. The web player reduces
+    /// resolution while previewing and uses the requested dimensions for encoded output.
     pub fn new(width: u32, height: u32) -> Self {
-        #[cfg(target_arch = "wasm32")]
-        let (width, height) = ((width / 2).max(1), (height / 2).max(1));
         Self {
             width: width.max(1),
             height: height.max(1),
@@ -297,6 +295,19 @@ impl Renderer {
 
     /// The average of the moments as pixels.
     fn pixels(&self, moments: &[(&Scene, &Camera)]) -> Pixels {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let divisor = fframes_media::WEB_IMAGE_DIVISOR.get();
+            if divisor > 1 {
+                return Self {
+                    width: (self.width / divisor).max(1),
+                    height: (self.height / divisor).max(1),
+                    antialias: self.antialias && divisor <= 2,
+                    ..self.clone()
+                }
+                .cpu_pixels(moments);
+            }
+        }
         #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
         if self.gpu
             && let Some(gpu) = crate::gpu::gpu()
@@ -417,6 +428,14 @@ impl Renderer {
 /// The moments of a shutter that is centered on the frame, in `-0.5..0.5`.
 pub(crate) fn shutter_offsets(samples: usize) -> impl Iterator<Item = f32> {
     let samples = samples.max(1);
+    // Use the middle of the exposure during playback. A paused or encoded
+    // frame still samples the whole shutter.
+    #[cfg(target_arch = "wasm32")]
+    let samples = if fframes_media::WEB_IMAGE_DIVISOR.get() > 2 {
+        1
+    } else {
+        samples
+    };
     (0..samples).map(move |i| (i as f32 + 0.5) / samples as f32 - 0.5)
 }
 

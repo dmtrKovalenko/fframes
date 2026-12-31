@@ -7,8 +7,6 @@ edition = "2024"
 fframes.workspace = true
 clap = { version = "4.3.4", features = ["derive"] }
 
-# Shaders are executed by the Skia backend; the editor bridge (wasm) only
-# needs `fframes` and shows a placeholder in their place.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 image = "0.25.5"
 

@@ -1,319 +1,351 @@
-import {
-  MediaResolver,
-  StaticMediaResolver,
-  resolveMedia,
-} from "../../src/services/mediaLoader.gen";
-import { fontInfo } from "src/WasmController.gen";
-import { Input, UrlSource, ALL_FORMATS } from "mediabunny";
-import { registerVideo } from "./VideoFrameBufferManager";
+import { ALL_FORMATS, BufferSource, Input } from "mediabunny";
+import { abortable } from "./abortable";
+import { assets, dataUrl, type Assets } from "./FrameRenderer";
+import { registry } from "./ProjectRegistry";
+import type {
+  FontInfo,
+  MediaOptions,
+  VideoMeta,
+  VideoController,
+} from "../renderer";
+import { videoInput } from "./VideoFrameDecoder";
 
-export const mediaErrorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
+type MediaResolver = (options: {
+  wasmController: VideoController;
+  name: string;
+  url: string;
+  imageLimit: number;
+}) => Promise<void>;
 
 interface VideoMetadata {
   width: number;
   height: number;
   duration: number;
+  ticksPerSecond?: number;
+  hasAudio?: boolean;
 }
 
-const audioContext = new AudioContext();
+export function legacyAudioDuration(name: string) {
+  const buffer = registry.legacyAudio?.get(name);
+  if (!buffer) throw new Error("Missing audio: " + name);
+  return buffer.duration;
+}
 
-export const resolveAudio: MediaResolver = async ({
-  url,
-  wasmController,
-  name,
-}) => {
-  const response = await fetch(url);
+export function prepareProject(
+  bridge: VideoController,
+  fps?: number,
+  owner = bridge,
+  signal = assets(owner).lifetime.signal
+): Promise<VideoMeta> {
+  signal.throwIfAborted();
+  if (bridge.create_audio_mixer) return bridge.prepare(fps);
+  const project = assets(owner);
+  // Legacy WASM calls back with just a filename, even when loaded by a
+  // different bundle. Only one such prepare can own the callback at a time.
+  const { legacyQueue } = registry;
+  const ready = abortable(legacyQueue, signal).then(async () => {
+    signal.throwIfAborted();
+    registry.legacyAudio = project.audio;
+    try {
+      return await bridge.prepare(fps);
+    } finally {
+      registry.legacyAudio = undefined;
+    }
+  });
+  // Cancelling a queued project must leave its predecessors in the queue.
+  registry.legacyQueue = Promise.allSettled([legacyQueue, ready]).then(
+    () => {}
+  );
+  return ready;
+}
+
+async function fetchMedia(url: string, signal: AbortSignal) {
+  const response = await fetch(url, { signal });
+  if (!response.ok)
+    throw new Error(`Cannot fetch ${url} (HTTP ${response.status})`);
+  return response;
+}
+
+// AudioBuffer exposes channels in speaker order but no layout metadata. Keep
+// mono and stereo intact. Fold the center and surrounds into the stereo pair.
+function stereoMix(input: AudioBuffer) {
+  const { numberOfChannels: count, length, sampleRate } = input;
+  if (count <= 2) return input;
+  const output = new AudioBuffer({ numberOfChannels: 2, length, sampleRate });
+  for (let side = 0; side < 2; side++) {
+    const samples = output.getChannelData(side);
+    samples.set(input.getChannelData(side));
+    function add(index: number, gain: number) {
+      const channel = input.getChannelData(index);
+      for (let i = 0; i < length; i++) samples[i] += channel[i] * gain;
+    }
+    // Quad has no center. 5.1 and larger layouts skip the LFE channel.
+    if (count !== 4) add(2, Math.SQRT1_2);
+    let surround = count === 4 ? 2 : count < 6 ? 3 : 4;
+    if ((count - surround) % 2) add(surround++, 0.5); // rear center
+    for (let i = surround + side; i < count; i += 2) add(i, Math.SQRT1_2);
+  }
+  return output;
+}
+
+const resolveAudio: MediaResolver = async ({ url, wasmController, name }) => {
+  const project = assets(wasmController);
+  const { signal } = project.lifetime;
+  const response = await fetchMedia(url, signal);
   const arrayBuffer = await response.arrayBuffer();
 
-  const audioData = await audioContext.decodeAudioData(arrayBuffer);
-  const channelData = audioData.getChannelData(0);
-  wasmController.add_audio_source(name, audioData.sampleRate, channelData);
+  const decoder = await audioDecoder(arrayBuffer);
+  const audioData = stereoMix(
+    await abortable(decoder.decodeAudioData(arrayBuffer), signal)
+  );
+  signal.throwIfAborted();
+  wasmController.add_audio_source(
+    name,
+    audioData.sampleRate,
+    audioData.getChannelData(0),
+    audioData.numberOfChannels > 1 ? audioData.getChannelData(1) : undefined
+  );
+  project.addAudio(name, audioData);
+};
 
-  return resolveMedia(name, {
-    tag: "Audio",
-    value: {
-      audioData,
-      fltpData: channelData,
-      sampleRate: audioData.sampleRate,
-      duration: audioData.length / audioData.sampleRate,
-    },
+let cachedDecoder: OfflineAudioContext | undefined;
+
+// The visualizer takes a fixed number of source samples per frame. Leave
+// resampling to the mixer so its frequency bins match native rendering.
+async function audioDecoder(bytes: ArrayBuffer) {
+  const input = new Input({
+    source: new BufferSource(bytes),
+    formats: ALL_FORMATS,
   });
-};
-
-export const resolveStaticAudios: StaticMediaResolver = async ({
-  wasmController,
-}) => {
-  let i = 0;
-  while (true) {
-    let audio = wasmController.get_static_audio_data_by_index(i);
-    if (!audio) {
-      break;
+  try {
+    const track = await input.getPrimaryAudioTrack();
+    const rate = await track?.getSampleRate();
+    if (rate) {
+      if (cachedDecoder?.sampleRate !== rate)
+        cachedDecoder = new OfflineAudioContext(2, 1, rate);
+      return cachedDecoder;
     }
-
-    const audioBuffer = audioContext.createBuffer(
-      1,
-      audio.fltp_data.length,
-      audio.sample_rate
-    );
-    audioBuffer.copyToChannel(audio.fltp_data, 0);
-
-    resolveMedia(audio.name, {
-      tag: "Audio",
-      value: {
-        audioData: audioBuffer,
-        sampleRate: audio.sample_rate,
-        duration: audio.fltp_data.length / audio.sample_rate,
-        fltpData: audio.fltp_data,
-      },
-    });
-
-    i++;
+  } catch {
+    // Web Audio can still decode formats and rates the probe cannot handle.
+  } finally {
+    input.dispose();
   }
-};
+  return new OfflineAudioContext(2, 1, 48000);
+}
+
+function resolveStaticAudio(wasmController: VideoController) {
+  const project = assets(wasmController);
+  for (let i = 0; ; i++) {
+    const audio = wasmController.get_static_audio_data_by_index(i);
+    if (!audio) break;
+    const { fltp_data, sample_rate, name } = audio;
+    audio.free?.();
+    const audioBuffer = new AudioBuffer({
+      numberOfChannels: 1,
+      length: fltp_data.length,
+      sampleRate: sample_rate,
+    });
+    audioBuffer.copyToChannel(fltp_data, 0);
+
+    project.addAudio(name, audioBuffer);
+  }
+}
 
 async function prepareFontMediaData(
-  fontInfo: fontInfo,
+  fontInfo: FontInfo,
   arrayBuffer: ArrayBuffer,
-  name: string
+  name: string,
+  project: Assets
 ) {
-  if (!fontInfo.name || fontInfo.name === "") {
-    console.error("Failed to process font file", name);
-    return;
+  if (!fontInfo.name) {
+    throw new Error("Failed to process font file: " + name);
   }
 
-  const fontFace = new FontFace(fontInfo.name, arrayBuffer);
+  // Weights and styles compete only within this project's family.
+  const family = fontInfo.name.toLowerCase();
+  let alias = project.fontFamilies.get(family);
+  if (!alias) {
+    alias = "fframes-" + registry.nextFamily++;
+    project.fontFamilies.set(family, alias);
+  }
+  const fontFace = new FontFace(alias, arrayBuffer, {
+    weight: String(fontInfo.weight),
+    style: fontInfo.style.toLowerCase(),
+  });
   const loadedFont = await fontFace.load();
+  project.lifetime.signal.throwIfAborted();
+  const previous = project.fonts.get(name);
+  if (previous) document.fonts.delete(previous.face);
   document.fonts.add(loadedFont);
+  project.fonts.set(name, {
+    info: fontInfo,
+    data: arrayBuffer,
+    face: loadedFont,
+  });
 
-  return resolveMedia(name, {
+  project.media.set(name, {
     tag: "Font",
     value: {
       name: fontInfo.name,
       style: fontInfo.style.toLowerCase(),
       weight: fontInfo.weight,
-      unicodeRange: loadedFont.unicodeRange,
     },
   });
 }
 
-export const resolveStaticFonts: StaticMediaResolver = async ({
-  wasmController,
-}) => {
-  let i = 0;
-  let fonts = [];
-  while (true) {
-    let font = wasmController.get_static_font_data_by_index(i);
-    if (!font) {
-      break;
-    }
-
-    fonts.push(font);
-    i++;
+async function resolveStaticFonts(wasmController: VideoController) {
+  const project = assets(wasmController);
+  const fonts = [];
+  for (let i = 0; ; i++) {
+    const font = wasmController.get_static_font_data_by_index(i);
+    if (!font) break;
+    const { data, info, name } = font;
+    font.free?.();
+    const bytes = data.slice().buffer;
+    fonts.push(prepareFontMediaData(info, bytes, name, project));
   }
+  await Promise.all(fonts);
+}
 
-  await Promise.all(
-    fonts.map(({ data, info, name }) => {
-      return prepareFontMediaData(info, data.buffer, name);
-    })
-  );
-};
-
-export const resolveFont: MediaResolver = async ({
-  name,
-  url,
-  wasmController,
-}) => {
-  const response = await fetch(url);
+const resolveFont: MediaResolver = async ({ name, url, wasmController }) => {
+  const project = assets(wasmController);
+  const response = await fetchMedia(url, project.lifetime.signal);
   const arrayBuffer = await response.arrayBuffer();
-
-  let fontInfo = wasmController.ingest_font(new Uint8Array(arrayBuffer));
-  return prepareFontMediaData(fontInfo, arrayBuffer, name);
+  project.lifetime.signal.throwIfAborted();
+  const fontInfo = wasmController.ingest_font(new Uint8Array(arrayBuffer));
+  if (!fontInfo) throw new Error("Invalid font: " + name);
+  return prepareFontMediaData(fontInfo, arrayBuffer, name, project);
 };
 
-export const resolveSubtitles: MediaResolver = async ({
+const resolveTextMedia: MediaResolver = async ({
   name,
   url,
   wasmController,
 }) => {
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(
-      `Unable to load subtitle media ${name}: HTTP ${response.status}`
-    );
-  }
+  const project = assets(wasmController);
+  const { signal } = project.lifetime;
+  const response = await fetchMedia(url, signal);
   const text = await response.text();
-  const phrasesCount = wasmController.add_subtitles_source(name, text);
-
-  return resolveMedia(name, {
-    tag: "Subtitles",
-    value: phrasesCount,
-  });
-};
-
-export const resolveJson: MediaResolver = async ({
-  name,
-  url,
-  wasmController,
-}) => {
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(
-      `Unable to load JSON media ${name}: HTTP ${response.status}`
-    );
-  }
-  const text = await response.text();
-  const lowerName = name.toLowerCase();
-  const subtitleJson =
-    lowerName === "subtitles.json" ||
-    lowerName === "captions.json" ||
-    lowerName.endsWith(".subtitles.json") ||
-    lowerName.endsWith(".captions.json");
-  // Rust classifies and retains subtitle JSON in one pass, including its metadata.
-  const count = subtitleJson
+  signal.throwIfAborted();
+  // Explicit caption filenames must not fall through to Lottie.
+  const captions = /\.vtt$|(?:^|\.)(?:captions|subtitles)\.json$/i.test(name);
+  const count = captions
     ? wasmController.add_subtitles_source(name, text)
-    : wasmController.add_json_subtitles_source(name, text);
+    : wasmController.add_json_subtitles_source?.(name, text);
   if (count !== undefined) {
-    return resolveMedia(name, { tag: "Subtitles", value: count });
+    project.media.set(name, { tag: "Subtitles", value: count });
+  } else {
+    const duration = wasmController.add_lottie_source(name, text);
+    if (duration === undefined)
+      throw new Error(
+        "Cannot load animation. Check the Lottie JSON and enable the bridge's lottie feature."
+      );
+    project.media.set(name, { tag: "Lottie", value: duration });
   }
-  const duration = wasmController.add_lottie_source(name, text);
-
-  return resolveMedia(name, {
-    tag: "Lottie",
-    value: duration ?? 0,
-  });
 };
 
-// We load image through this very unfamiliar way because
-// 1. It is fast enough and caches image in browser memory
-// 2. We need to get image natural width and height which can be done only through encoding.
-const loadImage = (url: string, sizeLimit: number) => {
-  return Promise.all([
-    fetch(url)
-      .then(response => response.blob())
-      .then(imageBlob => {
-        if (imageBlob.size > sizeLimit) {
-          return Promise.resolve(null);
-        }
-
-        return new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = e => {
-            if (typeof e.target?.result !== "string") {
-              return reject("Failed to read image as data url");
-            }
-
-            return resolve(e.target.result);
-          };
-          reader.onerror = e => {
-            return reject(e);
-          };
-
-          reader.readAsDataURL(imageBlob);
-        });
-      }),
-    new Promise<{ width: number; height: number }>((resolve, reject) => {
-      const image = new Image();
-      image.onload = () =>
-        resolve({ width: image.naturalWidth, height: image.naturalHeight });
-      image.onerror = reject;
-      image.src = url;
-    }),
-  ]);
-};
-
-export const resolveImage: MediaResolver = async ({
+const resolveImage: MediaResolver = async ({
   name,
   url,
   wasmController,
-  wasmControllerOptions,
+  imageLimit,
 }) => {
-  const [image, { width, height }] = await loadImage(
-    url,
-    wasmControllerOptions.dynamicImageSizeLimitBytes
-  );
+  const project = assets(wasmController);
+  const { signal } = project.lifetime;
+  const response = await fetchMedia(url, signal);
+  const blob = await response.blob();
+  signal.throwIfAborted();
+  // A signed URL may expire after preparation. Keep one local copy for the
+  // player, thumbnails and every independent render until disposal.
+  const src = URL.createObjectURL(blob);
+  project.images.set(name, src);
+  // Only read dimensions here. Forcing a full decode of every photo at once
+  // makes Chromium reject valid images in large projects.
+  const image = new Image();
+  const ready = new Promise<void>((resolve, reject) => {
+    image.onload = () => resolve();
+    image.onerror = () => reject(new Error("Cannot load image"));
+    image.src = src;
+  });
+  await abortable(ready, signal, () => image.removeAttribute("src"));
+  const { naturalWidth: width, naturalHeight: height } = image;
+  const inline = blob.size <= imageLimit ? await dataUrl(blob) : undefined;
+  // A blob URL works in the player, but synchronous Rust texture and nested
+  // SVG reads need the original bytes. Send one representation per image.
+  const bytes =
+    inline === undefined ? new Uint8Array(await blob.arrayBuffer()) : undefined;
+  signal.throwIfAborted();
+  wasmController.add_image_source(name, src, width, height, inline, bytes);
 
-  wasmController.add_image_source(name, url, width, height, image ?? undefined);
-
-  return resolveMedia(name, {
+  project.media.set(name, {
     tag: "Image",
     value: {
       width,
       height,
-      src: url,
+      src,
     },
   });
 };
 
-function loadVideoMetadataViaElement(url: string) {
-  return new Promise<VideoMetadata>((resolve, reject) => {
-    const videoElement = document.createElement("video");
-    videoElement.src = url;
-
-    const timeout = setTimeout(() => {
-      videoElement.src = "";
-      reject(new Error(`Video metadata load timeout for ${url}`));
-    }, 10000);
-
-    videoElement.addEventListener(
-      "loadedmetadata",
-      () => {
-        clearTimeout(timeout);
-        const metadata: VideoMetadata = {
-          width: videoElement.videoWidth,
-          height: videoElement.videoHeight,
-          duration: videoElement.duration,
-        };
-
-        resolve(metadata);
-      },
-      { once: true }
+async function loadVideoMetadataViaElement(url: string, signal: AbortSignal) {
+  const video = document.createElement("video");
+  let timeout: number | undefined;
+  const ready = new Promise<VideoMetadata>((resolve, reject) => {
+    timeout = window.setTimeout(
+      () => reject(new Error("Video metadata timeout")),
+      10000
     );
-
-    videoElement.addEventListener(
-      "error",
-      e => {
-        clearTimeout(timeout);
-        reject(e);
-      },
-      { once: true }
-    );
+    video.onloadedmetadata = () =>
+      resolve({
+        width: video.videoWidth,
+        height: video.videoHeight,
+        duration: video.duration,
+      });
+    video.onerror = () => reject(video.error);
+    video.src = url;
   });
+  try {
+    return await abortable(ready, signal);
+  } finally {
+    clearTimeout(timeout);
+    video.onloadedmetadata = video.onerror = null;
+    video.removeAttribute("src");
+    video.load();
+  }
 }
 
-async function loadVideoMetadataViaMediabunny(
-  url: string
+async function loadVideoMetadata(
+  url: string,
+  signal: AbortSignal
 ): Promise<VideoMetadata> {
-  const source = new UrlSource(url);
-  const input = new Input({ source, formats: ALL_FORMATS });
+  const input = videoInput(url, signal);
   try {
-    const videoTrack = await input.getPrimaryVideoTrack();
-    if (!videoTrack) throw new Error("No video track found");
-    const duration = await input.computeDuration();
+    const track = await abortable(input.getPrimaryVideoTrack(), signal);
+    if (!track) throw new Error("No video track found");
+    const duration = await abortable(track.computeDuration(), signal);
     return {
-      width: videoTrack.codedWidth,
-      height: videoTrack.codedHeight,
+      width: await track.getDisplayWidth(),
+      height: await track.getDisplayHeight(),
       duration,
+      ticksPerSecond: await track.getTimeResolution(),
+      hasAudio: !!(await abortable(input.getPrimaryAudioTrack(), signal)),
     };
+  } catch {
+    signal.throwIfAborted();
+    return loadVideoMetadataViaElement(url, signal);
   } finally {
     input.dispose();
   }
 }
 
-async function loadVideoMetadata(url: string): Promise<VideoMetadata> {
-  try {
-    return await loadVideoMetadataViaElement(url);
-  } catch {
-    return await loadVideoMetadataViaMediabunny(url);
-  }
-}
-
-export const resolveVideo: MediaResolver = async options => {
+const resolveVideo: MediaResolver = async options => {
   const { url, wasmController, name } = options;
+  const project = assets(wasmController);
+  const { signal } = project.lifetime;
 
-  let width: number, height: number, duration: number;
+  let metadata: VideoMetadata;
   try {
-    ({ width, height, duration } = await loadVideoMetadata(url));
+    metadata = await loadVideoMetadata(url, signal);
   } catch (e) {
     // Surface it like every other resolver does instead of silently
     // dropping the video from the composition.
@@ -322,21 +354,109 @@ export const resolveVideo: MediaResolver = async options => {
     });
   }
 
+  signal.throwIfAborted();
+  const { width, height, duration, hasAudio } = metadata;
+  if (
+    !Number.isSafeInteger(width) ||
+    width <= 0 ||
+    !Number.isSafeInteger(height) ||
+    height <= 0 ||
+    !Number.isFinite(duration) ||
+    duration <= 0
+  ) {
+    throw new Error(`Invalid video dimensions or duration for ${name}`);
+  }
+  // WASM requests frames by the basename of the placeholder path. Only the
+  // browser decoder needs the URL, which can be a blob or a signed URL.
   wasmController.add_video_source_placeholder(
     name,
-    url,
+    name,
     width,
     height,
-    duration
+    duration,
+    metadata.ticksPerSecond
   );
 
-  registerVideo(name, url);
+  project.videos.set(name, { url, width, height });
+  project.audio.delete(name);
+  project.media.delete(name);
 
+  // Avoid downloading the whole movie to try decoding a nonexistent track.
+  if (hasAudio === false) return;
   try {
     return await resolveAudio(options);
   } catch (e) {
-    // Videos without an audio track still render; only their audio is skipped.
+    signal.throwIfAborted();
+    // Picture and sound are placed independently. Both mixers already reject
+    // missing audio when the render's resolved timeline actually uses it.
     console.warn(`Could not decode the audio track of ${name}.`, e);
-    return "MediaResolved";
   }
 };
+
+const resolvers: Record<string, MediaResolver> = {
+  mp3: resolveAudio,
+  aac: resolveAudio,
+  m4a: resolveAudio,
+  ogg: resolveAudio,
+  wav: resolveAudio,
+  pcm: resolveAudio,
+  flac: resolveAudio,
+  vtt: resolveTextMedia,
+  json: resolveTextMedia,
+  ttf: resolveFont,
+  otf: resolveFont,
+  png: resolveImage,
+  jpg: resolveImage,
+  jpeg: resolveImage,
+  webp: resolveImage,
+  mp4: resolveVideo,
+  webm: resolveVideo,
+  mov: resolveVideo,
+  avi: resolveVideo,
+  mkv: resolveVideo,
+};
+
+/** Load each asset once before the bridge resolves durations. Dynamic files override embedded ones. */
+export async function loadProjectMedia(
+  wasmController: VideoController,
+  options: MediaOptions
+) {
+  const project = assets(wasmController);
+  const { signal } = project.lifetime;
+  wasmController.populate_static_fonts_db_with_static_fonts();
+  resolveStaticAudio(wasmController);
+  await resolveStaticFonts(wasmController);
+  signal.throwIfAborted();
+  const files = new Map<string, { url: string; resolve: MediaResolver }>();
+  const ignore =
+    options.ignoreMediaRegex && new RegExp(options.ignoreMediaRegex);
+  for (const [path, url] of Object.entries(options.dynamicMediaFolder ?? {})) {
+    if (ignore) {
+      ignore.lastIndex = 0;
+      if (ignore.test(path)) continue;
+    }
+    const name = path.split("/").pop()!;
+    const extension = name.split(".").pop()!.toLowerCase();
+    if (!Object.hasOwn(resolvers, extension)) {
+      console.warn("Skipped media with an unsupported extension: " + path);
+      continue;
+    }
+    if (files.has(name))
+      throw new Error("Duplicate dynamic media filename: " + name);
+    files.set(name, { url, resolve: resolvers[extension] });
+  }
+  const imageLimit = options.dynamicImageSizeLimitBytes ?? 512 * 1024;
+  await Promise.all(
+    Array.from(files, async ([name, { url, resolve }]) => {
+      try {
+        await resolve({ name, url, wasmController, imageLimit });
+      } catch (error) {
+        signal.throwIfAborted();
+        project.media.set(name, {
+          tag: "Error",
+          value: error instanceof Error ? error.message : String(error),
+        });
+      }
+    })
+  );
+}
