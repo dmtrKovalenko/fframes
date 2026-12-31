@@ -17,8 +17,8 @@
 //! use the same shading. On average, a GPU frame differs from the CPU frame by less than
 //! one 8-bit step. Without a usable GPU, the CPU renders.
 //!
-//! A backend can share its GPU, see `fframes::shared_gpu`. The Skia Vulkan backend does
-//! this with its `wgpu` feature. [`Renderer::render`] then renders on that device into a
+//! Skia can share its GPU with `metal-wgpu` on Metal or `wgpu` on Vulkan.
+//! See `fframes::shared_gpu`. [`Renderer::render`] then renders on that device into a
 //! texture that Skia draws. The 3D image stays on the GPU until the encoder.
 //!
 //! A texture can show fframes content: [`Texture::from_image`] of

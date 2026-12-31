@@ -222,10 +222,9 @@ impl Renderer {
 
     /// Renders a frame into an image for `<image href={image.href()} .../>`.
     ///
-    /// With [`Renderer::gpu`] and a backend that shares its GPU (the Skia Vulkan backend
-    /// with its `wgpu` feature), the image is a texture on that GPU. The backend draws it
-    /// there, so the frame does not go back to the CPU. In all other cases the image holds
-    /// pixels.
+    /// With [`Renderer::gpu`] and a shared GPU, the backend samples the image
+    /// in place. Skia supports this with `metal-wgpu` on Metal and `wgpu` on
+    /// Vulkan. Otherwise the image holds pixels.
     pub fn render(&self, scene: &Scene, camera: &Camera) -> fframes_media::ImageData<'static> {
         self.image(&[(scene, camera)])
     }
