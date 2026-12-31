@@ -23,11 +23,11 @@
 //! - the studio under the video: playback controls, the time ruler, scenes, a film strip
 //!   and the audio lanes. In windowed mode, `Shift+T` shows the video
 //!   alone with a floating dock while paused or on pointer activity; `b` hides the dock.
-//! - hover the ruler to inspect a frame, click a scene to jump to its start, or drag to scrub
-//! - drag the top edge of the bottom timeline to resize it, double-click to restore automatic sizing
 //! - `s` hides or shows a configured safe area. Set `FFRAMES_PREVIEW_SAFE_AREA` to four
 //!   margins as fractions of the picture (left, top, right, bottom), e.g. `0.06,0.12,0.18,0.24`.
 //!   Only the preview window shows the guide. It starts off unless configured.
+//! - hover the ruler to inspect a frame, click a scene to jump to its start, or drag to scrub
+//! - drag the top edge of the bottom timeline to resize it, double-click to restore automatic sizing
 //! - the buttons beside play step by one frame in wide windows. The curved arrows seek one second
 //! - `[` / `]`: previous/next scene start, `t`: restore the timeline
 //! - Right-click to comment or right-drag to draw. Shift-drag selects a rectangle.
