@@ -406,6 +406,18 @@ pub enum DecodeMode {
     },
 }
 
+/// The decoder that reads the alpha of a transparent VP8 or VP9 `WebM`. The decoders of
+/// `FFmpeg` itself and hardware decoders skip it.
+unsafe fn webm_alpha_decoder(stream: *const AVStream) -> Option<&'static CStr> {
+    let name = match unsafe { (*(*stream).codecpar).codec_id } {
+        AVCodecID::AV_CODEC_ID_VP8 => c"libvpx",
+        AVCodecID::AV_CODEC_ID_VP9 => c"libvpx-vp9",
+        _ => return None,
+    };
+    let tag = unsafe { av_dict_get((*stream).metadata, c"alpha_mode".as_ptr(), ptr::null(), 0) };
+    (!tag.is_null() && unsafe { CStr::from_ptr((*tag).value) } == c"1").then_some(name)
+}
+
 #[derive(Debug)]
 pub struct FFmpegDecoder {
     pub current_loop: i64,
@@ -957,11 +969,24 @@ impl FFmpegDecoder {
     unsafe fn open_codec_context(
         fmt_ctx: *mut AVFormatContext,
         video_stream_idx: i32,
-        mode: DecodeMode,
+        mut mode: DecodeMode,
     ) -> Result<(*mut AVCodecContext, VideoStreamInfo, Option<GpuFrames>)> {
         unsafe {
             let stream = *(*fmt_ctx).streams.offset(video_stream_idx as isize);
-            let dec = avcodec_find_decoder((*(*stream).codecpar).codec_id);
+            let mut dec = avcodec_find_decoder((*(*stream).codecpar).codec_id);
+            if let Some(name) = webm_alpha_decoder(stream) {
+                let libvpx = avcodec_find_decoder_by_name(name.as_ptr());
+                if libvpx.is_null() {
+                    let file = CStr::from_ptr((*fmt_ctx).url).to_string_lossy();
+                    crate::log::warn!(
+                        "{file} is shown without its transparency: this FFmpeg has no libvpx \
+                         (feature `vpx`)"
+                    );
+                } else {
+                    dec = libvpx;
+                    mode = DecodeMode::Software;
+                }
+            }
 
             if dec.is_null() {
                 return Err(missing_video_decoder(fmt_ctx, stream));
