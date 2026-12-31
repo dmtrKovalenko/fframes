@@ -137,8 +137,8 @@ unsafe fn tag_frame_colors(enc: *const AVCodecContext, frame: *mut AVFrame) {
 
 #[derive(Debug, Clone)]
 pub struct EncoderOptions<'a> {
-    /// Force the codec to be used for encoding audio/video stream. If not provided the codec will
-    /// be inferred from the output file extensions + preferred encoder (if specified).
+    /// The codec of the stream, the default one of the container if not set. An available
+    /// `preferred_encoder` takes precedence, whatever codec it encodes.
     pub codec: Option<AVCodecID>,
     /// If several encoders available for the specified codec and/or container format here you can
     /// specify the ffmpeg-compatible name of the encoder that should be used. If nothing provided
@@ -225,12 +225,17 @@ pub struct EncoderOptions<'a> {
     /// ### So it is very important to validate the function parameters before usage
     /// ### because segfaults **won't be caught** by fframes.
     pub codec_params: Option<&'a [(&'a str, &'a str)]>,
-    /// Tag used to identify video stream in the output file.
-    /// to create a tag use the `MKTAG!` macro:
+    /// Tag used to identify the stream in the output file. It does not select an encoder.
+    /// To create a tag use the `MKTAG!` macro, e.g. for HEVC that Apple players take:
     ///
     /// ```rust
-    /// use fframes_renderer::MKTAG;
-    /// let video_tag = MKTAG!('h', 'v', 'c', '1');
+    /// use fframes::{EncoderOptions, MKTAG, ffmpeg_sys_fframes::AVCodecID};
+    ///
+    /// let video_encoder_options = EncoderOptions {
+    ///     codec: Some(AVCodecID::AV_CODEC_ID_HEVC),
+    ///     tag: Some(MKTAG!('h', 'v', 'c', '1')),
+    ///     ..Default::default()
+    /// };
     /// ```
     pub tag: Option<isize>,
 }
