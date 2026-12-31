@@ -93,6 +93,8 @@ interface Bridge {
       }
     | null
     | undefined;
+  /** Display samples only. Stereo peaks survive even if the channels cancel in mono. */
+  get_static_audio_waveform_by_index?: Bridge["get_static_audio_data_by_index"];
   ingest_font(data: Uint8Array): FontInfo | undefined;
   add_audio_source(
     name: string,

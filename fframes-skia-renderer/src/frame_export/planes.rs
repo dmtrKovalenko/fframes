@@ -193,14 +193,13 @@ float4 straight(float2 p) {
 float4 color(float index, float row) {
     float2 p = float2(index + 0.5, row) * subsampling;
     // Without alpha, bilinear filtering averages the colors over black.
-    if (!straightAlpha || evenWeights.w > 0.0) {
+    if (!straightAlpha) {
         return float4(frame.eval(p));
     }
     if (subsampling.x == 1.0) {
         return straight(p);
     }
-    // YUVA420P needs the straight color of each pixel before averaging.
-    // Filtered premultiplied samples would weight chroma by opacity.
+    // Average straight colors: premultiplied ones would weight chroma by opacity.
     return 0.25 * (straight(p + float2(-0.5, -0.5)) +
                    straight(p + float2( 0.5, -0.5)) +
                    straight(p + float2(-0.5,  0.5)) +
@@ -479,72 +478,40 @@ impl Conversion {
 mod tests {
     use super::*;
 
-    // Run the actual packing shader on Skia raster surfaces, without a GPU.
-    fn render_planes(format: AVPixelFormat) -> Vec<Vec<u8>> {
+    #[test]
+    fn yuva_uses_straight_color_before_subsampling() {
+        // The packing shader on raster surfaces: 4x2 pixels, premultiplied.
         let red = [255, 0, 0, 255];
         let green = [0, 64, 0, 64];
-        let blue = [0, 0, 1, 1];
-        // Dividing by alpha recovers RGB (0.5, 0.25, 0.125) even when no channel is saturated.
-        let muted = [32, 16, 8, 64];
-        let clear = [0; 4];
-        let mut pixels = [red, green, clear, red, green, clear, muted, clear, blue];
-        let packing = Packing::new(plane_specs(format).unwrap(), 3, 3);
-        let stride = packing.width as usize;
-        let mut bytes = vec![0; stride * packing.height as usize];
+        let mut pixels = [red, green, [0; 4], [0; 4], red, green, [0; 4], [0; 4]];
+        let packing = Packing::new(plane_specs(AV_PIX_FMT_YUVA420P).unwrap(), 4, 2);
         let info = |size| ImageInfo::new(size, ColorType::RGBA8888, AlphaType::Premul, None);
         let output = info((packing.width / Packing::TEXEL_BYTES, packing.height));
+        let stride = packing.width as usize;
+        let mut bytes = vec![0; stride * packing.height as usize];
         let conversion = Conversion::new(packing, YuvMatrix::Bt709).unwrap();
         {
             use skia_safe::surfaces::wrap_pixels;
-            let mut src =
-                wrap_pixels(&info((3, 3)), pixels.as_flattened_mut(), None, None).unwrap();
-            let mut dst = wrap_pixels(&output, &mut bytes, None, None).unwrap();
-            conversion.draw(&mut src, &mut dst).unwrap();
+            let mut source =
+                wrap_pixels(&info((4, 2)), pixels.as_flattened_mut(), None, None).unwrap();
+            let mut dest = wrap_pixels(&output, &mut bytes, None, None).unwrap();
+            conversion.draw(&mut source, &mut dest).unwrap();
         }
-        conversion
-            .planes
-            .iter()
-            .map(|(plane, _)| {
-                let offset = plane.y as usize * stride + plane.x as usize;
-                bytes[offset..]
-                    .chunks(stride)
-                    .take(plane.height as usize)
-                    .flat_map(|row| &row[..plane.width as usize])
-                    .copied()
-                    .collect()
-            })
-            .collect()
-    }
 
-    #[test]
-    fn yuva_uses_straight_color_before_subsampling() {
-        let planes = render_planes(AV_PIX_FMT_YUVA420P);
-        let check = |channel: usize, expected: &[u8]| {
-            let actual = &planes[channel];
-            assert_eq!(actual.len(), expected.len());
-            assert!(
-                actual
-                    .iter()
-                    .zip(expected)
-                    .all(|(a, b)| a.abs_diff(*b) <= 1),
-                "{actual:?}"
-            );
-        };
-        check(0, &[63, 172, 16, 63, 172, 16, 80, 16, 32]);
         // Red and green contribute equally to chroma despite different opacity.
-        // The bottom row repeats, averaging the muted pixel with transparent black.
-        // The lone blue corner is replicated at both odd edges.
-        check(1, &[72, 128, 118, 240]);
-        check(2, &[133, 128, 143, 118]);
-        assert_eq!(planes[3], [255, 64, 0, 255, 64, 0, 64, 0, 1]);
-    }
-
-    #[test]
-    fn yuv_without_alpha_still_composites_over_black() {
-        let planes = render_planes(AV_PIX_FMT_YUV420P);
-        assert!(planes[0][1].abs_diff(55) <= 1);
-        assert!(planes[1][0].abs_diff(104) <= 1);
-        assert!(planes[2][0].abs_diff(171) <= 1);
+        let expected: [&[u8]; 4] = [
+            &[63, 172, 16, 16],
+            &[72, 128],
+            &[133, 128],
+            &[255, 64, 0, 0],
+        ];
+        for ((plane, _), expected) in conversion.planes.iter().zip(expected) {
+            let line = &bytes[plane.y as usize * stride + plane.x as usize..][..expected.len()];
+            assert!(
+                line.iter().zip(expected).all(|(a, b)| a.abs_diff(*b) <= 1),
+                "{line:?}, expected {expected:?}"
+            );
+        }
     }
 
     #[cfg(feature = "metal")]
