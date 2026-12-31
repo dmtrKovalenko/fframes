@@ -47,6 +47,34 @@ pub struct SceneInfo {
 #[allow(unused_variables)]
 pub trait Scene: Debug + Sync + Send {
     fn duration(&self) -> crate::Duration<'_>;
+
+    /// Share fractional frames with adjacent scenes that also return `true`.
+    ///
+    /// For a run of scenes with finite, nonnegative [`crate::Duration::Seconds`],
+    /// the timeline adds their seconds before converting each cut to a frame.
+    /// For example, two 0.25 s cards at 30 fps last 7 and 8 frames instead of
+    /// 7 each. Any other duration or a scene that returns `false` ends the run.
+    /// A short scene can still receive zero frames. Overlap lengths and audio
+    /// clips keep their own timing.
+    ///
+    /// Use this for visuals timed to a continuous soundtrack. Keep the default
+    /// for a finite [`crate::Clip`] that has no image for an extra frame.
+    ///
+    /// ```
+    /// use fframes::{Duration, Scene};
+    /// # #[derive(Debug)]
+    /// # struct Card;
+    /// impl Scene for Card {
+    ///     fn duration(&self) -> Duration<'_> { Duration::Seconds(0.25) }
+    ///     fn use_cumulative_seconds(&self) -> bool { true }
+    /// #   fn render_frame(&self, _: fframes::Frame, _: &fframes::FFramesContext)
+    /// #       -> fframes::Svgr<'_> { unimplemented!() }
+    /// }
+    /// ```
+    fn use_cumulative_seconds(&self) -> bool {
+        false
+    }
+
     fn render_frame<'a>(
         &'a self,
         frame: crate::Frame,

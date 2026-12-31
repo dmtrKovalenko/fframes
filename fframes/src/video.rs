@@ -101,12 +101,27 @@ impl<'a> ResolvedScenesTimeline<'a> {
         let scenes_count = scenes.len();
         let mut final_duration = 0;
         let mut resolved_scenes = Vec::new();
+        let mut elapsed_seconds = 0.;
+        let mut previous_cut = 0;
 
         for (index, SceneWithAudio { scene, audio_map }) in scenes.iter().enumerate() {
-            let duration =
-                scene
-                    .duration()
-                    .to_frames_async(time_base.fps, audio_map, media_duration)?;
+            let duration = match scene.duration() {
+                Duration::Seconds(seconds)
+                    if scene.use_cumulative_seconds() && seconds.is_finite() && seconds >= 0. =>
+                {
+                    // Round each shared boundary once, before applying any overlaps.
+                    elapsed_seconds += f64::from(seconds);
+                    let cut = time_base.seconds_to_frames(elapsed_seconds);
+                    let frames = cut - previous_cut;
+                    previous_cut = cut;
+                    frames
+                }
+                duration => {
+                    elapsed_seconds = 0.;
+                    previous_cut = 0;
+                    duration.to_frames_async(time_base.fps, audio_map, media_duration)?
+                }
+            };
 
             let (overlap_prev, overlap_next) = scene.overlap().to_frames(time_base.fps);
             let start_frame = final_duration - overlap_prev;
