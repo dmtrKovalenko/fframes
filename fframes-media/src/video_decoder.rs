@@ -516,6 +516,8 @@ pub struct FFmpegDecoder {
     frame_buf: Arc<FFmpegFrameBuf>,
     fmt_ctx: *mut AVFormatContext,
     video_stream_info: VideoStreamInfo,
+    /// Warn once per decoder. The default logger also deduplicates across workers.
+    pending_color_warning: Option<PathBuf>,
     codec_ctx: *mut AVCodecContext,
     pkt: *mut AVPacket,
     /// Offsets are counted in this time base: `speed / target_fps` seconds per offset.
@@ -534,8 +536,6 @@ pub struct FFmpegDecoder {
     seeks: u64,
     /// Whether the stream's frames can be kept on the GPU, known after the first frame.
     gpu_stream_ok: Option<bool>,
-    /// Warn once per decoder. The default logger also deduplicates across workers.
-    pending_color_warning: Option<PathBuf>,
 }
 
 /// Frames the preview keeps for out-of-order requests, see `FFmpegDecoder::recent`.
@@ -989,6 +989,7 @@ impl FFmpegDecoder {
                 recv_frame: ptr::null_mut(),
                 frame_buf: Arc::new(frame_buf),
                 video_stream_info,
+                pending_color_warning: Some(path.to_owned()),
                 custom_time_base,
                 target_fps: target_fps as i32,
                 current_loop: 0,
@@ -1007,7 +1008,6 @@ impl FFmpegDecoder {
                 },
                 seeks: 0,
                 gpu_stream_ok: None,
-                pending_color_warning: Some(path.to_owned()),
             };
 
             decoder.pkt = av_packet_alloc();

@@ -26,6 +26,8 @@ fn ten_bit_video_warns_once_for_tagged_hdr_or_wide_gamut_only() {
     log::set_max_level(log::LevelFilter::Warn);
     for (transfer, primaries, expected) in [
         ("smpte2084", "bt2020", Some("PQ HDR")),
+        // Matroska can carry a reserved primaries ID alongside valid PQ.
+        ("smpte2084", "13", Some("PQ HDR")),
         ("arib-std-b67", "bt2020", Some("HLG HDR")),
         ("bt709", "bt2020", Some("BT.2020 primaries")),
         ("bt709", "smpte432", Some("P3-D65 primaries")),
@@ -73,7 +75,7 @@ fn ten_bit_video_warns_once_for_tagged_hdr_or_wide_gamut_only() {
             assert!(unsafe { decoder.decode_up_to(index) }.unwrap());
             let info = decoder.retained_frame().unwrap().get_source_color();
             assert_eq!(info.transfer, Some(transfer));
-            assert_eq!(info.primaries, Some(primaries));
+            assert_eq!(info.primaries, (primaries != "13").then_some(primaries));
             assert_eq!(info.matrix, Some("bt709"));
             assert_eq!(info.range, Some("tv"));
         }
