@@ -129,12 +129,16 @@ const TRUE_PEAK_PHASES: [[f64; 12]; 4] = [
 
 fn true_peak(channel: &[f32]) -> f64 {
     let mut peak: f64 = channel.iter().fold(0., |m, s| m.max(f64::from(s.abs())));
-    for n in 0..channel.len() {
+    // Each phase is a causal FIR. Include its tail to measure peaks between the last
+    // samples, treating both sides of the mix or section as silence.
+    let tail = TRUE_PEAK_PHASES[0].len() - 1;
+    for n in 0..channel.len() + tail {
         for phase in &TRUE_PEAK_PHASES {
             let mut acc = 0.;
             for (k, coefficient) in phase.iter().enumerate() {
-                if n >= k {
-                    acc += coefficient * f64::from(channel[n - k]);
+                // Negative indices wrap out of bounds, so get skips both padded ends.
+                if let Some(&sample) = channel.get(n.wrapping_sub(k)) {
+                    acc += coefficient * f64::from(sample);
                 }
             }
             peak = peak.max(acc.abs());
@@ -457,6 +461,29 @@ mod tests {
         assert!((lufs + 3.01).abs() < 0.05, "{lufs}");
         assert!(report.true_peak_dbtp.unwrap().abs() < 0.1);
         assert_eq!(report.clipped_samples, 0);
+    }
+
+    #[test]
+    fn true_peak_includes_the_end_of_a_mix_or_section() {
+        // The two central taps of phase 1 give (0.465088 + 0.779785) * 0.85,
+        // a +0.49 dBTP peak between two samples at -1.41 dBFS.
+        let mut right = [0.; 16];
+        right[..2].fill(0.85);
+        let report = analyze_audio(
+            &[0.; 16],
+            &right,
+            48000,
+            &[("pair".into(), 0..2), ("silence".into(), 2..16)],
+        );
+        assert_eq!(report.sample_peak_dbfs, Some(-1.41));
+        assert_eq!(report.true_peak_dbtp, Some(0.49));
+        assert_eq!(report.sections[0].true_peak_dbtp, Some(0.49));
+        assert_eq!(report.sections[1].true_peak_dbtp, None);
+
+        for end in 2..=right.len() {
+            assert_eq!(true_peak(&right[..end]), true_peak(&right));
+        }
+        assert_eq!(true_peak(&[]), 0.);
     }
 
     #[test]
