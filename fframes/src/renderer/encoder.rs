@@ -145,9 +145,8 @@ pub struct EncoderOptions<'a> {
     /// specify the ffmpeg-compatible name of the encoder that should be used. If nothing provided
     /// fallback toe the first available encoder for the specified output format.
     pub preferred_encoder: Option<&'a str>,
-    /// Pixel format used to store encoded frame. By default equals to `AVPixelFormat::AV_PIX_FMT_YUV420P`
-    /// If not supported by the encoder the first supported pixel format will be used (which may
-    /// lead to quality of alpha channel loss)
+    /// Pixel format used to store encoded frames. A format the encoder does not take is an error.
+    /// An explicit `profile` in [`Self::codec_params`] has to support it.
     ///
     /// Ignored for audio streams.
     /// @default `AV_PIX_FMT_YUV420P`
