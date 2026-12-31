@@ -1106,6 +1106,27 @@ mod tests {
         assert!(!is_hardware("libx265"));
     }
 
+    #[cfg(any(feature = "h264", feature = "h265"))]
+    #[test]
+    fn default_options_encode_full_chroma() {
+        for encoder in [
+            #[cfg(feature = "h264")]
+            "libx264",
+            #[cfg(feature = "h265")]
+            "libx265",
+        ] {
+            let options = EncoderOptions {
+                preferred_encoder: Some(encoder),
+                pixel_format: AVPixelFormat::AV_PIX_FMT_YUV444P,
+                ..Default::default()
+            };
+            let info =
+                VideoEncoderInfo::for_output(Path::new("out.mp4"), (64, 64, 30), &options).unwrap();
+            info.try_open(&EncoderInput::for_options(&options))
+                .unwrap_or_else(|err| panic!("{encoder}: {err}"));
+        }
+    }
+
     // `FFmpeg` 9 marks them `AV_CODEC_CAP_HYBRID`, `FFmpeg` 8 gave `h264_videotoolbox` no flag
     #[cfg(all(target_os = "macos", feature = "videotoolbox"))]
     #[test]

@@ -198,7 +198,6 @@ pub(super) fn default_codec_options(
         "libx264" => Some(&[
             ("preset", "ultrafast"),
             ("tune", "animation"),
-            ("profile", "main"),
             // `bf`, the option of libav: libx264 has no `bframes` option.
             ("bf", "2"),
             ("crf", "23"),
@@ -206,7 +205,6 @@ pub(super) fn default_codec_options(
         "libx265" => Some(&[
             ("preset", "ultrafast"),
             ("tune", "animation"),
-            ("profile", "main"),
             ("crf", "23"),
             ("x265-params", "log-level=none"),
         ]),
