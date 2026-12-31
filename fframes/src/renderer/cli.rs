@@ -538,9 +538,10 @@ impl<'r, 'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend, A: Arg
         };
         match renderer {
             None => runner.execute(),
-            Some(Renderer::Cpu) => runner
-                .backend(crate::cpu::CpuRenderingBackend::default())
-                .execute(),
+            Some(Renderer::Cpu) => {
+                let cpu = runner.backend.cpu_backend();
+                runner.backend(cpu).execute()
+            }
             Some(renderer) => self.renderers.run(renderer, runner),
         }
     }
