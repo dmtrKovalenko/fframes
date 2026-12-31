@@ -48,6 +48,10 @@ impl<'a> Svgr<'a> {
         _cache: &mut usvgr::Cache,
         fontdb: &usvgr::fontdb::Database,
     ) -> Result<usvgr::Tree> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(tree) = crate::svgr_image::runtime::parse(&self.value, opt, fontdb) {
+            return tree.map_err(FFramesError::ParserError);
+        }
         usvgr::Tree::from_str(&self.value, opt, fontdb).map_err(FFramesError::ParserError)
     }
 

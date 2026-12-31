@@ -6,6 +6,7 @@ use proc_macro::TokenStream;
 use proc_macro2::{Literal, Span};
 use quote::{ToTokens, quote};
 use std::{
+    collections::HashMap,
     error::Error,
     path::{Path, PathBuf},
     sync::{
@@ -23,8 +24,12 @@ use syn::{Ident, parse_macro_input};
 /// include_media_dir!(pub struct Media, "examples/my-video/media", stereo);
 /// ```
 ///
-/// Every file becomes a field of the struct. Fonts are embedded as they are; images,
-/// and audio are decoded at compile time. Subtitles are parsed once when preparing media.
+/// Each file directly in the directory gets a field. For example, `Title-Card.png`
+/// becomes `title_card_png`. Rename files that produce the same field or an invalid
+/// Rust identifier. Lookups by name still use the original filename.
+///
+/// Fonts are embedded as they are. Images and audio are decoded at compile time.
+/// Subtitles are parsed once when preparing media.
 /// A file is decoded once: the pixels and samples are kept in the build directory
 /// (`OUT_DIR`, or the directory rustc writes the crate to) and embedded with
 /// `include_bytes!`, so a rebuild decodes only the files that changed.
@@ -39,10 +44,18 @@ pub fn include_media_dir(input: TokenStream) -> TokenStream {
         visibility,
         ident,
         path,
+        path_span,
         stereo,
     } = parse_macro_input!(input as parser::IncludeMediaDirInput);
 
-    let media_files = read_media_files_dir(&path, stereo);
+    let media_files = match read_media_files_dir(&path, stereo) {
+        Ok(files) => files,
+        Err(message) => {
+            return syn::Error::new(path_span, message)
+                .into_compile_error()
+                .into();
+        }
+    };
     let fields = media_files
         .iter()
         .map(|field| MediaFile::to_type_tokens(field, &fframes_crate_ident));
@@ -800,42 +813,62 @@ fn create_image_identifier_for_platform_wasm(
     }
 }
 
-fn read_media_files_dir(path: &Path, stereo: bool) -> Vec<MediaFile> {
-    let children = read_dir(path).unwrap_or_else(|e| {
-        panic!(
-            "Unable to read the entries in \"{}\": {}",
-            path.display(),
-            e
+fn read_media_files_dir(path: &Path, stereo: bool) -> Result<Vec<MediaFile>, String> {
+    let children = read_dir(path).map_err(|err| {
+        format!(
+            "Unable to read the entries in \"{}\": {err}",
+            path.display()
         )
-    });
-
-    let mut media_files = Vec::new();
+    })?;
+    let mut media_files: Vec<MediaFile> = Vec::new();
+    let mut fields = HashMap::new();
 
     for child in children {
-        if child.is_file() {
-            let file_name = child
-                .file_name()
-                .and_then(|f| f.to_str())
-                .unwrap_or_else(|| {
-                    panic!("Unable to get the file name from \"{}\"", child.display())
-                });
-
-            if let Some(variant) = MediaVariant::from_extension(file_name, &child) {
-                media_files.push(MediaFile {
-                    ident: syn::Ident::new(&to_valid_rust_identifier(file_name), Span::call_site()),
-                    variant,
-                    filename: file_name.to_owned(),
-                    path: child,
-                    stereo,
-                });
-            }
-        } else {
-            // We do not process nested folders because it allows to nest media structure as
-            // different static media provider per scene seamlessly
+        // Nested folders can be separate providers for individual scenes.
+        if !child.is_file() {
+            continue;
         }
+        let file_name = child
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| format!("Unable to get the file name from \"{}\"", child.display()))?;
+        let Some(variant) = MediaVariant::from_extension(file_name, &child) else {
+            continue;
+        };
+
+        let ident = media_field_ident(file_name)?;
+        if let Some(previous) = fields.insert(ident.clone(), media_files.len()) {
+            return Err(format!(
+                "Media files {:?} and {file_name:?} both generate the field `{ident}`. Rename one of the files.",
+                media_files[previous].filename
+            ));
+        }
+        media_files.push(MediaFile {
+            ident,
+            variant,
+            filename: file_name.to_owned(),
+            path: child,
+            stereo,
+        });
     }
 
-    media_files
+    Ok(media_files)
+}
+
+fn media_field_ident(file_name: &str) -> Result<Ident, String> {
+    let field = to_valid_rust_identifier(file_name);
+    // `Ident::new` panics on alphanumeric characters such as ².
+    let invalid = field.char_indices().find(|&(index, ch)| {
+        !(unicode_ident::is_xid_start(ch)
+            || ch == '_'
+            || (index > 0 && unicode_ident::is_xid_continue(ch)))
+    });
+    if let Some((_, ch)) = invalid {
+        return Err(format!(
+            "Media file {file_name:?} generates an invalid Rust field {field:?}. Rename the file to replace {ch:?}."
+        ));
+    }
+    Ok(Ident::new(&field, Span::call_site()))
 }
 
 fn to_valid_rust_identifier(input: &str) -> String {
@@ -879,8 +912,6 @@ fn read_file_bytes_as_tokens(path: &Path) -> proc_macro2::TokenStream {
 }
 
 fn read_dir(dir: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
-    assert!(dir.is_dir(), "\"{}\" is not a directory", dir.display());
-
     track_path(dir);
 
     let mut paths = Vec::new();
@@ -920,4 +951,23 @@ fn verify_correct_algiment_of_the_file() {
 fn track_path(_path: &Path) {
     #[cfg(feature = "nightly")]
     proc_macro::tracked_path::path(_path.to_string_lossy());
+}
+
+#[test]
+fn conflicting_and_invalid_file_names_are_reported() {
+    let dir = std::env::temp_dir().join(format!("fframes-media-names-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["2-Journée.vtt", "a-b.vtt", "a_b.vtt"] {
+        std::fs::write(dir.join(name), "WEBVTT").unwrap();
+    }
+    let conflict = read_media_files_dir(&dir, false);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        conflict.unwrap_err(),
+        "Media files \"a-b.vtt\" and \"a_b.vtt\" both generate the field `a_b_vtt`. Rename one of the files."
+    );
+    assert_eq!(
+        media_field_ident("clip².vtt").unwrap_err(),
+        "Media file \"clip².vtt\" generates an invalid Rust field \"clip²_vtt\". Rename the file to replace '²'."
+    );
 }
