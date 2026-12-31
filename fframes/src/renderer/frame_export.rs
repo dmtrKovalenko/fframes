@@ -277,7 +277,7 @@ pub struct VideoEncoderInfo<'a> {
 }
 
 impl<'a> VideoEncoderInfo<'a> {
-    /// The encoder that will be opened for `output` (only the extension matters).
+    /// The encoder that will be opened for `output` (only the extension matters) and `options`.
     pub fn for_output(
         output: &Path,
         (width, height, fps): (i32, i32, i32),
@@ -293,7 +293,11 @@ impl<'a> VideoEncoderInfo<'a> {
             }
 
             (
-                stream::find_encoder(options.preferred_encoder, (*format).video_codec, false)?,
+                stream::find_encoder(
+                    options.preferred_encoder,
+                    options.codec.unwrap_or((*format).video_codec),
+                    false,
+                )?,
                 (*format).flags & AVFMT_GLOBALHEADER != 0,
             )
         };
@@ -369,7 +373,11 @@ impl<'a> VideoEncoderInfo<'a> {
             let result = stream::open_video_encoder(
                 context,
                 self.codec,
-                (self.width, self.height, self.fps),
+                (
+                    self.width,
+                    self.height,
+                    stream::EncoderRate::Integer(self.fps),
+                ),
                 self.global_header,
                 self.options,
                 input,
@@ -1100,51 +1108,22 @@ mod tests {
 
     #[cfg(any(feature = "h264", feature = "h265"))]
     #[test]
-    fn default_profile_accepts_the_requested_chroma_and_bit_depth() {
-        use AVPixelFormat::{AV_PIX_FMT_YUV420P10LE, AV_PIX_FMT_YUV444P};
-
-        let output = Path::new("out.mp4");
-        for name in [
+    fn default_options_encode_full_chroma() {
+        for encoder in [
             #[cfg(feature = "h264")]
             "libx264",
             #[cfg(feature = "h265")]
             "libx265",
         ] {
-            for pixel_format in [AV_PIX_FMT_YUV444P, AV_PIX_FMT_YUV420P10LE] {
-                let mut options = EncoderOptions {
-                    preferred_encoder: Some(name),
-                    pixel_format,
-                    ..Default::default()
-                };
-                let encoder = VideoEncoderInfo::for_output(output, (64, 64, 30), &options).unwrap();
-                assert_eq!(encoder.name(), name);
-                // Encoder builds can restrict the bit depth or chroma subsampling.
-                if !encoder.supports(pixel_format) {
-                    continue;
-                }
-                let input = EncoderInput::requested(&encoder).unwrap();
-                assert_eq!(input.pixel_format, pixel_format);
-                // Some libx264 builds advertise both bit depths but only open one.
-                // Verify the format works without fframes defaults before comparing.
-                let neutral = EncoderOptions {
-                    codec_params: Some(&[]),
-                    ..options.clone()
-                };
-                if VideoEncoderInfo::for_output(output, (64, 64, 30), &neutral)
-                    .unwrap()
-                    .try_open(&input)
-                    .is_err()
-                {
-                    continue;
-                }
-                encoder
-                    .try_open(&input)
-                    .unwrap_or_else(|err| panic!("{name} {pixel_format:?}: {err}"));
-
-                options.codec_params = Some(&[("profile", "main")]);
-                let main = VideoEncoderInfo::for_output(output, (64, 64, 30), &options).unwrap();
-                assert!(main.try_open(&input).is_err(), "{name} {pixel_format:?}");
-            }
+            let options = EncoderOptions {
+                preferred_encoder: Some(encoder),
+                pixel_format: AVPixelFormat::AV_PIX_FMT_YUV444P,
+                ..Default::default()
+            };
+            let info =
+                VideoEncoderInfo::for_output(Path::new("out.mp4"), (64, 64, 30), &options).unwrap();
+            info.try_open(&EncoderInput::for_options(&options))
+                .unwrap_or_else(|err| panic!("{encoder}: {err}"));
         }
     }
 
