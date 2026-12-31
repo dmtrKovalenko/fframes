@@ -5,9 +5,8 @@
 //! and the editor draw it as vector graphics.
 //!
 //! velato does not support text layers, image layers, time remapping, blend modes, effects or
-//! expressions. Those parts of a file are not drawn.
-//! Shape groups can use separate static X and Y positions. For animated group positions,
-//! export both axes as one position track.
+//! expressions. Those parts of a file are not drawn. The position of a shape group with separate
+//! X and Y tracks must be static.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -22,10 +21,6 @@ pub use velato::Error as LottieError;
 /// A parsed Lottie animation. Put `.json` files into the media folder (`include_media_dir!` or
 /// `MediaDirectory`) and play them with [`Frame::play_lottie`]. `include_media_dir!` also makes
 /// each file a field of the media struct.
-///
-/// Hidden shapes and solids can supply alpha and inverted alpha track mattes
-/// without being drawn on their own. Use a single 2D rotation on groups inside
-/// these mattes. Split 3D rotations return a parse error.
 #[derive(Debug, Clone)]
 pub struct Lottie {
     composition: velato::Composition,
@@ -36,10 +31,11 @@ impl Lottie {
     pub fn parse(json: impl AsRef<[u8]>) -> Result<Self, LottieError> {
         let mut json: serde_json::Value =
             serde_json::from_slice(json.as_ref()).map_err(LottieError::from)?;
-        normalize_group_positions(&mut json)?;
         upgrade_old_format(&mut json);
+        restore_hidden_mattes(&mut json);
+        join_group_positions(&mut json)?;
         Ok(Self {
-            composition: import_with_hidden_mattes(json)?,
+            composition: velato::Composition::from_json(json)?,
         })
     }
 
@@ -405,69 +401,6 @@ impl RenderSink for SvgrSink {
     fn draw_image(&mut self, _image: &ImageAsset, _transform: Affine, _alpha: f64) {}
 }
 
-/// Velato handles separate X and Y tracks on layers, but panics on split
-/// positions in a shape group's transform. Only join constant coordinates.
-fn normalize_group_positions(node: &mut serde_json::Value) -> Result<(), serde_json::Error> {
-    use serde_json::Value;
-
-    let group = node["ty"] == "gr";
-    for key in ["assets", "layers", "shapes", "it"] {
-        let Some(children) = node.get_mut(key).and_then(Value::as_array_mut) else {
-            continue;
-        };
-        for child in children {
-            if group && key == "it" && child["ty"] == "tr" {
-                if let Some(position) = child.get_mut("p") {
-                    join_group_position(position)?;
-                }
-            } else {
-                normalize_group_positions(child)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn join_group_position(position: &mut serde_json::Value) -> Result<(), serde_json::Error> {
-    use serde::de::Error as _;
-    use serde_json::{Error, json};
-
-    // Velato recognizes a split vector by its fields, even with a false flag.
-    if position["s"] == false && position["x"].is_object() && position["y"].is_object() {
-        return Err(Error::custom(
-            "a split shape group position requires s=true",
-        ));
-    }
-    if position["s"] != true {
-        return Ok(());
-    }
-    if position.get("z").is_some() {
-        return Err(Error::custom(
-            "3D split shape group positions are unsupported",
-        ));
-    }
-    let coordinate = |axis: &str| {
-        let property = &position[axis];
-        if property["a"] == 1 || property["k"].is_array() {
-            return Err(Error::custom(
-                "animated split positions on shape groups require a combined position track",
-            ));
-        }
-        if property.get("x").is_some() || property.get("sid").is_some() {
-            return Err(Error::custom(
-                "split shape group positions with expressions or slots are unsupported",
-            ));
-        }
-        property["k"].as_f64().ok_or_else(|| {
-            Error::custom(format!(
-                "expected a numeric shape group position for {axis}"
-            ))
-        })
-    };
-    *position = json!({"a": 0, "k": [coordinate("x")?, coordinate("y")?]});
-    Ok(())
-}
-
 /// Changes the JSON of old files to the format that velato reads:
 /// - Before bodymovin 5.5, a keyframe gives its end value in `e`, and the last keyframe has no
 ///   `s`. velato needs `s` on every keyframe, and as an array.
@@ -526,155 +459,71 @@ fn upgrade_old_format(value: &mut serde_json::Value) {
     }
 }
 
-fn import_with_hidden_mattes(
-    mut json: serde_json::Value,
-) -> Result<velato::Composition, LottieError> {
-    let hidden = restore_hidden_mattes(&mut json)?;
-    let mut asset_mattes = std::collections::HashMap::new();
-    if let Some(assets) = json
-        .get_mut("assets")
-        .and_then(serde_json::Value::as_array_mut)
-    {
-        for asset in assets {
-            if asset["layers"].is_array()
-                && let Some(id) = asset["id"].as_str()
-            {
-                asset_mattes.insert(id.to_owned(), restore_hidden_mattes(asset)?);
-            }
-        }
-    }
-    let mut composition = velato::Composition::from_json(json)?;
-    finish_mattes(&mut composition.layers, &hidden)?;
-    for (id, layers) in &mut composition.assets {
-        finish_mattes(layers, asset_mattes.get(id).map_or(&[], Vec::as_slice))?;
-    }
-    Ok(composition)
-}
+/// velato drops hidden layers, also when a visible layer uses one as its track matte. This shows
+/// the hidden shapes in alpha mattes of visible layers. Their `td` keeps them out of the image.
+/// Hidden precompositions stay hidden.
+fn restore_hidden_mattes(animation: &mut serde_json::Value) {
+    use serde_json::Value;
 
-/// Velato drops hidden artwork, even when another layer uses it as an alpha matte.
-/// Follow references from visible layers and keep only the hidden shapes they use.
-/// Solids have already been converted to shapes by `upgrade_old_format`.
-fn restore_hidden_mattes(
-    composition: &mut serde_json::Value,
-) -> Result<Vec<bool>, serde_json::Error> {
-    let Some(layers) = composition
-        .get_mut("layers")
-        .and_then(serde_json::Value::as_array_mut)
-    else {
-        return Ok(Vec::new());
-    };
-    if !layers
-        .iter()
-        .any(|layer| layer["hd"] == true && layer["ty"] == 4)
-    {
-        return Ok(Vec::new());
+    if let Some(assets) = animation.get_mut("assets").and_then(Value::as_array_mut) {
+        assets.iter_mut().for_each(restore_hidden_mattes);
     }
-    let indices: std::collections::HashMap<_, _> = layers
-        .iter()
-        .enumerate()
-        .filter_map(|(index, layer)| layer["ind"].as_u64().map(|id| (id, index)))
-        .collect();
-    let mut restored = vec![false; layers.len()];
+    let Some(layers) = animation.get_mut("layers").and_then(Value::as_array_mut) else {
+        return;
+    };
     for start in 0..layers.len() {
-        if layers[start]["hd"] == true {
-            continue;
-        }
-        let mut index = start;
-        while matches!(layers[index]["tt"].as_u64(), Some(1 | 2)) {
-            // An explicit tp is an ind in this composition. Only an omitted tp uses
-            // the preceding layer.
-            let source = match layers[index].get("tp") {
-                Some(id) => id.as_u64().and_then(|id| indices.get(&id).copied()),
-                None => index.checked_sub(1),
+        // A matte can have a matte too.
+        let mut target = start;
+        while layers[target]["hd"] != true && matches!(layers[target]["tt"].as_u64(), Some(1 | 2)) {
+            // Without a reference in `tp`, the previous layer is the matte.
+            let source = match &layers[target]["tp"] {
+                Value::Null => target.checked_sub(1),
+                index => layers.iter().rposition(|layer| layer["ind"] == *index),
             };
-            let Some(source) = source else { break };
-            if layers[source]["hd"] != true || layers[source]["ty"] != 4 {
+            let Some(source) = source.filter(|&i| layers[i]["hd"] == true && layers[i]["ty"] == 4)
+            else {
                 break;
-            }
-            check_matte_rotations(&layers[source])?;
-            // Velato remembers a td marker across unrelated layers. Only set it if
-            // the very next layer actually requests this matte without an explicit tp.
-            let implicit = layers.get(source + 1).is_some_and(|next| {
-                matches!(next["tt"].as_u64(), Some(1 | 2)) && next.get("tp").is_none()
-            });
+            };
             layers[source]["hd"] = false.into();
-            layers[source]["td"] = u8::from(implicit).into();
-            restored[source] = true;
-            index = source;
+            layers[source]["td"] = 1.into();
+            target = source;
         }
     }
-    Ok(restored)
 }
 
-/// Velato panics on a split group rotation when it converts the newly visible
-/// shapes. Use its untagged enum to distinguish a rotation from a split one,
-/// even if the file contains extra keys.
-fn check_matte_rotations(node: &serde_json::Value) -> Result<(), serde_json::Error> {
-    use serde::{Deserialize, de::Error as _};
-    use velato::schema::helpers::transform::AnyTransformR;
-
-    let group = node["ty"] == "gr";
-    let Some(children) = node[if group { "it" } else { "shapes" }].as_array() else {
-        return Ok(());
-    };
-    for child in children {
-        if child["ty"] == "gr" {
-            check_matte_rotations(child)?;
-        } else if group
-            && child["ty"] == "tr"
-            && child["r"]["x"].is_object()
-            && let Ok(AnyTransformR::SplitRotation { .. }) = AnyTransformR::deserialize(&child["r"])
-        {
-            return Err(serde_json::Error::custom(
-                "split rotation on a hidden track matte group is unsupported",
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Velato preserves layer order. Hide the restored shapes from the normal draw pass
-/// after Velato has resolved the references, including explicit, nonadjacent mattes.
-/// The renderer follows each resolved matte chain recursively. Reject loops before
-/// rendering, visiting each link once even when many layers share a matte.
-fn finish_mattes(
-    layers: &mut [velato::model::Layer],
-    restored: &[bool],
-) -> Result<(), serde_json::Error> {
+/// velato panics on a shape group whose position has separate X and Y values. This joins static
+/// values into one position. Animated ones have no equivalent and give an error, like separate
+/// 3D rotations.
+fn join_group_positions(node: &mut serde_json::Value) -> Result<(), serde_json::Error> {
     use serde::de::Error as _;
+    use serde_json::{Error, Value, json};
 
-    if !restored.is_empty() && restored.len() != layers.len() {
-        return Err(serde_json::Error::custom(
-            "Lottie layer count changed during import",
-        ));
-    }
-    for (layer, &hidden) in layers.iter_mut().zip(restored) {
-        layer.is_mask |= hidden;
-        // Velato retains an explicit tp even with tt=0. Its normal blend would
-        // paint the restored source directly behind a target with masking off.
-        if let Some((mode, source)) = layer.mask_layer
-            && restored[source]
-            && mode.compose == Compose::SrcOver
-        {
-            layer.mask_layer = None;
-        }
-    }
-    if !layers.iter().any(|layer| layer.mask_layer.is_some()) {
-        return Ok(());
-    }
-    let mut visited = vec![None; layers.len()];
-    for start in 0..layers.len() {
-        let mut index = start;
-        while let Some((_, source)) = layers[index].mask_layer {
-            match visited[index].replace(start) {
-                Some(previous) if previous == start => {
-                    return Err(serde_json::Error::custom(
-                        "circular Lottie track matte reference",
-                    ));
-                }
-                Some(_) => break,
-                None => index = source,
+    for key in ["assets", "layers", "shapes", "it"] {
+        let Some(children) = node.get_mut(key).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for child in children {
+            // velato does not read the shapes of a hidden layer.
+            if key == "layers" && child["hd"] == true {
+                continue;
             }
+            if child["ty"] == "tr" && child["r"]["x"].is_object() {
+                return Err(Error::custom(
+                    "separate 3D rotations of a shape group are not supported",
+                ));
+            }
+            let position = &child["p"];
+            if child["ty"] == "tr" && position["x"].is_object() && position["y"].is_object() {
+                let (Some(x), Some(y)) = (position["x"]["k"].as_f64(), position["y"]["k"].as_f64())
+                else {
+                    return Err(Error::custom(
+                        "animated separate X and Y positions of a shape group are not supported, \
+                         export them as one position",
+                    ));
+                };
+                child["p"] = json!({ "a": 0, "k": [x, y] });
+            }
+            join_group_positions(child)?;
         }
     }
     Ok(())

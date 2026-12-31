@@ -1,11 +1,11 @@
 use crate::{Lottie, LottieError, SvgrRasterizer, cpu::CpuSvgrRasterizer, svgr};
 use serde_json::{Value, json};
 
-fn nested_groups(position: Value) -> Result<Lottie, LottieError> {
+fn nested_groups(position: Value, hidden: bool) -> Result<Lottie, LottieError> {
     let animation = json!({
         "fr": 30, "ip": 0, "op": 30, "w": 64, "h": 32,
         "layers": [{
-            "ty": 4, "ind": 1, "ip": 0, "op": 30,
+            "ty": 4, "ind": 1, "ip": 0, "op": 30, "hd": hidden,
             "ks": {
                 "r": {"k": 0},
                 "p": {"s": true, "x": {"a": 1, "k": [
@@ -27,10 +27,8 @@ fn nested_groups(position: Value) -> Result<Lottie, LottieError> {
 
 #[test]
 fn split_group_positions_follow_the_animated_layer() {
-    let animation = nested_groups(json!({
-        "s": true, "x": {"a": 0, "k": -3.5}, "y": {"a": 0, "k": 6}
-    }))
-    .unwrap();
+    let position = json!({"s": true, "x": {"a": 0, "k": -3.5}, "y": {"a": 0, "k": 6}});
+    let animation = nested_groups(position, false).unwrap();
     // The nested translations add to (17, 10). The layer moves horizontally
     // and the inner rotation turns the 8 by 12 rectangle into a 12 by 8 one.
     for (time, left) in [(0.0, 19), (0.5, 27)] {
@@ -54,21 +52,10 @@ fn split_group_positions_follow_the_animated_layer() {
 }
 
 #[test]
-fn unsupported_split_group_positions_return_errors() {
-    let animated = nested_groups(json!({
-        "s": true, "x": {"k": 0}, "y": {"a": 1, "k": [
-            {"t": 0, "s": [6]}, {"t": 15, "s": [12]}
-        ]}
-    }))
-    .unwrap_err();
-    assert!(animated.to_string().contains("animated split"));
-    for position in [
-        json!({"s": true, "x": {"k": 1}}),
-        json!({"s": false, "x": {"k": 1}, "y": {"k": 2}}),
-        json!({"s": true, "x": {"k": 1}, "y": {"k": 2}, "z": {"k": 3}}),
-        json!({"s": true, "x": {"k": 1, "x": "time"}, "y": {"k": 2}}),
-        json!({"s": true, "x": {"k": 1}, "y": {"k": 2, "sid": "slot"}}),
-    ] {
-        assert!(nested_groups(position).is_err());
-    }
+fn animated_split_group_positions_fail_only_in_visible_layers() {
+    let position = json!({"s": true, "x": {"k": 0}, "y": {"a": 1, "k": [
+        {"t": 0, "s": [6]}, {"t": 15, "s": [12]}
+    ]}});
+    assert!(nested_groups(position.clone(), false).is_err());
+    assert!(nested_groups(position, true).is_ok());
 }
