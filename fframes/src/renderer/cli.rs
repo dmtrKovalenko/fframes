@@ -1737,6 +1737,23 @@ fn audio_report_text(
     text
 }
 
+/// Lowest and highest sample of both channels per column. Their average would hide
+/// opposite-polarity audio.
+fn waveform_columns(left: &[f32], right: &[f32], width: usize) -> impl Iterator<Item = (f32, f32)> {
+    let len = left.len();
+    (0..width).map(move |x| {
+        let from = x * len / width;
+        // With fewer samples than columns, a sample fills several columns.
+        let to = ((x + 1) * len / width).max(from + 1).min(len);
+        let (mut lo, mut hi) = (0f32, 0f32);
+        for i in from..to {
+            lo = lo.min(left[i]).min(right[i]);
+            hi = hi.max(left[i]).max(right[i]);
+        }
+        (lo, hi)
+    })
+}
+
 /// Waveform (min/max per column), momentary loudness, scene starts and cue starts.
 fn waveform_image<'a, 'm: 'a, V: Video>(
     left: &[f32],
@@ -1751,18 +1768,9 @@ fn waveform_image<'a, 'm: 'a, V: Video>(
     let (top, wave_h) = (28usize, 300usize);
     let duration = left.len().max(1) as f64 / sample_rate as f64;
     let x_of = |seconds: f64| seconds / duration * width as f64;
-    let per_column = (left.len() / width).max(1);
 
     let mut wave = String::new();
-    for x in 0..width {
-        let from = (x * per_column).min(left.len());
-        let to = ((x + 1) * per_column).min(left.len());
-        let (mut lo, mut hi) = (0f32, 0f32);
-        for i in from..to {
-            let v = f32::midpoint(left[i], right[i]);
-            lo = lo.min(v);
-            hi = hi.max(v);
-        }
+    for (x, (lo, hi)) in waveform_columns(left, right, width).enumerate() {
         let mid = top as f32 + wave_h as f32 / 2.;
         let scale = wave_h as f32 / 2.;
         let _ = write!(
@@ -1851,6 +1859,25 @@ fn waveform_image<'a, 'm: 'a, V: Video>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waveform_keeps_late_peaks_aligned_with_cues() {
+        // Two frames at 30 fps and 44.1 kHz. The 50 ms cue is at 75% of the image.
+        let mut samples = vec![0.; 2940];
+        samples[2205] = 0.5;
+        samples[2939] = -0.75;
+        let peaks: Vec<_> = waveform_columns(&samples, &samples, 1600)
+            .enumerate()
+            .filter(|(_, peak)| *peak != (0., 0.))
+            .collect();
+        assert_eq!(peaks, [(1200, (0., 0.5)), (1599, (-0.75, 0.))]);
+    }
+
+    #[test]
+    fn waveform_shows_both_channels_even_in_short_ranges() {
+        let columns: Vec<_> = waveform_columns(&[0.5, 0.], &[-0.5, 0.75], 4).collect();
+        assert_eq!(columns, [(-0.5, 0.5), (-0.5, 0.5), (0., 0.75), (0., 0.75)]);
+    }
 
     #[test]
     fn file_names_are_safe() {
