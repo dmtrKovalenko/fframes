@@ -245,6 +245,7 @@ fn seconds_are_the_same_frames_everywhere() {
         (8.4, 30, 252),
         (2.1, 60, 126),
         (1.02, 30, 30),
+        (36_000., 60, 2_160_000),
     ] {
         assert_eq!(frames(seconds, fps), expected, "duration of {seconds} s");
         assert_eq!(
@@ -264,12 +265,32 @@ fn seconds_are_the_same_frames_everywhere() {
         );
     }
 
-    let clip = crate::Clip::new("clip.mp4", 19.2..24.7);
-    assert_eq!(clip.frames(30), 165);
-    let crate::Duration::Seconds(clip_seconds) = clip.duration() else {
-        panic!("a clip with an end has a duration in seconds");
-    };
-    assert_eq!(frames(clip_seconds, 30), 165);
+    for (source, fps, expected) in [
+        (19.2..24.7, 30, 165),
+        (0.0..2.0333, 30, 60),
+        (0.0..3_600.133, 30, 108_004),
+        (0.0..36_000.014, 60, 2_160_001),
+    ] {
+        let clip = crate::Clip::new("clip.mp4", source);
+        let crate::Duration::Seconds(clip_seconds) = clip.duration() else {
+            panic!("a clip with an end has a duration in seconds");
+        };
+        assert_eq!(frames(clip_seconds, fps), expected);
+        assert_eq!(clip.frames(fps), expected);
+        assert!(clip.source_seconds(expected - 1, fps).is_some());
+        assert_eq!(clip.source_seconds(expected, fps), None);
+    }
+    assert_eq!(crate::Clip::new("clip.mp4", 1.0..).frames(30), usize::MAX);
+}
+
+#[test]
+fn clock_time_reaches_the_last_frame_of_a_long_video() {
+    let timeline = crate::TimelineIndex::new(60, 2_160_001, None);
+    assert_eq!(timeline.resolve_frame("10:00:00"), Ok(2_160_000));
+    assert_eq!(
+        timeline.resolve_range("10:00:00.."),
+        Ok(2_160_000..2_160_001)
+    );
 }
 
 #[test]

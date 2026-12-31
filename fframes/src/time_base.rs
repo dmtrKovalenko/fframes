@@ -29,19 +29,12 @@ impl TimeBase {
 /// `0.001` of a frame is 16 microseconds at 60 fps, less than one audio sample at 48 kHz.
 const FRAME_SNAP: f64 = 1e-3;
 
-/// The relative error of a time in `f32` seconds after four operations
-/// (`offset + frame.seconds()`).
-///
-/// The absolute error of an `f32` increases with its value. Thus the tolerance in frames
-/// must increase with the time.
-const F32_NOISE: f64 = 4.0 * f32::EPSILON as f64;
-
 /// Returns the frame that shows `seconds` at `fps`, which is also the number of full
 /// frames in `seconds`.
 ///
 /// Frame `i` shows the times from `i / fps` to `(i + 1) / fps`. The function rounds
-/// down, with a tolerance ([`FRAME_SNAP`], [`F32_NOISE`]) for a time that is almost at
-/// the start of the next frame.
+/// down, allowing for [`FRAME_SNAP`] and rounding in `offset + frame.seconds()`.
+/// An exact midpoint belongs to the earlier frame.
 ///
 /// `round` is not applicable: at 30 fps it gives frame 31 for `1.02` seconds, which
 /// frame 30 shows. It also adds a frame to a duration that stops in the second half of
@@ -54,10 +47,22 @@ pub(crate) fn seconds_to_frames(seconds: f64, fps: usize) -> usize {
         return 0;
     }
 
-    let tolerance = FRAME_SNAP.max(frames * F32_NOISE);
-    // The sum is positive, so the cast rounds down like `floor` and stops at
-    // `usize::MAX`.
-    (frames + tolerance) as usize
+    if frames.fract() > 0.5 {
+        let next = frames.ceil();
+        // Each frame / fps division can round down by half an f32 epsilon
+        // relative to its value. Bound their combined error, then round once
+        // to f32 as the addition does. Compare in f64 to keep clock times ordered.
+        let tolerance = (next * 0.5 * f64::from(f32::EPSILON)).min(0.5);
+        let mut earliest = ((next - tolerance) / fps as f64) as f32;
+        // At long durations even rounding the bound can cross the midpoint.
+        if next - f64::from(earliest) * fps as f64 >= 0.5 {
+            earliest = earliest.next_up();
+        }
+        if seconds >= f64::from(earliest) {
+            return next as usize;
+        }
+    }
+    (frames + FRAME_SNAP) as usize
 }
 
 #[cfg(test)]
@@ -97,6 +102,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn long_times_stay_in_their_frame() {
+        for (seconds, fps) in [(14_400., 120), (36_000., 60), (86_400., 60)] {
+            let frame = seconds as usize * fps;
+            for part in [0., 0.25, 0.5, 0.75] {
+                let time = seconds + part / fps as f64;
+                assert_eq!(seconds_to_frames(time, fps), frame, "{time} s at {fps} fps");
+            }
+        }
+    }
+
+    #[test]
+    fn adding_frame_offsets_preserves_the_boundary() {
+        for (offset, frame) in [(120, 15_245), (76_107, 45_890), (2_160_000, 2)] {
+            let seconds = frame_to_second(offset, 60) + frame_to_second(frame, 60);
+            assert_eq!(seconds_to_frames(f64::from(seconds), 60), offset + frame);
+        }
+    }
+
+    #[test]
+    fn clock_times_stay_ordered_across_a_rounded_boundary() {
+        let start = f64::from(frame_to_second(2_160_001, 60));
+        assert_eq!(seconds_to_frames(start.next_down(), 60), 2_160_000);
+        assert_eq!(seconds_to_frames(start, 60), 2_160_001);
+        assert_eq!(seconds_to_frames(start.next_up(), 60), 2_160_001);
+        assert_eq!(seconds_to_frames(86_400.125, 60), 5_184_007);
     }
 
     #[test]
