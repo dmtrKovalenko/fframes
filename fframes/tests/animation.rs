@@ -175,6 +175,38 @@ fn spring_rotation_keeps_its_origin_through_the_crossing_and_hold() {
 }
 
 #[test]
+fn a_delayed_rotation_has_its_pivot_before_it_starts() {
+    let from = Transform::rotate(90.0);
+    let origin = Some((12.0, 12.0));
+    let to = Transform::rotate(Rotate {
+        angle: 180.0,
+        origin,
+    });
+    let held = Transform::rotate(Rotate {
+        angle: 90.0,
+        origin,
+    });
+    let animation = timeline!(at 1.0 => 2.0, animate from => to, Easing::Linear);
+    for index in [0, 29, 30] {
+        let frame = Frame::new(index, index, 30);
+        assert_eq!(frame.animate(&animation), held);
+        assert_eq!(
+            frame.animate_runtime(AnimateRuntimeInput {
+                on_second: 1.0,
+                from,
+                to,
+                animation_runtime: &AnimationRuntime::new(1.0, &Easing::Linear),
+            }),
+            held
+        );
+    }
+
+    let cut = timeline!(at 1.0, duration 0.0, animate from => to, Easing::Linear);
+    assert_eq!(Frame::new(29, 29, 30).animate(&cut), from);
+    assert_eq!(Frame::new(30, 30, 30).animate(&cut), to);
+}
+
+#[test]
 fn a_delayed_spring_starts_at_zero_elapsed_time() {
     let spring = Easing::Spring {
         mass: 1.0,
