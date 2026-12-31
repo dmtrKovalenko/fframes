@@ -107,6 +107,8 @@ fframes::svgr!(
 )
 ```
 
+- Each keyframe can use an end time or a duration. Omit both to use the next
+  keyframe's start or to let a final spring settle naturally.
 - The optimizer recognizes an attribute block whose sole expression is
   `frame.animate(timeline!(...))` (also with `&timeline!(...)`). Use `i32`, `i64`, or `f32` literals or
   imported `Color` / `Transform` constructors for the animated values; the cached timeline
