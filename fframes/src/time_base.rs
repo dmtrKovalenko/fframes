@@ -36,6 +36,10 @@ const FRAME_SNAP: f64 = 1e-3;
 /// must increase with the time.
 const F32_NOISE: f64 = 4.0 * f32::EPSILON as f64;
 
+/// The maximum tolerance. After some hours [`F32_NOISE`] is more than a full frame. A time
+/// in the first half of a frame must stay in that frame.
+const MAX_SNAP: f64 = 0.499;
+
 /// Returns the frame that shows `seconds` at `fps`, which is also the number of full
 /// frames in `seconds`.
 ///
@@ -54,7 +58,7 @@ pub(crate) fn seconds_to_frames(seconds: f64, fps: usize) -> usize {
         return 0;
     }
 
-    let tolerance = FRAME_SNAP.max(frames * F32_NOISE);
+    let tolerance = (frames * F32_NOISE).clamp(FRAME_SNAP, MAX_SNAP);
     // The sum is positive, so the cast rounds down like `floor` and stops at
     // `usize::MAX`.
     (frames + tolerance) as usize
@@ -97,6 +101,14 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_time_after_hours_does_not_skip_a_frame() {
+        assert_eq!(seconds_to_frames(36_000.0, 60), 2_160_000);
+        assert_eq!(seconds_to_frames(86_400.0, 60), 5_184_000);
+        let sum = frame_to_second(2_160_000, 60) + frame_to_second(2, 60);
+        assert_eq!(seconds_to_frames(f64::from(sum), 60), 2_160_002);
     }
 
     #[test]

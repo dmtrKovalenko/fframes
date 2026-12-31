@@ -264,12 +264,14 @@ fn seconds_are_the_same_frames_everywhere() {
         );
     }
 
-    let clip = crate::Clip::new("clip.mp4", 19.2..24.7);
-    assert_eq!(clip.frames(30), 165);
-    let crate::Duration::Seconds(clip_seconds) = clip.duration() else {
-        panic!("a clip with an end has a duration in seconds");
-    };
-    assert_eq!(frames(clip_seconds, 30), 165);
+    for (source, expected) in [(19.2..24.7, 165), (0.0..2.0333, 60)] {
+        let clip = crate::Clip::new("clip.mp4", source);
+        assert_eq!(clip.frames(30), expected);
+        let crate::Duration::Seconds(clip_seconds) = clip.duration() else {
+            panic!("a clip with an end has a duration in seconds");
+        };
+        assert_eq!(frames(clip_seconds, 30), expected);
+    }
 }
 
 #[test]
