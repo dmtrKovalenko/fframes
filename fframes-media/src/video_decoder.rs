@@ -964,10 +964,7 @@ impl FFmpegDecoder {
             let dec = avcodec_find_decoder((*(*stream).codecpar).codec_id);
 
             if dec.is_null() {
-                return Err(FFramesMediaError::LibAVAudioDecodingError((
-                    AVERROR_DECODER_NOT_FOUND,
-                    "Could not find decoder".to_string(),
-                )));
+                return Err(missing_video_decoder(fmt_ctx, stream));
             }
 
             let mut video_dec_ctx = avcodec_alloc_context3(dec);
@@ -978,7 +975,7 @@ impl FFmpegDecoder {
             let ret = avcodec_parameters_to_context(video_dec_ctx, (*stream).codecpar);
             if ret < 0 {
                 avcodec_free_context(&raw mut video_dec_ctx);
-                return Err(FFramesMediaError::LibAVAudioDecodingError((
+                return Err(FFramesMediaError::LibAVVideoDecodingError((
                     ret,
                     "Failed to copy video codec parameters to decoder context".to_string(),
                 )));
@@ -1015,7 +1012,7 @@ impl FFmpegDecoder {
             let ret = avcodec_open2(video_dec_ctx, dec, ptr::null_mut());
             if ret < 0 {
                 avcodec_free_context(&raw mut video_dec_ctx);
-                return Err(FFramesMediaError::LibAVAudioDecodingError((
+                return Err(FFramesMediaError::LibAVVideoDecodingError((
                     ret,
                     "Failed to open video codec".to_string(),
                 )));
@@ -1479,6 +1476,31 @@ impl Drop for FFmpegDecoder {
         }
         self.forget_recent();
     }
+}
+
+/// Names the file, the codec and its container tag. `FFmpeg` knows the names of codecs it
+/// was built without.
+unsafe fn missing_video_decoder(
+    fmt_ctx: *mut AVFormatContext,
+    stream: *mut AVStream,
+) -> FFramesMediaError {
+    let (url, codec, tag) = unsafe {
+        let params = &*(*stream).codecpar;
+        (
+            CStr::from_ptr((*fmt_ctx).url).to_string_lossy(),
+            CStr::from_ptr(avcodec_get_name(params.codec_id)).to_string_lossy(),
+            params.codec_tag.to_le_bytes(),
+        )
+    };
+    let file = Path::new(url.as_ref()).file_name().unwrap_or_default();
+    FFramesMediaError::LibAVVideoDecodingError((
+        AVERROR_DECODER_NOT_FOUND,
+        format!(
+            "This FFmpeg has no decoder for the video of {} (codec {codec}, tag {})",
+            file.to_string_lossy(),
+            tag.escape_ascii()
+        ),
+    ))
 }
 
 fn sample_aspect_ratio(stream: AVRational, codec: AVRational) -> Option<AVRational> {

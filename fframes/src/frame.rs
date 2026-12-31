@@ -519,9 +519,7 @@ impl Frame {
         let offset = self.index - start_from_frame;
         self.worker_local_video_decoders
             .get_synced_frame(video, offset as i64, ctx, input)
-            .map_err(|e| {
-                crate::log::warn!("can not decode a video frame: {e:?}");
-            })
+            .inspect_err(report_video_error)
             .ok()
             .flatten()
     }
@@ -558,12 +556,40 @@ impl Frame {
         let video = ctx.get_video(file_name)?;
         self.worker_local_video_decoders
             .get_frame_at_source(video, seconds, loop_start, key, ctx, editor_fallback_image)
-            .map_err(|e| {
-                crate::log::warn!("can not decode a video frame: {e:?}");
-            })
+            .inspect_err(report_video_error)
             .ok()
             .flatten()
     }
+}
+
+fn report_video_error(error: &crate::error::FFramesError) {
+    // Every frame of the file is missing, so `inspect` shows it too.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let crate::error::FFramesError::MediaError(
+        crate::media::FFramesMediaError::LibAVVideoDecodingError((
+            crate::ffmpeg_sys_fframes::AVERROR_DECODER_NOT_FOUND,
+            message,
+        )),
+    ) = error
+    {
+        crate::diagnostics::report(crate::diagnostics::Diagnostic::RendererWarning {
+            message: message.clone(),
+        });
+    }
+    crate::log::warn!("can not decode a video frame: {error:?}");
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn a_missing_video_decoder_is_a_diagnostic() {
+    use crate::diagnostics::{Diagnostic, collect};
+    let message = "no decoder for clip.mov".to_owned();
+    let error = crate::media::FFramesMediaError::LibAVVideoDecodingError((
+        crate::ffmpeg_sys_fframes::AVERROR_DECODER_NOT_FOUND,
+        message.clone(),
+    ));
+    let ((), diagnostics) = collect(|| report_video_error(&error.into()));
+    assert_eq!(diagnostics, [Diagnostic::RendererWarning { message }]);
 }
 
 #[cfg(test)]
