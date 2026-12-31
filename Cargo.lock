@@ -1429,6 +1429,7 @@ dependencies = [
  "metal",
  "png 0.17.16",
  "pollster",
+ "same-file",
  "skia-safe",
  "svgr",
  "thingbuf",

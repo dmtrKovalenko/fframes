@@ -131,6 +131,7 @@ mod named_range;
 pub mod params;
 mod scenes;
 mod shader;
+mod svg_adjustment;
 mod svgr;
 #[cfg(not(target_arch = "wasm32"))]
 mod svgr_image;
@@ -179,6 +180,7 @@ pub use media_provider::*;
 pub use named_range::*;
 pub use scenes::*;
 pub use shader::*;
+pub use svg_adjustment::*;
 pub use svgr::*;
 #[cfg(not(target_arch = "wasm32"))]
 pub use svgr_image::*;

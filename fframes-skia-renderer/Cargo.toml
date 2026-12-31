@@ -39,6 +39,7 @@ skia-safe = { version = "0.153.3", features = ["svg", "webp"] }
 # `3d`: `tests/wgpu_layers.rs` draws a 3D frame through the shared GPU
 fframes = { workspace = true, features = ["compile-time-svgtree", "3d"] }
 png = "0.17"
+same-file = "1"
 svgr.workspace = true
 low-poly-art-example = { path = "../examples/low-poly-art" }
 
@@ -73,3 +74,7 @@ rustc-args = ["--cfg", "fframes_docsrs"]
 
 [lints]
 workspace = true
+
+[[example]]
+name = "adjustment"
+required-features = ["cli"]
