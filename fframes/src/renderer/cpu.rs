@@ -1,5 +1,5 @@
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -74,6 +74,15 @@ fn parallel_x265<'a>(
         None => params.push(("x265-params", "pools=4")),
     }
     Some(params)
+}
+
+// Only called after a successful export into a fresh, automatically named
+// directory. Never recurse or remove a file outside the writer's list.
+fn remove_segments(directory: &Path, files: &[PathBuf]) -> std::io::Result<()> {
+    for file in files {
+        std::fs::remove_file(file)?;
+    }
+    std::fs::remove_dir(directory)
 }
 
 /// The media and fonts are fixed for a render. Compare each worker's most
@@ -325,7 +334,17 @@ impl FFramesRenderBackend for CpuRenderingBackend {
         let session = Uuid::new_v4();
         let tmp_path = std::env::temp_dir().join(format!("fframes-{session}"));
         let directory = render_options.tmp_files_directory.unwrap_or(&tmp_path);
-        if !directory.exists() {
+        if render_options.tmp_files_directory.is_none() {
+            // Fail on an existing path, even in the unlikely event of a
+            // collision. Only our own private directory may be cleaned up.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new().mode(0o700).create(directory)?;
+            }
+            #[cfg(not(unix))]
+            std::fs::create_dir(directory)?;
+        } else if !directory.exists() {
             std::fs::create_dir(directory)?;
         }
 
@@ -498,7 +517,17 @@ impl FFramesRenderBackend for CpuRenderingBackend {
             .map_err(FFramesRendererError::ConcatChunkError)?;
         }
 
-        logger.success(output, Some(directory));
+        let mut retained = render_options.tmp_files_directory;
+        if retained.is_none()
+            && let Err(err) = remove_segments(directory, &files)
+        {
+            logger.warn(&format!(
+                "could not clean up segments in {}: {err}",
+                directory.display()
+            ));
+            retained = Some(directory);
+        }
+        logger.success(output, retained);
         Ok(())
     }
 
@@ -556,6 +585,22 @@ mod tests {
         for explicit in [("x265-params", "pools=none"), ("threads", "0")] {
             assert!(parallel_x265("libx265", 8, Some(&[explicit])).is_none());
         }
+    }
+
+    #[test]
+    fn cleanup_only_removes_known_segments() {
+        let dir = std::env::temp_dir().join(format!("fframes-cleanup-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let segment = dir.join("0000000000.mp4");
+        let other = dir.join("other");
+        std::fs::write(&segment, b"temporary").unwrap();
+        std::fs::write(&other, b"keep").unwrap();
+        assert!(remove_segments(&dir, std::slice::from_ref(&segment)).is_err());
+        assert!(!segment.exists());
+        assert_eq!(std::fs::read(&other).unwrap(), b"keep");
+        std::fs::remove_file(other).unwrap();
+        remove_segments(&dir, &[]).unwrap();
+        assert!(!dir.exists());
     }
 
     #[cfg(feature = "cli")]
