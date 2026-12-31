@@ -144,6 +144,11 @@ impl crate::SvgrRasterizer for CpuSvgrRasterizer {
 }
 
 impl FFramesRenderBackend for CpuRenderingBackend {
+    #[cfg(feature = "cli")]
+    fn cpu_backend(&self) -> Self {
+        *self
+    }
+
     fn frame_renderer(&self) -> Option<impl FrameRenderer + '_> {
         Some(super::CpuFrameRenderer::new(self.cache_capacity))
     }
@@ -358,5 +363,23 @@ impl FFramesRenderBackend for CpuRenderingBackend {
         )?;
 
         Ok(frame.pixels)
+    }
+}
+
+#[cfg(all(test, feature = "cli"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_cpu_selection_keeps_worker_and_cache_settings() {
+        let backend = CpuRenderingBackend {
+            cache_capacity: 0,
+            concurrency: 3,
+            text_cache_capacity: 7,
+        };
+        let selected = backend.cpu_backend();
+        assert_eq!(selected.cache_capacity, 0);
+        assert_eq!(selected.concurrency, 3);
+        assert_eq!(selected.text_cache_capacity, 7);
     }
 }
