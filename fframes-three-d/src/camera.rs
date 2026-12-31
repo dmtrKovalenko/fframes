@@ -148,10 +148,15 @@ impl Camera {
         (self.target - self.position).normalize_or(Vec3::NEG_Z)
     }
 
-    /// The unit direction to the right of the image.
+    /// The unit direction to the right of the image, after roll.
     pub fn right(&self) -> Vec3 {
+        self.forward().cross(self.up_vector()).normalize()
+    }
+
+    /// The unit up direction of the image, after roll.
+    pub fn up_vector(&self) -> Vec3 {
         let forward = self.forward();
-        forward.cross(self.up).try_normalize().unwrap_or_else(|| {
+        let right = forward.cross(self.up).try_normalize().unwrap_or_else(|| {
             // Even with a parallel up vector, keep a complete orthonormal basis.
             if forward.y.abs() > 0.99 {
                 let right = Vec3::X - forward.x * forward;
@@ -159,13 +164,8 @@ impl Camera {
             } else {
                 forward.cross(Vec3::Y).normalize()
             }
-        })
-    }
-
-    /// The unit up direction of the image, after roll.
-    pub fn up_vector(&self) -> Vec3 {
-        let forward = self.forward();
-        let up = self.right().cross(forward);
+        });
+        let up = right.cross(forward);
         Quat::from_axis_angle(forward, self.roll) * up
     }
 
@@ -223,6 +223,32 @@ impl Camera {
         } else {
             let depth = (self.view_matrix() * world.extend(1.0)).z.abs().max(1e-4);
             world_size / (2.0 * depth * (deg(self.fov) * 0.5).tan()) * height
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moving_right_preserves_screen_height_and_depth() {
+        for camera in [
+            Camera::perspective(40.0).at(1.0, 2.0, 3.0),
+            // Looking straight down exercises the fallback for a parallel up vector.
+            Camera::orthographic(4.0).at(0.0, 5.0, 0.0),
+        ] {
+            for roll in [0.0, 0.7, -1.5, std::f32::consts::PI] {
+                let camera = camera.roll(roll);
+                let right = camera.right();
+                assert!(right.is_normalized());
+                let projected = camera.project(camera.target + right, 160.0, 100.0).unwrap();
+                assert!(
+                    projected.x > 80.0 && (projected.y - 50.0).abs() < 1e-4,
+                    "{projected}"
+                );
+                assert!((projected.z - camera.position.distance(camera.target)).abs() < 1e-5);
+            }
         }
     }
 }
