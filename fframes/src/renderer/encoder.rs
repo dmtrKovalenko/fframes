@@ -54,6 +54,15 @@ pub(crate) unsafe fn write_header(
             av_dict_set(&raw mut opts, key.as_ptr(), value.as_ptr(), 0);
         }
 
+        if needs_mpeg4_colr(&format_name, &*(*encoder.video_stream.st).codecpar) {
+            let key = c"movflags".as_ptr();
+            // libav calls the flag experimental, and an unknown one fails the header.
+            let flag = av_opt_find((*oc).priv_data, c"write_colr".as_ptr(), key, 0, 0);
+            if !flag.is_null() {
+                av_dict_set(&raw mut opts, key, c"+write_colr".as_ptr(), AV_DICT_APPEND);
+            }
+        }
+
         crate::media::libav_log::clear_last_error();
         let status = avformat_write_header(oc, &raw mut opts);
         av_dict_free(&raw mut opts);
@@ -65,6 +74,15 @@ pub(crate) unsafe fn write_header(
         encoder.header_written = true;
         Ok(())
     }
+}
+
+/// MPEG-4 Visual has no matrix in its bitstream, and libav leaves out the `colr` atom unless
+/// primaries and transfer are set too. Segments need it as well: the final file takes its
+/// parameters from the first one.
+fn needs_mpeg4_colr(format: &str, par: &AVCodecParameters) -> bool {
+    matches!(format, "mp4" | "mov")
+        && par.codec_id == AVCodecID::AV_CODEC_ID_MPEG4
+        && par.color_space == AVColorSpace::AVCOL_SPC_SMPTE170M
 }
 
 /// The error of a failed libav call: what the code means and the last error line libav
