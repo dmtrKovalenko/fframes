@@ -219,6 +219,12 @@ fn resolve_timeline_with_tracks<'a, TAudioUnit: AudioTimelineUnit + std::fmt::De
     media_duration: impl Fn(MediaKind, &str) -> Result<f64>,
     track_duration: impl Fn(&str) -> Result<f64>,
 ) -> Result<ResolvedRenderingTimeline<'a, TAudioUnit>> {
+    if time_base.fps == 0 {
+        return Err(crate::error::FFramesError::UserError(
+            "TimeBase.fps must be positive".to_owned(),
+        ));
+    }
+
     let resolved_scenes = scenes
         .0
         .as_deref()
