@@ -612,10 +612,18 @@ impl StudioLayout {
     }
 
     pub fn review_at(&self, review: &Review, point: Point, duration: usize) -> Option<usize> {
-        review.frames().rev().find_map(|(i, frame)| {
+        let mut closest = None;
+        let mut radius = 8.;
+        for (i, frame) in review.frames() {
             let marker = self.review_marker(frame, duration);
-            ((point.x - marker.x).hypot(point.y - marker.y) <= 8.).then_some(i)
-        })
+            let distance = (point.x - marker.x).hypot(point.y - marker.y);
+            // On a tie, prefer the newest comment, whose marker is drawn on top.
+            if distance <= radius {
+                radius = distance;
+                closest = Some(i);
+            }
+        }
+        closest
     }
 
     fn review_marker(&self, frame: usize, duration: usize) -> Point {
@@ -1730,6 +1738,24 @@ mod tests {
         assert_eq!(studio.adjacent_scene(51, false), Some(50));
         assert_eq!(studio.adjacent_scene(50, true), None);
         assert_eq!(studio.adjacent_scene(0, false), None);
+    }
+
+    #[test]
+    fn overlapping_review_targets_pick_the_nearest_marker_then_the_newest() {
+        let timeline = TimelineIndex::new(30, 300, None);
+        // 600 points for 300 frames: the targets of frames 100 and 103 overlap.
+        let layout = StudioLayout::new(674., 480., tracks(0), 16. / 9., None).unwrap();
+        let mut review = Review::new(Instant::now());
+        review.picture = layout.stage;
+        for frame in [100, 103, 100] {
+            review.begin("test", (1920, 1080), frame, &timeline, Point::default());
+            review.commit("Note");
+            review.send(std::io::sink());
+        }
+        let at = |frame| layout.review_at(&review, layout.review_marker(frame, 300), 300);
+        assert_eq!(at(100), Some(2));
+        assert_eq!(at(103), Some(1));
+        assert_eq!(at(110), None);
     }
 
     fn controls_state(hovered: Option<Control>) -> ControlsState {
