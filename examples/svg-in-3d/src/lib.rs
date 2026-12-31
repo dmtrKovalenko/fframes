@@ -5,8 +5,8 @@
 //! logo svgr -> cube (3D) -> UI svgr -> monitor (3D) -> frame svgr
 //! ```
 //!
-//! `ctx.render_svgr` renders each svgr level with the backend of the video. On the Skia
-//! Vulkan backend with the `wgpu` feature, no level leaves the GPU.
+//! `ctx.render_svgr` renders each svgr level with the backend of the video.
+//! With Skia's `metal-wgpu` or `wgpu` feature, all levels stay on the shared GPU.
 
 // Colors are hex numbers, as in three.js: `0xff4a00`.
 #![allow(clippy::unreadable_literal)]
