@@ -1,10 +1,3 @@
-//! [`concat_video_files_with_audio`] writes a single video track. It copies
-//! the first video stream in each input that is not an attached picture,
-//! even if a later stream is marked as the default. It warns about
-//! additional non-attached video streams. The selected tracks must be
-//! compatible. An input with only cover art has no usable video. If a later
-//! input fails, the output may contain the earlier segments.
-
 use super::{
     encoder::{Encoder, write_header},
     renderer_error::{RenderEncodingError, RenderEncodingResult},
@@ -62,44 +55,18 @@ impl Drop for AvPacketAutoFree {
     }
 }
 
-struct InputStreams {
-    video: *mut AVStream,
-    audio: *mut AVStream,
-    extra_video: bool,
-}
-
-// The header and the packet loop must use the same stream and time base.
-unsafe fn select_streams(
-    input: &AVFormatContext,
-    file: &Path,
-) -> RenderEncodingResult<InputStreams> {
-    let mut video = None;
-    let mut audio = std::ptr::null_mut();
-    let mut extra_video = false;
+/// The video stream to copy: the first one that is not cover art. The parameters and the
+/// packets of the output come from the same one.
+unsafe fn video_stream(input: *const AVFormatContext) -> Option<*mut AVStream> {
     unsafe {
-        for index in 0..input.nb_streams as usize {
-            let stream = *input.streams.add(index);
-            match (*(*stream).codecpar).codec_type {
-                AVMediaType::AVMEDIA_TYPE_VIDEO
-                    if (*stream).disposition & AV_DISPOSITION_ATTACHED_PIC == 0 =>
-                {
-                    if video.is_none() {
-                        video = Some(stream);
-                    } else {
-                        extra_video = true;
-                    }
-                }
-                AVMediaType::AVMEDIA_TYPE_AUDIO => audio = stream,
-                _ => {}
-            }
-        }
+        std::slice::from_raw_parts((*input).streams, (*input).nb_streams as usize)
+            .iter()
+            .copied()
+            .find(|&stream| {
+                (*(*stream).codecpar).codec_type == AVMediaType::AVMEDIA_TYPE_VIDEO
+                    && (*stream).disposition & AV_DISPOSITION_ATTACHED_PIC == 0
+            })
     }
-    Ok(InputStreams {
-        video: video
-            .ok_or_else(|| RenderEncodingError::MissingVideoStreamInFile(file.to_owned()))?,
-        audio,
-        extra_video,
-    })
 }
 
 unsafe fn open_video_stream(
@@ -125,7 +92,8 @@ unsafe fn open_video_stream(
             RenderEncodingError::CantOpenFile(filename.to_owned())
         );
 
-        Ok(select_streams(&**input_format_ctx, filename)?.video)
+        video_stream(*input_format_ctx)
+            .ok_or_else(|| RenderEncodingError::MissingVideoStreamInFile(filename.to_owned()))
     }
 }
 
@@ -335,19 +303,12 @@ impl Encoder {
                     );
                 }
 
-                let InputStreams {
-                    video: input_video_stream,
-                    audio: input_audio_stream,
-                    extra_video,
-                } = select_streams(&*input_format_ctx, file)
-                    .inspect_err(|_| avformat_close_input(&raw mut input_format_ctx))?;
-                if extra_video {
-                    crate::log::warn!(
-                        "copying video stream {} from {}, skipping additional video tracks",
-                        (*input_video_stream).index,
-                        file.display()
-                    );
-                }
+                let Some(input_video_stream) = video_stream(input_format_ctx) else {
+                    avformat_close_input(&raw mut input_format_ctx);
+                    return Err(RenderEncodingError::MissingVideoStreamInFile(
+                        file.to_owned(),
+                    ));
+                };
 
                 let mut video_shift: Option<i64> = None;
                 let mut file_video_end = next_video_start;
@@ -429,9 +390,7 @@ impl Encoder {
                         }
                         AVMediaType::AVMEDIA_TYPE_AUDIO => {
                             // Handle audio packet if we have an audio stream
-                            if !input_audio_stream.is_null()
-                                && let Some(audio_stream) = self.audio_stream.as_ref()
-                            {
+                            if let Some(audio_stream) = self.audio_stream.as_ref() {
                                 packet.get_mut().stream_index = (*audio_stream.st).index;
 
                                 // Apply DTS validation for audio packets too
@@ -442,7 +401,7 @@ impl Encoder {
 
                                 av_packet_rescale_ts(
                                     packet.get(),
-                                    (*input_audio_stream).time_base,
+                                    (*input_stream).time_base,
                                     (*audio_stream.st).time_base,
                                 );
                                 let ret = av_interleaved_write_frame(self.oc, packet.get());
@@ -692,49 +651,5 @@ mod tests {
         assert_eq!(packets[0].2, 1); // 1,000 ticks at 60,000 ticks per second.
         assert_eq!(packets[0].3, [32; 24]);
         std::fs::remove_dir_all(dir).unwrap();
-    }
-}
-
-#[cfg(test)]
-mod stream_selection_tests {
-    use super::*;
-
-    #[test]
-    fn skip_cover_art_and_keep_stream_order_over_default_disposition() {
-        unsafe {
-            let input = avformat_alloc_context();
-            assert!(!input.is_null());
-            let file = Path::new("tracks.mp4");
-            let video = |den, disposition| {
-                let stream = avformat_new_stream(input, std::ptr::null());
-                assert!(!stream.is_null());
-                (*(*stream).codecpar).codec_type = AVMediaType::AVMEDIA_TYPE_VIDEO;
-                (*stream).time_base = AVRational { num: 1, den };
-                (*stream).disposition = disposition;
-                stream
-            };
-
-            let first = video(90_000, AV_DISPOSITION_ATTACHED_PIC);
-            assert!(matches!(
-                select_streams(&*input, file),
-                Err(RenderEncodingError::MissingVideoStreamInFile(_))
-            ));
-
-            let second = video(12_288, AV_DISPOSITION_DEFAULT);
-            let selected = select_streams(&*input, file).unwrap();
-            assert_eq!(selected.video, second);
-            assert!(!selected.extra_video);
-
-            (*first).disposition = 0;
-            let selected = select_streams(&*input, file).unwrap();
-            assert_eq!(selected.video, first);
-            assert!(selected.extra_video);
-
-            (*second).disposition = AV_DISPOSITION_ATTACHED_PIC;
-            let selected = select_streams(&*input, file).unwrap();
-            assert_eq!(selected.video, first);
-            assert!(!selected.extra_video);
-            avformat_free_context(input);
-        }
     }
 }

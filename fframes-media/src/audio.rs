@@ -32,10 +32,21 @@ impl PreloadedAudioData<'_> {
         self.samples.get(range)
     }
 
-    pub fn get_frame_data(&self, length: usize, frame: usize, fps: i64) -> Option<&[f32]> {
-        let start_index = frame * self.sample_rate as usize / fps as usize;
+    /// Index of the first sample of `frame`.
+    fn frame_start(&self, frame: usize, fps: i64) -> usize {
+        // The product can exceed 32 bits for ordinary videos on wasm32.
+        (frame as u64 * u64::from(self.sample_rate) / fps as u64) as usize
+    }
 
-        self.samples.get(start_index..start_index + length)
+    /// Samples of the left (or only) channel from the start of `frame` to the end of the
+    /// file, `None` past the end.
+    pub fn samples_from_frame(&self, frame: usize, fps: i64) -> Option<&[f32]> {
+        self.samples.get(self.frame_start(frame, fps)..)
+    }
+
+    /// Exactly `length` samples from the start of `frame`, `None` if the file ends before.
+    pub fn get_frame_data(&self, length: usize, frame: usize, fps: i64) -> Option<&[f32]> {
+        self.samples_from_frame(frame, fps)?.get(..length)
     }
 
     /// Like `get_frame_data` but averages both channels of stereo files.
@@ -45,7 +56,7 @@ impl PreloadedAudioData<'_> {
         frame: usize,
         fps: i64,
     ) -> Option<Cow<'_, [f32]>> {
-        let start_index = frame * self.sample_rate as usize / fps as usize;
+        let start_index = self.frame_start(frame, fps);
         let range = start_index..start_index + length;
         let left = self.samples.get(range.clone())?;
         match self.right.as_deref() {
