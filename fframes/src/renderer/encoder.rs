@@ -202,6 +202,8 @@ pub struct EncoderOptions<'a> {
     ///
     /// Intermediate segments encode in parallel and default to one codec thread each.
     /// Override this with `("threads", "N")`, or `("threads", "0")` for automatic sizing.
+    /// libvpx-vp9 segments share the threads of the machine when there are fewer segments
+    /// than threads. The encoded video is the same with any number of threads.
     /// On the CPU backend, eight or more concurrent libx265 encoders also default
     /// to four row workers per encoder. An explicit `threads` or `x265-params`
     /// setting for the pool takes precedence.
@@ -425,6 +427,7 @@ impl Encoder {
                 filename,
                 render_options,
                 &EncoderInput::for_options(&render_options.video_encoder_options),
+                1,
                 logger,
             )
         }
@@ -450,17 +453,20 @@ impl Encoder {
                 filename,
                 render_options,
                 input,
+                1,
                 logger,
             )
         }
     }
 
-    unsafe fn open(
+    /// Like [`Self::new_with_input`], an intermediate chunk is encoded with `segment_threads`.
+    pub(super) unsafe fn open(
         output: EncoderOutput,
         (width, height, fps): (i32, i32, stream::EncoderRate),
         filename: &Path,
         render_options: &RenderOptions,
         input: &EncoderInput,
+        segment_threads: i32,
         logger: &Arc<dyn FFramesLogger>,
     ) -> RenderEncodingResult<Self> {
         crate::media::libav_log::install();
@@ -491,7 +497,10 @@ impl Encoder {
                 input,
                 // Segments already encode in parallel. Letting each encoder auto-size
                 // its own thread pool multiplies both threads and buffered frames.
-                i32::from(matches!(output, EncoderOutput::IntermediateChunk)),
+                match output {
+                    EncoderOutput::IntermediateChunk => segment_threads,
+                    EncoderOutput::Final { .. } => 0,
+                },
             )
             .inspect_err(|_| avformat_free_context(oc))?;
             if logger.should_dump_format_info() || av_log_get_level() >= AV_LOG_INFO {
