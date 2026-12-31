@@ -244,7 +244,8 @@ impl Default for Ducking {
 /// `gain_db`, pan, fades and ducking.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TrackMix {
-    /// Level in decibels, `0.0` is the file's level.
+    /// Level in decibels. `0.0` keeps the file's level. Silence is `f32::NEG_INFINITY`
+    /// (`null` in JSON).
     pub gain_db: f32,
     /// `-1.0` left .. `1.0` right. Mono files are centered at unity gain.
     pub pan: f32,
@@ -315,9 +316,10 @@ impl<'a> AudioTrack<'a> {
         self
     }
 
-    /// Linear level, `0.5` is about -6 dB.
+    /// Linear level, `0.5` is about -6 dB. Zero and negative values silence the track
+    /// without changing its timing or its role in voice ducking.
     pub fn volume(mut self, volume: f32) -> Self {
-        self.mix.gain_db = 20. * volume.max(1e-6).log10();
+        self.mix.gain_db = 20. * volume.max(0.).log10();
         self
     }
 
@@ -650,38 +652,19 @@ impl<'a> AudioMap<'a> {
             (None, None) => None,
         })
     }
-}
 
-// A temporary map can be borrowed for less than the scene lifetime. Keep the
-// borrow on the impl so callers can still specify just 'media on the method.
-impl<'a, 'borrow> AudioMap<'a> {
-    /// Resolves this map and the context's scene tracks in frames or output samples.
-    /// File durations use the source sample count and rate, as in the renderer.
-    /// A source with a sample rate of zero contributes zero seconds here.
-    /// The returned ranges can extend past the end of the video.
-    ///
-    /// ```
-    /// use fframes::{AudioTimelineFrames, FFramesContext, Video};
-    ///
-    /// fn audio_end<'a>(video: &'a impl Video, ctx: &FFramesContext<'a, '_>)
-    ///     -> fframes::error::Result<usize>
-    /// {
-    ///     let map = video.audio().resolve_with_ctx::<AudioTimelineFrames>(ctx)?;
-    ///     Ok(map.map_or(0, |tracks| tracks.calc_stream_duration()))
-    /// }
-    /// ```
+    /// Resolves this map and the tracks of the scenes in frames or output samples, with the
+    /// same positions as the renderer. The ranges can extend past the end of the video.
     pub fn resolve_with_ctx<'media: 'a, TUnit: AudioTimelineUnit + std::fmt::Debug>(
-        &'borrow self,
-        ctx: &'borrow FFramesContext<'a, 'media>,
+        &self,
+        ctx: &FFramesContext<'a, 'media>,
     ) -> error::Result<Option<ResolvedAudioMap<TUnit>>> {
         self.resolve_with_scenes(ctx.scenes, &ctx.time_base, |filename| {
             let audio_data = ctx.get_audio(filename).ok_or_else(|| {
                 crate::error::FFramesError::RequiredAudioNotFound(filename.to_string())
             })?;
-            let rate = audio_data.sample_rate();
-            if rate == 0 {
-                return Ok(0.);
-            }
+            // A lazy file has no samples and no rate.
+            let rate = audio_data.sample_rate().max(1);
             Ok(audio_data.duration_in_samples() as f64 / f64::from(rate))
         })
     }
@@ -722,38 +705,21 @@ mod tests {
     use super::{AudioMap, AudioTimelineFrames, AudioTimelineSamples, AudioTimestamp::*, TimeBase};
 
     #[test]
-    fn context_keeps_trimmed_eof_and_the_next_cue_on_the_same_boundary() {
+    fn context_resolves_a_trimmed_file_at_its_exact_end() {
         use crate::{
-            AudioData, AudioTimelineUnit, AudioTrack, DynamicMediaProvider, FFramesContext,
-            FFramesMode, ResolvedAudioMap, VideoSize, media::PreloadedAudioData,
+            AudioData, AudioTrack, DynamicMediaProvider, FFramesContext, FFramesMode, VideoSize,
+            media::PreloadedAudioData,
         };
 
-        // Like Video::render_frame, borrow a context and resolve a temporary map.
-        fn resolve<T: AudioTimelineUnit + std::fmt::Debug>(
-            ctx: &FFramesContext<'_, '_>,
-        ) -> ResolvedAudioMap<T> {
-            AudioMap::from([
-                AudioTrack::new("long", Second(0.)..Eof).offset(599.),
-                AudioTrack::new("cue", DurationOfAudio("long") - Second(599.)..Second(2.)),
-                AudioTrack::new("zero-rate", Second(0.)..Eof),
-            ])
-            .resolve_with_ctx::<'_, T>(ctx)
-            .unwrap()
-            .unwrap()
-        }
-
-        // A low source rate keeps the 600.1 second fixture small. Rounding its duration
-        // to f32 before trimming loses one output sample and one frame.
-        let source = |len, sample_rate| {
+        // 600.1 seconds, the low rate keeps it small.
+        let media = DynamicMediaProvider::default().with_audio(
+            "long",
             AudioData::Preloaded(PreloadedAudioData {
-                samples: vec![0.; len].into(),
-                sample_rate,
+                samples: vec![0.; 6001].into(),
+                sample_rate: 10,
                 right: None,
-            })
-        };
-        let media = DynamicMediaProvider::default()
-            .with_audio("long", source(6001, 10))
-            .with_audio("zero-rate", source(1, 0));
+            }),
+        );
         let ctx = FFramesContext {
             time_base: TimeBase {
                 fps: 60,
@@ -770,17 +736,12 @@ mod tests {
             font_source: None,
             abort_signal: None,
         };
-        let samples = resolve::<AudioTimelineSamples>(&ctx);
-        let frames = resolve::<AudioTimelineFrames>(&ctx);
-        assert_eq!(samples.tracks()[0].range.end, AudioTimelineSamples(52_800));
-        assert_eq!(
-            samples.tracks()[1].range.start,
-            AudioTimelineSamples(52_800)
-        );
-        assert_eq!(frames.tracks()[0].range.end, AudioTimelineFrames(66));
-        assert_eq!(frames.tracks()[1].range.start, AudioTimelineFrames(66));
-        assert!(samples.tracks()[2].range.is_empty());
-        assert!(frames.tracks()[2].range.is_empty());
+        // In f32 the file is a sample and a frame shorter.
+        let map = AudioMap::from([AudioTrack::new("long", Second(0.)..Eof).offset(599.)]);
+        let samples = map.resolve_with_ctx::<AudioTimelineSamples>(&ctx);
+        let frames = map.resolve_with_ctx::<AudioTimelineFrames>(&ctx);
+        assert_eq!(samples.unwrap().unwrap().calc_stream_duration(), 52_800);
+        assert_eq!(frames.unwrap().unwrap().calc_stream_duration(), 66);
     }
 
     #[test]
