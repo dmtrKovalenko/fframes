@@ -251,6 +251,47 @@ fn missing_fonts_can_recover_and_bad_layout_is_reported() {
     );
 }
 
+#[test]
+fn overflow_only_affects_the_active_cue() {
+    use crate::diagnostics::{Diagnostic, collect};
+
+    let track = CaptionTrack::new([
+        CaptionCue::text(0.0, 4.0, "Fits"),
+        CaptionCue::text(1.0, 2.0, "Overwide"),
+        CaptionCue::text(2.0, 3.0, "Two\nlines"),
+        CaptionCue::text(3.0, 4.0, "Also"),
+    ])
+    .unwrap();
+    let captions = Captions::new(track, CaptionRect::new(0.0, 0.0, 60.0, 20.0)).font("Test", 10);
+    let fonts = Fonts::default();
+    let ctx = context(Some(&fonts), None);
+    let mut frame = Frame::new(0, 0, 10);
+    for (time, phrase, size) in [(1.5, "Overwide", "80.0 px"), (2.5, "Two lines", "25.0 px")] {
+        let (svg, findings) = collect(|| captions.render_at(time, &mut frame, &ctx));
+        assert!(format!("{svg:?}").contains("Fits"));
+        let [Diagnostic::CaptionError { message }] = findings.as_slice() else {
+            panic!("expected one caption error, got {findings:?}");
+        };
+        assert!(
+            message.contains(phrase) && message.contains(size),
+            "{message}"
+        );
+        assert!(captions.try_render_at(time, &mut frame, &ctx).is_err());
+    }
+
+    // Both cues fit individually, but cannot stack.
+    let overlap = captions
+        .words_at(3.5, &mut frame, &ctx)
+        .unwrap_err()
+        .to_string();
+    assert!(overlap.contains("Fits") && overlap.contains("Also"));
+    // Seeking back reuses the layout, including cached failures.
+    let (svg, findings) = collect(|| captions.render_at(0.5, &mut frame, &ctx));
+    assert!(format!("{svg:?}").contains("Fits") && findings.is_empty());
+    assert!(captions.try_render_at(0.5, &mut frame, &ctx).is_ok());
+    assert_eq!(fonts.0.load(Ordering::Relaxed), 1);
+}
+
 crate::include_media_dir!(struct Embedded, "fframes/src/captions/fixtures");
 
 #[test]
