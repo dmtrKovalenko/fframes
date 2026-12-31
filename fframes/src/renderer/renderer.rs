@@ -158,20 +158,29 @@ impl<'a, 'media: 'a> FFramesRendererRuntime<'a> {
         })
     }
 
+    /// Resolve CLI times and scene names without loading fonts and images.
+    /// The renderer or player loads those once it starts.
     #[cfg(feature = "cli")]
-    pub(super) fn resolve_video_timeline<TVideo: Video>(
-        time_base: TimeBase,
+    pub(super) fn timeline_index<TVideo: Video>(
         video: &'a TVideo,
-        scenes: &Scenes<'a>,
-        media: Option<&'media dyn MediaProvider<'media>>,
-    ) -> FFramesRendererResult<ResolvedRenderingTimeline<'a, AudioTimelineSamples>> {
-        Self::resolve_audio_timeline(
-            time_base,
+        options: &RenderOptions<'a, 'media>,
+        fps: usize,
+    ) -> FFramesRendererResult<crate::TimelineIndex> {
+        let timeline = Self::resolve_audio_timeline(
+            TimeBase {
+                fps,
+                sample_rate: options.audio_encoder_options.sample_rate,
+            },
             video,
-            &ScenesWithAudio::new(scenes),
+            &ScenesWithAudio::new(&video.define_scenes()),
             &video.audio(),
-            media,
-        )
+            options.media,
+        )?;
+        Ok(crate::TimelineIndex::new(
+            fps,
+            timeline.duration_in_frames,
+            timeline.scenes.as_ref(),
+        ))
     }
 
     fn resolve_audio_timeline<TVideo: Video>(

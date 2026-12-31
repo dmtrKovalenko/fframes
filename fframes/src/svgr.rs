@@ -21,9 +21,18 @@ impl<'a> Svgr<'a> {
         }
     }
 
-    #[cfg(all(feature = "compile-time-svgtree", not(target_arch = "wasm32")))]
     pub fn into_svg_tree(
         self,
+        opt: &usvgr::Options,
+        cache: &mut usvgr::Cache,
+        fontdb: &usvgr::fontdb::Database,
+    ) -> Result<usvgr::Tree> {
+        self.to_svg_tree(opt, cache, fontdb)
+    }
+
+    #[cfg(all(feature = "compile-time-svgtree", not(target_arch = "wasm32")))]
+    pub(crate) fn to_svg_tree(
+        &self,
         opt: &usvgr::Options,
         cache: &mut usvgr::Cache,
         fontdb: &usvgr::fontdb::Database,
@@ -33,8 +42,8 @@ impl<'a> Svgr<'a> {
     }
 
     #[cfg(any(not(feature = "compile-time-svgtree"), target_arch = "wasm32"))]
-    pub fn into_svg_tree(
-        self,
+    pub(crate) fn to_svg_tree(
+        &self,
         opt: &usvgr::Options,
         _cache: &mut usvgr::Cache,
         fontdb: &usvgr::fontdb::Database,

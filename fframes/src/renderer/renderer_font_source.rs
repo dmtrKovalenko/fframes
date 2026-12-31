@@ -303,7 +303,10 @@ mod tests {
     fn font_file_data_gives_the_bytes_of_the_file() {
         let data = font_file_data(Path::new(DM_SANS_PATH)).expect("DM Sans test font exists");
         let read = std::fs::read(DM_SANS_PATH).expect("DM Sans test font exists");
-        assert!(data.as_ref().as_ref() == read.as_slice());
+        assert!(
+            data.as_ref().as_ref() == read.as_slice(),
+            "font bytes differ"
+        );
 
         // An empty file cannot be mapped. It is still not an error to open one.
         let empty = std::env::temp_dir().join(format!("fframes-empty-{}.ttf", std::process::id()));
