@@ -626,6 +626,48 @@ fn fe_drop_shadow_renders() {
 }
 
 #[test]
+fn colored_shadows_preserve_srgb_and_opacity() {
+    let tree = parse(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+            <filter id="shadow" filterUnits="userSpaceOnUse" x="0" y="0" width="200" height="200">
+                <feDropShadow dx="80" dy="0" stdDeviation="0.01" flood-color="#4080c0"
+                              flood-opacity="0.5"/>
+            </filter>
+            <rect x="10" y="10" width="60" height="60" fill="red" filter="url(#shadow)"/>
+        </svg>"##,
+    );
+    let pixels = render_direct(&tree);
+    // #4080c0 at half opacity over white
+    assert_px_near(&pixels, 120, 40, [160, 192, 224, 255], 3, "shadow");
+}
+
+#[test]
+fn colored_lights_use_the_primitive_working_space() {
+    // A flat surface facing the light: diffuseConstant halves each linear channel, and
+    // the alpha of a specular light is its brightest channel.
+    for (primitive, expected) in [
+        (
+            r#"feDiffuseLighting diffuseConstant="0.5""#,
+            [46, 93, 140, 255],
+        ),
+        ("feSpecularLighting", [167, 211, 255, 255]),
+    ] {
+        let tag = primitive.split(' ').next().unwrap();
+        let tree = parse(&format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+                <filter id="light">
+                    <{primitive} lighting-color="#4080c0">
+                        <feDistantLight azimuth="0" elevation="90"/>
+                    </{tag}>
+                </filter>
+                <rect x="10" y="10" width="60" height="60" filter="url(#light)"/>
+            </svg>"##
+        ));
+        assert_px_near(&render_direct(&tree), 40, 40, expected, 2, tag);
+    }
+}
+
+#[test]
 fn fe_tile_repeats_input_subregion() {
     let tree = parse(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">
