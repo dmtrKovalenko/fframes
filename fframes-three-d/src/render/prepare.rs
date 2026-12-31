@@ -324,26 +324,17 @@ pub(crate) fn deformed(mesh: &Mesh, m: &Mat4, worlds: &[Mat4]) -> Option<(Vec<Ve
     Some((pos, nrm))
 }
 
-fn skinned_normal(linear: Mat3, normal: Vec3) -> Vec3 {
-    // Nearly cancelling joints can lose both the cofactor direction and
-    // the determinant sign in f32. Widen before forming the cross products.
-    let linear = linear.as_dmat3();
-    let normal = normal.as_dvec3();
-    // The cofactor matrix is det(M) * inverse(transpose(M)). It also
-    // preserves the normal when one axis collapses but the surface has area.
-    let (x, y, z) = (linear.x_axis, linear.y_axis, linear.z_axis);
+/// Applies the inverse transpose of a blended joint matrix to a normal. The cofactor matrix
+/// is the inverse transpose times the determinant and exists for a flattened axis too.
+/// Blended joints can nearly cancel out, so the products need `f64`.
+fn skinned_normal(joint: Mat3, normal: Vec3) -> Vec3 {
+    let (joint, normal) = (joint.as_dmat3(), normal.as_dvec3());
+    let (x, y, z) = (joint.x_axis, joint.y_axis, joint.z_axis);
     let cofactors = DMat3::from_cols(y.cross(z), z.cross(x), x.cross(y));
-    let mut transformed = cofactors * normal;
-    // Products of two f32 inputs are exact in f64. Allow for the cross
-    // subtraction, multiply and two sums so an exactly flat blend cannot
-    // flip on a rounding residual. The bound follows the dot product terms.
-    let roundoff = 4.0 * f64::EPSILON * x.abs().dot(cofactors.x_axis.abs());
-    if x.dot(cofactors.x_axis) < -roundoff {
-        transformed = -transformed;
-    }
-    transformed
+    let sign = if joint.determinant() < 0.0 { -1.0 } else { 1.0 };
+    (cofactors * normal * sign)
         .try_normalize()
-        .unwrap_or_else(|| (linear * normal).normalize_or(DVec3::Y))
+        .unwrap_or_else(|| (joint * normal).normalize_or(DVec3::Y))
         .as_vec3()
 }
 
