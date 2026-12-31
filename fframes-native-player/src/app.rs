@@ -416,8 +416,11 @@ impl<'s> App<'s> {
             return;
         }
 
-        let copy_shortcut = (self.modifiers.control_key() || self.modifiers.super_key())
-            && matches!(event.logical_key.as_ref(), Key::Character("c" | "C"));
+        let copy_shortcut = self.review.copy_shortcut(
+            event.logical_key.as_ref(),
+            event.physical_key,
+            self.modifiers,
+        );
         if self.review.is_open() || copy_shortcut {
             if !self.review.editing() && event.logical_key == Key::Named(NamedKey::Space) {
                 self.review_action(Action::Close);
@@ -1022,6 +1025,15 @@ impl ApplicationHandler<FrameReady> for App<'_> {
                 }
             }
             WindowEvent::ModifiersChanged(mods) => self.modifiers = mods.state(),
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } if self.review.held_copy(
+                event.physical_key,
+                event.state,
+                is_synthetic && matches!(event.logical_key.as_ref(), Key::Character("C" | "c")),
+            ) => {}
             WindowEvent::Ime(event) if self.review.editing() => {
                 match event {
                     Ime::Preedit(text, _) => self.review.preedit(text),

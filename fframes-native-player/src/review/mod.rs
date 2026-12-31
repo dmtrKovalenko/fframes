@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use fframes::TimelineIndex;
 use fframes_skia_renderer::skia_safe::{Contains, Point, Rect};
 use serde::Serialize;
-use winit::event::MouseButton;
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::event::{ElementState, MouseButton};
+use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::CursorIcon;
 
 use crate::motion::{Easing, Tween};
@@ -157,6 +157,7 @@ pub(crate) struct Review {
     panel: Rect,
     pointer: Option<Point>,
     clipboard: Option<arboard::Clipboard>,
+    copy_key: Option<PhysicalKey>,
     feedback: Option<(Feedback, Instant)>,
     reveal: Instant,
     backdrop: Tween,
@@ -178,6 +179,7 @@ impl Review {
             panel: Rect::default(),
             pointer: None,
             clipboard: None,
+            copy_key: None,
             feedback: None,
             reveal: now,
             backdrop: Tween::at(0., now),
@@ -427,6 +429,38 @@ impl Review {
         }
     }
 
+    // Capture even an empty Copy all. Releasing Shift or Ctrl before C must
+    // never turn a repeat into a draft copy or a typed character.
+    pub fn copy_shortcut(
+        &mut self,
+        key: Key<&str>,
+        physical: PhysicalKey,
+        mods: ModifiersState,
+    ) -> bool {
+        if self.editor.preedit.is_empty()
+            && (mods.control_key() || mods.super_key())
+            && matches!(key, Key::Character("c" | "C"))
+        {
+            self.copy_key = Some(physical);
+            return true;
+        }
+        false
+    }
+
+    // A synthetic C press on focus gain also belongs to an earlier gesture.
+    pub fn held_copy(
+        &mut self,
+        physical: PhysicalKey,
+        state: ElementState,
+        inherited_c: bool,
+    ) -> bool {
+        if self.copy_key != Some(physical) && !inherited_c {
+            return false;
+        }
+        self.copy_key = state.is_pressed().then_some(physical);
+        true
+    }
+
     pub fn key(
         &mut self,
         key: Key<&str>,
@@ -575,6 +609,7 @@ impl Review {
     }
 
     pub fn focus_lost(&mut self) -> Option<Action> {
+        self.copy_key = None;
         self.gesture = None;
         self.dismiss_empty()
     }
@@ -777,18 +812,58 @@ mod tests {
 
     #[test]
     fn copy_all_before_first_submission_leaves_selected_draft_private() {
+        use winit::event::ElementState::{Pressed, Released};
+        use winit::keyboard::KeyCode;
+
         let mut review = draft();
         review.commit("unsent");
         review.key(Key::Character("a"), None, ModifiersState::SUPER);
-        for command in [ModifiersState::CONTROL, ModifiersState::SUPER] {
-            assert_eq!(
-                review.key(Key::Character("C"), None, command | ModifiersState::SHIFT),
-                None
-            );
+        // Logical C can come from a different physical key on another layout.
+        let c = KeyCode::KeyJ.into();
+        for (command, modifier) in [
+            (ModifiersState::CONTROL, KeyCode::ControlLeft),
+            (ModifiersState::SUPER, KeyCode::SuperLeft),
+        ] {
+            let mods = command | ModifiersState::SHIFT;
+            assert!(!review.held_copy(c, Pressed, false));
+            assert!(review.copy_shortcut(Key::Character("C"), c, mods));
+            assert_eq!(review.key(Key::Character("C"), None, mods), None);
+            for key in [KeyCode::ShiftLeft, modifier] {
+                assert!(!review.held_copy(key.into(), Released, false));
+                assert!(review.held_copy(c, Pressed, false));
+            }
+            assert!(review.held_copy(c, Released, false));
             assert_eq!(review.editor.selection(), 0..6);
             assert!(review.clipboard.is_none());
             assert!(review.feedback.is_none());
         }
+    }
+
+    #[test]
+    fn copy_releases_on_focus_loss_and_plain_c_still_repeats() {
+        use winit::event::ElementState::{Pressed, Released};
+
+        let mut review = draft();
+        review.commit("text");
+        let c = winit::keyboard::KeyCode::KeyC.into();
+        let key = Key::Character("c");
+        assert!(review.copy_shortcut(key.clone(), c, ModifiersState::CONTROL));
+        assert!(review.held_copy(c, Pressed, false));
+        assert_eq!(review.focus_lost(), None);
+        assert!(!review.held_copy(c, Pressed, false));
+        assert!(review.held_copy(c, Pressed, true));
+        assert!(review.held_copy(c, Pressed, false));
+        assert!(review.held_copy(c, Released, false));
+
+        review.preedit("あ".into());
+        assert!(!review.copy_shortcut(key.clone(), c, ModifiersState::SUPER));
+        review.commit("あ");
+        for _ in 0..2 {
+            assert!(!review.held_copy(c, Pressed, false));
+            assert!(!review.copy_shortcut(key.clone(), c, ModifiersState::empty()));
+            review.key(key.clone(), Some("c"), ModifiersState::empty());
+        }
+        assert_eq!(review.active().unwrap().text, "textあcc");
     }
 
     #[test]
