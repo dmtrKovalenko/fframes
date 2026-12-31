@@ -211,6 +211,27 @@ impl AudioOutput {
     }
 }
 
+fn next_sample(
+    consumer: &mut Consumer<Sample>,
+    live_epoch: &AtomicU64,
+    epoch: u64,
+    playing: bool,
+) -> Option<Sample> {
+    while let Ok(front) = consumer.peek() {
+        // A seek may publish new samples during this callback. Check after the peek
+        // so we never discard the start of the next playback as stale.
+        if live_epoch.load(Ordering::Acquire) != epoch {
+            return None;
+        }
+        if front.epoch == epoch {
+            return if playing { consumer.pop().ok() } else { None };
+        }
+        // Discard samples from earlier seeks even while paused.
+        let _ = consumer.pop();
+    }
+    None
+}
+
 fn build_stream<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
@@ -229,17 +250,8 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
                 let playing = shared.playing.load(Ordering::Acquire);
 
                 for frame in data.chunks_mut(channels) {
-                    // Samples mixed before the last seek are discarded, also while paused.
-                    while consumer.peek().is_ok_and(|sample| sample.epoch != epoch) {
-                        let _ = consumer.pop();
-                    }
-                    let (left, right) = if playing {
-                        consumer
-                            .pop()
-                            .map_or((0.0, 0.0), |sample| (sample.left, sample.right))
-                    } else {
-                        (0.0, 0.0)
-                    };
+                    let (left, right) = next_sample(&mut consumer, &shared.epoch, epoch, playing)
+                        .map_or((0.0, 0.0), |sample| (sample.left, sample.right));
                     match frame {
                         [mono] => *mono = T::from_sample(f32::midpoint(left, right)),
                         [l, r, rest @ ..] => {
@@ -252,7 +264,7 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
                     }
                 }
 
-                if playing && consumer.slots() < shared.target_len {
+                if shared.playing.load(Ordering::Acquire) && consumer.slots() < shared.target_len {
                     shared.feeder_wakeup.notify_one();
                 }
             },
@@ -260,4 +272,56 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
             None,
         )
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(epoch: u64, left: f32) -> Sample {
+        Sample {
+            epoch,
+            left,
+            right: -left,
+        }
+    }
+
+    #[test]
+    fn seek_during_callback_preserves_the_first_new_sample() {
+        for playing in [true, false] {
+            let (mut producer, mut consumer) = RingBuffer::new(4);
+            let live = AtomicU64::new(1);
+            let snapshot = live.load(Ordering::Acquire);
+            // A seek can leave old audio in the ring. A resume can refill an empty ring.
+            if playing {
+                assert!(producer.push(sample(1, 0.75)).is_ok());
+                assert!(producer.push(sample(1, 1.)).is_ok());
+                assert!(next_sample(&mut consumer, &live, snapshot, true).is_some());
+            } else {
+                assert!(next_sample(&mut consumer, &live, snapshot, false).is_none());
+            }
+            live.store(2, Ordering::Release);
+            let chunk = producer.write_chunk_uninit(2).unwrap();
+            chunk.fill_from_iter([sample(2, 0.25), sample(2, 0.5)]);
+            assert!(next_sample(&mut consumer, &live, snapshot, playing).is_none());
+            assert_eq!(consumer.slots(), 2 + usize::from(playing));
+
+            let first = next_sample(&mut consumer, &live, 2, true).unwrap();
+            assert_eq!(first.left.to_bits(), 0.25_f32.to_bits());
+            assert_eq!(first.right.to_bits(), (-0.25_f32).to_bits());
+        }
+    }
+
+    #[test]
+    fn paused_callback_discards_only_the_stale_prefix() {
+        let (mut producer, mut consumer) = RingBuffer::new(4);
+        let live = AtomicU64::new(0);
+        for epoch in [u64::MAX - 1, u64::MAX, 0] {
+            assert!(producer.push(sample(epoch, 0.5)).is_ok());
+        }
+        assert!(next_sample(&mut consumer, &live, 0, false).is_none());
+        assert_eq!(consumer.slots(), 1);
+        assert_eq!(next_sample(&mut consumer, &live, 0, true).unwrap().epoch, 0);
+        assert!(next_sample(&mut consumer, &live, 0, true).is_none());
+    }
 }
