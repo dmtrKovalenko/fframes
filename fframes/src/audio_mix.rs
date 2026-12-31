@@ -313,7 +313,22 @@ impl PreparedTrack<'_> {
         )
     }
 
-    fn envelope(&self, n: usize, sample_rate: f64) -> f32 {
+    /// Voice ranges without the leading ones whose release has ended at output sample `n`.
+    fn voices_from(&self, n: usize, sample_rate: f64) -> &[Range<f64>] {
+        let Some(ducking) = self.mix.duck else {
+            return &[];
+        };
+        let hold = f64::from(ducking.hold) * sample_rate;
+        let release = f64::from(ducking.release) * sample_rate;
+        let ended = self
+            .duck_under
+            .iter()
+            .take_while(|voice| n as f64 >= voice.end + hold + release)
+            .count();
+        &self.duck_under[ended..]
+    }
+
+    fn envelope(&self, n: usize, sample_rate: f64, voices: &[Range<f64>]) -> f32 {
         let from_start = (n - self.range.start) as f64;
         let to_end = (self.range.end - n) as f64;
         let mut gain = self.gain;
@@ -334,7 +349,7 @@ impl PreparedTrack<'_> {
         }
 
         if let Some(ducking) = self.mix.duck {
-            gain *= db_to_gain(duck_db(&self.duck_under, &ducking, n as f64, sample_rate));
+            gain *= db_to_gain(duck_db(voices, &ducking, n as f64, sample_rate));
         }
 
         gain
@@ -352,7 +367,11 @@ fn duck_db(voices: &[Range<f64>], ducking: &Ducking, n: f64, sample_rate: f64) -
     for voice in voices {
         let down_from = voice.start - attack;
         let up_from = voice.end + hold;
-        if n < down_from || n >= up_from + release {
+        if n < down_from {
+            // The voices are sorted by their start.
+            break;
+        }
+        if n >= up_from + release {
             continue;
         }
         let amount = if n < voice.start {
@@ -580,9 +599,10 @@ impl<'m> AudioMixer<'m> {
             if from >= to {
                 continue;
             }
+            let voices = track.voices_from(from, rate);
 
             for n in from..to {
-                let gain = track.envelope(n, rate);
+                let gain = track.envelope(n, rate, voices);
                 if gain == 0. {
                     continue;
                 }
@@ -691,7 +711,7 @@ impl<'m> AudioMixer<'m> {
             .map(|t| {
                 let position = t.source_start + (sample - t.range.start) as f64 * t.ratio;
                 let source_rate = t.ratio * rate / f64::from(t.mix.rate);
-                let gain = t.envelope(sample, rate);
+                let gain = t.envelope(sample, rate, &t.duck_under);
                 ActiveTrack {
                     file: t.file.clone(),
                     file_seconds: position / source_rate,
@@ -956,6 +976,35 @@ mod tests {
                 "{i}: {} vs {expected}",
                 left[i]
             );
+        }
+    }
+
+    #[test]
+    fn ducking_skips_only_voices_that_have_ended() {
+        let len = RATE / 2;
+        let media = Media(HashMap::from([
+            ("bed".into(), audio(vec![1.; len], RATE as u32)),
+            ("voice".into(), audio(vec![0.; len], RATE as u32)),
+        ]));
+        let voice = |at| AudioTrack::new("voice", Second(at)..Second(at + 0.05)).voice();
+        // The release of a voice overlaps the attack of the next one.
+        let bed = AudioTrack::new("bed", Second(0.)..Eof).duck(Ducking {
+            depth_db: -12.,
+            attack: 0.05,
+            hold: 0.01,
+            release: 0.05,
+            merge_gap: 0.,
+        });
+        let map = resolve(
+            AudioMap::from([bed, voice(0.06), voice(0.18), voice(0.4)]),
+            &media,
+        );
+        let mut mixer = AudioMixer::new(Some(&map), Some(&media), RATE, 0..len, len, no_master());
+        let (left, _) = mixer.render_all();
+        for n in (0..len).step_by(100) {
+            // `active_tracks_at` looks at every voice.
+            let expected = db_to_gain(mixer.active_tracks_at(n)[0].ducked_db);
+            assert!((left[n] - expected).abs() < 1e-6, "sample {n}");
         }
     }
 
