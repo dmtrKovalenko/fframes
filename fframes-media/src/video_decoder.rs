@@ -502,7 +502,7 @@ impl Drop for FFmpegFrameBuf {
     }
 }
 
-fn premultiply_alpha(pixels: &mut [u8]) {
+pub(crate) fn premultiply_alpha(pixels: &mut [u8]) {
     for pixel in pixels.as_chunks_mut::<4>().0 {
         let alpha = u16::from(pixel[3]);
         for channel in &mut pixel[..3] {
@@ -1328,6 +1328,10 @@ impl FFmpegDecoder {
                 let ret = avcodec_receive_frame(self.codec_ctx, self.recv_frame);
                 match ret {
                     0 => {
+                        // AVI stores no presentation times, so use libav's estimate.
+                        if (*self.recv_frame).pts == AV_NOPTS_VALUE {
+                            (*self.recv_frame).pts = (*self.recv_frame).best_effort_timestamp;
+                        }
                         av_frame_unref(target_frame);
                         av_frame_move_ref(target_frame, self.recv_frame);
                         self.has_decoded_frame = true;
