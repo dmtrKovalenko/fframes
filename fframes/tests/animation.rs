@@ -641,6 +641,72 @@ fn pixel_spring_keeps_late_bounces_and_shortens_only_the_natural_end() {
 }
 
 #[test]
+fn integer_linear_motion_rounds_half_pixels_toward_the_higher_coordinate() {
+    let right = timeline!(at 0.0 => 1.0, animate 0_i32 => 15, Easing::Linear);
+    let left = timeline!(at 0.0 => 1.0, animate 0_i64 => -15, Easing::Linear);
+    for i in 0..=30 {
+        let frame = Frame::new(i, 500 + i, 30);
+        assert_eq!(frame.animate(&right), i.div_ceil(2) as i32, "frame {i}");
+        assert_eq!(frame.animate(&left), -(i as i64 / 2), "frame {i}");
+    }
+
+    // The moving square in Hello World travels 550 pixels over 120 frames.
+    let square = timeline!(at 2.0 => 6.0, animate 600_i64 => 1150, Easing::Linear);
+    for (i, x) in [(138, 958), (78, 683), (126, 903), (114, 848)] {
+        assert_eq!(Frame::new(i, i, 30).animate(&square), x);
+        assert_eq!(
+            Frame::new(180 * 100_000 + i, i, 30).animate_loop(&square),
+            x
+        );
+    }
+}
+
+#[test]
+fn a_late_linear_move_keeps_a_constant_pixel_step() {
+    let slide = timeline!(at 3600.0 => 3600.5, animate 0_i64 => 3840, Easing::Linear);
+    for i in 0..=15 {
+        let frame = Frame::new(108_000 + i, 108_000 + i, 30);
+        assert_eq!(frame.animate(&slide), 256 * i as i64);
+    }
+}
+
+#[test]
+fn linear_frame_fractions_preserve_the_full_integer_range() {
+    let ascending = timeline!(at -1.0 => 2.0, animate i64::MIN => i64::MAX, Easing::Linear);
+    let descending = timeline!(at -1.0 => 2.0, animate i64::MAX => i64::MIN, Easing::Linear);
+    let first = Frame::new(0, 0, 30);
+    assert_eq!(first.animate(&ascending), -3_074_457_345_618_258_603);
+    assert_eq!(first.animate(&descending), 3_074_457_345_618_258_602);
+}
+
+#[test]
+fn fractional_timing_keeps_subframe_progress() {
+    let just_later = timeline!(at 0.0 => 1.0_f32.next_up(), animate 0_i32 => 15, Easing::Linear);
+    assert_eq!(Frame::new(17, 17, 30).animate(&just_later), 8);
+
+    // A 37.5-frame loop starts its second cycle midway between two frames.
+    let half_frame = timeline!(
+        at 0.0 => 1.0, animate 0_i32 => 120, Easing::Linear,
+        at 1.0 => 1.25, animate 120 => 0, Easing::Linear,
+    );
+    assert_eq!(Frame::new(38, 38, 30).animate_loop(&half_frame), 2);
+}
+
+#[test]
+fn whole_frame_phases_repeat_even_when_the_period_is_fractional() {
+    // Both the source-rate and binary loops eventually return to a whole frame.
+    for (end, next) in [(1.25, 75), (4097.0 / 4096.0, 61_455)] {
+        let slide = timeline!(
+            at 0.0 => 1.0, animate 0_i32 => 15, Easing::Linear,
+            at 1.0 => end, animate 15 => 0, Easing::Linear,
+        );
+        for i in [17, next + 17] {
+            assert_eq!(Frame::new(i, i, 30).animate_loop(&slide), 9, "frame {i}");
+        }
+    }
+}
+
+#[test]
 fn integer_interpolation_rounds_the_coordinate_and_preserves_large_indices() {
     assert_eq!(0_i64.apply_progress(&1, 0.5), 1);
     assert_eq!(1_i64.apply_progress(&0, 0.5), 1);
