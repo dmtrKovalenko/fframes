@@ -214,6 +214,130 @@ fn elements_with_ids_are_listed_and_labelled() {
 }
 
 #[test]
+fn labels_include_the_root_view_box_for_lines_and_fast_shapes() {
+    use crate::renderer::element_labels::{draw_labels, labelled_elements};
+    use crate::{RgbaFrame, usvgr};
+
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="180" height="120"
+                     viewBox="10 20 90 60">
+        <g transform="translate(3 4)">
+            <path id="line" d="M12 22 h30" fill="none" stroke="red"/>
+            <circle id="disk" cx="50" cy="40" r="8"/>
+        </g>
+    </svg>"#;
+    let options = usvgr::Options {
+        fast_shapes: true,
+        ..Default::default()
+    };
+    let fonts = usvgr::fontdb::Database::new();
+    let tree = usvgr::Tree::from_str(svg, &options, &fonts).unwrap();
+    let elements = labelled_elements(&tree);
+    let line = &elements[0];
+    let disk = &elements[1];
+    assert_eq!(
+        (line.x, line.y, line.width, line.height),
+        (10., 12., 60., 0.)
+    );
+    assert_eq!(
+        (disk.x, disk.y, disk.width, disk.height),
+        (70., 32., 32., 32.)
+    );
+
+    // Only the horizontal dimension doubles. The disk's right edge must
+    // land at x=204, even though the label SVG has a different aspect ratio.
+    let blank = RgbaFrame {
+        width: 360,
+        height: 120,
+        pixels: vec![0; 360 * 120 * 4],
+    };
+    let labelled = draw_labels(&blank, &tree, &elements, &fonts, "sans-serif")
+        .unwrap()
+        .into_image();
+    assert!((203..=204).any(|x| labelled.get_pixel(x, 48)[0] > 0));
+}
+
+#[cfg(feature = "cli")]
+#[test]
+fn frame_ids_follow_a_zoomed_and_cropped_view_box() {
+    use crate::cli::{self, Cli, NoArgs};
+    use crate::renderer::element_labels::labelled_elements_in;
+    use clap::Parser;
+
+    struct OffsetView;
+
+    impl Video for OffsetView {
+        const FPS: usize = 10;
+        const WIDTH: usize = 320;
+        const HEIGHT: usize = 180;
+
+        fn duration(&self) -> crate::Duration<'_> {
+            crate::Duration::Frames(1)
+        }
+
+        fn audio(&self) -> AudioMap<'_> {
+            AudioMap::none()
+        }
+
+        fn render_frame<'a>(&'a self, _: Frame, ctx: &FFramesContext<'a, '_>) -> Svgr<'a> {
+            let size = &ctx.current_video_size;
+            crate::svgr!(
+                <svg xmlns="http://www.w3.org/2000/svg" width={size.width} height={size.height}
+                     viewBox="10 20 360 360">
+                    <g transform="matrix(0 1 -1 0 358 220)">
+                        <rect id="target" width="32" height="48" fill="#0000ff" />
+                    </g>
+                    <rect id="other" x="215" y="95" width="8" height="8" fill="red" />
+                </svg>
+            )
+        }
+    }
+
+    let mut preview = Previewer::new(&OffsetView, &RenderOptions::default()).unwrap();
+    preview.set_scale(2.);
+    let tree = preview.svg_tree(0).unwrap();
+    let size = crate::usvgr::Size::from_wh(320., 180.).unwrap();
+    let elements = labelled_elements_in(&tree, size);
+    let target = &elements[0];
+    assert_eq!(target.id, "target");
+    assert_eq!(
+        (target.x, target.y, target.width, target.height),
+        (220., 100., 24., 16.)
+    );
+
+    // Without the root mapping the crop selects "other" instead of "target".
+    let output = std::env::temp_dir().join(format!("fframes-ids-{}", uuid::Uuid::new_v4()));
+    let args = Cli::<NoArgs>::try_parse_from([
+        "video",
+        "frame",
+        "0",
+        "--zoom",
+        "2",
+        "--crop",
+        "208,88,48,40",
+        "--ids",
+        "--json",
+        "-o",
+        output.to_str().unwrap(),
+    ])
+    .unwrap();
+    let status = cli::new(&OffsetView, RenderOptions::default())
+        .args(args)
+        .run();
+    assert_eq!(status, std::process::ExitCode::SUCCESS);
+    let png = image::open(output.join("0.png")).unwrap().into_rgba8();
+    std::fs::remove_dir_all(output).unwrap();
+    assert_eq!(png.dimensions(), (96, 80));
+    assert_eq!(png.get_pixel(48, 48).0, [0, 0, 255, 255]);
+    // The magenta outline straddles both edges below the text label.
+    for edge in [24, 72] {
+        assert!((edge - 1..=edge).any(|x| {
+            let [r, g, b, _] = png.get_pixel(x, 48).0;
+            r > 65 && g < 120 && b > 90
+        }));
+    }
+}
+
+#[test]
 fn frames_crop_to_a_clamped_rectangle() {
     let video = Labelled;
     let mut previewer = Previewer::new(&video, &RenderOptions::default()).unwrap();
@@ -241,17 +365,19 @@ fn frame_command_clips_scaled_crops_at_each_edge() {
     use clap::Parser;
 
     let output = std::env::temp_dir().join(format!("fframes-crop-{}", uuid::Uuid::new_v4()));
-    for (crop, expected) in [
-        ("35,14,10,8", (10, 12)),
-        ("-5,-2,10,8", (10, 12)),
-        ("-15,-10,5,4", (1, 1)),
+    for (crop, zoom, expected) in [
+        ("35,14,10,8", "2", (10, 12)),
+        ("-5,-2,10,8", "2", (10, 12)),
+        ("-15,-10,5,4", "2", (1, 1)),
+        // A 40 x 20 video at quarter size rounds to 10 x 6 for encoding.
+        ("0,0,40,20", "0.25", (10, 6)),
     ] {
         let args = Cli::<NoArgs>::try_parse_from([
             "video",
             "frame",
             "0",
             "--zoom",
-            "2",
+            zoom,
             &format!("--crop={crop}"),
             "-o",
             output.to_str().unwrap(),
