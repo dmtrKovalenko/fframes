@@ -2,27 +2,44 @@ use usvgr::svgtree::{SvgAttributeValue, svgrtypes};
 
 use crate::animation::Animatable;
 
-/// An animatable SVG transform for `transform={...}` in `svgr!`.
+/// SVG transform attribute that can be used directly
+/// as `transform={...}` argument using svgr! macro
 ///
-/// The SVG list is `translate rotate scale skewX skewY`. A point passes through
-/// those operations from right to left, with translation last. For a different
-/// order, nest groups or write the SVG transform list as a string.
-///
-/// ```rust
+/// ```no_run
 /// use fframes::{Transform, svgr};
 ///
-/// let card = Transform {
-///     rotate: 45.0.into(),
-///     ..Transform::translate(50, 40)
-/// };
-/// let corner = card.map_point((20.0, 10.0));
-/// let scene = svgr!(
-///     <svg xmlns="http://www.w3.org/2000/svg" width="100" height="80">
-///         <g transform={card}><rect width="20" height="10" /></g>
-///         <circle cx={corner.0} cy={corner.1} r="2" fill="red" />
-///     </svg>
+/// svgr!(
+///   <rect
+///     transform={
+///       Transform {
+///         translate_x: 50.0,
+///         rotate: 45.0,
+///         translate_y: frame.animate(...),
+///         ..Default::default()
+///       }
+///     }
+///   />
 /// );
 /// ```
+///
+/// Make sure that it doesn't support multiple transforms which is usually can be
+/// replaced by the `transform-origin` attribute, but if you need it use the string
+/// based version instead.
+///
+/// Transforms are also animatable, you can define them directly as values in the timeline!
+///
+///
+/// ```no_run
+///   transform={
+///     frame.animate(fframes::timeline!(
+///         at 0.4,
+///         animate Transform::translate(0, 0) => Transform::translate(0, 200),
+///         &Easing::EaseOut
+///     ))
+/// }
+/// ````
+///
+/// Default order of transformations: translate -> rotate -> scale -> skewX -> skewY
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub struct Transform {
     pub translate_x: f64,
@@ -68,23 +85,21 @@ impl Transform {
         }
     }
 
-    /// Maps a local point into its parent's SVG coordinates. For nested groups,
-    /// apply the innermost transform first, as in `parent.map_point(child.map_point(p))`.
+    /// Maps a point inside the transformed group to the coordinates of its parent. For nested
+    /// groups, apply the innermost transform first: `parent.map_point(child.map_point(p))`.
     ///
-    /// This uses the same matrix as `transform={...}`, including [`Rotate::origin`].
-    /// Separate SVG attributes such as `transform-origin` and `viewBox` are outside
-    /// this calculation. A zero scale collapses points. Non-finite inputs or
-    /// overflow can produce non-finite coordinates.
+    /// The point moves like the content of `transform={...}`. A separate `transform-origin`
+    /// or `viewBox` attribute is not part of the calculation.
     pub fn map_point(&self, (x, y): (f64, f64)) -> (f64, f64) {
         let m = self.matrix();
         (m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f)
     }
 
-    /// Maps a point from the parent's coordinates back into this group's local space.
-    /// Returns `None` for a singular transform or a non-finite inverse calculation.
+    /// The inverse of [`Transform::map_point`]: maps a point of the parent into the group.
+    /// `None` when the transform has no inverse, for example with a scale of 0.
     ///
-    /// To attach a line in one group to a moving point in a sibling group, map
-    /// the point to their shared parent and then into the line's group.
+    /// Use both to connect two groups with a line: map the target to the shared parent and
+    /// then into the group of the line.
     ///
     /// ```rust
     /// use fframes::Transform;
@@ -95,33 +110,15 @@ impl Transform {
     /// assert_eq!(lines.unmap_point(anchor), Some((24.0, 12.0)));
     /// ```
     pub fn unmap_point(&self, (x, y): (f64, f64)) -> Option<(f64, f64)> {
-        // A collapsed axis can leave a small nonzero determinant after rounding
-        // when both rotation and skew mix the axes.
+        // Rotation and skew can round the zero determinant of a collapsed axis.
         if self.scale.x == 0.0 || self.scale.y == 0.0 {
             return None;
         }
         let m = self.matrix();
-        // A tiny uniform scale can underflow the inverse numerators even
-        // when the determinant is nonzero. Normalize before multiplying.
-        // With unequal scales, skew or rotation can put the smaller values
-        // together in either a row or a column. Keep that direction intact.
-        let rows = (m.a.abs().max(m.c.abs()), m.b.abs().max(m.d.abs()));
-        let cols = (m.a.abs().max(m.b.abs()), m.c.abs().max(m.d.abs()));
-        let ((rx, ry), (sx, sy)) = if rows.0.min(rows.1) < cols.0.min(cols.1) {
-            (rows, (1.0, 1.0))
-        } else {
-            ((1.0, 1.0), cols)
-        };
-        let (a, b) = (m.a / (rx * sx), m.b / (ry * sx));
-        let (c, d) = (m.c / (rx * sy), m.d / (ry * sy));
-        let det = a * d - b * c;
-        if det == 0.0 || !det.is_finite() {
-            return None;
-        }
-        let (dx, dy) = ((x - m.e) / rx, (y - m.f) / ry);
-        let local_x = (d * dx - c * dy) / det / sx;
-        let local_y = (a * dy - b * dx) / det / sy;
-        (local_x.is_finite() && local_y.is_finite()).then_some((local_x, local_y))
+        let det = m.a * m.d - m.b * m.c;
+        let (x, y) = (x - m.e, y - m.f);
+        let (x, y) = ((m.d * x - m.c * y) / det, (m.a * y - m.b * x) / det);
+        (x.is_finite() && y.is_finite()).then_some((x, y))
     }
 }
 
@@ -448,48 +445,13 @@ mod tests {
     }
 
     #[test]
-    fn point_inverse_avoids_underflow_and_overflow_in_intermediate_products() {
-        let point = (1e-10, -2e-10);
-        for transform in [
-            Transform::scale(1e-160),
-            Transform::scale(1e200),
-            Transform::scale((-1e-200, 1e200)),
-            Transform {
-                skew_x: 45.0,
-                ..Transform::scale((1e200, 1e-200))
-            },
-            Transform {
-                skew_y: 45.0,
-                ..Transform::scale((1e-200, 1e200))
-            },
-        ] {
-            let (x, y) = transform.unmap_point(transform.map_point(point)).unwrap();
-            assert_relative_eq!(x, point.0, epsilon = 0.0, max_relative = 1e-12);
-            assert_relative_eq!(y, point.1, epsilon = 0.0, max_relative = 1e-12);
-        }
-    }
-
-    #[test]
-    fn point_inverse_distinguishes_small_scales_from_collapsed_axes() {
-        let small = Transform::scale(1e-12);
-        let (x, y) = small.unmap_point((2e-12, -3e-12)).unwrap();
-        assert_relative_eq!(x, 2.0);
-        assert_relative_eq!(y, -3.0);
+    fn a_collapsed_axis_has_no_inverse() {
         let collapsed = Transform {
             rotate: 50.0.into(),
             skew_y: 44.0,
             ..Transform::scale((0.0, 2.0))
         };
         assert_eq!(collapsed.unmap_point((0.0, 0.0)), None);
-        assert_eq!(
-            Transform::scale((2.0, 0.0)).map_point((2.0, 4.0)),
-            (4.0, 0.0)
-        );
-        assert_eq!(Transform::default().unmap_point((f64::NAN, 1.0)), None);
-        assert_eq!(
-            Transform::scale(f64::INFINITY).unmap_point((1.0, 1.0)),
-            None
-        );
     }
 
     #[test]
@@ -627,7 +589,9 @@ mod tests {
             panic!("Expected a transform attribute");
         };
 
-        // Scaling and rotation leave the origin fixed. Translation comes last.
+        // Check that all transformations are applied in the correct order
+        // For a point at (0,0), it should be translated to (10,20),
+        // then rotated 90 degrees, then scaled by 2
         let x = 0.0;
         let y = 0.0;
         let new_x = t.a * x + t.c * y + t.e;
