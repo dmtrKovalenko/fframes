@@ -30,6 +30,14 @@ let ctx = await esbuild.context({
               .map(name => "ff-" + name)
               .join(", ");
           });
+          // The design tokens bring the styles and web fonts of a formula renderer.
+          css.walkAtRules("font-face", rule => {
+            if (/katex/i.test(rule.toString())) rule.remove();
+          });
+          css.walkRules(/\.katex/, rule => {
+            if (rule.selectors.every(name => name.includes(".katex")))
+              rule.remove();
+          });
           // Scope the reset and utilities at build time. Nested rules inherit
           // their parent's scope and keyframe offsets are not selectors.
           css.walkRules(rule => {

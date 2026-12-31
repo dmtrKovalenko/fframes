@@ -144,13 +144,20 @@ window.mountHost = async fps => {
     const [inputs, setInputs] = React.useState({});
     const [ui, setUi] = React.useState("studio");
     Object.assign(window.host, { inputs, setInputs, setUi });
+    const save = next => {
+      window.host.reports++;
+      // A store or a server can answer long after the next keystroke.
+      if (window.host.delay)
+        setTimeout(() => setInputs(next), window.host.delay);
+      else setInputs(next);
+    };
     return React.createElement(Player, {
       key: ui,
       ref: handle,
       renderer: project,
       ui,
       values: inputs,
-      onChange: setInputs,
+      onChange: save,
       onError: error => window.host.errors.push(error.message),
       className: "host",
       fallback: "Loading",
@@ -159,6 +166,8 @@ window.mountHost = async fps => {
   }
   window.host = {
     errors: [],
+    reports: 0,
+    delay: 0,
     handle,
     async save() {
       const blob = await handle.current.render({ format: "webm" });

@@ -277,10 +277,10 @@
   gap: 8px;
 }
 .ff-panel-footer .ff-render-button {
-  color: #211409;
+  color: var(--fframes-on-accent, #211409);
   height: 36px;
   border-radius: 8px;
-  background: #ff7939;
+  background: var(--fframes-accent, #ff7939);
   padding: 0 10px;
   gap: 7px;
   font-weight: 600;
@@ -288,8 +288,8 @@
   flex: 1;
 }
 .ff-panel-footer .ff-render-button:not(:disabled):hover {
-  background: #ff9058;
-  color: #211409;
+  background: color-mix(in srgb, var(--fframes-accent, #ff7939) 82%, white);
+  color: var(--fframes-on-accent, #211409);
 }
 .ff-panel-footer .ff-render-button:focus-visible {
   outline-offset: 2px;
@@ -335,7 +335,12 @@
 .ff-render-fill {
   height: 100%;
   overflow: hidden;
-  background: linear-gradient(to right, #f65e11, #ff873e 85%, #ffb362);
+  background: linear-gradient(
+    to right,
+    var(--fframes-accent, #f65e11),
+    var(--fframes-accent, #ff873e) 85%,
+    color-mix(in srgb, var(--fframes-accent, #ff9a43) 80%, white)
+  );
 }
 @media (prefers-reduced-motion: no-preference) {
   .ff-render-fill::after {
@@ -623,11 +628,11 @@
 .ff-transport .ff-play {
   width: 40px;
   height: 40px;
-  color: white;
-  background: #fb6a22;
+  color: var(--fframes-on-accent, white);
+  background: var(--fframes-accent, #fb6a22);
 }
 .ff-play:hover {
-  background: #ff7d3d;
+  background: color-mix(in srgb, var(--fframes-accent, #fb6a22) 86%, white);
 }
 .ff-play svg {
   width: 22px;

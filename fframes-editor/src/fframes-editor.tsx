@@ -386,7 +386,8 @@ function mountEditor<T extends object>(
     index: number,
     draft = renderer.snapshot(next)
   ) {
-    lifetime.signal.throwIfAborted();
+    // Like the playback commands, edits after disposal do nothing.
+    if (lifetime.signal.aborted) return;
     inputs = next;
     values = draft;
     selected = index;

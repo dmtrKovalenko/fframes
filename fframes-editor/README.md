@@ -68,9 +68,9 @@ export function VideoEditor() {
 }
 ```
 
-`values` and event callbacks follow the props. Other options apply on mount, so change `key` to apply new ones. A `ref` receives the handle described below. With server rendering, create the renderer in the browser only.
+`values` and event callbacks follow the props. Other options apply on mount, so change `key` to apply new ones. Define `Controls` outside your component and read live data from its props. A `ref` receives the handle described below. With server rendering, create the renderer in the browser only.
 
-Without React in your app, or for full control over mounting, call `renderEditor(renderer)` to fill `#root` with a player and controls generated from the Rust schema. To embed multiple players, give each a separate renderer and a container with a defined height. They can share an imported WASM module.
+In an app built with another framework, install the same two packages and call `renderEditor(renderer)` to fill `#root` with a player and controls generated from the Rust schema. To embed multiple players, give each a separate renderer and a container with a defined height. They can share an imported WASM module.
 
 ```tsx
 import * as React from "react";
@@ -79,13 +79,15 @@ import "@fframes/editor/dist/fframes-editor.css";
 
 function Controls({ values, update }: ControlsProps<HelloWorldData>) {
   return (
-    <label>
-      Name
-      <input
-        value={values.slug}
-        onChange={event => update({ slug: event.target.value })}
-      />
-    </label>
+    <div className="ff-parameters">
+      <label>
+        Name
+        <input
+          value={values.slug}
+          onChange={event => update({ slug: event.target.value })}
+        />
+      </label>
+    </div>
   );
 }
 

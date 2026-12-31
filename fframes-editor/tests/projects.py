@@ -163,6 +163,39 @@ def check_host(page, site):
     accent = "getComputedStyle(document.querySelector('.host .ff-studio')).getPropertyValue('--ff-orange')"
     assert page.evaluate(accent) == "rgb(1, 2, 3)"
 
+    page.evaluate("host.delay = 150")
+    field.fill("")
+    field.press_sequentially("Saved much later", delay=25)
+    page.wait_for_function("host.inputs.slug === 'Saved much later'")
+    reports = page.evaluate("host.reports")
+    page.wait_for_timeout(400)
+    assert page.evaluate("host.reports") == reports, "Echoes of edits loop"
+    assert field.input_value() == "Saved much later"
+    page.evaluate("host.delay = 0")
+    page.mouse.move(0, 0)
+    page.wait_for_function("""() => {
+        const buttons = [...document.querySelectorAll(".host :is(.ff-play, .ff-render-button)")];
+        return buttons.length === 2 && buttons.every(
+            node => getComputedStyle(node).backgroundColor === "rgb(1, 2, 3)");
+    }""")
+
+    # The host can take back a rejected value, also one that failed the first load.
+    page.evaluate("host.setInputs({ slug: 'Valid', size: 100 })")
+    picture.get_by_text("Hello Valid").wait_for()
+    alert = page.locator(".host [role=alert]")
+    page.evaluate("host.setInputs({ slug: 'Valid', size: 5 })")
+    alert.wait_for()
+    page.evaluate("host.setInputs({ slug: 'Valid', size: 100 })")
+    alert.wait_for(state="detached")
+    page.evaluate("host.setInputs({ size: 5 }); host.setUi('other')")
+    page.locator(".host .ff-mount > [role=alert]").wait_for()
+    page.evaluate("host.setInputs({ slug: 'Recovered' })")
+    picture.get_by_text("Hello Recovered").wait_for()
+    errors = page.evaluate("host.errors.splice(0)")
+    assert errors and all("size" in error for error in errors), errors
+    page.evaluate("host.setUi('studio')")
+    picture.get_by_text("Hello Recovered").wait_for()
+
     # An omitted field returns to its Rust default.
     page.evaluate("host.setInputs({ size: 100 })")
     picture.get_by_text("Hello Renderer!").wait_for()

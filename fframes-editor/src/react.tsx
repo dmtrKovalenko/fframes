@@ -55,16 +55,25 @@ export type PlayerProps<T extends object> = Omit<PlayerOptions<T>, Mounted> &
 
 type Data = Record<string, unknown>;
 
-/** Only fields the host changed. A removed field returns to its default. */
-function changes(next: Data, previous: Data, current: Data) {
+function same(a: unknown, b: unknown) {
+  return (
+    Object.is(a, b) ||
+    (typeof a === "object" &&
+      typeof b === "object" &&
+      JSON.stringify(a) === JSON.stringify(b))
+  );
+}
+
+/** Fields that differ between two sets of values. A removed field returns to its default. */
+function changes(next: Data, previous: Data) {
   const patch: Data = {};
   for (const key of new Set([...Object.keys(previous), ...Object.keys(next)]))
-    if (
-      !Object.is(next[key], previous[key]) &&
-      !Object.is(next[key], current[key])
-    )
-      patch[key] = next[key];
+    if (!same(next[key], previous[key])) patch[key] = next[key];
   return patch;
+}
+
+function equal(a: Data, b: Data) {
+  return !Object.keys(changes(a, b)).length;
 }
 
 /**
@@ -87,9 +96,12 @@ export function Player(input: object) {
   const { renderer, values, fallback, className, style, ref } = props;
   const container = React.useRef<HTMLDivElement>(null);
   const latest = React.useRef(props);
-  // The values last passed by the host, and those last accepted by the player.
   const passed = React.useRef<Data>({});
-  const accepted = React.useRef<Data>({});
+  // Edits reported by onChange that the host has not passed back yet. A host can
+  // store them asynchronously, so an echo may be older than the player's values.
+  const reported = React.useRef<Data[]>([]);
+  const [attempt, setAttempt] = React.useState(0);
+  const [failed, setFailed] = React.useState(false);
   const [player, setPlayer] = React.useState<EditorHandle<Data> | null>(null);
   const [ready, setReady] = React.useState(false);
   React.useLayoutEffect(() => {
@@ -111,7 +123,8 @@ export function Player(input: object) {
         ref: _ref,
         ...options
       } = latest.current;
-      passed.current = accepted.current = initialValues ?? {};
+      passed.current = initialValues ?? {};
+      reported.current = [];
       mounted = renderEditor(project, {
         ...options,
         initialValues,
@@ -123,7 +136,11 @@ export function Player(input: object) {
         onRenderProgress: done => latest.current.onRenderProgress?.(done),
         onError: error => latest.current.onError?.(error),
         onChange(next) {
-          accepted.current = next;
+          // The host already has the values it passed itself.
+          const pending = reported.current;
+          if (!pending.length && equal(next, passed.current)) return;
+          pending.push(next);
+          if (pending.length > 1000) pending.shift();
           latest.current.onChange?.(next);
         },
       });
@@ -132,8 +149,10 @@ export function Player(input: object) {
       if (active) setReady(true);
     }
     open().catch(error => {
-      // Once mounted, the player reports its own errors.
-      if (active && !mounted)
+      if (!active) return;
+      // Once mounted, the player reports and shows its own errors.
+      if (mounted) setFailed(true);
+      else
         latest.current.onError?.(
           error instanceof Error ? error : new Error(String(error))
         );
@@ -142,24 +161,29 @@ export function Player(input: object) {
       active = false;
       setPlayer(null);
       setReady(false);
+      setFailed(false);
       void mounted?.dispose();
     };
-  }, [renderer]);
+  }, [renderer, attempt]);
 
   React.useEffect(() => {
     if (!player || !values) return;
-    // An edit made in the panel comes back through the host's state. Sending it
-    // again could overwrite what the user has typed since.
-    const patch = changes(values, passed.current, accepted.current);
+    const echo = reported.current.findIndex(edit => equal(edit, values));
+    const patch = changes(values, passed.current);
     passed.current = values;
-    if (Object.keys(patch).length) player.update(patch);
-  }, [player, values]);
+    if (echo >= 0) reported.current.splice(0, echo + 1);
+    else if (Object.keys(patch).length) {
+      // A player that could not open its first values starts again with new ones.
+      if (failed) setAttempt(n => n + 1);
+      else player.update(patch);
+    }
+  }, [player, values, failed]);
   React.useImperativeHandle(ref, () => player!, [player]);
 
   return (
     <div className={className} style={{ position: "relative", ...style }}>
       <div ref={container} style={{ width: "100%", height: "100%" }} />
-      {!ready && fallback && (
+      {!ready && !failed && fallback && (
         <div style={{ position: "absolute", inset: 0 }}>{fallback}</div>
       )}
     </div>
