@@ -607,6 +607,46 @@ fn preview_decoding_preserves_frames_and_color_across_seeks() {
 }
 
 #[test]
+fn premultiplied_quicktime_alpha_is_not_applied_again() {
+    use fframes_media::ffmpeg_sys_fframes::avformat_version;
+
+    let fixture = VideoFixture::with_rate(0, FPS, 1);
+    let file = fixture.0.join("overlay.mov");
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-f", "lavfi", "-i"])
+        .arg("color=c=0x80402080:s=16x32:r=30,format=argb,pad=32:32:0:0:0x00000000")
+        .args(["-frames:v", "1", "-c:v", "qtrle"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // The graphics mode follows the version and flags of the vmhd atom.
+    let mut mov = std::fs::read(&file).unwrap();
+    let mode = mov.windows(4).position(|tag| tag == b"vmhd").unwrap() + 8;
+    let mut first_pixel = |graphics_mode: u16, size| {
+        mov[mode..mode + 2].copy_from_slice(&graphics_mode.to_be_bytes());
+        std::fs::write(&file, &mov).unwrap();
+        let mut decoder = unsafe { FFmpegDecoder::new(&file, FPS, 1) }.unwrap();
+        let pixels = convert_frame(&mut decoder, 0, size);
+        for pixel in pixels.as_chunks::<4>().0 {
+            assert!(pixel[..3].iter().all(|&color| color <= pixel[3]));
+        }
+        [pixels[0], pixels[1], pixels[2], pixels[3]]
+    };
+    assert_eq!(first_pixel(0x100, None), [64, 32, 16, 128]);
+    // FFmpeg 9.0 does not read the mode.
+    if unsafe { avformat_version() } >= u32::from_be_bytes([0, 63, 16, 100]) {
+        assert_eq!(first_pixel(0x102, None), [128, 64, 32, 128]);
+        first_pixel(0x102, Some((16, 16)));
+    }
+}
+
+#[test]
 fn preview_falls_back_for_lossless_alpha_video() {
     use fframes_media::DecodeMode;
     let fixture = VideoFixture::with_rate(0, FPS, 8);
