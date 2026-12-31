@@ -5,7 +5,8 @@
 //! and the editor draw it as vector graphics.
 //!
 //! velato does not support text layers, image layers, time remapping, blend modes, effects or
-//! expressions. Those parts of a file are not drawn.
+//! expressions. Those parts of a file are not drawn. The position of a shape group with separate
+//! X and Y tracks must be static.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -26,12 +27,13 @@ pub struct Lottie {
 }
 
 impl Lottie {
-    /// Parses a Lottie JSON file. Each precomposition is clipped to the width and
-    /// height of its layer, including when the same asset is used at different sizes.
+    /// Parses a Lottie JSON file.
     pub fn parse(json: impl AsRef<[u8]>) -> Result<Self, LottieError> {
         let mut json: serde_json::Value =
             serde_json::from_slice(json.as_ref()).map_err(LottieError::from)?;
         upgrade_old_format(&mut json);
+        restore_hidden_mattes(&mut json);
+        join_group_positions(&mut json)?;
         let mut composition = velato::Composition::from_json(json)?;
         clip_precompositions(&mut composition);
         Ok(Self { composition })
@@ -79,9 +81,8 @@ impl Lottie {
     }
 }
 
-/// Velato clips the root animation but draws precomposition assets without
-/// their layer bounds. Its mask path already applies the instance transform,
-/// including animated and parent transforms, and intersects existing masks.
+/// velato draws a precomposition without clipping it to the size of its layer. This adds the
+/// size as a mask, which velato transforms with the layer and intersects with its other masks.
 fn clip_precompositions(composition: &mut velato::Composition) {
     use velato::model::{Content, Geometry, Mask, Value};
 
@@ -91,6 +92,7 @@ fn clip_precompositions(composition: &mut velato::Composition) {
             continue;
         }
         if layer.width <= 0.0 || layer.height <= 0.0 {
+            // An empty clip path is not valid in SVG.
             layer.content = Content::None;
             continue;
         }
@@ -479,6 +481,76 @@ fn upgrade_old_format(value: &mut serde_json::Value) {
         Value::Array(values) => values.iter_mut().for_each(upgrade_old_format),
         _ => {}
     }
+}
+
+/// velato drops hidden layers, also when a visible layer uses one as its track matte. This shows
+/// the hidden shapes in alpha mattes of visible layers. Their `td` keeps them out of the image.
+/// Hidden precompositions stay hidden.
+fn restore_hidden_mattes(animation: &mut serde_json::Value) {
+    use serde_json::Value;
+
+    if let Some(assets) = animation.get_mut("assets").and_then(Value::as_array_mut) {
+        assets.iter_mut().for_each(restore_hidden_mattes);
+    }
+    let Some(layers) = animation.get_mut("layers").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for start in 0..layers.len() {
+        // A matte can have a matte too.
+        let mut target = start;
+        while layers[target]["hd"] != true && matches!(layers[target]["tt"].as_u64(), Some(1 | 2)) {
+            // Without a reference in `tp`, the previous layer is the matte.
+            let source = match &layers[target]["tp"] {
+                Value::Null => target.checked_sub(1),
+                index => layers.iter().rposition(|layer| layer["ind"] == *index),
+            };
+            let Some(source) = source.filter(|&i| layers[i]["hd"] == true && layers[i]["ty"] == 4)
+            else {
+                break;
+            };
+            layers[source]["hd"] = false.into();
+            layers[source]["td"] = 1.into();
+            target = source;
+        }
+    }
+}
+
+/// velato panics on a shape group whose position has separate X and Y values. This joins static
+/// values into one position. Animated ones have no equivalent and give an error, like separate
+/// 3D rotations.
+fn join_group_positions(node: &mut serde_json::Value) -> Result<(), serde_json::Error> {
+    use serde::de::Error as _;
+    use serde_json::{Error, Value, json};
+
+    for key in ["assets", "layers", "shapes", "it"] {
+        let Some(children) = node.get_mut(key).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for child in children {
+            // velato does not read the shapes of a hidden layer.
+            if key == "layers" && child["hd"] == true {
+                continue;
+            }
+            if child["ty"] == "tr" && child["r"]["x"].is_object() {
+                return Err(Error::custom(
+                    "separate 3D rotations of a shape group are not supported",
+                ));
+            }
+            let position = &child["p"];
+            if child["ty"] == "tr" && position["x"].is_object() && position["y"].is_object() {
+                let (Some(x), Some(y)) = (position["x"]["k"].as_f64(), position["y"]["k"].as_f64())
+                else {
+                    return Err(Error::custom(
+                        "animated separate X and Y positions of a shape group are not supported, \
+                         export them as one position",
+                    ));
+                };
+                child["p"] = json!({ "a": 0, "k": [x, y] });
+            }
+            join_group_positions(child)?;
+        }
+    }
+    Ok(())
 }
 
 /// Divides a static or animated color by 255 when one of its values is above 1.
