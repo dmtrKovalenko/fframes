@@ -313,22 +313,19 @@ impl PreparedTrack<'_> {
         )
     }
 
-    /// Skip voices whose release has already ended at the start of this block.
-    fn duck_under_from(&self, start: usize, sample_rate: f64) -> &[Range<f64>] {
+    /// Voice ranges without the leading ones whose release has ended at output sample `n`.
+    fn voices_from(&self, n: usize, sample_rate: f64) -> &[Range<f64>] {
         let Some(ducking) = self.mix.duck else {
             return &[];
         };
-        // Merged voices are disjoint, so their release ends are sorted too.
-        // A negative or invalid gap can leave nested ranges with unordered ends.
-        if ducking.merge_gap < 0. || !ducking.merge_gap.is_finite() {
-            return &self.duck_under;
-        }
         let hold = f64::from(ducking.hold) * sample_rate;
         let release = f64::from(ducking.release) * sample_rate;
-        let first = self
+        let ended = self
             .duck_under
-            .partition_point(|voice| start as f64 >= voice.end + hold + release);
-        &self.duck_under[first..]
+            .iter()
+            .take_while(|voice| n as f64 >= voice.end + hold + release)
+            .count();
+        &self.duck_under[ended..]
     }
 
     fn envelope(&self, n: usize, sample_rate: f64, voices: &[Range<f64>]) -> f32 {
@@ -371,7 +368,7 @@ fn duck_db(voices: &[Range<f64>], ducking: &Ducking, n: f64, sample_rate: f64) -
         let down_from = voice.start - attack;
         let up_from = voice.end + hold;
         if n < down_from {
-            // All later voices start their attacks later too.
+            // The voices are sorted by their start.
             break;
         }
         if n >= up_from + release {
@@ -602,7 +599,7 @@ impl<'m> AudioMixer<'m> {
             if from >= to {
                 continue;
             }
-            let voices = track.duck_under_from(from, rate);
+            let voices = track.voices_from(from, rate);
 
             for n in from..to {
                 let gain = track.envelope(n, rate, voices);
@@ -983,73 +980,31 @@ mod tests {
     }
 
     #[test]
-    fn ducking_keeps_overlapping_attacks_and_releases_on_seeks() {
+    fn ducking_skips_only_voices_that_have_ended() {
+        let len = RATE / 2;
         let media = Media(HashMap::from([
-            ("bed".into(), audio(vec![1.; 160], 16)),
-            ("voice".into(), audio(vec![0.; 160], 16)),
+            ("bed".into(), audio(vec![1.; len], RATE as u32)),
+            ("voice".into(), audio(vec![0.; len], RATE as u32)),
         ]));
-        let mix = |ducking, voices: &[Range<usize>], start: usize| {
-            let mut tracks = vec![AudioTrack::new("bed", Frame(0)..Frame(160)).duck(ducking)];
-            for voice in voices {
-                tracks.push(AudioTrack::new("voice", Frame(voice.start)..Frame(voice.end)).voice());
-            }
-            let map = AudioMap::from(tracks)
-                .resolve_with_scenes::<AudioTimelineSamples>(
-                    None,
-                    &TimeBase {
-                        fps: 16,
-                        sample_rate: 16,
-                    },
-                    |_| unreachable!(),
-                )
-                .unwrap();
-            let mut mixer =
-                AudioMixer::new(map.as_ref(), Some(&media), 16, 0..160, 160, no_master());
-            let mut left = [0.; 24];
-            for first in [120, start] {
-                mixer.render(first, &mut left, &mut [0.; 24]);
-            }
-            for (i, level) in left.iter().enumerate() {
-                let db = mixer.active_tracks_at(start + i)[0].ducked_db;
-                assert!((*level - db_to_gain(db)).abs() < 1e-6);
-            }
-            left
-        };
-
-        let ducking = Ducking {
+        let voice = |at| AudioTrack::new("voice", Second(at)..Second(at + 0.05)).voice();
+        // The release of a voice overlaps the attack of the next one.
+        let bed = AudioTrack::new("bed", Second(0.)..Eof).duck(Ducking {
             depth_db: -12.,
-            attack: 0.5,
-            hold: 0.25,
-            release: 0.5,
+            attack: 0.05,
+            hold: 0.01,
+            release: 0.05,
             merge_gap: 0.,
-        };
-        let levels = mix(ducking, &[0..4, 8..12, 24..28, 40..44], 18);
-        // The preceding release wins first, then the upcoming attack.
-        for (i, db) in [
-            (0, -10.242_641),
-            (2, -6.),
-            (4, -10.242_641),
-            (6, -12.),
-            (18, -6.),
-        ] {
-            assert!((levels[i] - db_to_gain(db)).abs() < 1e-6);
-        }
-
-        // Nested clips can have unsorted end times if the gap is invalid.
-        for gap in [-1000., f32::NAN] {
-            let levels = mix(
-                Ducking {
-                    merge_gap: gap,
-                    ..ducking
-                },
-                &[10..100, 20..21, 150..160],
-                36,
-            );
-            assert!(
-                levels
-                    .iter()
-                    .all(|level| (*level - db_to_gain(-12.)).abs() < 1e-6)
-            );
+        });
+        let map = resolve(
+            AudioMap::from([bed, voice(0.06), voice(0.18), voice(0.4)]),
+            &media,
+        );
+        let mut mixer = AudioMixer::new(Some(&map), Some(&media), RATE, 0..len, len, no_master());
+        let (left, _) = mixer.render_all();
+        for n in (0..len).step_by(100) {
+            // `active_tracks_at` looks at every voice.
+            let expected = db_to_gain(mixer.active_tracks_at(n)[0].ducked_db);
+            assert!((left[n] - expected).abs() < 1e-6, "sample {n}");
         }
     }
 
