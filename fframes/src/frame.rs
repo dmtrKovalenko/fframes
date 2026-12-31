@@ -130,7 +130,9 @@ impl Frame {
             animation_runtime,
         }: AnimateRuntimeInput<TValue>,
     ) -> TValue {
-        animation_runtime.sample(from, to, on_second, self.seconds())
+        let second = self.seconds();
+        let end = animation_runtime.end_near(on_second, second);
+        animation_runtime.sample(from, to, on_second, end, second)
     }
 
     fn animate_impl<T: animation::Animatable + Default>(
@@ -148,12 +150,7 @@ impl Frame {
             return animation.final_value;
         };
 
-        keyframe.animation_runtime.sample(
-            keyframe.from,
-            keyframe.to,
-            keyframe.seconds_range.start,
-            second,
-        )
+        keyframe.sample(second)
     }
 
     /// Samples a timeline at the current scene time. Holds the first `from`

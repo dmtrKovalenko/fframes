@@ -89,7 +89,27 @@ impl AnimationRuntime {
         }
     }
 
-    pub(crate) fn sample<T: Animatable>(&self, from: T, to: T, start: f32, second: f32) -> T {
+    /// The exclusive end of this easing when it starts at `start`, for a sample at `second`.
+    pub(crate) fn end_near(&self, start: f32, second: f32) -> f32 {
+        let end = end_after(start, self.get_duration());
+        // Recovering the authored seconds is slow. It moves the end by less than this, so it
+        // only matters for the frame at the end.
+        let noise = 4.0 * f32::EPSILON * end.abs().max(start.abs());
+        if (second - end).abs() < noise {
+            duration_end(start, self.get_duration())
+        } else {
+            end
+        }
+    }
+
+    pub(crate) fn sample<T: Animatable>(
+        &self,
+        from: T,
+        to: T,
+        start: f32,
+        end: f32,
+        second: f32,
+    ) -> T {
         if second < start {
             // The delay shows the tween at progress zero: a rotation can take its
             // pivot from `to`. A cut shows `from` until it happens.
@@ -99,7 +119,7 @@ impl AnimationRuntime {
                 from
             };
         }
-        let progress = if second < end_after(start, self.get_duration()) {
+        let progress = if second < end {
             self.solve(&(second - start))
         } else {
             1.0
@@ -263,6 +283,21 @@ pub(crate) struct Tween<T: Animatable + Copy> {
     pub(crate) animation_runtime: AnimationRuntime,
 }
 
+impl<T: Animatable> Tween<T> {
+    pub(crate) fn sample(&self, second: f32) -> T {
+        let Range { start, end } = self.seconds_range;
+        let duration = self.animation_runtime.get_duration();
+        // Only a spring that settles inside its keyframe ends before it.
+        let end = if duration < end - start {
+            end_after(start, duration)
+        } else {
+            end
+        };
+        self.animation_runtime
+            .sample(self.from, self.to, start, end, second)
+    }
+}
+
 #[derive(Debug)]
 pub struct KeyFramesAnimation<T: Animatable + Copy + Default> {
     /// Time from zero to the latest end, including initial delays and holds.
@@ -414,11 +449,11 @@ fn source_period(duration: f32) -> Option<Ratio<u32>> {
 }
 
 fn authored_seconds(value: f32) -> f64 {
-    let Some(period) = source_period(value) else {
+    let Some(period) = source_period(value.abs()) else {
         return f64::from(value);
     };
     let (ticks, rate) = period.into_raw();
-    f64::from(ticks) / f64::from(rate)
+    (f64::from(ticks) / f64::from(rate)).copysign(f64::from(value))
 }
 
 /// Resolve both timeline inputs before rounding the exclusive end. An explicit
