@@ -42,15 +42,13 @@ function Waveform({
   const { controller, video } = useStudio();
   const [ref, { width, height }] = useSize<HTMLCanvasElement>();
   React.useEffect(() => {
-    const project = assets(controller);
-    const buffer = project.audio.get(clip.name);
+    const buffer = assets(controller).audio.get(clip.name);
     const canvas = ref.current;
-    if (!canvas || !width || !height) return;
+    if (!buffer || !canvas || !width || !height) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     canvas.width = Math.round(width * devicePixelRatio);
     canvas.height = Math.round(height * devicePixelRatio);
-    if (!buffer) return;
     const length = vertical ? canvas.height : canvas.width;
     const size = vertical ? canvas.width : canvas.height;
     const samplesPerFrame = ((clip.rate ?? 1) * buffer.sampleRate) / video.fps;
@@ -61,21 +59,12 @@ function Waveform({
       Math.min(start + span, clip.end) - Math.max(start, clip.start);
     const stride = (visible * samplesPerFrame) / length;
     ctx.fillStyle = "#60bea5";
-    return drawWaveform(
-      buffer,
-      offset,
-      stride,
-      length,
-      () =>
-        !project.lifetime.signal.aborted &&
-        project.audio.get(clip.name) === buffer,
-      (i, peak) => {
-        const extent = clamp(peak * size, 1, size);
-        const edge = (size - extent) / 2;
-        if (vertical) ctx.fillRect(edge, i, extent, 1);
-        else ctx.fillRect(i, edge, 1, extent);
-      }
-    );
+    return drawWaveform(buffer, offset, stride, length, (i, peak) => {
+      const extent = clamp(peak * size, 1, size);
+      const edge = (size - extent) / 2;
+      if (vertical) ctx.fillRect(edge, i, extent, 1);
+      else ctx.fillRect(i, edge, 1, extent);
+    });
   }, [controller, video, clip, width, height, vertical, start, span]);
   return <canvas aria-hidden ref={ref} />;
 }
