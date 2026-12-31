@@ -764,7 +764,8 @@ fn ensure_parent(path: &Path) -> CliResult<()> {
 
 #[derive(Serialize)]
 struct RenderResult {
-    output: PathBuf,
+    /// With replacement characters if the path is not UTF-8, which JSON can not store.
+    output: String,
     frames: std::ops::Range<usize>,
     start_seconds: f32,
     end_seconds: f32,
@@ -813,7 +814,7 @@ fn render<'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend>(
 
     let size = crate::VideoSize::new_scaled(V::WIDTH, V::HEIGHT, options.scale_resolution);
     let result = RenderResult {
-        output,
+        output: output.display().to_string(),
         start_seconds: timeline.frame_to_seconds(range.start),
         end_seconds: timeline.frame_to_seconds(range.end),
         frames: range,
@@ -824,7 +825,7 @@ fn render<'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend>(
     print(json, &result, || {
         format!(
             "{} frames {}..{} ({:.2}s..{:.2}s) {}x{} in {:.1}s",
-            result.output.display(),
+            result.output,
             result.frames.start,
             result.frames.end,
             result.start_seconds,
