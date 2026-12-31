@@ -205,6 +205,26 @@ pub(super) fn video_codec_options<'a>(
     })
 }
 
+#[test]
+fn a_positive_bitrate_replaces_only_the_default_crf() {
+    for encoder in ["libx264", "libx265"] {
+        let mut options = EncoderOptions::default();
+        let defaults = video_codec_options(encoder, &options).unwrap();
+        assert!(defaults.contains(&("crf", "23")));
+        options.bitrate = Some(0);
+        assert_eq!(video_codec_options(encoder, &options).unwrap(), defaults);
+
+        options.bitrate = Some(1_000_000);
+        let mut expected = defaults.to_vec();
+        expected.retain(|(key, _)| *key != "crf");
+        assert_eq!(video_codec_options(encoder, &options).unwrap(), expected);
+
+        let explicit = &[("crf", "27")];
+        options.codec_params = Some(explicit);
+        assert_eq!(video_codec_options(encoder, &options).unwrap(), explicit);
+    }
+}
+
 unsafe fn encoder_name<'a>(codec: *const AVCodec) -> std::borrow::Cow<'a, str> {
     unsafe {
         if (*codec).name.is_null() {
@@ -573,26 +593,6 @@ mod tests {
 
             stream.free();
             avformat_free_context(oc);
-        }
-    }
-
-    #[test]
-    fn a_positive_bitrate_replaces_only_the_default_crf() {
-        for encoder in ["libx264", "libx265"] {
-            let mut options = EncoderOptions::default();
-            let defaults = video_codec_options(encoder, &options).unwrap();
-            assert!(defaults.contains(&("crf", "23")));
-            options.bitrate = Some(0);
-            assert_eq!(video_codec_options(encoder, &options).unwrap(), defaults);
-
-            options.bitrate = Some(1_000_000);
-            let mut expected = defaults.to_vec();
-            expected.retain(|(key, _)| *key != "crf");
-            assert_eq!(video_codec_options(encoder, &options).unwrap(), expected);
-
-            let explicit = &[("crf", "27")];
-            options.codec_params = Some(explicit);
-            assert_eq!(video_codec_options(encoder, &options).unwrap(), explicit);
         }
     }
 }
