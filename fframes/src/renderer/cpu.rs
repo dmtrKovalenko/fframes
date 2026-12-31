@@ -160,6 +160,13 @@ pub struct CpuEncoderFrameRenderer {
     converter: RgbaFrameConverter,
 }
 
+// Large animated layers churn through a 64 MiB pool at 4K. Allow four
+// frame-sized buffers up to 96 MiB (three UHD buffers), allocated on demand.
+fn idle_pixmap_budget(frame_bytes: usize) -> usize {
+    const MIB: usize = 1024 * 1024;
+    frame_bytes.saturating_mul(4).clamp(64 * MIB, 96 * MIB)
+}
+
 impl CpuEncoderFrameRenderer {
     /// `cache_capacity` is the number of static subtrees kept rasterized between frames.
     pub fn new(
@@ -173,9 +180,9 @@ impl CpuEncoderFrameRenderer {
 
         Ok(Self {
             context: svgr::Context::new_from_pixmap_unsafe(&pixmap),
+            pixmap_pool: PixmapPool::with_max_idle_bytes(idle_pixmap_budget(pixmap.data().len())),
             pixmap,
             cache: SvgrCache::new(cache_capacity),
-            pixmap_pool: PixmapPool::new(),
             converter: RgbaFrameConverter::for_input(input, width as i32, height as i32)?,
         })
     }
@@ -481,6 +488,15 @@ impl FFramesRenderBackend for CpuRenderingBackend {
 mod tests {
     use super::*;
     use crate::media::ffmpeg_sys_fframes::AVPixelFormat;
+
+    #[test]
+    fn idle_pool_grows_only_for_large_frames_and_stays_bounded() {
+        const MIB: usize = 1024 * 1024;
+        assert_eq!(idle_pixmap_budget(1920 * 1080 * 4), 64 * MIB);
+        assert_eq!(idle_pixmap_budget(20 * MIB), 80 * MIB);
+        assert_eq!(idle_pixmap_budget(3840 * 2160 * 4), 96 * MIB);
+        assert_eq!(idle_pixmap_budget(usize::MAX), 96 * MIB);
+    }
 
     #[test]
     fn parallel_x265_respects_the_preset_and_explicit_thread_settings() {
