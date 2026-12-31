@@ -427,7 +427,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
         .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
 
     unsafe {
-        concatenator::concat_video_files_with_audio(
+        concatenator::concat_rendered_segments(
             files.as_slice(),
             output,
             timeline.audio_map.as_ref(),
