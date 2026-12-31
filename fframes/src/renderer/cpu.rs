@@ -11,8 +11,8 @@ use usvgr::fontdb;
 use uuid::Uuid;
 
 use super::{
-    EncoderFrameRenderer, EncoderInput, FrameRenderer, FrameScheduler, RgbaFrameConverter,
-    SegmentWriter, VideoEncoderInfo, VideoFrame, concatenator,
+    EncoderFrameRenderer, EncoderInput, EncoderOptions, FrameRenderer, FrameScheduler,
+    RgbaFrameConverter, SegmentWriter, VideoEncoderInfo, VideoFrame, concatenator,
     fframes_logger::FFramesLogger,
     get_thread_count,
     render_backend::FFramesRenderBackend,
@@ -58,12 +58,12 @@ impl Default for CpuRenderingBackend {
 fn parallel_x265<'a>(
     codec: &str,
     segments: usize,
-    params: Option<&[(&'a str, &'a str)]>,
+    options: &EncoderOptions<'a>,
 ) -> Option<Vec<(&'a str, &'a str)>> {
     if segments < 8 || codec != "libx265" {
         return None;
     }
-    let params = params.or_else(|| super::stream::default_codec_options(codec))?;
+    let params = super::stream::video_codec_options(codec, options)?;
     if params.iter().any(|(key, _)| *key == "threads") {
         return None;
     }
@@ -321,11 +321,7 @@ impl FFramesRenderBackend for CpuRenderingBackend {
         let encoder_input = self
             .negotiate_encoder_input(&encoder)
             .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
-        let params = parallel_x265(
-            encoder.name(),
-            scheduler.initial_runs(),
-            encoder.options.codec_params,
-        );
+        let params = parallel_x265(encoder.name(), scheduler.initial_runs(), encoder.options);
         let mut segment_options = render_options.clone();
         if let Some(params) = &params {
             segment_options.video_encoder_options.codec_params = Some(params);
@@ -537,17 +533,30 @@ mod tests {
 
     #[test]
     fn parallel_x265_respects_the_preset_and_explicit_thread_settings() {
-        assert!(parallel_x265("libx264", 8, None).is_none());
-        assert!(parallel_x265("libx265", 7, None).is_none());
-        let defaults = parallel_x265("libx265", 8, None).unwrap();
+        let mut options = EncoderOptions::default();
+        assert!(parallel_x265("libx264", 8, &options).is_none());
+        assert!(parallel_x265("libx265", 7, &options).is_none());
+        let defaults = parallel_x265("libx265", 8, &options).unwrap();
         assert!(defaults.contains(&("x265-params", "log-level=none:pools=4")));
         assert!(defaults.contains(&("crf", "23")));
+
+        options.bitrate = Some(1_000_000);
+        let params = parallel_x265("libx265", 8, &options).unwrap();
+        assert!(params.contains(&("x265-params", "log-level=none:pools=4")));
+        assert!(!params.iter().any(|(key, _)| *key == "crf"));
+
+        options.codec_params = Some(&[("preset", "slow"), ("crf", "27")]);
         assert_eq!(
-            parallel_x265("libx265", 8, Some(&[("preset", "slow")])).unwrap(),
-            [("preset", "slow"), ("x265-params", "pools=4")]
+            parallel_x265("libx265", 8, &options).unwrap(),
+            [
+                ("preset", "slow"),
+                ("crf", "27"),
+                ("x265-params", "pools=4")
+            ]
         );
-        for explicit in [("x265-params", "pools=none"), ("threads", "0")] {
-            assert!(parallel_x265("libx265", 8, Some(&[explicit])).is_none());
+        for explicit in [&[("x265-params", "pools=none")], &[("threads", "0")]] {
+            options.codec_params = Some(explicit);
+            assert!(parallel_x265("libx265", 8, &options).is_none());
         }
     }
 

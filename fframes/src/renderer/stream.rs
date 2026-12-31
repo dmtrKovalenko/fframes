@@ -164,9 +164,7 @@ unsafe fn is_pixel_format_supported(codec: *const AVCodec, pixel_format: AVPixel
 }
 
 /// The options of the encoders fframes knows, when `EncoderOptions::codec_params` is not set.
-pub(super) fn default_codec_options(
-    encoder: &str,
-) -> Option<&'static [(&'static str, &'static str)]> {
+fn default_codec_options(encoder: &str) -> Option<&'static [(&'static str, &'static str)]> {
     match encoder {
         "libx264" => Some(&[
             ("preset", "ultrafast"),
@@ -177,16 +175,34 @@ pub(super) fn default_codec_options(
             ("crf", "23"),
         ]),
         "libx265" => Some(&[
+            ("x265-params", "log-level=none"),
             ("preset", "ultrafast"),
             ("tune", "animation"),
             ("profile", "main"),
             ("crf", "23"),
-            ("x265-params", "log-level=none"),
         ]),
         // libvpx is tuned for size by default. Without a bitrate or `crf` it uses CRF 32.
         "libvpx-vp9" => Some(&[("deadline", "realtime"), ("cpu-used", "5")]),
         _ => None,
     }
+}
+
+/// Resolve video options before opening the encoder or adjusting an x265 worker pool.
+pub(super) fn video_codec_options<'a>(
+    encoder: &str,
+    options: &EncoderOptions<'a>,
+) -> Option<&'a [(&'a str, &'a str)]> {
+    if let Some(params) = options.codec_params {
+        return Some(params);
+    }
+
+    // CRF takes precedence over the target bitrate in libx264 and libx265.
+    // Keep it last in the defaults so we can omit just that option.
+    let defaults = default_codec_options(encoder)?;
+    Some(match defaults {
+        [params @ .., ("crf", _)] if options.bitrate.is_some_and(|bps| bps > 0) => params,
+        _ => defaults,
+    })
 }
 
 unsafe fn encoder_name<'a>(codec: *const AVCodec) -> std::borrow::Cow<'a, str> {
@@ -368,15 +384,7 @@ pub(crate) unsafe fn open_video_encoder(
             (*c).flags |= AV_CODEC_FLAG_GLOBAL_HEADER as i32;
         }
 
-        let codec_options = match encoder_options.codec_params {
-            Some(options) => Some(options),
-            None if !(*codec).name.is_null() => {
-                let codec_name = CStr::from_ptr((*codec).name).to_string_lossy();
-
-                default_codec_options(codec_name.as_ref())
-            }
-            _ => None,
-        };
+        let codec_options = video_codec_options(&encoder_name(codec), encoder_options);
 
         log_encoder(codec, || {
             format!(
@@ -565,6 +573,26 @@ mod tests {
 
             stream.free();
             avformat_free_context(oc);
+        }
+    }
+
+    #[test]
+    fn a_positive_bitrate_replaces_only_the_default_crf() {
+        for encoder in ["libx264", "libx265"] {
+            let mut options = EncoderOptions::default();
+            let defaults = video_codec_options(encoder, &options).unwrap();
+            assert!(defaults.contains(&("crf", "23")));
+            options.bitrate = Some(0);
+            assert_eq!(video_codec_options(encoder, &options).unwrap(), defaults);
+
+            options.bitrate = Some(1_000_000);
+            let mut expected = defaults.to_vec();
+            expected.retain(|(key, _)| *key != "crf");
+            assert_eq!(video_codec_options(encoder, &options).unwrap(), expected);
+
+            let explicit = &[("crf", "27")];
+            options.codec_params = Some(explicit);
+            assert_eq!(video_codec_options(encoder, &options).unwrap(), explicit);
         }
     }
 }
