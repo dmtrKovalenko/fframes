@@ -80,17 +80,32 @@ pub trait Video: Sync + Sized {
     fn render_frame<'a>(&'a self, frame: Frame, ctx: &FFramesContext<'a, '_>) -> Svgr<'a>;
 }
 
+type ResolvedScene<'a> = (std::ops::Range<usize>, SceneInfo, &'a dyn Scene);
+
 #[derive(Debug, Clone)]
 pub struct ResolvedScenesTimeline<'a> {
     pub total_scenes_duration: usize,
-    pub(crate) timeline: Vec<(std::ops::Range<usize>, SceneInfo, &'a (dyn Scene + 'a))>,
+    pub(crate) timeline: Vec<ResolvedScene<'a>>,
+    search_by_bounds: bool,
 }
 
 impl<'a> ResolvedScenesTimeline<'a> {
-    pub(crate) fn iter(
-        &'a self,
-    ) -> impl Iterator<Item = &'a (std::ops::Range<usize>, SceneInfo, &'a (dyn Scene + 'a))> {
+    pub(crate) fn iter(&'a self) -> impl Iterator<Item = &'a ResolvedScene<'a>> {
         self.timeline.iter()
+    }
+
+    /// Narrow the scan without sorting scenes or changing draw order.
+    /// Callers still check containment on the returned slice.
+    pub(crate) fn candidates_at(&self, frame: usize) -> &[ResolvedScene<'a>] {
+        if !self.search_by_bounds {
+            return &self.timeline;
+        }
+        let first = self
+            .timeline
+            .partition_point(|(range, ..)| range.end <= frame);
+        let remaining = &self.timeline[first..];
+        let count = remaining.partition_point(|(range, ..)| range.start <= frame);
+        &remaining[..count]
     }
 
     fn from_scenes(
@@ -129,8 +144,14 @@ impl<'a> ResolvedScenesTimeline<'a> {
             final_duration = (final_duration + duration).saturating_sub(overlap_next);
         }
 
+        // A short scan can be cheaper than two binary searches. Overlaps
+        // can move either bound backwards, so check both before searching.
+        let search_by_bounds = resolved_scenes.len() >= 64
+            && resolved_scenes
+                .is_sorted_by(|(a, ..), (b, ..)| a.start <= b.start && a.end <= b.end);
         Ok(ResolvedScenesTimeline {
             total_scenes_duration: final_duration,
+            search_by_bounds,
             timeline: resolved_scenes,
         })
     }

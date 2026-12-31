@@ -282,3 +282,5 @@ fn escapes_markup_in_values() {
     );
     assert_eq!(Escaped(1.5_f32).to_string(), "1.5");
 }
+
+mod scene_lookup;

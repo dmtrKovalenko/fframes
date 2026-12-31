@@ -138,6 +138,7 @@ impl<'a, 'media: 'a> FFramesContext<'a, 'media> {
     pub fn render_scenes(&self, global_frame: &Frame) -> Svgr<'a> {
         if let Some(scenes) = self.scenes.as_ref() {
             scenes
+                .candidates_at(global_frame.index)
                 .iter()
                 .filter(|&(range, _, _scene)| range.contains(&global_frame.index))
                 .map(|(range, _, scene)| {

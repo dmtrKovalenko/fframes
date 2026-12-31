@@ -343,7 +343,7 @@ impl<'a> crate::FFramesContext<'a, '_> {
     ) -> impl Iterator<Item = (&'a SceneInfo, &'static str)> + 'a {
         self.scenes
             .into_iter()
-            .flat_map(|scenes| scenes.timeline.iter())
+            .flat_map(move |scenes| scenes.candidates_at(global_frame))
             .filter(move |(range, _, _)| range.contains(&global_frame))
             .map(|(_, info, scene)| (info, scene.name()))
     }
