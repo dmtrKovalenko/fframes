@@ -2,7 +2,7 @@
 //! world space once per frame. Then each view projects them into screen triangles and
 //! screen particles.
 
-use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
+use glam::{DMat3, DVec3, Mat3, Mat4, Vec2, Vec3, Vec4};
 
 use crate::scene::{Mesh, Object};
 use crate::{Blending, Camera, Light, Material, NodeId, Scene, Side};
@@ -325,18 +325,26 @@ pub(crate) fn deformed(mesh: &Mesh, m: &Mat4, worlds: &[Mat4]) -> Option<(Vec<Ve
 }
 
 fn skinned_normal(linear: Mat3, normal: Vec3) -> Vec3 {
-    // The cofactor matrix is det(M) * inverse(transpose(M)). Use the blended
-    // joint matrix and keep only the determinant's sign before normalizing.
-    // This also works when one axis collapses but the surface still has area.
+    // Nearly cancelling joints can lose both the cofactor direction and
+    // the determinant sign in f32. Widen before forming the cross products.
+    let linear = linear.as_dmat3();
+    let normal = normal.as_dvec3();
+    // The cofactor matrix is det(M) * inverse(transpose(M)). It also
+    // preserves the normal when one axis collapses but the surface has area.
     let (x, y, z) = (linear.x_axis, linear.y_axis, linear.z_axis);
-    let cofactors = Mat3::from_cols(y.cross(z), z.cross(x), x.cross(y));
+    let cofactors = DMat3::from_cols(y.cross(z), z.cross(x), x.cross(y));
     let mut transformed = cofactors * normal;
-    if x.dot(cofactors.x_axis) < 0.0 {
+    // Products of two f32 inputs are exact in f64. Allow for the cross
+    // subtraction, multiply and two sums so an exactly flat blend cannot
+    // flip on a rounding residual. The bound follows the dot product terms.
+    let roundoff = 4.0 * f64::EPSILON * x.abs().dot(cofactors.x_axis.abs());
+    if x.dot(cofactors.x_axis) < -roundoff {
         transformed = -transformed;
     }
     transformed
         .try_normalize()
-        .unwrap_or_else(|| (linear * normal).normalize_or(Vec3::Y))
+        .unwrap_or_else(|| (linear * normal).normalize_or(DVec3::Y))
+        .as_vec3()
 }
 
 /// Pixel bounds, half open: `x0..x1` and `y0..y1`.
