@@ -17,6 +17,41 @@ pub enum ShaderLanguage {
     Shadertoy,
 }
 
+/// How an image bound with [`ShaderUniforms::image`] is sampled between pixel centers.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize))]
+pub enum ShaderFilter {
+    /// Interpolate the four neighboring pixels.
+    #[default]
+    Linear,
+    /// Use the closest pixel, for example for pixel art or a lookup table.
+    Nearest,
+}
+
+/// How a shader samples beyond an image's edge, independently on each axis.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize))]
+pub enum ShaderTileMode {
+    /// Extend the edge pixel.
+    #[default]
+    Clamp,
+    /// Repeat the image.
+    Repeat,
+    /// Repeat the image, flipping every other tile.
+    Mirror,
+    /// Return transparent black beyond the edge.
+    Decal,
+}
+
+/// Sampling for one image input of a [`Shader`]. Defaults to linear filtering and clamped edges.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize))]
+pub struct ShaderSampler {
+    pub filter: ShaderFilter,
+    pub tile_x: ShaderTileMode,
+    pub tile_y: ShaderTileMode,
+}
+
 /// A compiled-once GPU shader definition. Cheap to clone.
 ///
 /// Create it once (in the video constructor or a `OnceLock`) and call
@@ -30,10 +65,12 @@ pub struct Shader {
     inner: Arc<ShaderInner>,
 }
 
+#[derive(Clone)]
 struct ShaderInner {
     id: u64,
     language: ShaderLanguage,
     sksl: String,
+    samplers: Vec<(Cow<'static, str>, ShaderSampler)>,
 }
 
 impl std::fmt::Debug for Shader {
@@ -90,6 +127,7 @@ impl Shader {
                 id: NEXT_SHADER_ID.fetch_add(1, Ordering::Relaxed),
                 language,
                 sksl,
+                samplers: Vec::new(),
             }),
         }
     }
@@ -107,6 +145,40 @@ impl Shader {
     /// The final `SkSL` source handed to Skia (after the Shadertoy translation).
     pub fn sksl_source(&self) -> &str {
         &self.inner.sksl
+    }
+
+    /// Set the sampling of the image input `name` ([`ShaderUniforms::image`]), on native
+    /// Skia and in the web SDK's `skiaShaders` backend. An automatic backdrop ignores it.
+    ///
+    /// ```rust
+    /// use fframes::{Shader, ShaderFilter, ShaderSampler, ShaderTileMode};
+    ///
+    /// let shader = Shader::sksl("uniform shader noise;
+    ///     half4 main(float2 p) { return noise.eval(p); }")
+    ///     .with_sampler("noise", ShaderSampler {
+    ///         filter: ShaderFilter::Nearest,
+    ///         tile_x: ShaderTileMode::Repeat,
+    ///         tile_y: ShaderTileMode::Repeat,
+    ///     });
+    /// ```
+    pub fn with_sampler(
+        mut self,
+        name: impl Into<Cow<'static, str>>,
+        sampler: ShaderSampler,
+    ) -> Self {
+        let samplers = &mut Arc::make_mut(&mut self.inner).samplers;
+        samplers.push((name.into(), sampler));
+        self
+    }
+
+    /// The sampling settings for the named image, including the defaults for an unset input.
+    pub fn sampler(&self, name: &str) -> ShaderSampler {
+        self.inner
+            .samplers
+            .iter()
+            .rev()
+            .find(|(key, _)| key == name)
+            .map_or_default(|(_, sampler)| *sampler)
     }
 
     /// Queue this shader for the current frame and get an image to place with
@@ -209,7 +281,8 @@ impl ShaderUniforms {
 
     /// `uniform shader name;` bound to an image, e.g. `ctx.get_image(..)` or a
     /// synced video frame. Sample it with `name.eval(coord)` where `coord` is
-    /// in the image's pixels.
+    /// in the image's pixels. The default is linear filtering with clamped
+    /// edges. Use [`Shader::with_sampler`] to change it for this input.
     ///
     /// An SVG of the same frame rendered with
     /// [`FFramesContext::render_svgr`](crate::FFramesContext::render_svgr) works too, also
@@ -235,9 +308,7 @@ impl ShaderUniforms {
 
 /// Everything a renderer needs to execute one queued [`Shader::draw`].
 #[derive(Debug, Clone)]
-#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize))]
 pub struct ShaderDraw {
-    #[cfg_attr(target_arch = "wasm32", serde(serialize_with = "registry::source"))]
     pub shader: Shader,
     pub uniforms: Vec<(Cow<'static, str>, ShaderUniformValue)>,
     /// Seconds since the start of the video or scene (`iTime`).
@@ -282,18 +353,27 @@ pub use registry::collect_shader_draws;
 mod registry {
     use std::cell::RefCell;
 
-    use super::{Shader, ShaderDraw};
+    use super::ShaderDraw;
     use crate::media::{ImageData, ImageMetadata, OwnedSharedString};
 
     thread_local! {
         static DRAWS: RefCell<Option<Vec<ShaderDraw>>> = const { RefCell::new(None) };
     }
 
-    pub(super) fn source<S: serde::Serializer>(
-        shader: &Shader,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(shader.sksl_source())
+    // Samplers go beside the uniforms: every string uniform is an image URL.
+    impl serde::Serialize for ShaderDraw {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeStruct;
+
+            let mut draw = serializer.serialize_struct("ShaderDraw", 6)?;
+            draw.serialize_field("shader", self.shader.sksl_source())?;
+            draw.serialize_field("samplers", &self.shader.inner.samplers)?;
+            draw.serialize_field("uniforms", &self.uniforms)?;
+            draw.serialize_field("time", &self.time)?;
+            draw.serialize_field("time_delta", &self.time_delta)?;
+            draw.serialize_field("frame", &self.frame)?;
+            draw.end()
+        }
     }
 
     /// Keep each frame's draws with its SVG. A later draw of the same shader

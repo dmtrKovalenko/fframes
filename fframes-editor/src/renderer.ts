@@ -242,12 +242,23 @@ export interface MediaOptions {
   lockFps?: number;
 }
 
+type ShaderTileMode = "Clamp" | "Repeat" | "Mirror" | "Decal";
+
 /** A Rust shader with resolved source, local time and user uniforms. */
 export interface ShaderDraw {
   /** SkSL source, including the translated entry point for a Shadertoy shader. */
   readonly shader: string;
   /** Image uniforms use URLs. Vectors are arrays of components. */
   readonly uniforms: readonly [string, number | number[] | string][];
+  /** Optional sampling by image uniform name. Defaults to linear filtering and clamped edges. */
+  readonly samplers?: readonly [
+    string,
+    {
+      filter: "Linear" | "Nearest";
+      tile_x: ShaderTileMode;
+      tile_y: ShaderTileMode;
+    },
+  ][];
   readonly time: number;
   readonly time_delta: number;
   readonly frame: number;
