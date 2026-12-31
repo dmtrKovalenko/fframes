@@ -43,6 +43,62 @@ fn static_nodes_get_a_hash_and_dynamic_nodes_do_not() {
 }
 
 #[test]
+fn a_run_of_literal_leaves_between_expressions_keeps_order_and_placement() {
+    let __fframes_nodes = "last";
+    let first = fframes::svgr!(<circle id="first" r="1" />);
+    let art = fframes::svgr!(
+        <g id="art">
+            {first}
+            <path id="a" d="M0 0H5V5Z" />
+            <circle id="b" r="2px" fill="#345678" transform="translate(0 0)" />
+            <circle id="c" r="3" />
+            <circle id="d" r="4" />
+            <circle id="e" r="5" />
+            <circle id="f" r="6" />
+            <circle id="g" r="7" />
+            <circle id="h" r="8" />
+            <circle id="i" r="9" />
+            <circle id="j" r="10" />
+            <circle id="k" r="11" />
+            <circle id="l" r="12" />
+            <circle id="m" r="13" />
+            <circle id="n" r="14" />
+            <circle id="o" r="15" />
+            <polygon id="p" points="1,1 3,2 2,4" style="fill:red" />
+            <circle id={__fframes_nodes} r="17" />
+        </g>
+    );
+    let svg = fframes::svgr!(<svg width="200" height="200">{art.clone()}</svg>);
+    let tree = svg
+        .into_svg_tree(
+            &usvgr::Options::default(),
+            &mut usvgr::Cache::default(),
+            &usvgr::fontdb::Database::default(),
+        )
+        .unwrap();
+    let usvgr::Node::Group(group) = tree.node_by_id("art").unwrap() else {
+        panic!()
+    };
+    let ids: Vec<_> = group.children().iter().map(usvgr::Node::id).collect();
+    assert_eq!(
+        ids,
+        [
+            "first", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o",
+            "p", "last"
+        ]
+    );
+    let mut hashes = HashMap::new();
+    collect(group, &mut hashes);
+    assert!(hashes["a"].is_some() && hashes["p"].is_some());
+    let moved = hashes_by_id(fframes::svgr!(
+        <svg width="200" height="200">
+            <g transform={fframes::Transform::translate(10, 20)}>{art}</g>
+        </svg>
+    ));
+    assert!(moved["a"].is_none() && moved["p"].is_none());
+}
+
+#[test]
 fn dynamic_inherited_attributes_poison_descendants() {
     let color = "#ff0000";
     let transform = fframes::Transform::translate(10, 10);
