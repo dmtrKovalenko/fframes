@@ -1182,6 +1182,21 @@ impl FFmpegDecoder {
             .find(|&frame| unsafe { (*frame).pts } >= target_pts)
     }
 
+    /// Shows a frame of `recent`. The position in the stream stays.
+    unsafe fn show_recent(&mut self, frame: *mut AVFrame) -> Result<()> {
+        unsafe {
+            av_frame_unref(self.frame_buf.latest_av_frame);
+            let ret = av_frame_ref(self.frame_buf.latest_av_frame, frame);
+            if ret < 0 {
+                return Err(FFramesMediaError::LibAVAudioDecodingError((
+                    ret,
+                    "Error reusing a decoded frame".to_string(),
+                )));
+            }
+            Ok(())
+        }
+    }
+
     /// Decodes the frame at the offset of the video played in a loop. The position in
     /// the loop comes from the exact stream duration, so loops at a fractional speed
     /// do not drift and do not end early.
@@ -1385,14 +1400,7 @@ impl FFmpegDecoder {
             // A recent frame leaves the stream position alone, so the worker that
             // reads in order continues without a seek.
             if let Some(frame) = self.recent_frame(target_pts) {
-                av_frame_unref(self.frame_buf.latest_av_frame);
-                let ret = av_frame_ref(self.frame_buf.latest_av_frame, frame);
-                if ret < 0 {
-                    return Err(FFramesMediaError::LibAVAudioDecodingError((
-                        ret,
-                        "Error reusing a decoded frame".to_string(),
-                    )));
-                }
+                self.show_recent(frame)?;
                 return Ok(true);
             }
 
@@ -1442,7 +1450,8 @@ impl FFmpegDecoder {
                         let due = (*target_frame).pts >= target_pts;
                         // Skipped frames are kept too, so the recent frames stay consecutive.
                         if due || self.recent_capacity > 0 {
-                            self.transfer_hardware_surface_data(target_frame)?;
+                            self.transfer_hardware_surface_data(target_frame)
+                                .inspect_err(|_| self.forget_recent())?;
                             self.remember(self.frame_buf.latest_av_frame);
                         }
                         if due {
@@ -1459,7 +1468,12 @@ impl FFmpegDecoder {
                                 .stream_duration()
                                 .is_some_and(|duration| target_pts < duration);
                         if shows_last_frame {
-                            self.transfer_hardware_surface_data(target_frame)?;
+                            // An earlier frame of `recent` may be shown now.
+                            if let Some(&last) = self.recent.back() {
+                                self.show_recent(last)?;
+                            } else {
+                                self.transfer_hardware_surface_data(target_frame)?;
+                            }
                         }
                         return Ok(shows_last_frame);
                     }
