@@ -22,8 +22,8 @@ pub struct AudioMixOptions {
     pub master_gain_db: f32,
     /// Peak limiter on the master bus. `None` sums without any protection against clipping.
     pub limiter: Option<LimiterOptions>,
-    /// 5 ms fades wherever a track or the rendered range cuts into a sound, so cuts do not
-    /// click.
+    /// Apply a 5 ms linear fade at a track cut unless that edge has an explicit fade.
+    /// Rendering a subrange also fades the whole mix where the range cuts into the video.
     pub declick: bool,
 }
 
@@ -318,17 +318,22 @@ impl PreparedTrack<'_> {
         let to_end = (self.range.end - n) as f64;
         let mut gain = self.gain;
 
-        if self.fade_in > 0. && from_start < self.fade_in {
-            gain *= self.mix.fade_curve.gain((from_start / self.fade_in) as f32);
+        if self.fade_in > 0. {
+            if from_start < self.fade_in {
+                gain *= self.mix.fade_curve.gain((from_start / self.fade_in) as f32);
+            }
         } else if self.declick_in && from_start < DECLICK_SECONDS * sample_rate {
             gain *= (from_start / (DECLICK_SECONDS * sample_rate)) as f32;
         }
 
-        if self.fade_out > 0. && to_end <= self.fade_out {
-            gain *= self
-                .mix
-                .fade_curve
-                .gain(((to_end - 1.) / self.fade_out) as f32);
+        if self.fade_out > 0. {
+            // Even a fade shorter than one sample ends at silence.
+            if to_end <= self.fade_out.max(1.) {
+                gain *= self
+                    .mix
+                    .fade_curve
+                    .gain(((to_end - 1.) / self.fade_out) as f32);
+            }
         } else if self.declick_out && to_end <= DECLICK_SECONDS * sample_rate {
             gain *= ((to_end - 1.) / (DECLICK_SECONDS * sample_rate)).max(0.) as f32;
         }
@@ -855,6 +860,47 @@ mod tests {
         let ceiling = db_to_gain(-1.);
         assert!(left.iter().all(|s| s.abs() <= ceiling + 1e-6));
         assert!((left[RATE / 2] - ceiling).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_short_fade_replaces_the_declick_only_at_its_own_cut() {
+        let media = Media(HashMap::from([(
+            "tone".into(),
+            audio(sine(251., 0.5, RATE, 1.), RATE as u32),
+        )]));
+        let len = RATE / 2;
+        let render = |fade_in, fade_out, declick| {
+            let map = resolve(
+                AudioMap::from([AudioTrack::new("tone", Second(0.)..Second(0.5))
+                    .offset(0.25)
+                    .fade_in(fade_in)
+                    .fade_out(fade_out)]),
+                &media,
+            );
+            let options = AudioMixOptions {
+                declick,
+                ..no_master()
+            };
+            AudioMixer::new(Some(&map), Some(&media), RATE, 0..len, len, options)
+                .render_all()
+                .0
+        };
+
+        // At each end the 1 ms fade should finish without jumping back to the 5 ms ramp.
+        let explicit = render(0.001, 0.001, false);
+        let automatic = render(0., 0., true);
+        let start = render(0.001, 0., true);
+        let end = render(0., 0.001, true);
+        assert_eq!(start[0], 0.);
+        assert_eq!(end[len - 1], 0.);
+        assert_eq!(render(0., 0.5 / RATE as f32, true)[len - 1], 0.);
+        for i in 0..RATE / 100 {
+            let j = len - 1 - i;
+            assert_eq!(start[i], explicit[i], "fade in, sample {i}");
+            assert_eq!(end[j], explicit[j], "fade out, sample {j}");
+            assert_eq!(start[j], automatic[j], "de-click out, sample {j}");
+            assert_eq!(end[i], automatic[i], "de-click in, sample {i}");
+        }
     }
 
     #[test]

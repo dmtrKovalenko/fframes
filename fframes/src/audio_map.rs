@@ -326,11 +326,15 @@ impl<'a> AudioTrack<'a> {
         self
     }
 
+    /// Fade in from the start of the track. A positive duration replaces the automatic
+    /// 5 ms fade at a cut into the source.
     pub fn fade_in(mut self, seconds: f32) -> Self {
         self.mix.fade_in = seconds.max(0.);
         self
     }
 
+    /// Fade out to silence at the end of the track. A positive duration replaces the
+    /// automatic 5 ms fade at a cut before the end of the source.
     pub fn fade_out(mut self, seconds: f32) -> Self {
         self.mix.fade_out = seconds.max(0.);
         self
