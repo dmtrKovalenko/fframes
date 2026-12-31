@@ -499,9 +499,7 @@ impl Frame {
         let offset = self.index - start_from_frame;
         self.worker_local_video_decoders
             .get_synced_frame(video, offset as i64, ctx, input)
-            .map_err(|e| {
-                crate::log::warn!("can not decode a video frame: {e:?}");
-            })
+            .inspect_err(report_video_decode_failure)
             .ok()
             .flatten()
     }
@@ -538,12 +536,56 @@ impl Frame {
         let video = ctx.get_video(file_name)?;
         self.worker_local_video_decoders
             .get_frame_at_source(video, seconds, loop_start, key, ctx, editor_fallback_image)
-            .map_err(|e| {
-                crate::log::warn!("can not decode a video frame: {e:?}");
-            })
+            .inspect_err(report_video_decode_failure)
             .ok()
             .flatten()
     }
+}
+
+fn report_video_decode_failure(error: &crate::error::FFramesError) {
+    // An otherwise visible frame can still be missing its camera layer.
+    // Keep frame()/image() optional, but let inspect flag an unavailable decoder.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let crate::error::FFramesError::MediaError(
+        crate::media::FFramesMediaError::LibAVVideoDecodingError((
+            crate::ffmpeg_sys_fframes::AVERROR_DECODER_NOT_FOUND,
+            message,
+        )),
+    ) = error
+    {
+        crate::diagnostics::report(crate::diagnostics::Diagnostic::RendererWarning {
+            message: message.clone(),
+        });
+    }
+    crate::log::warn!("can not decode a video frame: {error:?}");
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn missing_decoder_warns_once_even_when_multiple_layers_request_it() {
+    use crate::diagnostics::{Diagnostic, collect};
+    use crate::ffmpeg_sys_fframes::{AVERROR_DECODER_NOT_FOUND, AVERROR_INVALIDDATA};
+    use crate::media::FFramesMediaError;
+    let message = "Decoder unavailable for clip.mov";
+    let error =
+        FFramesMediaError::LibAVVideoDecodingError((AVERROR_DECODER_NOT_FOUND, message.to_owned()))
+            .into();
+    let ((), diagnostics) = collect(|| {
+        report_video_decode_failure(&error);
+        report_video_decode_failure(&error);
+        for other in [
+            FFramesMediaError::LibAVAudioDecodingError((AVERROR_DECODER_NOT_FOUND, "audio".into())),
+            FFramesMediaError::LibAVVideoDecodingError((AVERROR_INVALIDDATA, "bad packet".into())),
+        ] {
+            report_video_decode_failure(&other.into());
+        }
+    });
+    assert_eq!(
+        diagnostics,
+        [Diagnostic::RendererWarning {
+            message: message.to_owned()
+        }]
+    );
 }
 
 #[cfg(test)]

@@ -129,6 +129,39 @@ fn retained_frame_keeps_its_pixels_and_timestamp_across_decode_and_seek() {
 }
 
 #[test]
+fn unknown_video_tag_identifies_the_input_and_stream() {
+    use fframes_media::{FFramesMediaError, ffmpeg_sys_fframes::AVERROR_DECODER_NOT_FOUND};
+    let video = VideoFixture::with_rate(0, FPS, 3);
+    let path = video.path();
+    let mut bytes = std::fs::read(&path).unwrap();
+    // Keep a valid video track and replace only its first sample entry type.
+    // The same four bytes can also occur in the compatible brands of ftyp.
+    let entries: Vec<_> = bytes
+        .windows(4)
+        .enumerate()
+        .filter(|(_, name)| *name == b"stsd")
+        .map(|(i, _)| i + 16)
+        .collect();
+    let [offset] = entries[..] else {
+        panic!("expected a single sample description")
+    };
+    assert_eq!(&bytes[offset..offset + 4], b"avc1");
+    bytes[offset..offset + 4].copy_from_slice(b"Z9Z9");
+    std::fs::write(&path, bytes).unwrap();
+
+    assert!(FFmpegDecoder::probe_duration(&path).unwrap() > 0.);
+    let err = unsafe { FFmpegDecoder::new(&path, FPS, 1) }.unwrap_err();
+    let FFramesMediaError::LibAVVideoDecodingError((code, message)) = err else {
+        panic!("unexpected error {err:?}");
+    };
+    assert_eq!(code, AVERROR_DECODER_NOT_FOUND);
+    assert!(message.contains("video.mp4"), "{message}");
+    assert!(!message.contains("fframes-decoder-eof-"), "{message}");
+    assert!(message.contains("stream 0"), "{message}");
+    assert!(message.contains("Z9Z9"), "{message}");
+}
+
+#[test]
 fn b_frames_are_drained_and_decoding_can_restart_after_eof() {
     let video = VideoFixture::new(3);
     let mut decoder = unsafe { FFmpegDecoder::new(&video.path(), FPS, 1) }.unwrap();

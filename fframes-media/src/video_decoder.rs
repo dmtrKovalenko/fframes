@@ -867,7 +867,8 @@ impl FFmpegDecoder {
             let (mut fmt_ctx, video_stream_idx) = Self::open_video_input(path)?;
             let (mut codec_ctx, video_stream_info, gpu_frames) =
                 Self::open_codec_context(fmt_ctx, video_stream_idx, mode)
-                    .inspect_err(|_| avformat_close_input(&raw mut fmt_ctx))?;
+                    .inspect_err(|_| avformat_close_input(&raw mut fmt_ctx))
+                    .map_err(|error| with_video_source(error, path))?;
             let frame_buf = FFmpegFrameBuf::new(
                 filename.to_string_lossy().into_owned(),
                 video_stream_info,
@@ -941,10 +942,12 @@ impl FFmpegDecoder {
             let dec = avcodec_find_decoder((*(*stream).codecpar).codec_id);
 
             if dec.is_null() {
-                return Err(FFramesMediaError::LibAVAudioDecodingError((
-                    AVERROR_DECODER_NOT_FOUND,
-                    "Could not find decoder".to_string(),
-                )));
+                let params = &*(*stream).codecpar;
+                return Err(missing_video_decoder(
+                    video_stream_idx,
+                    params.codec_id,
+                    params.codec_tag,
+                ));
             }
 
             let mut video_dec_ctx = avcodec_alloc_context3(dec);
@@ -955,7 +958,7 @@ impl FFmpegDecoder {
             let ret = avcodec_parameters_to_context(video_dec_ctx, (*stream).codecpar);
             if ret < 0 {
                 avcodec_free_context(&raw mut video_dec_ctx);
-                return Err(FFramesMediaError::LibAVAudioDecodingError((
+                return Err(FFramesMediaError::LibAVVideoDecodingError((
                     ret,
                     "Failed to copy video codec parameters to decoder context".to_string(),
                 )));
@@ -992,7 +995,7 @@ impl FFmpegDecoder {
             let ret = avcodec_open2(video_dec_ctx, dec, ptr::null_mut());
             if ret < 0 {
                 avcodec_free_context(&raw mut video_dec_ctx);
-                return Err(FFramesMediaError::LibAVAudioDecodingError((
+                return Err(FFramesMediaError::LibAVVideoDecodingError((
                     ret,
                     "Failed to open video codec".to_string(),
                 )));
@@ -1452,6 +1455,88 @@ impl Drop for FFmpegDecoder {
         }
         self.forget_recent();
     }
+}
+
+#[test]
+fn video_decoder_diagnostics_keep_codec_tags_and_omit_sensitive_inputs() {
+    let make_error = |path: &str, id, tag| {
+        let error = missing_video_decoder(1, id, u32::from_le_bytes(tag));
+        let FFramesMediaError::LibAVVideoDecodingError((code, message)) =
+            with_video_source(error, Path::new(path))
+        else {
+            panic!("expected a video error")
+        };
+        assert_eq!(code, AVERROR_DECODER_NOT_FOUND);
+        message
+    };
+    let known = make_error("private/take.mov", AVCodecID::AV_CODEC_ID_H264, *b"avc1");
+    assert!(known.contains("take.mov"));
+    assert!(!known.contains("private"));
+    assert!(known.contains("video stream 1 (h264, codec tag \"avc1\")"));
+    let id = AVCodecID::AV_CODEC_ID_NONE;
+    let binary = make_error("a\nb.mov", id, [1, 0, 10, 255]);
+    assert!(binary.contains("a\\nb.mov"));
+    assert!(binary.contains(r"\x01\x00\n\xff"));
+    assert!(!binary.contains('\n'));
+    let no_tag = make_error("camera.mxf", id, [0; 4]);
+    assert!(no_tag.contains("unrecognized codec"));
+    assert!(!no_tag.contains("codec tag"));
+    for path in [
+        "https://example.org/secret.mov",
+        "file:secret.mov",
+        "take.mov?key=secret",
+        "//camera/secret.mov",
+        r"\\camera\share\secret.mov",
+        r"/\camera/share/secret.mov",
+        r"\/camera/share/secret.mov",
+    ] {
+        assert!(!make_error(path, id, *b"abc ").contains("secret"));
+    }
+}
+
+// Only name a local file. FFmpeg also accepts protocols and URLs, where
+// even the last component can contain credentials or a signed query.
+fn with_video_source(mut error: FFramesMediaError, path: &Path) -> FFramesMediaError {
+    if let FFramesMediaError::LibAVVideoDecodingError((_, message)) = &mut error
+        && let Some(name) = path.file_name()
+        && !matches!(
+            path.as_os_str().as_encoded_bytes(),
+            [b'/' | b'\\', b'/' | b'\\', ..]
+        )
+        && !path.components().any(|part| {
+            matches!(part, std::path::Component::Normal(s)
+                if s.to_string_lossy().contains([':', '?', '#', '\\']))
+        })
+    {
+        message.insert_str(
+            0,
+            &format!("\"{}\" — ", name.to_string_lossy().escape_debug()),
+        );
+    }
+    error
+}
+
+fn missing_video_decoder(index: i32, id: AVCodecID, tag: u32) -> FFramesMediaError {
+    // A known codec can have a descriptor even in a build without its decoder.
+    // SAFETY: FFmpeg owns the static descriptor and its NUL-terminated name.
+    let (codec, reason) = match unsafe { avcodec_descriptor_get(id).as_ref() } {
+        Some(descriptor) => (
+            unsafe { CStr::from_ptr(descriptor.name) }.to_string_lossy(),
+            "This FFmpeg build has no decoder",
+        ),
+        None => (Cow::Borrowed("unrecognized codec"), "No decoder found"),
+    };
+    let tag = if tag == 0 {
+        String::new()
+    } else {
+        format!(", codec tag \"{}\"", tag.to_le_bytes().escape_ascii())
+    };
+    FFramesMediaError::LibAVVideoDecodingError((
+        AVERROR_DECODER_NOT_FOUND,
+        format!(
+            "{reason} for video stream {index} ({codec}{tag}). Use a supported proxy or transcode the source first."
+        ),
+    ))
 }
 
 fn sample_aspect_ratio(stream: AVRational, codec: AVRational) -> Option<AVRational> {
