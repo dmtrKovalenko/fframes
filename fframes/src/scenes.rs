@@ -1,6 +1,8 @@
 use crate::{AudioMap, Svgr};
 use std::fmt::Debug;
 
+/// Extend a scene into its neighbours by the given seconds. An overlap that starts
+/// before the video, e.g. `Previous` on the first scene, is an error.
 pub enum Overlap {
     Previous(f32),
     Next(f32),
@@ -30,7 +32,8 @@ impl Overlap {
 #[derive(Debug, Clone, Copy)]
 /// Represents current scene position and duration within a video.
 pub struct SceneInfo {
-    /// Resolved duration of scene in frames. The `frame.index` is always < `frame.scene_info.duration_in_frames`
+    /// The declared length in frames, excluding overlaps. The scene is active
+    /// in `start_frame..end_frame`, which includes the overlaps.
     pub duration_in_frames: usize,
     /// The index of the scene in a video
     pub index: usize,

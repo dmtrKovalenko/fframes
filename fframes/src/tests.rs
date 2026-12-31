@@ -147,6 +147,44 @@ fn auto_duration_prefers_scenes_and_falls_back_to_audio() {
 }
 
 #[test]
+fn a_scene_cannot_start_before_the_video() {
+    use crate::{Duration, Overlap, Scenes, ScenesWithAudio, TimeBase};
+
+    #[derive(Debug)]
+    struct Shot(f32);
+    impl Scene for Shot {
+        fn duration(&self) -> Duration<'_> {
+            Duration::Frames(30)
+        }
+        fn overlap(&self) -> Overlap {
+            Overlap::Previous(self.0)
+        }
+        fn render_frame(&self, _: Frame, _: &FFramesContext) -> crate::Svgr<'_> {
+            unimplemented!()
+        }
+    }
+
+    let resolve = |previous: f32| {
+        let shots = [Shot(0.), Shot(previous)];
+        let scenes = Scenes::from(vec![&shots[0] as &dyn Scene, &shots[1] as &dyn Scene]);
+        resolve_timeline::<AudioTimelineSamples, _>(
+            &Duration::Auto,
+            &ScenesWithAudio::new(&scenes),
+            &TimeBase {
+                fps: 30,
+                sample_rate: 48_000,
+            },
+            &AudioMap::none(),
+            |_| Ok(1.),
+        )
+        .map(|timeline| timeline.duration_in_frames)
+    };
+    assert_eq!(resolve(1.).unwrap(), 60);
+    let message = resolve(2.).unwrap_err().to_string();
+    assert!(message.contains("Scene #1 (Shot)"), "{message}");
+}
+
+#[test]
 fn timeline_reads_each_stream_duration_from_the_same_file() {
     use crate::media::{GeneralVideoFileMetadata, PreloadedAudioData, VideoMedia};
     use crate::{AudioData, Duration, DynamicMediaProvider, Scenes, ScenesWithAudio, TimeBase};
