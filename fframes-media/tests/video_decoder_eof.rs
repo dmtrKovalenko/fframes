@@ -401,6 +401,63 @@ fn convert_frame(decoder: &mut FFmpegDecoder, index: i64, size: Option<(u32, u32
 }
 
 #[test]
+fn display_matrix_turns_the_picture_after_aspect_correction_and_resize() {
+    use fframes_media::DecodeMode;
+
+    let video = VideoFixture::with_size(0, FPS, 3, (96, 64));
+    let path = video.0.join("portrait.mp4");
+    // Copy exactly the same frames, giving the track 4:3 pixels and a quarter turn
+    // counterclockwise. Its square-pixel display size is 64x128.
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-display_rotation:v:0", "90", "-i"])
+        .arg(video.path())
+        .args(["-c", "copy", "-aspect", "2:1"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    unsafe {
+        let mut reference =
+            FFmpegDecoder::new_with_mode(&video.path(), FPS, 1, DecodeMode::Software).unwrap();
+        let mut decoder =
+            FFmpegDecoder::new_with_mode(&path, FPS, 1, DecodeMode::Software).unwrap();
+        let frame = decoder.get_raw_frame();
+        assert_eq!(
+            (frame.get_stream_width(), frame.get_stream_height()),
+            (64, 128)
+        );
+        for (index, size) in [(0, None), (0, Some((23, 39))), (1, None)] {
+            assert!(decoder.decode_up_to(index).unwrap());
+            let options = size.map(|(width, height)| FrameConvertOptions {
+                resize: ResizeVideoFrame { width, height },
+            });
+            let actual = frame
+                .convert_last_decoded_frame_into_svg_image(options.as_ref())
+                .unwrap();
+            let (width, height) = size.unwrap_or((64, 128));
+            assert_eq!((actual.width, actual.height), (width, height));
+            assert_eq!((frame.get_width(), frame.get_height()), (width, height));
+            let pixels = convert_frame(&mut reference, index, Some((height, width)));
+            let source = image::RgbaImage::from_raw(height, width, pixels).unwrap();
+            let expected = image::imageops::rotate270(&source);
+            assert!(
+                actual.data.as_ref() == expected.as_raw(),
+                "frame {index}, {size:?}"
+            );
+            let again = frame
+                .convert_last_decoded_frame_into_svg_image(options.as_ref())
+                .unwrap();
+            assert!(Arc::ptr_eq(&actual, &again));
+        }
+    }
+}
+
+#[test]
 fn frames_can_be_requested_at_a_larger_size_than_before() {
     let video = VideoFixture::new(0);
     // The 32x32 stream at its own size, grown and shrunk, four frames each.
