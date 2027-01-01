@@ -372,12 +372,13 @@ impl Level {
     fn sample(&self, uv: Vec2) -> Vec3 {
         let x = uv.x * self.width as f32 - 0.5;
         let y = (uv.y * self.height as f32 - 0.5).clamp(0.0, self.height as f32 - 1.0);
-        let x0 = x.floor();
-        let y0 = y.floor();
-        let (fx, fy) = (x - x0, y - y0);
-        let xi = (x0 as i64).rem_euclid(self.width as i64) as usize;
-        let xi1 = (xi + 1) % self.width;
-        let yi = y0 as usize;
+        // `uv.x` is in 0..=1, so the texel left of `x` is at most one before the first column.
+        // The cast rounds down because the offset makes it positive.
+        let x0 = (x + 1.0) as usize;
+        let yi = y as usize;
+        let (fx, fy) = (x + 1.0 - x0 as f32, y - yi as f32);
+        let xi = if x0 == 0 { self.width - 1 } else { x0 - 1 };
+        let xi1 = if xi + 1 == self.width { 0 } else { xi + 1 };
         let yi1 = (yi + 1).min(self.height - 1);
         let at = |x: usize, y: usize| self.data[y * self.width + x];
         at(xi, yi)
@@ -507,6 +508,40 @@ impl EnvironmentMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn level_samples_wrap_around_and_stop_at_the_poles() {
+        for (width, height) in [(8, 4), (5, 3), (2, 1), (1, 1)] {
+            let data: Vec<Vec3> = (0..width * height)
+                .map(|i| vec3(i as f32, (i * i % 7) as f32, 1.0))
+                .collect();
+            let level = Level {
+                width,
+                height,
+                data: data.clone(),
+            };
+            for v in 0..=16 {
+                for u in 0..=64 {
+                    let uv = Vec2::new(u as f32 / 64.0, v as f32 / 16.0);
+                    let x = uv.x * width as f32 - 0.5;
+                    let y = (uv.y * height as f32 - 0.5).clamp(0.0, height as f32 - 1.0);
+                    let at = |dx: i64, dy: usize| {
+                        let column = (x.floor() as i64 + dx).rem_euclid(width as i64) as usize;
+                        data[(y as usize + dy).min(height - 1) * width + column]
+                    };
+                    let (fx, fy) = (x - x.floor(), y.fract());
+                    let expected = at(0, 0)
+                        .lerp(at(1, 0), fx)
+                        .lerp(at(0, 1).lerp(at(1, 1), fx), fy);
+                    let got = level.sample(uv);
+                    assert!(
+                        got.abs_diff_eq(expected, 1e-4),
+                        "{width}x{height} at {uv}: {got} is not {expected}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn downsample_wraps_columns_and_clamps_rows() {
