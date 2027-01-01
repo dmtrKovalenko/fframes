@@ -301,19 +301,18 @@ impl WrappedTextStructure {
         with_font_face(font, text)
     }
 
+    /// The vertical advance to the next line, in pixels.
+    ///
+    /// Add this to the block's `y` to continue on the same baseline grid. This
+    /// measures line spacing, so glyphs can extend beyond the returned advance.
     pub fn occupied_height(&self) -> usize {
-        let lines = &self.lines;
-
-        if lines.is_empty() {
-            return 0;
-        }
-
-        if lines.len() == 1 {
-            return self.line_height_in_px as usize;
-        }
-
-        lines.len() * self.line_height_in_px as usize
+        line_offset(self.lines.len(), self.line_height_in_px)
     }
+}
+
+// Truncate once at the line origin so fractional spacing accumulates across lines.
+fn line_offset(index: usize, line_height_in_px: f32) -> usize {
+    (index as f32 * line_height_in_px) as usize
 }
 
 /// How text that does not fit into its box is shortened, the equivalent of
@@ -524,7 +523,7 @@ pub(crate) fn text_wrap_impl<
                 words,
                 width: line_width,
                 dx,
-                dy: (index as f32 * line_height_in_px) as usize,
+                dy: line_offset(index, line_height_in_px),
             }
         })
         .collect();
@@ -619,6 +618,23 @@ mod tests {
     ) -> Cow<'a, str> {
         text_fit_impl(FontQuery::default(), value, max_width, overflow, fonts)
             .expect("the fixed width font always resolves")
+    }
+
+    #[test]
+    fn occupied_height_truncates_after_accumulating_line_spacing() {
+        let opts = BreakLinesOpts::<usize, usize> {
+            font: FontQuery {
+                size: 16,
+                ..Default::default()
+            },
+            width: CHAR_WIDTH,
+            line_height: 1.1,
+            ..Default::default()
+        };
+        for (text, expected) in [("", 0), ("H", 17), ("H H", 35), ("H H H", 52)] {
+            let block = text_wrap_impl(0, text, &VARIABLE, opts).unwrap();
+            assert_eq!(block.occupied_height(), expected, "{text:?}");
+        }
     }
 
     #[test]
