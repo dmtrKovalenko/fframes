@@ -187,7 +187,7 @@ struct Vertex {
 struct InstanceData {
     model: [f32; 16],
     /// The normal matrix, as three columns padded to four floats.
-    normal: [f32; 12],
+    normal: [[f32; 4]; 3],
     color: [f32; 4],
 }
 
@@ -196,11 +196,7 @@ impl InstanceData {
         let n = Mat3::from_mat4(model).inverse().transpose();
         Self {
             model: model.to_cols_array(),
-            normal: [n.x_axis, n.y_axis, n.z_axis]
-                .map(|c| c.extend(0.0).to_array())
-                .concat()
-                .try_into()
-                .unwrap_or([0.0; 12]),
+            normal: [n.x_axis, n.y_axis, n.z_axis].map(|c| c.extend(0.0).to_array()),
             color: color.to_array(),
         }
     }
