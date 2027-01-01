@@ -566,6 +566,11 @@ mod tests {
             assert_eq!(true_peak(&channel), every_sample(&channel), "{loud} {len}");
         }
 
+        // The quiet blocks are skipped, except the one that starts with the end of this peak.
+        let mut edge = vec![0.; 200];
+        edge[62..64].fill(0.85);
+        assert_eq!(true_peak(&edge), every_sample(&edge));
+
         let mut broken = sine(997., 0.5, 0.01, 48000);
         broken[100] = f32::NAN;
         assert_eq!(true_peak(&broken), every_sample(&broken));
