@@ -88,6 +88,47 @@ fn assert_color_close(actual: [u8; 4], expected: [u8; 3], frame: usize) {
 }
 
 #[test]
+fn skia_reports_only_requested_segment_directories() {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct Log(Mutex<Vec<Option<PathBuf>>>);
+
+    impl fframes::FFramesLogger for Log {
+        fn success(&self, _: &Path, retained: Option<&PathBuf>) {
+            self.0.lock().unwrap().push(retained.cloned());
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!("fframes-skia-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let chunks = dir.join("chunks");
+    let skia = fframes_skia_renderer::SkiaCpuCtx::new(TwoColors::WIDTH, TwoColors::HEIGHT);
+    for requested in [None, Some(&chunks)] {
+        let log = Arc::new(Log::default());
+        fframes::render(
+            dir.join("out.mp4"),
+            &TwoColors,
+            SkiaFFramesRenderer::new_cpu(&skia, SkiaPipelineConfig::default()).unwrap(),
+            &RenderOptions {
+                logger: fframes::FFramesLoggerVariant::Custom(log.clone()),
+                tmp_files_directory: requested,
+                video_encoder_options: EncoderOptions {
+                    preferred_encoder: Some("mpeg4"),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(*log.0.lock().unwrap(), [requested.cloned()]);
+    }
+    assert!(chunks.join("0000000000.mp4").is_file());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn renders_videos_through_every_export_mode() {
     let Some(vulkan) = vulkan() else { return };
 
