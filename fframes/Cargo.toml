@@ -58,6 +58,10 @@ uuid = { version = "1.8.0", features = ["v4"] }
 [target.'cfg(unix)'.dependencies]
 memmap2 = "0.9"
 
+# Compare file identities when protecting source videos from an in-place export.
+[target.'cfg(windows)'.dependencies]
+same-file = "1"
+
 [dev-dependencies]
 approx = "0.5.0"
 rand = "0.9.1"

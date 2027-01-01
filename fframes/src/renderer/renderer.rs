@@ -22,6 +22,15 @@ use super::renderer_font_source::RendererFontSource;
 /// All the final render-specific options applies to the final video rendering pipeline
 /// including media resolution, logging, rendering backend, and encoding.
 pub struct RenderOptions<'a, 'media> {
+    /// Native renders refuse to overwrite local videos listed by
+    /// [`MediaProvider::get_all_video_data`], even those unused in this range.
+    /// The CPU and Skia backends also check scheduled segments in a supplied
+    /// temporary directory. Keep exports and segments outside imported media
+    /// folders so previous exports do not become sources.
+    ///
+    /// This checks local paths and `file:` URLs before writing. For non-UTF-8
+    /// inputs it also protects the replacement spelling used by the decoder.
+    /// Unlisted sources and concurrent path changes are outside this check.
     pub media: Option<&'media dyn MediaProvider<'media>>,
     pub logger: FFramesLoggerVariant,
     /// Not used by a video without audio and scenes: its output has no audio stream.
@@ -232,6 +241,9 @@ pub fn render<
     let logger = fframes_logger::make_logger(options.logger.clone());
 
     let output = PathBuf::from(output.as_ref());
+    if let Some(media) = options.media {
+        check_video_sources([&output], media)?;
+    }
     let scenes = video.define_scenes();
 
     let FFramesRendererRuntime {
@@ -406,6 +418,136 @@ pub fn get_thread_count() -> usize {
     }
 
     rayon::current_num_threads()
+}
+
+pub(super) fn check_video_sources(
+    outputs: impl IntoIterator<Item = impl AsRef<Path>>,
+    media: &dyn MediaProvider,
+) -> FFramesRendererResult<()> {
+    let videos = media.get_all_video_data();
+    if videos.is_empty() {
+        return Ok(());
+    }
+    // Index the bounded set of planned files. Check each source only once
+    // and release any Windows metadata handles before rendering starts.
+    let mut destinations = HashMap::new();
+    for output in outputs {
+        let path = output.as_ref();
+        if let Some(id) = local_file_id(path)? {
+            destinations.insert(id, path.to_owned());
+        }
+    }
+    if destinations.is_empty() {
+        return Ok(());
+    }
+    for (source, name) in videos {
+        for id in source_file_ids(&source.path)? {
+            if let Some(output) = destinations.get(&id) {
+                return Err(super::FFramesRendererError::Custom(format!(
+                    "Cannot render to {} because it would overwrite registered source video '{name}' ({}). Keep the output and temporary segments outside your imported media folder.",
+                    describe_path(output),
+                    describe_path(&source.path)
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+// A replacement character could point the user to a different existing file.
+fn describe_path(path: &Path) -> String {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    path.to_str()
+        .map_or_else(|| bytes.escape_ascii().to_string(), str::to_owned)
+}
+
+// The video decoder still passes a lossy UTF-8 name to libavformat. Protect
+// both that file and the registered one. Outputs use the exact bytes in c_path.
+fn source_file_ids(path: &Path) -> FFramesRendererResult<impl Iterator<Item = LocalFileId>> {
+    let native = local_file_id(path)?;
+    let decoded = match path.to_string_lossy() {
+        std::borrow::Cow::Borrowed(_) => None,
+        std::borrow::Cow::Owned(name) => local_file_id(Path::new(&name))?,
+    };
+    Ok([native, decoded].into_iter().flatten())
+}
+
+#[cfg(unix)]
+type LocalFileId = (u64, u64);
+#[cfg(windows)]
+type LocalFileId = same_file::Handle;
+#[cfg(not(any(unix, windows)))]
+type LocalFileId = PathBuf;
+
+fn local_file_id(path: &Path) -> FFramesRendererResult<Option<LocalFileId>> {
+    // libavformat strips one "file:" prefix, including on non-UTF-8 paths.
+    // Skip other protocols but keep Windows drive letters.
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if let Some(filename) = bytes.strip_prefix(b"file:") {
+        #[cfg(unix)]
+        let filename = {
+            use std::os::unix::ffi::OsStrExt;
+            std::ffi::OsStr::from_bytes(filename)
+        };
+        #[cfg(not(unix))]
+        let filename =
+            std::str::from_utf8(filename).map_err(super::FFramesRendererError::Utf8Error)?;
+        return file_id(Path::new(filename));
+    }
+    if let Some(colon) = bytes.iter().position(|&b| b == b':')
+        && colon > 1
+        && bytes[..colon]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(b))
+    {
+        return Ok(None);
+    }
+    file_id(path)
+}
+
+fn file_id(path: &Path) -> FFramesRendererResult<Option<LocalFileId>> {
+    let failed = |error| {
+        super::FFramesRendererError::Custom(format!(
+            "Cannot check {} for a source video overwrite: {error}",
+            describe_path(path)
+        ))
+    };
+    let metadata = match path.metadata() {
+        Ok(metadata) => metadata,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(failed(error)),
+    };
+    if !metadata.is_file() {
+        return Ok(None);
+    }
+
+    // Canonical paths alone cannot identify hard links. On Unix use stat
+    // without opening the file (an existing output can be write-only).
+    #[cfg(unix)]
+    let id = {
+        use std::os::unix::fs::MetadataExt;
+        (metadata.dev(), metadata.ino())
+    };
+    #[cfg(windows)]
+    let id = {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Request only metadata, even for a write-only destination.
+        let file = std::fs::OpenOptions::new()
+            .access_mode(0)
+            .open(path)
+            .map_err(failed)?;
+        same_file::Handle::from_file(file).map_err(failed)?
+    };
+    #[cfg(not(any(unix, windows)))]
+    let id = path.canonicalize().map_err(failed)?;
+    Ok(Some(id))
 }
 
 #[test]

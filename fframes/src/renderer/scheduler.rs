@@ -208,6 +208,11 @@ impl FrameScheduler {
         self.segments.count
     }
 
+    /// The first frame of each segment, independent of worker assignment.
+    pub(super) fn segment_starts(&self) -> impl Iterator<Item = usize> {
+        (0..self.segments()).map(|index| self.segments.start(index))
+    }
+
     /// Number of workers with a run of segments of their own.
     pub(super) fn initial_runs(&self) -> usize {
         self.slots.len().min(self.segments.count)
@@ -350,6 +355,7 @@ mod tests {
     fn capped_runs_with_video_sources_keep_one_decoder_worker_per_run() {
         let scheduler = FrameScheduler::with_max_runs(98, 8, 24, 2).keep_segments_together();
         assert_eq!(scheduler.workers(), 2);
+        assert!(scheduler.segment_starts().eq([0, 24, 48, 72]));
         assert_eq!(scheduler.claim(1).unwrap().frame, 48);
         let other = std::iter::from_fn(|| scheduler.claim(0)).map(|claim| claim.frame);
         assert!(other.eq((0..48).chain(72..98)));
@@ -454,6 +460,7 @@ mod tests {
                 }
             }
             assert!(segments.len() <= MAX_SEGMENTS);
+            assert!(scheduler.segment_starts().eq(segments.keys().copied()));
 
             let mut all = BTreeSet::new();
             for (start, frames) in &segments {

@@ -228,6 +228,25 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
             .join(format!("{segment:010}.{}", self.extension))
     }
 
+    /// Check all scheduled paths before any worker can replace a source in
+    /// a reused segment directory. A private temporary directory starts empty.
+    pub fn check_video_sources(
+        &self,
+        scheduler: &FrameScheduler,
+        output: &Path,
+    ) -> super::FFramesRendererResult<()> {
+        if self.render_options.tmp_files_directory.is_some()
+            && let Some(media) = self.render_options.media
+        {
+            let segments = scheduler.segment_starts().map(|id| self.segment_path(id));
+            // Creating the directory can also make a previously dangling
+            // path like `chunks/../source.mov` resolve to the final output.
+            let paths = std::iter::once(output.to_owned()).chain(segments);
+            super::renderer::check_video_sources(paths, media)?;
+        }
+        Ok(())
+    }
+
     /// Encodes a claimed frame.
     pub fn submit_frame(&self, claim: FrameClaim, frame: VideoFrame) -> RenderEncodingResult<()> {
         self.submit_with(claim, |_| Ok(frame))
