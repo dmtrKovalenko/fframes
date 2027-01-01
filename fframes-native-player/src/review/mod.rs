@@ -374,7 +374,8 @@ impl Review {
         if let Some(archive) = &self.archive
             && let Err(error) = archive.check()
         {
-            eprintln!(
+            let _ = writeln!(
+                io::stderr(),
                 "fframes review: cannot save in {}: {error}",
                 archive.directory.to_string_lossy().escape_debug()
             );
@@ -395,7 +396,7 @@ impl Review {
             if let Err(error) =
                 image.and_then(|surface| note.attach(surface, self.archive.as_ref()))
             {
-                eprintln!("fframes review: {error}");
+                let _ = writeln!(io::stderr(), "fframes review: {error}");
                 self.status(Feedback::Input("Couldn’t save image. Try again."));
                 return;
             }
@@ -403,7 +404,11 @@ impl Review {
         self.send(io::stdout().lock());
     }
 
-    pub(crate) fn send(&mut self, mut out: impl Write) {
+    pub(crate) fn send(&mut self, out: impl Write) {
+        self.send_with_diagnostics(out, io::stderr());
+    }
+
+    fn send_with_diagnostics(&mut self, mut out: impl Write, mut diagnostics: impl Write) {
         let Mode::Draft(note) = &mut self.mode else {
             return;
         };
@@ -421,7 +426,9 @@ impl Review {
         };
         let image = note.pending_image.take();
         if let Err(error) = result {
-            eprintln!("fframes review: {error}");
+            // With 2>&1 a disconnected reader closes both streams. Diagnostics
+            // must never interrupt cleanup or prevent the draft from reopening.
+            let _ = writeln!(diagnostics, "fframes review: {error}");
             if matches!(&self.archive, Some(archive) if archive.incomplete) {
                 // The last row might still reference this PNG. Preserve both for recovery.
                 self.status(Feedback::Input(archive::STOPPED));
@@ -431,7 +438,8 @@ impl Review {
                 && let Err(error) = attachment::discard(&path, file, self.archive.as_ref())
                 && error.kind() != io::ErrorKind::NotFound
             {
-                eprintln!(
+                let _ = writeln!(
+                    diagnostics,
                     "fframes review: cannot remove unsent image {}: {error}",
                     path.to_string_lossy().escape_debug()
                 );

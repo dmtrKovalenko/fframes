@@ -521,9 +521,15 @@ mod tests {
         review.move_to(Some(Point::new(26., 24.)));
         review.release(MouseButton::Right);
         let image = attach(&mut review).unwrap();
-        review.send(&mut [0u8; 0][..]);
+        // Both stdout and stderr may point to the same closed pipe.
+        review.send_with_diagnostics(&mut [0u8; 0][..], &mut [0u8; 0][..]);
         assert!(!image.exists());
         assert!(review.editing());
+        assert_eq!(review.active().unwrap().text, "second");
+        assert!(matches!(
+            review.feedback,
+            Some((Feedback::Input("Send failed"), _))
+        ));
         assert_eq!(review.sent_count(), 1);
         assert_eq!(fs::read(&log).unwrap(), first);
 
