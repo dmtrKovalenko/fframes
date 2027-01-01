@@ -183,13 +183,14 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
         render_options,
         &logger,
     );
-    let (encoder_input, bytes_per_pixel) = writer
+    // The encoder decides which device the render runs on, see `negotiate`.
+    let (skia, encoder_input, bytes_per_pixel) = writer
         .encoder_info()
         .and_then(|encoder| {
-            crate::frame_export::negotiate(skia, frame_export, &encoder).map(|input| {
+            crate::frame_export::negotiate(skia, frame_export, &encoder).map(|(skia, input)| {
                 let bytes =
                     software_encoder_bytes_per_pixel(encoder.name(), encoder.options.codec_params);
-                (input, bytes)
+                (skia, input, bytes)
             })
         })
         .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;

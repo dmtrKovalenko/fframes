@@ -230,6 +230,16 @@ pub trait SkiaBackend: Sync + Send {
         Ok((context.gpu, context.queue_lock))
     }
 
+    /// The backend that renders for `encoder` when it is not this one: the encoder can only
+    /// read frames of another device. Called once per render, before
+    /// [`Self::negotiate_hardware_frames`]. `None` (the default) stays on this backend.
+    fn backend_for_encoder(&self, _encoder: &VideoEncoderInfo<'_>) -> Option<&Self>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
     /// Offers hardware frames to the video encoder of a render: textures Skia draws into and
     /// the encoder reads, so the pixels never leave the GPU. Called once per render before
     /// the encoders are opened.

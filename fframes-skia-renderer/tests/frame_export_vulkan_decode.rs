@@ -220,7 +220,8 @@ fn setup() -> Option<Setup> {
     .unwrap();
     let backend = SkiaFFramesRenderer::new_vulkan(&vulkan, SkiaPipelineConfig::default()).unwrap();
     let hardware = info.name() == "h264_vulkan"
-        && fframes::FFramesRenderBackend::negotiate_encoder_input(&backend, &info)
+        && backend
+            .negotiate_encoder_input(&info)
             .is_ok_and(|input| input.is_hardware());
     if !hardware {
         skip("the driver has no h264_vulkan encoder");

@@ -220,7 +220,6 @@ fn an_encoder_that_does_not_open_fails_the_render() {
 #[cfg(feature = "vulkan-video")]
 mod vulkan_video {
     use super::*;
-    use fframes::FFramesRenderBackend;
 
     #[derive(Debug)]
     struct TwoColors720;
@@ -257,10 +256,10 @@ mod vulkan_video {
     /// Renders through a Vulkan Video encoder and checks the decoded colors. Skipped where
     /// the driver has no such encoder.
     fn renders_through(encoder: &str) {
-        let Ok(vulkan) =
-            SkiaVulkanCtx::new_shared_with_encoder(TwoColors720::WIDTH, TwoColors720::HEIGHT)
-        else {
-            eprintln!("skipping: FFmpeg has no Vulkan device");
+        // The encoder alone has to be enough to get hardware frames, so this is not
+        // `new_shared_with_encoder`.
+        let Ok(vulkan) = SkiaVulkanCtx::new(TwoColors720::WIDTH, TwoColors720::HEIGHT) else {
+            eprintln!("skipping: no Vulkan device");
             return;
         };
 

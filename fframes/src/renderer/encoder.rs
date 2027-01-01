@@ -434,7 +434,7 @@ impl Encoder {
     }
 
     /// Like [`Self::new`] with the video encoder opened for the frames a rendering backend
-    /// negotiated (`FFramesRenderBackend::negotiate_encoder_input`).
+    /// negotiated ([`EncoderInput`](super::EncoderInput)).
     #[allow(clippy::too_many_arguments)]
     pub unsafe fn new_with_input(
         output: EncoderOutput,

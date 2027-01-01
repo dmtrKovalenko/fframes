@@ -254,16 +254,6 @@ impl FFramesRenderBackend for CpuRenderingBackend {
         Some(super::CpuFrameRenderer::new(self.cache_capacity))
     }
 
-    fn encoder_frame_renderer(
-        &self,
-        input: &EncoderInput,
-        width: u32,
-        height: u32,
-    ) -> FFramesRendererResult<impl EncoderFrameRenderer + '_> {
-        CpuEncoderFrameRenderer::new(self.cache_capacity, input, width, height)
-            .map_err(|err| FFramesRendererError::from_chunk(0, err))
-    }
-
     fn render<'a, 'media: 'a, TVideo: Video + Sync + Sized>(
         self,
         output: impl AsRef<Path>,
@@ -318,8 +308,7 @@ impl FFramesRenderBackend for CpuRenderingBackend {
         let encoder =
             VideoEncoderInfo::for_output(output, size, &render_options.video_encoder_options)
                 .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
-        let encoder_input = self
-            .negotiate_encoder_input(&encoder)
+        let encoder_input = EncoderInput::requested(&encoder)
             .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
         let params = parallel_x265(
             encoder.name(),
@@ -364,11 +353,13 @@ impl FFramesRenderBackend for CpuRenderingBackend {
             let worker_local_decoders = VideoDecodersWorker::default();
             let break_lines_cache = TextCache::new(self.text_cache_capacity);
             let mut converter_cache = usvgr::Cache::new_with_text_cache(self.text_cache_capacity);
-            let mut renderer = self.encoder_frame_renderer(
+            let mut renderer = CpuEncoderFrameRenderer::new(
+                self.cache_capacity,
                 writer.encoder_input(),
                 video_size.width as u32,
                 video_size.height as u32,
-            )?;
+            )
+            .map_err(|err| FFramesRendererError::from_chunk(worker, err))?;
 
             let mut pictures = PictureCache::default();
             let mut rendered_frames = 0;

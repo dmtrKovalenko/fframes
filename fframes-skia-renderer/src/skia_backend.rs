@@ -1,14 +1,14 @@
 use std::path::Path;
 
+use crate::SkiaFrameExport;
 use crate::backends::SkiaBackend;
 use crate::skia_pipeline;
 use crate::skia_pipeline::Pipeline;
 pub use crate::skia_pipeline::{SkiaPipelineConcurrencyPolicy, SkiaPipelineConfig};
-use crate::{SkiaEncoderFrameRenderer, SkiaFrameExport};
 use fframes::{AudioTimelineSamples, FrameRenderer, ResolvedRenderingTimeline, Video, usvgr};
 use fframes::{
-    EncoderFrameRenderer, EncoderInput, FFramesRenderBackend, FFramesRendererResult,
-    RenderEncodingResult, VideoEncoderInfo,
+    EncoderInput, FFramesRenderBackend, FFramesRendererResult, RenderEncodingResult,
+    VideoEncoderInfo,
 };
 
 #[derive(Clone)]
@@ -52,6 +52,16 @@ impl<'a, TSkiaBackend: SkiaBackend> SkiaFFramesRenderer<'a, TSkiaBackend> {
         self
     }
 
+    /// What a render with this backend opens `encoder` with: hardware frames when the
+    /// encoder can read what the GPU drew, a software pixel format otherwise.
+    pub fn negotiate_encoder_input(
+        &self,
+        encoder: &VideoEncoderInfo<'_>,
+    ) -> RenderEncodingResult<EncoderInput> {
+        crate::frame_export::negotiate(self.backend, self.frame_export, encoder)
+            .map(|(_, input)| input)
+    }
+
     /// Opt in to drawing decoded NV12 frames directly from GPU memory on a shared
     /// Vulkan device with a hardware encoder. Disabled by default because Skia's
     /// centered chroma sampling can change sharp color edges. Ineligible frames
@@ -79,25 +89,6 @@ impl<TBackend: SkiaBackend> FFramesRenderBackend for SkiaFFramesRenderer<'_, TBa
     /// Skia renders the trees of `FFramesContext::render_svgr`, see [`crate::SkiaSvgrRasterizer`].
     fn svgr_rasterizer(&self) -> Option<Box<dyn fframes::SvgrRasterizer + '_>> {
         Some(Box::new(self.svgr_rasterizer_impl()))
-    }
-
-    fn negotiate_encoder_input(
-        &self,
-        encoder: &VideoEncoderInfo<'_>,
-    ) -> RenderEncodingResult<EncoderInput> {
-        crate::frame_export::negotiate(self.backend, self.frame_export, encoder)
-    }
-
-    fn encoder_frame_renderer(
-        &self,
-        input: &EncoderInput,
-        width: u32,
-        height: u32,
-    ) -> FFramesRendererResult<impl EncoderFrameRenderer + '_> {
-        Ok(
-            SkiaEncoderFrameRenderer::new(self.backend, self.frame_export, input, width, height)?
-                .with_cache_config(self.pipeline_config.cache),
-        )
     }
 
     fn render_frame<'a, 'media: 'a, TVideo: Video + Sync + Sized>(

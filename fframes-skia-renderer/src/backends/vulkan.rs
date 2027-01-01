@@ -33,6 +33,10 @@ pub struct SkiaVulkanCtx {
     /// ([`Self::new_shared_with_encoder`]). The device belongs to `FFmpeg` then.
     #[cfg(feature = "vulkan-video")]
     encoder_device: Option<fframes::AvBuffer>,
+    /// Renders for Vulkan Video encoders when this context has a device of its own. Opened
+    /// by the first render with such an encoder, `None` when `FFmpeg` has no Vulkan device.
+    #[cfg(feature = "vulkan-video")]
+    encoder_backend: std::sync::OnceLock<Option<Box<SkiaVulkanCtx>>>,
     /// The device opened as a wgpu device, see [`Self::shared_gpu`].
     #[cfg(feature = "wgpu")]
     shared_gpu: Option<fframes::SharedGpu>,
@@ -261,6 +265,8 @@ impl SkiaVulkanCtx {
                 foreign_device: None,
                 #[cfg(feature = "vulkan-video")]
                 encoder_device: None,
+                #[cfg(feature = "vulkan-video")]
+                encoder_backend: std::sync::OnceLock::new(),
                 #[cfg(feature = "wgpu")]
                 shared_gpu,
             })
@@ -272,6 +278,9 @@ impl SkiaVulkanCtx {
     /// `hevc_vulkan`) take the rendered frames as GPU images: with such an encoder the
     /// frames are converted to NV12 on the GPU and never read back. Every other encoder
     /// works as with [`Self::new`].
+    ///
+    /// A render with such an encoder on a context of [`Self::new`] opens this device on its
+    /// own. Create it directly to use one device for everything.
     ///
     /// Fails when `FFmpeg` can not open a Vulkan device (Vulkan 1.3 is required).
     #[cfg(feature = "vulkan-video")]
@@ -372,6 +381,7 @@ impl SkiaVulkanCtx {
                     ),
                 }),
                 encoder_device: Some(encoder_device),
+                encoder_backend: std::sync::OnceLock::new(),
                 #[cfg(feature = "wgpu")]
                 shared_gpu: None,
             })
@@ -599,6 +609,28 @@ impl SkiaBackend for SkiaVulkanCtx {
     }
 
     #[cfg(feature = "vulkan-video")]
+    fn backend_for_encoder(&self, encoder: &fframes::VideoEncoderInfo<'_>) -> Option<&Self> {
+        use fframes::ffmpeg_sys_fframes::AVPixelFormat::AV_PIX_FMT_VULKAN;
+
+        if self.encoder_device.is_some()
+            || !crate::frame_export::accepts_hardware_frames(encoder, AV_PIX_FMT_VULKAN)
+        {
+            return None;
+        }
+
+        self.encoder_backend
+            .get_or_init(|| {
+                Self::new_shared_with_encoder(self.width, self.height)
+                    .inspect_err(|err| {
+                        fframes::log::warn!("{} can not share the GPU: {err}", encoder.name());
+                    })
+                    .ok()
+                    .map(Box::new)
+            })
+            .as_deref()
+    }
+
+    #[cfg(feature = "vulkan-video")]
     fn negotiate_hardware_frames(
         &self,
         encoder: &fframes::VideoEncoderInfo<'_>,
@@ -729,5 +761,43 @@ mod tests {
                 assert_eq!(std::sync::Arc::ptr_eq(lock, candidate), index == other);
             }
         }
+    }
+
+    #[test]
+    fn the_selected_encoder_picks_the_device() {
+        use crate::SkiaBackend;
+        use fframes::{EncoderOptions, VideoEncoderInfo};
+
+        // Opened first: some drivers fail when other tests create an instance meanwhile.
+        if SkiaVulkanCtx::new_shared_with_encoder(64, 64).is_err() {
+            eprintln!("Skipping encoder device test: FFmpeg has no Vulkan device");
+            return;
+        }
+        let own = SkiaVulkanCtx::new(64, 64).unwrap();
+        let device_for = |name| {
+            let options = EncoderOptions {
+                preferred_encoder: Some(name),
+                ..Default::default()
+            };
+            let encoder =
+                VideoEncoderInfo::for_output("out.mp4".as_ref(), (64, 64, 30), &options).unwrap();
+            (encoder.name() == name).then(|| own.backend_for_encoder(&encoder))
+        };
+
+        // a software encoder reads memory: the render stays where it is
+        assert!(device_for("mpeg4").expect("FFmpeg has mpeg4").is_none());
+
+        let Some(shared) = device_for("h264_vulkan") else {
+            eprintln!("Skipping h264_vulkan: FFmpeg was built without it");
+            return;
+        };
+        let shared = shared.expect("h264_vulkan renders on the device of FFmpeg");
+        assert!(shared.encoder_device().is_some());
+        assert_ne!(shared.device.handle(), own.device.handle());
+        // the next render uses the same device
+        assert!(std::ptr::eq(
+            shared,
+            device_for("h264_vulkan").unwrap().unwrap()
+        ));
     }
 }
