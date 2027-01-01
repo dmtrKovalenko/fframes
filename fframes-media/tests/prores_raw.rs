@@ -158,6 +158,20 @@ fn seeks_by_presentation_time_when_composition_offsets_change() {
         assert_eq!(frame.develop(0.).unwrap().image.data, expected.image.data);
     }
     pixel(&last.develop(-1.).unwrap(), 0, 0, [0, 106, 158]);
+
+    // An explicit seek clears the ordinary software decoder's frame history.
+    // Its retained sensor frame must still match the dedicated RAW decoder.
+    let mut software = unsafe {
+        FFmpegDecoder::new_with_mode(&source, 25, 1, fframes_media::DecodeMode::Software).unwrap()
+    };
+    unsafe { software.seek_to_offset(3).unwrap() };
+    assert!(unsafe { software.decode_up_to(3).unwrap() });
+    assert_eq!(unsafe { software.retained_frame().unwrap().get_pts() }, 301);
+    let retained = software.retained_prores_raw_frame().unwrap();
+    assert_eq!(
+        retained.develop(0.).unwrap().image.data,
+        expected.image.data
+    );
 }
 
 #[test]

@@ -151,16 +151,26 @@ impl FFmpegDecoder {
         Ok(decoder)
     }
 
-    // Use the open file handle, and never probe remote or sequential inputs.
-    fn local_movie_len(&self) -> Option<i64> {
+    fn seekable_raw_mov(&self) -> Option<&AVFormatContext> {
+        if !self.video_stream_info.prores_raw {
+            return None;
+        }
         // SAFETY: new_with_mode opened and owns the demuxer and its IO context.
         unsafe {
             let input = &*self.fmt_ctx;
-            if input.iformat != av_find_input_format(c"mov".as_ptr())
-                || input.ctx_flags & AVFMTCTX_UNSEEKABLE != 0
-                || input.pb.as_ref()?.seekable & AVIO_SEEKABLE_NORMAL == 0
-                || input.url.is_null()
-            {
+            (input.iformat == av_find_input_format(c"mov".as_ptr())
+                && input.ctx_flags & AVFMTCTX_UNSEEKABLE == 0
+                && input.pb.as_ref()?.seekable & AVIO_SEEKABLE_NORMAL != 0)
+                .then_some(input)
+        }
+    }
+
+    // Only packet skipping requires a known size. Never probe remote inputs.
+    fn local_movie_len(&self) -> Option<i64> {
+        let input = self.seekable_raw_mov()?;
+        // SAFETY: the decoder owns the open IO context and its URL.
+        unsafe {
+            if input.url.is_null() {
                 return None;
             }
             let protocol = avio_find_protocol_name(input.url);
@@ -175,7 +185,7 @@ impl FFmpegDecoder {
     // The MOV index uses decode time. The key packet it finds can be
     // presented too late even though an earlier packet covers the request.
     pub(super) fn raw_seek_preroll(&self, target_pts: i64, seek_pts: i64) -> Option<i64> {
-        self.raw_movie_len?;
+        self.seekable_raw_mov()?;
         // SAFETY: the decoder just read the first video packet after a seek.
         let packet = unsafe { &*self.pkt };
         if !(1..=seek_pts).contains(&packet.dts)
