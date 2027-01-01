@@ -163,14 +163,14 @@ impl<'a> PictureCache<'a> {
 /// that is converted into the encoder's pixel format with [`RgbaFrameConverter`].
 pub struct CpuEncoderFrameRenderer {
     pixmap: svgr::tiny_skia::Pixmap,
-    cache: SvgrCache,
-    pixmap_pool: PixmapPool,
+    renderer: super::CpuFrameRenderer,
     context: svgr::Context,
     converter: RgbaFrameConverter,
 }
 
 impl CpuEncoderFrameRenderer {
-    /// `cache_capacity` is the number of static subtrees kept rasterized between frames.
+    /// `cache_capacity` sets the LRU capacity for dynamic layers. Static groups
+    /// have a separate cache, even at zero.
     pub fn new(
         cache_capacity: usize,
         input: &EncoderInput,
@@ -183,8 +183,7 @@ impl CpuEncoderFrameRenderer {
         Ok(Self {
             context: svgr::Context::new_from_pixmap_unsafe(&pixmap),
             pixmap,
-            cache: SvgrCache::new(cache_capacity),
-            pixmap_pool: PixmapPool::new(),
+            renderer: super::CpuFrameRenderer::new(cache_capacity),
             converter: RgbaFrameConverter::for_input(input, width as i32, height as i32)?,
         })
     }
@@ -203,14 +202,8 @@ impl EncoderFrameRenderer for CpuEncoderFrameRenderer {
             background.a,
         ));
 
-        svgr::render(
-            tree,
-            super::fit_transform(tree, self.pixmap.width(), self.pixmap.height()),
-            &mut self.pixmap.as_mut(),
-            &mut self.cache,
-            &self.pixmap_pool,
-            &self.context,
-        );
+        self.renderer
+            .render_into(tree, &mut self.pixmap, &self.context);
 
         self.converter
             .convert(self.pixmap.data())
@@ -540,6 +533,46 @@ impl FFramesRenderBackend for CpuRenderingBackend {
 mod tests {
     use super::*;
     use crate::media::ffmpeg_sys_fframes::AVPixelFormat;
+
+    #[cfg(feature = "compile-time-svgtree")]
+    #[test]
+    fn static_content_follows_the_view_box_during_encoding() {
+        let input = EncoderInput::software(AVPixelFormat::AV_PIX_FMT_RGBA);
+        let mut renderer = CpuEncoderFrameRenderer::new(20, &input, 64, 32).unwrap();
+        let tile = || crate::svgr!(<g><rect width="50%" height="8" fill="red"/></g>);
+        // The first two view boxes have identity transforms, but the rectangle
+        // has different widths. The last frame stretches the same view box.
+        for (svg, width) in [
+            (
+                crate::svgr!(<svg width="64" height="32" viewBox="0 0 64 32" preserveAspectRatio="xMinYMin meet">{tile()}</svg>),
+                32,
+            ),
+            (
+                crate::svgr!(<svg width="64" height="32" viewBox="0 0 32 32" preserveAspectRatio="xMinYMin meet">{tile()}</svg>),
+                16,
+            ),
+            (
+                crate::svgr!(<svg width="64" height="32" viewBox="0 0 32 32" preserveAspectRatio="none">{tile()}</svg>),
+                32,
+            ),
+        ] {
+            let tree = svg
+                .into_svg_tree(
+                    &usvgr::Options::default(),
+                    &mut usvgr::Cache::default(),
+                    &fontdb::Database::new(),
+                )
+                .unwrap();
+            let frame = renderer
+                .render_tree(&tree, crate::Color::TRANSPARENT)
+                .unwrap();
+            let row = frame.copy_plane(0, 64 * 4, 1);
+            assert_eq!(
+                row.as_chunks::<4>().0.iter().filter(|p| p[3] != 0).count(),
+                width
+            );
+        }
+    }
 
     #[test]
     fn parallel_x265_respects_the_preset_and_explicit_thread_settings() {

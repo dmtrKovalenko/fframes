@@ -161,16 +161,59 @@ pub fn fit_transform(tree: &usvgr::Tree, width: u32, height: u32) -> usvgr::Tran
 pub struct CpuFrameRenderer {
     cache: svgr::SvgrCache,
     pixmap_pool: svgr::PixmapPool,
+    viewport: Option<Viewport>,
+}
+
+#[cfg(feature = "cpu_renderer")]
+#[derive(Clone, Copy, PartialEq)]
+struct Viewport {
+    canvas: (u32, u32),
+    document: usvgr::Size,
+    view_box: usvgr::NonZeroRect,
+    aspect: usvgr::AspectRatio,
 }
 
 #[cfg(feature = "cpu_renderer")]
 impl CpuFrameRenderer {
-    /// `cache_capacity` is the number of static subtrees kept rasterized between frames.
+    /// `cache_capacity` sets the LRU capacity for dynamic layers. Static groups
+    /// have a separate cache, even at zero.
     pub fn new(cache_capacity: usize) -> Self {
         Self {
             cache: svgr::SvgrCache::new(cache_capacity),
             pixmap_pool: svgr::PixmapPool::new(),
+            viewport: None,
         }
+    }
+
+    pub(super) fn render_into(
+        &mut self,
+        tree: &usvgr::Tree,
+        pixmap: &mut svgr::tiny_skia::Pixmap,
+        ctx: &svgr::Context,
+    ) {
+        let (width, height) = (pixmap.width(), pixmap.height());
+        let view_box = tree.view_box();
+        let viewport = Viewport {
+            canvas: (width, height),
+            document: tree.size(),
+            view_box: view_box.rect,
+            aspect: view_box.aspect,
+        };
+        // svgr caches static groups at canvas scale, keyed only by their SVG
+        // hash. Even an unchanged scale can have different clipping bounds
+        // or resolve percentages against a different viewBox.
+        if self.viewport.is_some_and(|old| old != viewport) {
+            self.cache.clear_static_cache();
+        }
+        self.viewport = Some(viewport);
+        svgr::render(
+            tree,
+            fit_transform(tree, width, height),
+            &mut pixmap.as_mut(),
+            &mut self.cache,
+            &self.pixmap_pool,
+            ctx,
+        );
     }
 }
 
@@ -206,14 +249,7 @@ impl FrameRenderer for CpuFrameRenderer {
         }
 
         let ctx = svgr::Context::new_from_pixmap_unsafe(&pixmap);
-        svgr::render(
-            tree,
-            fit_transform(tree, width, height),
-            &mut pixmap.as_mut(),
-            &mut self.cache,
-            &self.pixmap_pool,
-            &ctx,
-        );
+        self.render_into(tree, &mut pixmap, &ctx);
 
         Ok(RgbaFrame::from_premultiplied(width, height, pixmap.take()))
     }
