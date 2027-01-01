@@ -225,6 +225,7 @@ impl Atlas {
         draw: &Draw<'_>,
         optics: Option<&crate::Optics>,
         volume: Option<crate::Dielectric>,
+        solid: bool,
         emitter_density: f32,
     ) -> Material {
         let m = draw.material;
@@ -250,7 +251,8 @@ impl Atlas {
             | (u32::from(m.is_blended()) << 2)
             | (u32::from(m.blending == Blending::Additive) << 3)
             | (u32::from(m.fog) << 4)
-            | (u32::from(m.flat_shading) << 5);
+            | (u32::from(m.flat_shading) << 5)
+            | (u32::from(solid) << 6);
         Material {
             base: m.color.0.extend(m.opacity).to_array(),
             emission: (m.emissive.0 * m.emissive_intensity)
@@ -396,6 +398,7 @@ impl Data {
                     d,
                     scene.scene[d.node].optics.as_deref(),
                     scene.volume(i as u32),
+                    scene.solid[i],
                     scene.emitters.density[i],
                 )
             })
