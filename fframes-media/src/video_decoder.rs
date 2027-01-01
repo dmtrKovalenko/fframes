@@ -1,9 +1,12 @@
+mod orientation;
+
 use crate::FFramesMediaError;
 use crate::error::Result;
 use crate::gpu_frames::{GpuFrames, GpuVideoFrame};
 use crate::video_types::{FrameConvertOptions, PlaybackSpeed, VideoColorInfo};
 use ffmpeg_sys_fframes::SwsFlags::{SWS_BICUBIC, SWS_BILINEAR};
 use ffmpeg_sys_fframes::*;
+use orientation::Orientation;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_void};
@@ -119,6 +122,7 @@ struct VideoStreamInfo {
     stream_index: i32,
     width: i32,
     height: i32,
+    orientation: Orientation,
     display_width: i32,
     display_height: i32,
     color_space: AVColorSpace,
@@ -236,6 +240,7 @@ impl VideoStreamInfo {
 
 #[derive(Debug)]
 struct SwsScaler {
+    // Conversion writes rows in storage order. Only the final image uses display axes.
     width: i32,
     height: i32,
     sws_ctx: *mut SwsContext,
@@ -246,6 +251,8 @@ struct SwsScaler {
     frame_data_len: usize,
     video_stream_info: VideoStreamInfo,
     linesize: [i32; 4],
+    /// Only allocated for a quarter turn or a reflected quarter turn.
+    transpose_buffer: Vec<u8>,
 }
 
 // The scaler exclusively owns its SwsContext. All conversions use it under one mutex.
@@ -387,15 +394,15 @@ impl SwsScaler {
     }
 
     fn new(video_stream_info: VideoStreamInfo) -> Self {
-        let (width, height) = (
+        let (width, height) = video_stream_info.orientation.dimensions(
             video_stream_info.display_width,
             video_stream_info.display_height,
         );
         let frame_data_len = width as usize * height as usize * PIX_FMT_SIZE;
 
-        let linesize: [i32; 4] = Self::calculate_linesize(width);
         SwsScaler {
-            linesize,
+            linesize: [0; 4],
+            transpose_buffer: Vec::new(),
             frame_data_len,
             height,
             width,
@@ -406,6 +413,12 @@ impl SwsScaler {
             source_color: None,
             video_stream_info,
         }
+    }
+
+    fn display_size(&self) -> (i32, i32) {
+        self.video_stream_info
+            .orientation
+            .dimensions(self.width, self.height)
     }
 
     unsafe fn reinit_sws_context(
@@ -420,13 +433,19 @@ impl SwsScaler {
         let new_height = options.map_or(self.video_stream_info.display_height, |o| {
             o.resize.height as i32
         });
+        // The caller requests display dimensions. Scale in the stored orientation
+        // so even a rotated thumbnail only needs a thumbnail-sized conversion.
+        let (scale_width, scale_height) = self
+            .video_stream_info
+            .orientation
+            .dimensions(new_width, new_height);
 
         let ctx = Self::init_sws_context(
             &self.video_stream_info,
             pix_fmt,
             source_color,
-            new_width,
-            new_height,
+            scale_width,
+            scale_height,
         )?;
         sws_freeContext(self.sws_ctx);
         self.sws_ctx = ctx;
@@ -435,12 +454,12 @@ impl SwsScaler {
         self.source_has_alpha =
             !desc.is_null() && unsafe { (*desc).flags } & AV_PIX_FMT_FLAG_ALPHA as u64 != 0;
         self.source_color = Some(source_color);
-        self.width = new_width;
-        self.height = new_height;
+        self.width = scale_width;
+        self.height = scale_height;
         self.options = options;
 
         self.frame_data_len = new_width as usize * new_height as usize * PIX_FMT_SIZE;
-        self.linesize = Self::calculate_linesize(new_width);
+        self.linesize = Self::calculate_linesize(scale_width);
         Ok(())
     }
 
@@ -471,6 +490,25 @@ impl SwsScaler {
             self.reinit_sws_context(source_pix_fmt, source_color, options)?;
         }
 
+        let orientation = self.video_stream_info.orientation;
+        if orientation.transpose {
+            let mut scratch = std::mem::take(&mut self.transpose_buffer);
+            let result = self.scale(source_frame, &mut scratch);
+            self.transpose_buffer = scratch;
+            result?;
+        } else {
+            self.scale(source_frame, rgba_dst)?;
+        }
+        orientation.apply(
+            rgba_dst,
+            self.display_size().0 as usize,
+            &self.transpose_buffer,
+        );
+        Ok(())
+    }
+
+    // Every conversion path produces the same row layout before orientation.
+    unsafe fn scale(&mut self, source_frame: *mut AVFrame, rgba_dst: &mut Vec<u8>) -> Result<()> {
         // Reserve the SIMD tail without zeroing a full frame before swscale fills it.
         let capacity = self.frame_data_len + SWS_DST_PADDING;
         rgba_dst.reserve(capacity.saturating_sub(rgba_dst.len()));
@@ -700,11 +738,11 @@ impl FFmpegFrameBuf {
     }
 
     pub fn get_width(&self) -> u32 {
-        self.converted.lock().unwrap().scaler.width as u32
+        self.converted.lock().unwrap().scaler.display_size().0 as u32
     }
 
     pub fn get_height(&self) -> u32 {
-        self.converted.lock().unwrap().scaler.height as u32
+        self.converted.lock().unwrap().scaler.display_size().1 as u32
     }
 
     /// Converts the current frame to an immutable, premultiplied RGBA image.
@@ -749,10 +787,11 @@ impl FFmpegFrameBuf {
                 premultiply_alpha(&mut pixels);
             }
         }
+        let (width, height) = scaler.display_size();
         let image = Arc::new(PreloadedImageData {
             id: encode_video_resource(&self.resource_name, pts),
-            width: scaler.width as u32,
-            height: scaler.height as u32,
+            width: width as u32,
+            height: height as u32,
             data: Cow::Owned(pixels),
         });
         converted.images.push_back(ScaledFrameImage {
@@ -1144,9 +1183,10 @@ impl FFmpegDecoder {
                 (*stream).sample_aspect_ratio,
                 (*video_dec_ctx).sample_aspect_ratio,
             );
+            let orientation = Orientation::from_stream((*stream).codecpar);
             let mut gpu_frames = if let DecodeMode::GpuFrames { max_frames } = mode
                 && cfg!(feature = "vulkan")
-                && gpu_frame_candidate((*video_dec_ctx).pix_fmt, aspect)
+                && gpu_frame_candidate((*video_dec_ctx).pix_fmt, aspect, orientation)
             {
                 GpuFrames::reserve_nv12((*video_dec_ctx).width, (*video_dec_ctx).height, max_frames)
             } else {
@@ -1188,12 +1228,12 @@ impl FFmpegDecoder {
             ) {
                 Some(AVRational { num, den }) => {
                     let ratio = f64::from(num) / f64::from(den);
-                    (
+                    orientation.dimensions(
                         (f64::from(width) * ratio.max(1.0)).round() as i32,
                         (f64::from(height) / ratio.min(1.0)).round() as i32,
                     )
                 }
-                None => (width, height),
+                None => orientation.dimensions(width, height),
             };
             Ok((
                 video_dec_ctx,
@@ -1202,6 +1242,7 @@ impl FFmpegDecoder {
                     stream_index: video_stream_idx,
                     width,
                     height,
+                    orientation,
                     display_width,
                     display_height,
                     color_space,
@@ -1731,7 +1772,11 @@ fn sample_aspect_ratio(stream: AVRational, codec: AVRational) -> Option<AVRation
 /// Probe results describe the source, not the Vulkan surface. An 8-bit 4:2:0
 /// stream is commonly reported as planar YUV even when the driver returns NV12.
 /// Keep the configured decoder order if the format is unknown or incompatible.
-fn gpu_frame_candidate(format: AVPixelFormat, aspect: Option<AVRational>) -> bool {
+fn gpu_frame_candidate(
+    format: AVPixelFormat,
+    aspect: Option<AVRational>,
+    orientation: Orientation,
+) -> bool {
     use AVPixelFormat::{
         AV_PIX_FMT_NV12, AV_PIX_FMT_NV21, AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUVJ420P,
     };
@@ -1739,6 +1784,8 @@ fn gpu_frame_candidate(format: AVPixelFormat, aspect: Option<AVRational>) -> boo
         format,
         AV_PIX_FMT_YUV420P | AV_PIX_FMT_YUVJ420P | AV_PIX_FMT_NV12 | AV_PIX_FMT_NV21
     ) && aspect.is_none_or(|ratio| ratio.num == ratio.den)
+        // Direct sampling cannot flip or rotate, even when the dimensions match.
+        && orientation == Orientation::default()
 }
 
 unsafe fn find_hw_acceleration_for_codec(
@@ -2133,6 +2180,7 @@ mod color_tests {
             stream_index: 0,
             width,
             height,
+            orientation: Orientation::default(),
             display_width: width,
             display_height: height,
             color_space: space,
@@ -2453,9 +2501,21 @@ mod color_tests {
 #[test]
 fn only_likely_nv12_streams_prefer_the_shared_decoder() {
     use AVPixelFormat::*;
+    let identity = Orientation::default();
     let square = AVRational { num: 1, den: 1 };
     let wide = AVRational { num: 4, den: 3 };
     let unknown = AVRational { num: 0, den: 1 };
+    for matrix in [
+        [-65536, 0, 0, 0, -65536, 0, 0, 0, 1 << 30],
+        [65536, 0, 0, 0, -65536, 0, 0, 0, 1 << 30],
+        [0, 65536, 0, -65536, 0, 0, 0, 0, 1 << 30],
+    ] {
+        assert!(!gpu_frame_candidate(
+            AV_PIX_FMT_NV12,
+            Some(square),
+            Orientation::from_matrix(matrix)
+        ));
+    }
     for format in [
         AV_PIX_FMT_YUV420P,
         AV_PIX_FMT_YUVJ420P,
@@ -2464,15 +2524,18 @@ fn only_likely_nv12_streams_prefer_the_shared_decoder() {
     ] {
         assert!(gpu_frame_candidate(
             format,
-            sample_aspect_ratio(square, wide)
+            sample_aspect_ratio(square, wide),
+            identity
         ));
         assert!(gpu_frame_candidate(
             format,
-            sample_aspect_ratio(unknown, unknown)
+            sample_aspect_ratio(unknown, unknown),
+            identity
         ));
         assert!(!gpu_frame_candidate(
             format,
-            sample_aspect_ratio(unknown, wide)
+            sample_aspect_ratio(unknown, wide),
+            identity
         ));
     }
     for format in [
@@ -2482,7 +2545,7 @@ fn only_likely_nv12_streams_prefer_the_shared_decoder() {
         AV_PIX_FMT_YUVA420P,
         AV_PIX_FMT_NONE,
     ] {
-        assert!(!gpu_frame_candidate(format, Some(square)));
+        assert!(!gpu_frame_candidate(format, Some(square), identity));
     }
 }
 
