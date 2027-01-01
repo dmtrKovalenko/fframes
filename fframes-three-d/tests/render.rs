@@ -291,3 +291,26 @@ fn orthographic_cameras_cull_and_order_like_perspective_ones() {
         );
     }
 }
+
+#[test]
+fn empty_tiles_show_the_background() {
+    for background in [
+        Background::Transparent,
+        Background::Color(Rgb::hex(0x336699)),
+        Background::Environment { blur: 0.3 },
+    ] {
+        let mut scene = Scene::new()
+            .environment(Environment::studio())
+            .background(background);
+        let camera = Camera::perspective(40.0).at(0.0, 0.0, 5.0);
+        let renderer = Renderer::new(100, 70).cpu();
+        let empty = renderer.render_linear(&scene, &camera);
+        // An invisible plane over the whole frame takes the path of the tiles with triangles.
+        scene.add(Node::mesh(
+            Geometry::plane(50.0, 50.0),
+            Material::unlit(0xffffff).opacity(0.0),
+        ));
+        let covered = renderer.render_linear(&scene, &camera);
+        assert_eq!(empty.pixels(), covered.pixels());
+    }
+}
