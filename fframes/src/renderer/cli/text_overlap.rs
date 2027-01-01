@@ -12,8 +12,6 @@ const TILE: i32 = 256;
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Label {
     id: String,
-    // Anonymous and duplicate IDs need disambiguating even when the words are identical.
-    occurrence: usize,
     text: String,
 }
 
@@ -74,31 +72,20 @@ fn local_paint(node: &Node) -> bool {
 
 // Keep the paint order. An isolated group applies opacity, clips or effects to its
 // children together. Treat it as a potential cover, never as separate labels.
-fn layers<'a>(
-    group: &'a Group,
-    root: Transform,
-    occurrences: &mut HashMap<(&'a str, String), usize>,
-    out: &mut Vec<Layer<'a>>,
-) {
+fn layers<'a>(group: &'a Group, root: Transform, out: &mut Vec<Layer<'a>>) {
     for node in group.children() {
         let label = match node {
             Node::Group(child) if !child.should_isolate() => {
-                layers(child, root, occurrences, out);
+                layers(child, root, out);
                 continue;
             }
             Node::Group(child) if child.opacity().get() == 0. => continue,
             Node::Image(image) if image.visibility() != usvgr::Visibility::Visible => continue,
             Node::Path(path) if path.visibility() != usvgr::Visibility::Visible => continue,
-            Node::Text(text) => {
-                let words: String = text.chunks().iter().map(usvgr::TextChunk::text).collect();
-                let occurrence = occurrences.entry((text.id(), words.clone())).or_default();
-                *occurrence += 1;
-                plain(text).then(|| Label {
-                    id: text.id().to_owned(),
-                    occurrence: *occurrence,
-                    text: words,
-                })
-            }
+            Node::Text(text) => plain(text).then(|| Label {
+                id: text.id().to_owned(),
+                text: text.chunks().iter().map(usvgr::TextChunk::text).collect(),
+            }),
             _ => None,
         };
         let bounds = match node {
@@ -247,7 +234,7 @@ pub(super) fn scan(tree: &Tree, width: u32, height: u32) -> Vec<Hit> {
     let root = super::super::fit_transform(tree, width, height)
         .pre_concat(tree.view_box().to_transform(tree.size()));
     let mut paint = Vec::new();
-    layers(tree.root(), root, &mut HashMap::new(), &mut paint);
+    layers(tree.root(), root, &mut paint);
     let mut labels: Vec<_> = paint
         .iter()
         .enumerate()
@@ -271,8 +258,9 @@ pub(super) fn scan(tree: &Tree, width: u32, height: u32) -> Vec<Hit> {
                     .and_then(|r| r.round_out())
                 && let Some(pixel) = shared_ink(&paint, i.min(j), i.max(j), area)
             {
-                // Keep identity in paint order even if the left edges trade places.
-                let (pair, bounds) = if i < j {
+                // Paint order only matters for visibility. The words are different,
+                // so they give us a stable order even if the layers trade places.
+                let (pair, bounds) = if label.text < other.text {
                     ([label.clone(), other.clone()], [a, b])
                 } else {
                     ([other.clone(), label.clone()], [b, a])
@@ -297,16 +285,32 @@ struct Hold {
 
 #[derive(Default)]
 pub(super) struct Overlaps {
-    held: HashMap<[Label; 2], Hold>,
+    held: HashMap<[Label; 2], Vec<Hold>>,
     last_frame: Option<usize>,
     pub(super) findings: Vec<Finding>,
 }
 
-fn stationary(a: Rect, b: Rect) -> bool {
-    (a.left() - b.left()).abs() <= 1.
-        && (a.right() - b.right()).abs() <= 1.
-        && (a.top() - b.top()).abs() <= 1.
-        && (a.bottom() - b.bottom()).abs() <= 1.
+fn drift(a: Rect, b: Rect) -> f32 {
+    (a.left() - b.left())
+        .abs()
+        .max((a.right() - b.right()).abs())
+        .max((a.top() - b.top()).abs())
+        .max((a.bottom() - b.bottom()).abs())
+}
+
+// Copies can appear anywhere in the paint order. Match the closest pair of
+// starting boxes, preferring the older hold on a tie. Each match is used once.
+fn take_hold(holds: &mut Vec<Hold>, bounds: [Rect; 2]) -> Option<Hold> {
+    let (index, _, _) = holds
+        .iter()
+        .enumerate()
+        .map(|(index, old)| {
+            let distance = drift(old.bounds[0], bounds[0]).max(drift(old.bounds[1], bounds[1]));
+            (index, distance, old.first)
+        })
+        .filter(|&(_, distance, _)| distance <= 1.)
+        .min_by(|a, b| a.1.total_cmp(&b.1).then(a.2.cmp(&b.2)))?;
+    Some(holds.remove(index))
 }
 
 impl Overlaps {
@@ -331,13 +335,8 @@ impl Overlaps {
             // Compare both labels against the *first* frame. Comparing adjacent
             // frames alone lets a slow scroll masquerade as a stationary caption.
             let mut hold = previous
-                .remove(&pair)
-                .filter(|old| {
-                    old.bounds
-                        .into_iter()
-                        .zip(bounds)
-                        .all(|(a, b)| stationary(a, b))
-                })
+                .get_mut(&pair)
+                .and_then(|holds| take_hold(holds, bounds))
                 .unwrap_or(Hold {
                     bounds,
                     pixel,
@@ -371,7 +370,7 @@ impl Overlaps {
                 finding.last_seconds = report.seconds;
                 finding.frames = frames;
             }
-            self.held.insert(pair, hold);
+            self.held.entry(pair).or_default().push(hold);
         }
     }
 }
@@ -531,7 +530,7 @@ mod tests {
         let timeline = TimelineIndex::new(30, 100, None);
         let mut overlaps = Overlaps::default();
         let pair = format!("{LEFT}{RIGHT}");
-        let extra = format!(r#"<text x="240" y="90">other</text>{pair}"#);
+        let extra = format!(r#"<text x="240" y="90">one two</text>{pair}"#);
         for frame in 0..6 {
             check(
                 &mut overlaps,
@@ -541,6 +540,67 @@ mod tests {
             );
         }
         assert_eq!(overlaps.findings.len(), 1);
+    }
+
+    #[test]
+    fn changing_paint_order_keeps_the_hold_but_covers_and_new_ids_break_it() {
+        let timeline = TimelineIndex::new(30, 100, None);
+        let mut visible = Overlaps::default();
+        let mut covered = Overlaps::default();
+        let mut replaced = Overlaps::default();
+        for frame in 0..7 {
+            let (a, b) = if frame % 2 == 0 {
+                (LEFT, RIGHT)
+            } else {
+                (RIGHT, LEFT)
+            };
+            let pair = format!("{a}{b}");
+            check(&mut visible, &timeline, frame, &pair);
+            let panel = if frame == 3 { PANEL } else { "" };
+            check(&mut covered, &timeline, frame, &format!("{a}{panel}{b}"));
+            let id = if frame < 3 { "first" } else { "other" };
+            let new_left = LEFT.replace("<text ", &format!(r#"<text id="{id}" "#));
+            check(
+                &mut replaced,
+                &timeline,
+                frame,
+                &format!("{new_left}{RIGHT}"),
+            );
+        }
+        assert_eq!(visible.findings.len(), 1);
+        let f = &visible.findings[0];
+        assert_eq!((f.first_frame, f.last_frame, f.frames), (0, 6, 7));
+        assert!(covered.findings.is_empty());
+        assert!(replaced.findings.is_empty());
+    }
+
+    #[test]
+    fn a_new_copy_cannot_take_an_existing_pairs_hold() {
+        let timeline = TimelineIndex::new(30, 100, None);
+        let mut overlaps = Overlaps::default();
+        let near = format!("{LEFT}{RIGHT}");
+        let far = format!(r#"<g transform="translate(200 0)">{near}</g>"#);
+        let both = format!("{near}{far}");
+        for frame in 0..9 {
+            check(
+                &mut overlaps,
+                &timeline,
+                frame,
+                if frame < 3 { &far } else { &both },
+            );
+        }
+        assert_eq!(overlaps.findings.len(), 2);
+        for (f, body, first) in [
+            (&overlaps.findings[0], &far, 0),
+            (&overlaps.findings[1], &near, 3),
+        ] {
+            let (x, y) = hits(body)[0].pixel;
+            assert!(f.message.contains(&format!("{x},{y}")));
+            assert_eq!(
+                (f.first_frame, f.last_frame, f.frames),
+                (first, 8, 9 - first)
+            );
+        }
     }
 
     #[test]
