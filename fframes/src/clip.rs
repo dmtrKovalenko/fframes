@@ -238,7 +238,9 @@ impl<'a> Clip<'a> {
     /// color metadata and decode failures are errors. There is no automatic
     /// fallback to the generic video conversion.
     ///
-    /// ```rust
+    /// ```rust,standalone_crate
+    /// # use fframes::*;
+    /// # fn main() {}
     /// # #[cfg(not(target_arch = "wasm32"))]
     /// fn layer(frame: &fframes::Frame, ctx: &fframes::FFramesContext<'_, '_>)
     ///     -> fframes::error::Result<fframes::Svgr<'static>> {
