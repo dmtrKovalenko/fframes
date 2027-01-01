@@ -121,6 +121,21 @@ pub fn parse<A: Args>() -> Cli<A> {
 pub enum Command {
     /// Render the video, or a range of it, to a file (default command).
     Render(RenderArgs),
+    /// Decode a finished export and check the video frame count, size and timing.
+    ///
+    /// Repeat the range, --draft, --scale and project settings used for render.
+    /// Checks presentation timestamps where available. Does not check audio
+    /// or visual content. Exits with code 1 on failure and leaves the file intact.
+    Verify {
+        /// Local file to decode.
+        #[arg(id = "verify_file", value_name = "FILE")]
+        file: PathBuf,
+        /// Range rendered into the file, e.g. `Intro`, `10s..20s`.
+        range: Option<String>,
+        /// Expect half resolution unless --scale is given.
+        #[arg(long)]
+        draft: bool,
+    },
     /// Render single frames to PNG and report problems found in them.
     Frame(FrameArgs),
     /// A labelled contact sheet of evenly spaced frames: one image to review motion.
@@ -525,8 +540,11 @@ impl<'r, 'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend, A: Arg
     /// Parses the command line (unless `args` was given) and runs the command.
     pub fn run(mut self) -> ExitCode {
         let args = self.args.get_or_insert_with(Cli::<A>::parse);
-        if matches!(args.command, Some(Command::Preview(_))) {
-            // The player opens its own window backend.
+        if matches!(
+            args.command,
+            Some(Command::Preview(_) | Command::Verify { .. })
+        ) {
+            // The player opens its own window backend. Verification only decodes.
             return self.execute();
         }
         let renderer = args
@@ -567,6 +585,14 @@ impl<'r, 'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend, A: Arg
         let json = cli.json;
         if let Some(scale) = cli.scale {
             options.scale_resolution = scale;
+        } else if matches!(
+            cli.command,
+            Some(
+                Command::Render(RenderArgs { draft: true, .. })
+                    | Command::Verify { draft: true, .. }
+            )
+        ) {
+            options.scale_resolution = 0.5;
         }
         if json {
             options.logger = FFramesLoggerVariant::Json;
@@ -583,7 +609,10 @@ impl<'r, 'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend, A: Arg
         let result = match command {
             Command::Render(mut args) => {
                 args.output = args.output.or(Some(default_output));
-                render(json, cli.scale, video, options, args, backend)
+                render(json, video, options, args, backend)
+            }
+            Command::Verify { file, range, .. } => {
+                verify(json, video, &options, &file, range.as_deref())
             }
             Command::Preview(args) => {
                 drop(backend);
@@ -614,7 +643,9 @@ impl<'r, 'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend, A: Arg
                             inspect(json, &mut previewer, frame_renderer, args)
                         }
                         Command::Audio(args) => audio(json, &previewer, args),
-                        Command::Preview(_) | Command::Render(_) => unreachable!(),
+                        Command::Preview(_) | Command::Render(_) | Command::Verify { .. } => {
+                            unreachable!()
+                        }
                     })
             }
         };
@@ -762,6 +793,79 @@ fn ensure_parent(path: &Path) -> CliResult<()> {
     Ok(())
 }
 
+fn export_range<'a, 'media: 'a, V: Video>(
+    video: &'a V,
+    options: &RenderOptions<'a, 'media>,
+    range: Option<&str>,
+) -> CliResult<(crate::TimelineIndex, std::ops::Range<usize>)> {
+    let fps = options.fps(V::FPS).map_err(err)?;
+    let timeline = FFramesRendererRuntime::timeline_index(video, options, fps).map_err(err)?;
+    let range = match range {
+        Some(spec) => timeline.resolve_range(spec).map_err(err)?,
+        None => timeline.full_range(),
+    };
+    Ok((timeline, range))
+}
+
+#[derive(Serialize)]
+struct VerifyResult {
+    file: String,
+    frames: std::ops::Range<usize>,
+    #[serde(flatten)]
+    video: crate::media::VideoVerification,
+}
+
+fn verify<'a, 'media: 'a, V: Video>(
+    json: bool,
+    video: &'a V,
+    options: &RenderOptions<'a, 'media>,
+    file: &Path,
+    range: Option<&str>,
+) -> CliResult {
+    let (timeline, frames) = export_range(video, options, range)?;
+    let scale = options.scale_resolution;
+    if !scale.is_finite()
+        || scale <= 0.
+        || V::WIDTH.max(V::HEIGHT) as f64 * scale > f64::from(i32::MAX)
+    {
+        return Err(format!("Invalid video scale {scale}"));
+    }
+    let size = crate::VideoSize::new_scaled(V::WIDTH, V::HEIGHT, scale);
+    let video = crate::media::FFmpegDecoder::verify_video(
+        file,
+        frames.len(),
+        (size.width, size.height),
+        timeline.fps,
+    )
+    .map_err(|error| {
+        let reason = match error {
+            crate::media::FFramesMediaError::LibAVVideoDecodingError((_, reason)) => reason,
+            other => format!("{other:?}"),
+        };
+        format!("{} (frames {frames:?}): {reason}", file.display())
+    })?;
+    let result = VerifyResult {
+        file: file.display().to_string(),
+        frames,
+        video,
+    };
+    print(json, &result, || {
+        let timing = result.video.checked_fps.map_or_else(
+            || "timing unavailable".to_owned(),
+            |fps| format!("{fps} fps"),
+        );
+        format!(
+            "{} verified {} video frames ({:?}) {}x{}, {timing}",
+            file.display(),
+            result.video.decoded_frames,
+            result.frames,
+            size.width,
+            size.height,
+        )
+    });
+    Ok(ExitCode::SUCCESS)
+}
+
 #[derive(Serialize)]
 struct RenderResult {
     /// With replacement characters if the path is not UTF-8, which JSON can not store.
@@ -776,26 +880,16 @@ struct RenderResult {
 
 fn render<'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend>(
     json: bool,
-    scale: Option<f64>,
     video: &'a V,
     mut options: RenderOptions<'a, 'media>,
     args: RenderArgs,
     backend: B,
 ) -> CliResult {
     let started = Instant::now();
-    let fps = options.fps(V::FPS).map_err(err)?;
-    let timeline = FFramesRendererRuntime::timeline_index(video, &options, fps).map_err(err)?;
-
-    let range = match &args.range {
-        Some(spec) => timeline.resolve_range(spec).map_err(err)?,
-        None => timeline.full_range(),
-    };
+    let (timeline, range) = export_range(video, &options, args.range.as_deref())?;
     options.frame_range = Some(range.clone());
 
     if args.draft {
-        if scale.is_none() {
-            options.scale_resolution = 0.5;
-        }
         let encoder = options.video_encoder_options.preferred_encoder;
         if matches!(encoder, None | Some("libx264" | "libx265"))
             && matches!(
@@ -1978,6 +2072,28 @@ mod tests {
             cli.command,
             Some(Command::Inspect(InspectArgs { pops: true, .. }))
         ));
+    }
+
+    #[test]
+    fn verify_keeps_the_projects_file_argument() {
+        #[derive(Debug, Args)]
+        struct Project {
+            #[arg(long, global = true, default_value = "input.mp4")]
+            file: String,
+        }
+
+        let cli = Cli::<Project>::try_parse_from([
+            "video",
+            "--file",
+            "source.mp4",
+            "verify",
+            "export.mp4",
+        ])
+        .unwrap();
+        assert_eq!(cli.app.file, "source.mp4");
+        assert!(
+            matches!(cli.command, Some(Command::Verify { file, .. }) if file == Path::new("export.mp4"))
+        );
     }
 
     #[test]

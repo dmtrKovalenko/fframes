@@ -13,6 +13,9 @@ use std::ptr;
 use std::sync::{Arc, Mutex};
 use usvgr::PreloadedImageData;
 
+mod verify;
+pub use verify::VideoVerification;
+
 /// The video stream's duration in its own time base. Matroska and `WebM` leave the stream
 /// duration unset (`AV_NOPTS_VALUE`); their muxers write each track's length as a `DURATION`
 /// tag instead, so use that. Only when the tag is missing too fall back to the container's
@@ -954,9 +957,8 @@ impl FFmpegDecoder {
     unsafe fn open_video_input(path: &Path) -> Result<(*mut AVFormatContext, i32)> {
         crate::libav_log::install();
         unsafe {
-            // libavformat expects UTF-8 paths on every platform (it converts them to
-            // wide strings itself on Windows), so raw OS bytes are not portable here.
-            let full_path_cstr = CString::new(path.to_string_lossy().as_ref())?;
+            // Match the exporter's path bytes. A lossy conversion can name a different file.
+            let full_path_cstr = CString::new(path.as_os_str().as_encoded_bytes())?;
 
             let mut fmt_ctx: *mut AVFormatContext = ptr::null_mut();
             let ret = avformat_open_input(
@@ -1026,13 +1028,23 @@ impl FFmpegDecoder {
         buffer_size: usize,
         mode: DecodeMode,
     ) -> Result<Self> {
+        unsafe { Self::open(path, target_fps, buffer_size, mode, false) }
+    }
+
+    unsafe fn open(
+        path: &Path,
+        target_fps: usize,
+        buffer_size: usize,
+        mode: DecodeMode,
+        strict: bool,
+    ) -> Result<Self> {
         unsafe {
             let filename = path
                 .file_name()
                 .ok_or_else(|| FFramesMediaError::MediaDirectoryProvided)?;
             let (mut fmt_ctx, video_stream_idx) = Self::open_video_input(path)?;
             let (mut codec_ctx, video_stream_info, gpu_frames) =
-                Self::open_codec_context(fmt_ctx, video_stream_idx, mode)
+                Self::open_codec_context(fmt_ctx, video_stream_idx, mode, strict)
                     .inspect_err(|_| avformat_close_input(&raw mut fmt_ctx))?;
             let frame_buf = FFmpegFrameBuf::new(
                 filename.to_string_lossy().into_owned(),
@@ -1102,9 +1114,16 @@ impl FFmpegDecoder {
         fmt_ctx: *mut AVFormatContext,
         video_stream_idx: i32,
         mut mode: DecodeMode,
+        strict: bool,
     ) -> Result<(*mut AVCodecContext, VideoStreamInfo, Option<GpuFrames>)> {
         unsafe {
             let stream = *(*fmt_ctx).streams.offset(video_stream_idx as isize);
+            if strict && (*stream).disposition & AV_DISPOSITION_ATTACHED_PIC != 0 {
+                return Err(FFramesMediaError::LibAVVideoDecodingError((
+                    AVERROR_INVALIDDATA,
+                    "Found cover art instead of a video stream".to_string(),
+                )));
+            }
             let mut dec = avcodec_find_decoder((*(*stream).codecpar).codec_id);
             if let Some(name) = webm_alpha_decoder(stream) {
                 let libvpx = avcodec_find_decoder_by_name(name.as_ptr());
@@ -1166,6 +1185,11 @@ impl FFmpegDecoder {
                 (*video_dec_ctx).get_format = Some(get_hw_format);
             }
 
+            if strict {
+                // Keep codec diagnostics on the thread checking the file.
+                (*video_dec_ctx).thread_count = 1;
+                (*video_dec_ctx).err_recognition |= AV_EF_EXPLODE | AV_EF_CRCCHECK;
+            }
             let ret = avcodec_open2(video_dec_ctx, dec, ptr::null_mut());
             if ret < 0 {
                 avcodec_free_context(&raw mut video_dec_ctx);
@@ -1568,6 +1592,59 @@ impl FFmpegDecoder {
                 self.hw_frame
             };
 
+            while self.receive_frame(Some(target_pts))? {
+                // AVI stores no presentation times, so use libav's estimate.
+                if (*self.recv_frame).pts == AV_NOPTS_VALUE {
+                    (*self.recv_frame).pts = (*self.recv_frame).best_effort_timestamp;
+                }
+                if let Some(path) = &self.pending_color_warning
+                    && let Some((color, advice)) = self
+                        .video_stream_info
+                        .with_frame_color(self.recv_frame)
+                        .color_warning()
+                {
+                    crate::log::warn!("{} uses {color}. {advice}", path.display());
+                    self.pending_color_warning = None;
+                }
+                av_frame_unref(target_frame);
+                av_frame_move_ref(target_frame, self.recv_frame);
+                self.has_decoded_frame = true;
+                let due = (*target_frame).pts >= target_pts;
+                // Skipped frames are kept too, so the recent frames stay consecutive.
+                if due || self.recent_capacity > 0 {
+                    self.transfer_hardware_surface_data(target_frame)
+                        .inspect_err(|_| self.forget_recent())?;
+                    self.remember(self.frame_buf.latest_av_frame);
+                }
+                if due {
+                    return Ok(true);
+                }
+            }
+            // The target lies after the last frame's timestamp but before the end of
+            // the stream (e.g. a 24 fps clip sampled at 30 fps): the last frame is
+            // still the one on screen, so return it instead of reporting the end.
+            let shows_last_frame = self.has_decoded_frame
+                && self
+                    .stream_duration()
+                    .is_some_and(|duration| target_pts < duration);
+            if shows_last_frame {
+                // An earlier frame of `recent` may be shown now.
+                if let Some(&last) = self.recent.back() {
+                    self.show_recent(last)?;
+                } else {
+                    self.transfer_hardware_surface_data(target_frame)?;
+                }
+            }
+            Ok(shows_last_frame)
+        }
+    }
+
+    /// Receive one frame into `recv_frame`, or return false after draining.
+    /// Playback may retry a seek for an open GOP. With no target, verification
+    /// reads strictly in sequence and must not substitute or repeat a frame.
+    unsafe fn receive_frame(&mut self, target_pts: Option<i64>) -> Result<bool> {
+        let strict = target_pts.is_none();
+        unsafe {
             loop {
                 // A previous call may have returned with more decoded frames queued.
                 // Consume them before sending another packet (which could return EAGAIN).
@@ -1578,53 +1655,8 @@ impl FFmpegDecoder {
                         av_frame_unref(self.recv_frame);
                         continue;
                     }
-                    0 => {
-                        // AVI stores no presentation times, so use libav's estimate.
-                        if (*self.recv_frame).pts == AV_NOPTS_VALUE {
-                            (*self.recv_frame).pts = (*self.recv_frame).best_effort_timestamp;
-                        }
-                        if let Some(path) = &self.pending_color_warning
-                            && let Some((color, advice)) = self
-                                .video_stream_info
-                                .with_frame_color(self.recv_frame)
-                                .color_warning()
-                        {
-                            crate::log::warn!("{} uses {color}. {advice}", path.display());
-                            self.pending_color_warning = None;
-                        }
-                        av_frame_unref(target_frame);
-                        av_frame_move_ref(target_frame, self.recv_frame);
-                        self.has_decoded_frame = true;
-                        let due = (*target_frame).pts >= target_pts;
-                        // Skipped frames are kept too, so the recent frames stay consecutive.
-                        if due || self.recent_capacity > 0 {
-                            self.transfer_hardware_surface_data(target_frame)
-                                .inspect_err(|_| self.forget_recent())?;
-                            self.remember(self.frame_buf.latest_av_frame);
-                        }
-                        if due {
-                            return Ok(true);
-                        }
-                        continue;
-                    }
-                    AVERROR_EOF => {
-                        // The target lies after the last frame's timestamp but before the end of
-                        // the stream (e.g. a 24 fps clip sampled at 30 fps): the last frame is
-                        // still the one on screen, so return it instead of reporting the end.
-                        let shows_last_frame = self.has_decoded_frame
-                            && self
-                                .stream_duration()
-                                .is_some_and(|duration| target_pts < duration);
-                        if shows_last_frame {
-                            // An earlier frame of `recent` may be shown now.
-                            if let Some(&last) = self.recent.back() {
-                                self.show_recent(last)?;
-                            } else {
-                                self.transfer_hardware_surface_data(target_frame)?;
-                            }
-                        }
-                        return Ok(shows_last_frame);
-                    }
+                    0 => return Ok(true),
+                    AVERROR_EOF if self.draining || !strict => return Ok(false),
                     val if val == AVERROR(EAGAIN) && !self.draining => {}
                     _ => {
                         return Err(FFramesMediaError::LibAVAudioDecodingError((
@@ -1646,6 +1678,7 @@ impl FFmpegDecoder {
                         continue;
                     }
                     if std::mem::take(&mut self.awaiting_seek_packet)
+                        && let Some(target_pts) = target_pts
                         && let Some(start) = self.open_gop_preroll(target_pts)
                     {
                         self.seek_to_pts(start)?;
@@ -1667,6 +1700,12 @@ impl FFmpegDecoder {
                 let packet = if read_result == AVERROR_EOF {
                     ptr::null()
                 } else {
+                    if strict && (*self.pkt).flags & AV_PKT_FLAG_CORRUPT != 0 {
+                        return Err(FFramesMediaError::LibAVVideoDecodingError((
+                            AVERROR_INVALIDDATA,
+                            "Corrupt video packet".to_string(),
+                        )));
+                    }
                     self.pkt.cast_const()
                 };
                 let ret = avcodec_send_packet(self.codec_ctx, packet);

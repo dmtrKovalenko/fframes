@@ -79,6 +79,60 @@ fn a_reported_diagnostic_has_one_message_in_json() {
 
 #[cfg(feature = "cli")]
 #[test]
+fn verify_checks_the_rendered_range_and_size_without_a_renderer() {
+    use std::process::ExitCode;
+
+    use clap::Parser;
+
+    use crate::cli::{self, Cli, NoArgs};
+
+    let output = std::env::temp_dir().join(format!("fframes-verify-{}.mkv", uuid::Uuid::new_v4()));
+    let file = output.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let cli = Cli::<NoArgs>::try_parse_from(args).unwrap();
+        cli::new(
+            &TwoScenes,
+            RenderOptions {
+                video_encoder_options: crate::EncoderOptions {
+                    preferred_encoder: Some("ffv1"),
+                    ..Default::default()
+                },
+                override_fps: Some(20),
+                ..Default::default()
+            },
+        )
+        .args(cli)
+        .run()
+    };
+    assert_eq!(
+        run(&["video", "render", "6..10", "--draft", "-o", file]),
+        ExitCode::SUCCESS
+    );
+    let contents = std::fs::read(&output).unwrap();
+    assert_eq!(
+        run(&[
+            "video",
+            "verify",
+            file,
+            "6..10",
+            "--draft",
+            "--renderer",
+            "gpu",
+            "--json"
+        ]),
+        ExitCode::SUCCESS
+    );
+    assert_eq!(run(&["video", "verify", file, "6..10"]), ExitCode::FAILURE);
+    assert_eq!(
+        run(&["video", "verify", file, "--draft"]),
+        ExitCode::FAILURE
+    );
+    assert_eq!(std::fs::read(&output).unwrap(), contents);
+    std::fs::remove_file(output).unwrap();
+}
+
+#[cfg(feature = "cli")]
+#[test]
 fn frame_command_keeps_outputs_for_colliding_time_specs() {
     use crate::cli::{self, Cli, NoArgs};
     use clap::Parser;
@@ -435,6 +489,9 @@ fn non_utf8_paths_do_not_replace_another_file() {
     let backend = crate::cpu::CpuRenderingBackend::default();
     crate::render(&output, &TwoScenes, backend, &options).unwrap();
 
+    let size = (TwoScenes::WIDTH, TwoScenes::HEIGHT);
+    crate::media::FFmpegDecoder::verify_video(&output, 4, size, TwoScenes::FPS).unwrap();
+    assert!(crate::media::FFmpegDecoder::verify_video(&other, 4, size, TwoScenes::FPS).is_err());
     assert_eq!(fs::read(other).unwrap(), b"existing output");
     assert!(output.exists());
     fs::remove_dir_all(root).unwrap();

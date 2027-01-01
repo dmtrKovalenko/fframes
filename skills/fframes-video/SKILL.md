@@ -287,7 +287,10 @@ the user listen in `F preview`.
 
 ## 6. Deliver
 
-For a final export, run `F render -o out.mp4` and verify the streams and duration with
+For a final export, run `F render -o out.mp4`. If `F --help` lists `verify`, run
+`F verify out.mp4 --json` to check the decoded video frame count, size and available
+timestamps. Repeat any range, `--draft` or `--scale` used for the render.
+Check the streams, including audio, and their reported durations with
 `ffprobe -v error -show_entries stream=codec_type,width,height,nb_frames,duration out.mp4`.
 Report the output path and duration.
 
