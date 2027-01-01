@@ -36,6 +36,9 @@ pub use renderer_error::*;
 mod scheduler;
 pub use scheduler::*;
 
+mod segment_directory;
+pub use segment_directory::*;
+
 mod segment_writer;
 pub use segment_writer::*;
 mod frame_guard;
