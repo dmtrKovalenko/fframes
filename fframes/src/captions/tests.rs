@@ -276,7 +276,13 @@ fn overflow_only_affects_the_active_cue() {
             message.contains(phrase) && message.contains(size),
             "{message}"
         );
-        assert!(captions.try_render_at(time, &mut frame, &ctx).is_err());
+        // The fitting cue precedes the bad cue. Strict rendering must not
+        // invoke any callback before discovering the error.
+        assert!(
+            captions
+                .try_render_at_with(time, &mut frame, &ctx, |_, _| panic!("partial callback"))
+                .is_err()
+        );
     }
 
     // Both cues fit individually, but cannot stack.
@@ -289,6 +295,90 @@ fn overflow_only_affects_the_active_cue() {
     let (svg, findings) = collect(|| captions.render_at(0.5, &mut frame, &ctx));
     assert!(format!("{svg:?}").contains("Fits") && findings.is_empty());
     assert!(captions.try_render_at(0.5, &mut frame, &ctx).is_ok());
+    assert_eq!(fonts.0.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn reporting_keeps_original_indices_and_strict_callbacks_are_atomic() {
+    use crate::diagnostics::{Diagnostic, collect};
+
+    let track = CaptionTrack::parse(
+        r#"{"cues":[
+          {"start":0,"end":2,"text":"Overflow"},
+          {"start":0,"end":2,"words":[{"text":"Hi","start":0,"end":2,"metadata":{"id":7}}]},
+          {"start":0,"end":2,"text":"Overflow"}
+        ]}"#,
+    )
+    .unwrap();
+    let fonts = Fonts::default();
+    let media = DynamicMediaProvider::default().with_subtitles("speech.json", track);
+    let ctx = context(Some(&fonts), Some(&media));
+    let captions = captions().bounds(CaptionRect::new(0.0, 0.0, 56.0, 18.5));
+    let mut frame = Frame::new(0, 0, 10);
+    let mut calls = Vec::new();
+    let (_, findings) = collect(|| {
+        captions.highlight_with(&mut frame, &ctx, |scope, content| {
+            calls.push((scope.word.cue_index, scope.word.word_index));
+            assert_eq!(scope.word.metadata.get("id").unwrap().as_i64(), Some(7));
+            content
+        })
+    });
+    assert_eq!(calls, [(1, Some(0))]);
+    assert_eq!(findings.len(), 2);
+    for (index, finding) in [0, 2].into_iter().zip(findings) {
+        let Diagnostic::CaptionError { message } = finding else {
+            panic!("expected an error for cue {index}");
+        };
+        assert!(message.contains(&format!("cue {index} ")), "{message}");
+    }
+    let (result, findings) =
+        collect(|| captions.try_render_with(&mut frame, &ctx, |_, _| panic!("partial callback")));
+    assert!(matches!(result, Err(CaptionError::Invalid { path, .. }) if path == "cues[0].layout"));
+    assert_eq!(findings, []);
+    let replacement = CaptionTrack::new([CaptionCue::text(0.0, 2.0, "Fixed")]).unwrap();
+    let media = media.with_subtitles("speech.json", replacement);
+    let ctx = context(Some(&fonts), Some(&media));
+    let words = captions.words_at(0.0, &mut frame, &ctx).unwrap();
+    assert_eq!(words[0].text, "Fixed");
+    assert_eq!(fonts.0.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn word_mode_only_validates_the_word_on_screen() {
+    use crate::diagnostics::{Diagnostic, collect};
+
+    let track = CaptionTrack::new([
+        CaptionCue::words(
+            0.0,
+            4.0,
+            [
+                CaptionWord::new("Hi", 0.0, 0.5),
+                CaptionWord::new("Oversized", 1.0, 2.0),
+                CaptionWord::new("Next", 2.0, 3.0),
+            ],
+        ),
+        // The timed cue is between words and should not take up a line.
+        CaptionCue::text(0.5, 1.0, "Gap"),
+    ])
+    .unwrap();
+    let captions = Captions::new(track, CaptionRect::new(0.0, 0.0, 56.0, 18.5))
+        .font("Test", 10)
+        .mode(CaptionMode::Word);
+    let fonts = Fonts::default();
+    let ctx = context(Some(&fonts), None);
+    let mut frame = Frame::new(0, 0, 10);
+    let mut at = |t| captions.words_at(t, &mut frame, &ctx);
+    let last = at(2.0).unwrap();
+    assert_eq!(last.len(), 1);
+    assert_eq!((last[0].text, last[0].token_index), ("Next", 2));
+    assert_eq!(at(0.5).unwrap()[0].text, "Gap");
+    assert!(at(3.0).unwrap().is_empty());
+    assert!(matches!(at(1.0), Err(CaptionError::Invalid { path, .. }) if path == "cues[0].layout"));
+    assert_eq!(at(0.0).unwrap()[0].text, "Hi");
+    let (_, findings) = collect(|| captions.render_at(1.5, &mut frame, &ctx));
+    assert!(
+        matches!(findings.as_slice(), [Diagnostic::CaptionError { message }] if message.contains("Oversized"))
+    );
     assert_eq!(fonts.0.load(Ordering::Relaxed), 1);
 }
 

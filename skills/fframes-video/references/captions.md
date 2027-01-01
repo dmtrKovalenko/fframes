@@ -99,8 +99,8 @@ Modes:
   (`upcoming_fill`, `active_fill`, `spoken_fill`).
 - `Karaoke`: like Highlight, the active word fills left to right with its progress.
 - `Reveal`: words appear as they are spoken and stay; upcoming words are hidden.
-- `Word`: only the active word, centred horizontally on the bottom edge of the rectangle
-  like the other modes; nothing during gaps.
+- `Word`: only the active word, centred horizontally on the bottom edge of the rectangle.
+  Gaps take up no space. An oversized timed word is skipped only during its own interval.
 
 A VTT phrase has no word timing: every mode shows the whole phrase in `spoken_fill`.
 

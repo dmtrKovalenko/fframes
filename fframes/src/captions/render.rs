@@ -1,4 +1,4 @@
-use super::{CaptionError, CaptionMetadata, CaptionTrack, WordState};
+use super::{CaptionCue, CaptionError, CaptionMetadata, CaptionTrack, WordState};
 use crate::{FFramesContext, FontQuery, Frame, Svgr, diagnostics, svgr};
 use parking_lot::Mutex;
 use std::{
@@ -197,6 +197,21 @@ enum Overflow {
     Fail,
 }
 
+impl Overflow {
+    fn handle(&self, index: usize, message: String) -> Result<(), CaptionError> {
+        match self {
+            Self::Report => {
+                diagnostics::report(diagnostics::Diagnostic::CaptionError { message });
+                Ok(())
+            }
+            Self::Fail => Err(CaptionError::invalid(
+                format!("cues[{index}].layout"),
+                message,
+            )),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct PreparedTrack {
     identity: Arc<()>,
@@ -204,9 +219,17 @@ struct PreparedTrack {
     inner: CaptionRect,
 }
 
-fn describe_cue(index: usize, cue: &super::CaptionCue) -> String {
+fn describe_cue(index: usize, cue: &CaptionCue) -> String {
     let text = format!("{:.60}", cue.phrase()).replace(['\n', '\r'], " ");
     format!("cue {index} {text:?} ({:.2}s..{:.2}s)", cue.start, cue.end)
+}
+
+fn too_wide(index: usize, cue: &CaptionCue, text: &str, width: f64, available: f64) -> String {
+    let word = format!("{text:.60}");
+    format!(
+        "{} contains {word:?} ({width:.1} px wide). Available width is {available:.1} px.",
+        describe_cue(index, cue)
+    )
 }
 
 #[derive(Debug)]
@@ -222,7 +245,8 @@ enum CaptionSource {
 /// Missing fonts and overflow are reported through frame diagnostics by `render`; use
 /// `try_render` or `words_at` when the caller wants an explicit error.
 ///
-/// Only active cues can report layout errors. If the remaining cues do not fit
+/// Only active cues can report layout errors. In [`CaptionMode::Word`], only the
+/// active timed word has to fit. If the remaining cues do not fit
 /// together, the renderer reports the overlap and draws none of them.
 #[derive(Debug)]
 pub struct Captions {
@@ -368,6 +392,7 @@ impl Captions {
     fn prepare(
         &self,
         track: &CaptionTrack,
+        _frame: &mut Frame,
         ctx: &FFramesContext<'_, '_>,
     ) -> Result<PreparedTrack, CaptionError> {
         if self.font_size == 0 || !self.line_height.is_finite() || self.line_height < 1.0 {
@@ -426,7 +451,8 @@ impl Captions {
         )?;
         let space = font.text_width(" ") as f64;
         let line_height = self.font_size as f64 * self.line_height;
-        let prepare_cue = |(cue_index, cue): (usize, &super::CaptionCue)| {
+        let prepare_cue = |(cue_index, cue): (usize, &CaptionCue)| {
+            let single_word = self.mode == CaptionMode::Word && !cue.words.is_empty();
             let tokens: Vec<(&str, PreparedToken, bool, bool)> = if cue.words.is_empty() {
                 cue.text
                     .lines()
@@ -463,12 +489,8 @@ impl Captions {
             let mut lines: Vec<(Vec<PreparedWord>, f64)> = vec![(Vec::new(), 0.0)];
             for (text, token, space_before, break_before) in tokens {
                 let width = font.text_width(text) as f64;
-                if width > inner.width {
-                    return Err(format!(
-                        "{} contains \"{text:.60}\" ({width:.1} px wide). Available width is {:.1} px.",
-                        describe_cue(cue_index, cue),
-                        inner.width
-                    ));
+                if !single_word && width > inner.width {
+                    return Err(too_wide(cue_index, cue, text, width, inner.width));
                 }
                 if break_before && !lines[lines.len() - 1].0.is_empty() {
                     lines.push((Vec::new(), 0.0));
@@ -514,7 +536,7 @@ impl Captions {
                     *line_width += separator + width;
                 }
             }
-            let height = if self.mode == CaptionMode::Word && !cue.words.is_empty() {
+            let height = if single_word {
                 line_height
             } else {
                 lines.len() as f64 * line_height
@@ -552,15 +574,16 @@ impl Captions {
     pub fn words_at<'a, 'ctx, 'media: 'a>(
         &'a self,
         seconds: f64,
-        _frame: &mut Frame,
+        frame: &mut Frame,
         ctx: &FFramesContext<'ctx, 'media>,
     ) -> Result<Vec<CaptionWordView<'a>>, CaptionError> {
-        self.layout_words(seconds, ctx, Overflow::Fail)
+        self.layout_words(seconds, frame, ctx, Overflow::Fail)
     }
 
     fn layout_words<'a, 'media: 'a>(
         &'a self,
         seconds: f64,
+        frame: &mut Frame,
         ctx: &FFramesContext<'_, 'media>,
         overflow: Overflow,
     ) -> Result<Vec<CaptionWordView<'a>>, CaptionError> {
@@ -580,7 +603,7 @@ impl Captions {
             // A failure of the whole track (font, bounds, style) leaves any previous revision
             // intact and retries next time. Cues that do not fit are part of the cached layout.
             // The identity token stays allocated with the cached layout, preventing reuse.
-            let prepared = self.prepare(track, ctx)?;
+            let prepared = self.prepare(track, frame, ctx)?;
             *cached = Some(prepared);
         }
         let layout = cached
@@ -588,31 +611,45 @@ impl Captions {
             .ok_or_else(|| CaptionError::invalid("layout", "layout preparation failed"))?;
         let mut active = Vec::new();
         for (index, cue) in cues {
-            match &layout.cues[index] {
-                Ok(prepared) => active.push((index, cue, prepared)),
-                Err(message) if matches!(overflow, Overflow::Report) => {
-                    diagnostics::report(diagnostics::Diagnostic::CaptionError {
-                        message: message.clone(),
-                    });
+            // Word mode draws exactly one timed word. Gaps and words that
+            // cannot be drawn must not reserve a line in the stack.
+            let single = if self.mode == CaptionMode::Word && !cue.words.is_empty() {
+                let i = cue.words.partition_point(|word| word.end <= seconds);
+                if cue.words.get(i).is_none_or(|word| word.start > seconds) {
+                    continue;
                 }
+                Some(i)
+            } else {
+                None
+            };
+            let prepared = match &layout.cues[index] {
+                Ok(prepared) => prepared,
                 Err(message) => {
-                    return Err(CaptionError::invalid(
-                        format!("cues[{index}].layout"),
-                        message,
-                    ));
+                    overflow.handle(index, message.clone())?;
+                    continue;
+                }
+            };
+            if let Some(i) = single {
+                let width = prepared.words[i].rect.width;
+                if width > layout.inner.width {
+                    let message =
+                        too_wide(index, cue, &cue.words[i].text, width, layout.inner.width);
+                    overflow.handle(index, message)?;
+                    continue;
                 }
             }
+            active.push((index, cue, prepared, single));
         }
         let gap = self.font_size as f64 * 0.3;
         let total = active
             .iter()
-            .map(|(_, _, prepared)| prepared.height)
+            .map(|(_, _, prepared, _)| prepared.height)
             .sum::<f64>()
             + active.len().saturating_sub(1) as f64 * gap;
         if total > layout.inner.height {
             let names = active
                 .iter()
-                .map(|(i, cue, _)| describe_cue(*i, cue))
+                .map(|(i, cue, _, _)| describe_cue(*i, cue))
                 .collect::<Vec<_>>();
             return Err(CaptionError::invalid(
                 "layout.overlap",
@@ -625,9 +662,10 @@ impl Captions {
         }
         let mut top = layout.inner.y + layout.inner.height - total;
         let mut views = Vec::new();
-        for (cue_index, cue, prepared) in active {
-            let single_word = self.mode == CaptionMode::Word && !cue.words.is_empty();
-            for (token_index, word) in prepared.words.iter().enumerate() {
+        for (cue_index, cue, prepared, single) in active {
+            let tokens = single.map_or(0..prepared.words.len(), |i| i..i + 1);
+            for token_index in tokens {
+                let word = &prepared.words[token_index];
                 let (text, word_index) = match &word.token {
                     PreparedToken::Word(index) => (cue.words[*index].text.as_str(), Some(*index)),
                     PreparedToken::Text(range) => (&cue.text[range.clone()], None),
@@ -638,10 +676,7 @@ impl Captions {
                         cue.words[index].progress_at(seconds),
                     )
                 });
-                if single_word && state != WordState::Active {
-                    continue;
-                }
-                let rect = if single_word {
+                let rect = if single.is_some() {
                     CaptionRect::new(
                         layout.inner.x + (layout.inner.width - word.rect.width) / 2.0,
                         top,
@@ -844,7 +879,7 @@ impl Captions {
         mut render_word: impl FnMut(&CaptionWordScope<'a, '_>, Svgr<'a>) -> Svgr<'a>,
     ) -> Result<Svgr<'a>, CaptionError> {
         // layout_words releases its layout lock before the callback can execute or re-enter.
-        let words = self.layout_words(seconds, ctx, overflow)?;
+        let words = self.layout_words(seconds, frame, ctx, overflow)?;
         let invocation = NEXT_RENDER.fetch_add(1, Ordering::Relaxed);
         Ok(words
             .into_iter()
