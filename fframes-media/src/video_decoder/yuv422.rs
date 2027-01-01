@@ -7,12 +7,12 @@ use std::mem::MaybeUninit;
 use super::*;
 
 impl SwsScaler {
-    // SAFETY: convert() provides the current frame format and a reserved destination.
-    // Each signed-stride source row must be initialized and readable from its
-    // plane allocation, immutable for this call and disjoint from dst.
+    // SAFETY: convert() provides a valid frame of the current format and a reserved
+    // destination. For planes passing the pointer and stride checks, each active
+    // row must be initialized, readable, immutable for this call and disjoint from dst.
     pub(super) unsafe fn convert_bt709_422(
         &self,
-        frame: &AVFrame,
+        frame: *const AVFrame,
         dst: &mut Vec<u8>,
     ) -> Result<bool> {
         use AVChromaLocation::{AVCHROMA_LOC_CENTER, AVCHROMA_LOC_UNSPECIFIED};
@@ -22,6 +22,14 @@ impl SwsScaler {
             _ => return Ok(false),
         };
         let source = self.video_stream_info;
+        // As in color_tags, avoid loading an enum with a reserved value from libav.
+        const { assert!(size_of::<AVChromaLocation>() == size_of::<u32>()) };
+        let location = unsafe {
+            (&raw const (*frame).chroma_location)
+                .cast::<u32>()
+                .read_unaligned()
+        };
+        let (width, height) = unsafe { ((*frame).width, (*frame).height) };
         // One chroma sample per horizontal pair, as in the unscaled converter.
         // Leave other siting, range, matrix and scaling decisions to swscale.
         if self.source_color
@@ -29,21 +37,18 @@ impl SwsScaler {
                 AVColorSpace::AVCOL_SPC_BT709,
                 AVColorRange::AVCOL_RANGE_MPEG,
             ))
-            || !matches!(
-                frame.chroma_location,
-                AVCHROMA_LOC_CENTER | AVCHROMA_LOC_UNSPECIFIED
-            )
-            || frame.width <= 0
-            || frame.width % 2 != 0
-            || frame.height <= 0
-            || (frame.width, frame.height) != (source.width, source.height)
-            || (frame.width, frame.height) != (self.width, self.height)
+            || ![AVCHROMA_LOC_CENTER as u32, AVCHROMA_LOC_UNSPECIFIED as u32].contains(&location)
+            || width <= 0
+            || width % 2 != 0
+            || height <= 0
+            || (width, height) != (source.width, source.height)
+            || (width, height) != (self.width, self.height)
         {
             return Ok(false);
         }
-        let width = frame.width as usize;
+        let width = width as usize;
         if width
-            .checked_mul(frame.height as usize)
+            .checked_mul(height as usize)
             .and_then(|n| n.checked_mul(4))
             != Some(self.frame_data_len)
         {
@@ -52,10 +57,9 @@ impl SwsScaler {
                 "Invalid planar 4:2:2 dimensions".into(),
             )));
         }
+        let (data, linesize) = unsafe { (&(*frame).data, &(*frame).linesize) };
         for (plane, bytes) in [2 * width, width, width].into_iter().enumerate() {
-            if frame.data[plane].is_null()
-                || (frame.linesize[plane].unsigned_abs() as usize) < bytes
-            {
+            if data[plane].is_null() || (linesize[plane].unsigned_abs() as usize) < bytes {
                 return Err(FFramesMediaError::LibAVVideoDecodingError((
                     AVERROR_INVALIDDATA,
                     "Invalid planar 4:2:2 row".into(),
@@ -68,8 +72,7 @@ impl SwsScaler {
         for (y, row) in rows.enumerate() {
             // SAFETY: decoded planes have one row per output row. Read only
             // active bytes and allow negative strides and unaligned input.
-            let plane =
-                |p: usize| unsafe { frame.data[p].offset(y as isize * frame.linesize[p] as isize) };
+            let plane = |p: usize| unsafe { data[p].offset(y as isize * linesize[p] as isize) };
             let (luma, cb, cr) = unsafe {
                 (
                     std::slice::from_raw_parts(plane(0).cast::<[u8; 4]>(), pairs),

@@ -477,7 +477,7 @@ impl SwsScaler {
         let capacity = self.frame_data_len + SWS_DST_PADDING;
         rgba_dst.reserve(capacity.saturating_sub(rgba_dst.len()));
 
-        if self.convert_bt709_422(&*source_frame, rgba_dst)? {
+        if self.convert_bt709_422(source_frame, rgba_dst)? {
             return Ok(());
         }
 
@@ -2386,6 +2386,7 @@ mod color_tests {
                 [12, 242, 154, 77],
                 [235, 16, 240, 16],
                 [84, 103, 225, 240],
+                [255, 0, 240, 16], // Blue exceeds 511 before clipping. It must saturate.
             ];
             let mut expected = Vec::new();
             for y in 0..3 {
@@ -2424,6 +2425,115 @@ mod color_tests {
             assert_eq!(pixels.as_chunks::<4>().0, expected);
             assert!(!scaler.source_has_alpha);
         }
+    }
+
+    #[test]
+    fn high_depth_422_switches_between_limited_and_full_range() {
+        use AVColorRange::{AVCOL_RANGE_JPEG, AVCOL_RANGE_MPEG, AVCOL_RANGE_UNSPECIFIED};
+        for (format, scale) in [
+            (AVPixelFormat::AV_PIX_FMT_YUV422P10LE, 4_u16),
+            (AVPixelFormat::AV_PIX_FMT_YUV422P12LE, 16),
+        ] {
+            let mut scaler = sized_scaler(AVColorSpace::AVCOL_SPC_BT709, AVCOL_RANGE_MPEG, 4, 1);
+            let frame = TestFrame::sized(format, 4, 1);
+            let mut pixels = Vec::new();
+            let y = [0, 16 * scale, 235 * scale, 256 * scale - 1];
+            let neutral = [128 * scale; 2];
+            for (plane, codes) in [&y[..], &neutral, &neutral].into_iter().enumerate() {
+                for (x, code) in codes.iter().enumerate() {
+                    unsafe {
+                        (*frame.0).data[plane]
+                            .cast::<[u8; 2]>()
+                            .add(x)
+                            .write(code.to_le_bytes());
+                    }
+                }
+            }
+            // Unspecified returns to the stream's limited range after the full-range frame.
+            for (range, expected) in [
+                (AVCOL_RANGE_MPEG, [0, 0, 255, 255]),
+                (AVCOL_RANGE_JPEG, [0, 16, 235, 255]),
+                (AVCOL_RANGE_UNSPECIFIED, [0, 0, 255, 255]),
+            ] {
+                unsafe {
+                    (*frame.0).color_range = range;
+                    scaler.convert(None, frame.0, &mut pixels).unwrap();
+                }
+                let tolerance = if range == AVCOL_RANGE_JPEG { 2 } else { 0 };
+                assert_eq!(pixels.len(), 16);
+                for (&[r, g, b, a], gray) in pixels.as_chunks::<4>().0.iter().zip(expected) {
+                    assert!(
+                        [r, g, b].iter().all(|v| v.abs_diff(gray) <= tolerance),
+                        "{format:?} {range:?} gave [{r}, {g}, {b}] for gray {gray}",
+                    );
+                    assert_eq!(a, 255);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn high_depth_422_skips_unsupported_inputs_before_reading_planes() {
+        use AVColorRange::{AVCOL_RANGE_MPEG, AVCOL_RANGE_UNSPECIFIED};
+        use AVColorSpace::{
+            AVCOL_SPC_BT709, AVCOL_SPC_BT2020_NCL, AVCOL_SPC_SMPTE170M, AVCOL_SPC_UNSPECIFIED,
+        };
+        let format = AVPixelFormat::AV_PIX_FMT_YUV422P10LE;
+        let center = AVChromaLocation::AVCHROMA_LOC_CENTER as u32;
+        let left = AVChromaLocation::AVCHROMA_LOC_LEFT as u32;
+        let top_left = AVChromaLocation::AVCHROMA_LOC_TOPLEFT as u32;
+        for (width, space, range, location) in [
+            (31, AVCOL_SPC_BT709, AVCOL_RANGE_MPEG, center),
+            (32, AVCOL_SPC_SMPTE170M, AVCOL_RANGE_MPEG, center),
+            (32, AVCOL_SPC_BT2020_NCL, AVCOL_RANGE_MPEG, center),
+            (1280, AVCOL_SPC_UNSPECIFIED, AVCOL_RANGE_MPEG, center),
+            (32, AVCOL_SPC_BT709, AVCOL_RANGE_UNSPECIFIED, center),
+            (32, AVCOL_SPC_BT709, AVCOL_RANGE_MPEG, left),
+            (32, AVCOL_SPC_BT709, AVCOL_RANGE_MPEG, top_left),
+            (32, AVCOL_SPC_BT709, AVCOL_RANGE_MPEG, u32::MAX),
+        ] {
+            let frame = TestFrame::sized(format, width, HEIGHT);
+            let mut scaler = sized_scaler(space, range, width, HEIGHT);
+            scaler.source_format = Some(format);
+            scaler.source_color = Some((space, range));
+            let mut dst = vec![0xaa; scaler.frame_data_len];
+            unsafe {
+                // The null plane would give an error if we attempted conversion.
+                (*frame.0).data[1] = ptr::null_mut();
+                (&raw mut (*frame.0).chroma_location)
+                    .cast::<u32>()
+                    .write_unaligned(location);
+                assert!(
+                    !scaler.convert_bt709_422(frame.0, &mut dst).unwrap(),
+                    "{width} {space:?} {range:?} siting {location}",
+                );
+            }
+            assert_eq!(dst, vec![0xaa; scaler.frame_data_len]);
+        }
+    }
+
+    #[test]
+    fn high_depth_422_rejects_invalid_rows_before_writing() {
+        let frame = TestFrame::sized(AVPixelFormat::AV_PIX_FMT_YUV422P10LE, WIDTH, 1);
+        let mut scaler = sized_scaler(
+            AVColorSpace::AVCOL_SPC_BT709,
+            AVColorRange::AVCOL_RANGE_MPEG,
+            WIDTH,
+            1,
+        );
+        let mut dst = vec![0xaa; scaler.frame_data_len];
+        unsafe {
+            for plane in 0..3 {
+                let len = (*frame.0).linesize[plane];
+                ptr::write_bytes((*frame.0).data[plane], 0, len as usize);
+            }
+            (*frame.0).linesize[2] = -(WIDTH - 1);
+            assert!(scaler.convert(None, frame.0, &mut dst).is_err());
+            (*frame.0).linesize[2] = WIDTH;
+            (*frame.0).data[1] = ptr::null_mut();
+            assert!(scaler.convert(None, frame.0, &mut dst).is_err());
+        }
+        assert_eq!(dst, vec![0xaa; scaler.frame_data_len]);
     }
 
     #[test]
