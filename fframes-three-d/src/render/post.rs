@@ -325,18 +325,22 @@ pub(crate) fn depth_of_field(
     let max_blur = (blur * 1.6).min(40.0);
     // `focus * key` is `focus / distance`.
     let coc_of = |key: f32| (blur * (1.0 - focus * key).abs()).min(max_blur);
-    let coc: Vec<f32> = depth.iter().map(|&key| coc_of(key)).collect();
+    let coc: Vec<f32> = depth.par_iter().map(|&key| coc_of(key)).collect();
 
     // The largest blur that reaches into each tile. Pixels of tiles without blur are
     // skipped.
     let (tw, th) = (width.div_ceil(TILE), height.div_ceil(TILE));
     let mut tile_max = vec![0.0f32; tw * th];
-    for y in 0..height {
-        for x in 0..width {
-            let t = (y / TILE) * tw + x / TILE;
-            tile_max[t] = tile_max[t].max(coc[y * width + x]);
-        }
-    }
+    tile_max
+        .par_chunks_mut(tw)
+        .zip(coc.par_chunks(width * TILE))
+        .for_each(|(tiles, rows)| {
+            for row in rows.chunks(width) {
+                for (tile, coc) in tiles.iter_mut().zip(row.chunks(TILE)) {
+                    *tile = coc.iter().copied().fold(*tile, f32::max);
+                }
+            }
+        });
     let reach = (max_blur / TILE as f32).ceil() as usize;
     let mut near_max = vec![0.0f32; tw * th];
     for ty in 0..th {
@@ -369,8 +373,19 @@ pub(crate) fn depth_of_field(
             *out = (color * 0.25, key * 0.25);
         }
     });
+    // The radius, the offset and the weight of each sample of the spiral. All pixels use the
+    // same one. The weight is the share of the sample in the mean of the samples up to it.
     // The sample direction turns by the golden angle from sample to sample.
     let turn = Vec2::from_angle(2.399_963);
+    let mut spiral = Vec::new();
+    let mut radius = 0.8f32;
+    let mut dir = Vec2::X;
+    while radius < max_blur {
+        spiral.push((radius, dir * radius, 1.0 / (spiral.len() + 2) as f32));
+        // The far samples are 2x2 averages, so half the density is enough.
+        radius += if radius < INNER { 1.6 } else { 3.2 } / radius;
+        dir = turn.rotate(dir);
+    }
     hdr.par_chunks_mut(width).enumerate().for_each(|(y, row)| {
         for (x, out) in row.iter_mut().enumerate() {
             let radius_max = near_max[(y / TILE) * tw + x / TILE];
@@ -380,16 +395,12 @@ pub(crate) fn depth_of_field(
             let i = y * width + x;
             let center_coc = coc[i];
             let center_key = depth[i];
-            let mut sum = source[i];
-            let mut count = 1.0;
-            let mut radius = 0.8f32;
-            let mut dir = Vec2::X;
-            while radius < radius_max {
-                let offset = dir * radius;
+            let mut mean = source[i];
+            for &(radius, offset, weight) in spiral.iter().take_while(|(r, ..)| *r < radius_max) {
                 // `as usize` saturates at 0, so samples past the edge read the edge pixel.
                 let (color, key) = if radius < INNER {
-                    let sx = ((x as f32 + offset.x).round() as usize).min(width - 1);
-                    let sy = ((y as f32 + offset.y).round() as usize).min(height - 1);
+                    let sx = ((x as f32 + 0.5 + offset.x) as usize).min(width - 1);
+                    let sy = ((y as f32 + 0.5 + offset.y) as usize).min(height - 1);
                     (source[sy * width + sx], depth[sy * width + sx])
                 } else {
                     // the 2x2 block that the sample point is in
@@ -404,13 +415,44 @@ pub(crate) fn depth_of_field(
                     sample_coc = sample_coc.min(center_coc * 2.0);
                 }
                 let m = (sample_coc - radius + 0.5).clamp(0.0, 1.0);
-                sum += (sum / count).lerp(color, m);
-                count += 1.0;
-                // The far samples are 2x2 averages, so half the density is enough.
-                radius += if radius < INNER { 1.6 } else { 3.2 } / radius;
-                dir = turn.rotate(dir);
+                // A sample that does not reach the pixel (`m` is 0) counts as the mean.
+                mean += (color - mean) * (m * weight);
             }
-            *out = sum / count;
+            *out = mean;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn depth_of_field_keeps_flat_color_and_sharp_tiles() {
+        let (width, height) = (150, 70);
+        let color = Vec4::new(0.3, 4.0, 0.1, 1.0);
+        // The left part is in focus, the right part is far behind it.
+        let depth: Vec<f32> = (0..width * height)
+            .map(|i| if i % width < 80 { 0.5 } else { 0.05 })
+            .collect();
+        let mut flat = vec![color; width * height];
+        depth_of_field(&mut flat, &depth, width, height, 2.0, 12.0);
+        assert!(flat.iter().all(|c| c.abs_diff_eq(color, 1e-5)));
+
+        let source: Vec<Vec4> = (0..width * height)
+            .map(|i| Vec4::splat((i * 7 % 13) as f32))
+            .collect();
+        let mut blurred = source.clone();
+        depth_of_field(&mut blurred, &depth, width, height, 2.0, 12.0);
+        for (i, (blurred, source)) in blurred.iter().zip(&source).enumerate() {
+            match i % width {
+                // the blur reaches two tiles of 16 pixels
+                0..48 => assert_eq!(blurred, source),
+                100.. => {
+                    assert!(blurred.x > 2.0 && blurred.x < 10.0, "{} at {i}", blurred.x);
+                }
+                _ => {}
+            }
+        }
+    }
 }

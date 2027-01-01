@@ -22,6 +22,7 @@ pub(super) struct Scatter {
     pub specular_only: bool,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Surface {
     pub base: Vec3,
     pub through: Vec3,

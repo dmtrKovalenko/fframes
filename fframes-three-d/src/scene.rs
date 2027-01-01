@@ -713,10 +713,15 @@ impl Scene {
     /// The world bounds of the visible meshes in the subtree of `id`. Skins do not change
     /// the result.
     pub fn bounds(&self, id: NodeId) -> Aabb {
+        self.bounds_of(self.descendants(id))
+    }
+
+    /// The world bounds of the visible meshes among the nodes `ids`.
+    pub(crate) fn bounds_of(&self, ids: impl IntoIterator<Item = NodeId>) -> Aabb {
         let worlds = self.world_matrices();
         let visible = self.visibilities();
         let mut aabb = Aabb::EMPTY;
-        for n in self.descendants(id) {
+        for n in ids {
             if visible[n.index()]
                 && let Some(mesh) = self[n].as_mesh()
             {

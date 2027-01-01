@@ -137,3 +137,22 @@ fn hierarchy_matches_an_exhaustive_search() {
         }
     }
 }
+
+#[test]
+fn rays_of_a_parallel_loop_build_a_large_hierarchy_once() {
+    use rayon::prelude::*;
+    let mut scene = Scene::new();
+    scene.add(Node::mesh(
+        Geometry::sphere(1., 400, 200),
+        Material::standard(Rgb::WHITE),
+    ));
+    let posed = RayScene::new(&scene);
+    let hits = (0..10_000)
+        .into_par_iter()
+        .filter(|i| {
+            let x = *i as f32 / 10_000. - 0.5;
+            posed.hit(Ray::new(vec3(x, 0., 3.), -Vec3::Z)).is_some()
+        })
+        .count();
+    assert_eq!(hits, 10_000);
+}

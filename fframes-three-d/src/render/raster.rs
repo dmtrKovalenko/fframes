@@ -133,6 +133,15 @@ fn render_tile(
     tile: Rect,
     mut write: impl FnMut(usize, usize, Vec4, f32),
 ) {
+    // Nothing to rasterize: no samples to fill, blend and average.
+    if opaque.is_empty() && blended.is_empty() {
+        for y in tile.y0..tile.y1 {
+            for x in tile.x0..tile.x1 {
+                write(x, y, background(frame, x, y), 0.0);
+            }
+        }
+        return;
+    }
     let samples: &[Vec2] = if frame.multisample {
         &SAMPLES_4X
     } else {

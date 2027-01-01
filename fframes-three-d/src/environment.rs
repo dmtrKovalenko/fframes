@@ -391,21 +391,27 @@ impl Level {
         const TENT: [f32; 4] = [1.0, 3.0, 3.0, 1.0];
         let width = (self.width / 2).max(2);
         let height = (self.height / 2).max(1);
+        // the four source columns of each texel, they wrap around
+        let columns: Vec<[usize; 4]> = (0..width as i64)
+            .map(|x| [-1, 0, 1, 2].map(|dx| (x * 2 + dx).rem_euclid(self.width as i64) as usize))
+            .collect();
         let mut data = vec![Vec3::ZERO; width * height];
-        for y in 0..height {
-            for x in 0..width {
+        data.par_chunks_mut(width).enumerate().for_each(|(y, out)| {
+            let rows = [-1, 0, 1, 2].map(|dy| {
+                let sy = (y as i64 * 2 + dy).clamp(0, self.height as i64 - 1) as usize;
+                &self.data[sy * self.width..(sy + 1) * self.width]
+            });
+            for (out, columns) in out.iter_mut().zip(&columns) {
                 let mut sum = Vec3::ZERO;
-                for (dy, wy) in (-1i64..=2).zip(TENT) {
-                    for (dx, wx) in (-1i64..=2).zip(TENT) {
-                        let sx = (x as i64 * 2 + dx).rem_euclid(self.width as i64) as usize;
-                        let sy = (y as i64 * 2 + dy).clamp(0, self.height as i64 - 1) as usize;
-                        sum += self.data[sy * self.width + sx] * (wx * wy);
+                for (row, wy) in rows.iter().zip(TENT) {
+                    for (&sx, wx) in columns.iter().zip(TENT) {
+                        sum += row[sx] * (wx * wy);
                     }
                 }
                 // The 16 weights add up to 64.
-                data[y * width + x] = sum / 64.0;
+                *out = sum / 64.0;
             }
-        }
+        });
         Level {
             width,
             height,
@@ -533,6 +539,38 @@ mod tests {
                         "{width}x{height} at {uv}: {got} is not {expected}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn downsample_wraps_columns_and_clamps_rows() {
+        const TENT: [f32; 4] = [1.0, 3.0, 3.0, 1.0];
+        for (width, height) in [(16, 8), (7, 5), (3, 1), (2, 2), (1, 1)] {
+            let texel = |x: usize, y: usize| vec3(x as f32, y as f32, (x * y) as f32);
+            let level = Level {
+                width,
+                height,
+                data: (0..width * height)
+                    .map(|i| texel(i % width, i / width))
+                    .collect(),
+            };
+            let half = level.downsample();
+            assert_eq!(
+                (half.width, half.height),
+                ((width / 2).max(2), (height / 2).max(1))
+            );
+            for (i, &got) in half.data.iter().enumerate() {
+                let (x, y) = ((i % half.width) as i64, (i / half.width) as i64);
+                let mut sum = Vec3::ZERO;
+                for (dy, wy) in (-1..=2).zip(TENT) {
+                    for (dx, wx) in (-1..=2).zip(TENT) {
+                        let sx = (x * 2 + dx).rem_euclid(width as i64) as usize;
+                        let sy = (y * 2 + dy).clamp(0, height as i64 - 1) as usize;
+                        sum += texel(sx, sy) * (wx * wy);
+                    }
+                }
+                assert_eq!(got, sum / 64.0, "{width}x{height} at {x}, {y}");
             }
         }
     }

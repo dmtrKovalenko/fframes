@@ -83,8 +83,10 @@ fn fft_buffer<const N: usize>(
     buffer[..count].copy_from_slice(&samples[..count]);
 
     if let Some(window) = window {
-        let windowed = audio_window_functions::apply_window_function(window, &buffer);
-        buffer.copy_from_slice(&windowed);
+        let coefficients = audio_window_functions::window_coefficients::<N>(window);
+        for (sample, coefficient) in buffer.iter_mut().zip(coefficients) {
+            *sample *= coefficient;
+        }
     }
     buffer
 }

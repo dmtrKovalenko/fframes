@@ -10,9 +10,10 @@ use crate::{EnvironmentMap, LightMap, Texture, TraceError};
 
 use super::Engine;
 
-// Only retain the last small atlas on each device. Larger buffers are owned
-// solely by the prepared scenes that use them.
-const CACHE_BYTES: u64 = 64 * 1024 * 1024;
+// Only retain the last atlas on each device, with room for three 4K textures
+// (85 MiB each with their mipmaps) and a panorama. Larger buffers are owned solely
+// by the prepared scenes that use them, and every scene packs and uploads its own.
+const CACHE_BYTES: u64 = 288 * 1024 * 1024;
 
 pub(super) struct Cached {
     order: Vec<Key>,

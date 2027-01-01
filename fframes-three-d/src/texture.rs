@@ -347,7 +347,7 @@ impl Texture {
     /// Trilinear sample at a mipmap level. Level 0 is the full size, each next level has
     /// half the size. Returns linear RGBA with straight alpha.
     pub fn sample_lod(&self, uv: Vec2, lod: f32) -> Vec4 {
-        let uv = uv * self.repeat + self.offset;
+        let uv = (uv * self.repeat + self.offset).fract_gl();
         let levels = self.cpu_levels();
         let max = (levels.len() - 1) as f32;
         let lod = if lod.is_finite() {
@@ -388,13 +388,15 @@ impl Texture {
     fn bilinear(&self, level: &Level, uv: Vec2) -> Vec4 {
         let x = uv.x * level.width as f32 - 0.5;
         let y = uv.y * level.height as f32 - 0.5;
-        let (x0, y0) = (x.floor(), y.floor());
-        let (fx, fy) = (x - x0, y - y0);
         let (w, h) = (level.width as i32, level.height as i32);
-        let xi = (x0 as i32).rem_euclid(w);
-        let yi = (y0 as i32).rem_euclid(h);
-        let xi1 = (xi + 1) % w;
-        let yi1 = (yi + 1) % h;
+        // `uv` is in 0..=1, so the offset of one texel makes the casts round down.
+        let (x, y) = (x + 1.0, y + 1.0);
+        let (x0, y0) = (x as i32, y as i32);
+        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+        let xi = if x0 == 0 { w - 1 } else { x0 - 1 };
+        let yi = if y0 == 0 { h - 1 } else { y0 - 1 };
+        let xi1 = if xi + 1 == w { 0 } else { xi + 1 };
+        let yi1 = if yi + 1 == h { 0 } else { yi + 1 };
         let lut = self.srgb.then(srgb_lut);
         let texel = |x: i32, y: i32| decode(level.data[(y * w + x) as usize], lut);
         let top = texel(xi, yi).lerp(texel(xi1, yi), fx);
@@ -653,4 +655,46 @@ fn mipmap_quantization_matches_the_srgb_curve() {
         }
     }
     assert_eq!(encode_srgb(table, 1.0), 255);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn samples_repeat_outside_the_texture() {
+        for (width, height) in [(8, 4), (5, 3), (1, 1)] {
+            let texture = Texture::from_fn_data(width, height, false, |u, v| {
+                [
+                    (u * 255.0) as u8,
+                    (v * 255.0) as u8,
+                    (u * v * 255.0) as u8,
+                    255,
+                ]
+            });
+            let (w, h) = (width as i32, height as i32);
+            let level = &texture.cpu_levels()[0];
+            let at = |x: i32, y: i32| {
+                let i = y.rem_euclid(h) * w + x.rem_euclid(w);
+                decode(level.data[i as usize], None)
+            };
+            for v in -40..=40 {
+                for u in -40..=40 {
+                    let uv = Vec2::new(u as f32, v as f32) / 16.0;
+                    let p = uv * Vec2::new(w as f32, h as f32) - 0.5;
+                    let (i, f) = (p.floor().as_ivec2(), p - p.floor());
+                    let top = at(i.x, i.y).lerp(at(i.x + 1, i.y), f.x);
+                    let bottom = at(i.x, i.y + 1).lerp(at(i.x + 1, i.y + 1), f.x);
+                    let (got, expected) = (texture.sample(uv), top.lerp(bottom, f.y));
+                    assert!(
+                        got.abs_diff_eq(expected, 1e-4),
+                        "{width}x{height} at {uv}: {got} is not {expected}"
+                    );
+                }
+            }
+            // broken coordinates still read a texel
+            let _ = texture.sample(Vec2::NAN);
+            let _ = texture.sample(Vec2::INFINITY);
+        }
+    }
 }
