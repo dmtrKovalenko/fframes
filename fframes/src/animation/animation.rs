@@ -471,7 +471,7 @@ fn source_period(duration: f32) -> Option<Ratio<u32>> {
     None
 }
 
-fn authored_seconds(value: f32) -> f64 {
+pub(crate) fn authored_seconds(value: f32) -> f64 {
     let Some(period) = source_period(value.abs()) else {
         return f64::from(value);
     };

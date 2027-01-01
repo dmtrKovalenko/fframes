@@ -132,6 +132,7 @@ impl crate::FontFace<'_> for RendererFont {
 
 #[derive(Debug)]
 pub struct RendererFontSource {
+    layouts: OnceLock<crate::TextLayouts>,
     fontdb: fontdb::Database,
     faces: RwLock<HashMap<fontdb::ID, Arc<LoadedFace>>>,
 }
@@ -140,6 +141,7 @@ impl RendererFontSource {
     pub(crate) fn new() -> Self {
         Self {
             fontdb: fontdb::Database::new(),
+            layouts: OnceLock::new(),
             faces: RwLock::new(HashMap::new()),
         }
     }
@@ -150,11 +152,13 @@ impl RendererFontSource {
 
     /// Read the fonts from the folder
     pub fn read_folder(&mut self, path: impl AsRef<Path>) {
+        self.layouts.take();
         self.fontdb.load_fonts_dir(path);
     }
 
     /// Loads the fonts installed on the system (see `RenderOptions::load_system_fonts`).
     pub fn load_system_fonts(&mut self) {
+        self.layouts.take();
         self.fontdb.load_system_fonts();
     }
 
@@ -177,6 +181,10 @@ impl RendererFontSource {
 }
 
 impl<'a> crate::FontSource<'a> for RendererFontSource {
+    fn text_layouts(&self) -> Option<(&fontdb::Database, &crate::TextLayouts)> {
+        Some((&self.fontdb, self.layouts.get_or_init(Default::default)))
+    }
+
     fn resolve_font(
         &'a self,
         font_name: &str,
@@ -195,6 +203,7 @@ impl<'a> crate::FontSource<'a> for RendererFontSource {
     }
 
     fn add_font(&mut self, _filename: String, font_data: Arc<dyn AsRef<[u8]> + Sync + Send>) {
+        self.layouts.take();
         self.fontdb
             .load_font_source(fontdb::Source::Binary(font_data));
     }

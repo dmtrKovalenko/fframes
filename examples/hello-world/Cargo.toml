@@ -41,5 +41,9 @@ name = "hello_world_example_bin"
 path = "src/main.rs"
 required-features = ["renderer"]
 
+[[example]]
+name = "text_motion"
+required-features = ["renderer"]
+
 [lints]
 workspace = true
