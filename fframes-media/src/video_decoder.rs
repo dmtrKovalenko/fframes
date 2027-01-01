@@ -1330,7 +1330,11 @@ impl FFmpegDecoder {
     pub fn enable_reverse_history(&mut self, bytes: usize) {
         if bytes > 0 && self.reverse_bytes.is_none() && self.supports_reverse_history() {
             self.reverse_bytes = Some(bytes);
-            self.recent_capacity = REVERSE_FRAMES;
+            // A budget can become available halfway through a run. We
+            // didn't check the earlier timestamps, so wait for a seek.
+            if !self.has_decoded_frame {
+                self.recent_capacity = REVERSE_FRAMES;
+            }
         }
     }
 

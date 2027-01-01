@@ -393,22 +393,33 @@ fn a_backwards_timestamp_disables_reverse_history_until_the_next_seek() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let mut decoder = unsafe { FFmpegDecoder::new(&path, FPS, 1) }.unwrap();
-    if !decoder.supports_reverse_history() {
-        return;
-    }
-    decoder.enable_reverse_history(1024 * 1024);
-    assert_frame(&mut decoder, 6);
-    decoder.enable_reverse_history(1024 * 1024);
-    unsafe {
+    let assert_first_five = |decoder: &mut FFmpegDecoder| unsafe {
         assert!(decoder.decode_up_to(4).unwrap());
-        assert!((decoder.get_raw_frame().timestamp_seconds() - 5.0 / FPS as f32).abs() < 0.0001);
-        decoder.seek_to_offset(30).unwrap();
+        let tick = decoder.get_raw_frame().timestamp_seconds() * FPS as f32;
+        assert!((tick - 5.0).abs() < 0.001, "expected tick 5, got {tick}");
+    };
+    for late in [false, true] {
+        let mut decoder = unsafe { FFmpegDecoder::new(&path, FPS, 1) }.unwrap();
+        if !decoder.supports_reverse_history() {
+            return;
+        }
+        if late {
+            // Another clip held the budget while we decoded the first 5.
+            decoder.enable_reverse_history(0);
+            assert_first_five(&mut decoder);
+        }
+        decoder.enable_reverse_history(1024 * 1024);
+        assert_frame(&mut decoder, 6);
+        decoder.enable_reverse_history(1024 * 1024);
+        assert_first_five(&mut decoder);
+        assert_eq!(decoder.seeks(), 1);
+
+        unsafe { decoder.seek_to_offset(30).unwrap() };
+        let seeks = decoder.seeks();
+        assert_frame(&mut decoder, 58);
+        assert_frame(&mut decoder, 57);
+        assert_eq!(decoder.seeks(), seeks);
     }
-    let seeks = decoder.seeks();
-    assert_frame(&mut decoder, 58);
-    assert_frame(&mut decoder, 57);
-    assert_eq!(decoder.seeks(), seeks);
 }
 
 #[test]
