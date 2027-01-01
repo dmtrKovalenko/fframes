@@ -109,6 +109,53 @@ fn frame_command_keeps_outputs_for_colliding_time_specs() {
     std::fs::remove_dir_all(output).unwrap();
 }
 
+#[cfg(feature = "cli")]
+#[test]
+fn waveform_labels_fall_back_to_the_project_font() {
+    use crate::cli::{self, Cli, NoArgs};
+    use clap::Parser;
+
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../examples/hello-world/media/DMSans-Medium.ttf"
+    );
+    let media = crate::DynamicMediaProvider::default().with_font(crate::RawFontData {
+        file_name: "DMSans-Medium.ttf".into(),
+        data: std::sync::Arc::new(std::fs::read(path).unwrap()),
+    });
+    let output = std::env::temp_dir().join(format!("waveform-{}.png", uuid::Uuid::new_v4()));
+    for default_font in ["Arial", "Missing & \"Quoted\""] {
+        let options = RenderOptions {
+            media: Some(&media),
+            default_font,
+            load_system_fonts: false,
+            ..Default::default()
+        };
+        let args = Cli::<NoArgs>::try_parse_from([
+            "video",
+            "audio",
+            "analyze",
+            "--waveform",
+            output.to_str().unwrap(),
+        ])
+        .unwrap();
+        let status = cli::new(&TwoScenes, options).args(args).run();
+        assert_eq!(status, std::process::ExitCode::SUCCESS);
+        let image = image::open(&output).unwrap().into_rgb8();
+        std::fs::remove_file(&output).unwrap();
+
+        // Only scene names draw above the waveform and its markers.
+        let background = image.get_pixel(0, 0);
+        assert!(
+            image
+                .rows()
+                .take(28)
+                .flatten()
+                .any(|pixel| pixel != background)
+        );
+    }
+}
+
 #[test]
 fn previews_paint_the_background_and_fit_the_output_size() {
     let video = TwoScenes;
