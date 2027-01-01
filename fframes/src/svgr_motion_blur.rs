@@ -14,22 +14,30 @@ impl FFramesContext<'_, '_> {
     /// the offset changes. The frame index, media playback and audio keep their
     /// original timing.
     ///
-    /// Enable `compile-time-svgtree` to use `href` across native renderers.
+    /// The built-in CPU renderer and previewer can show the result in an
+    /// `<image>` in the same frame. Enable `compile-time-svgtree` to use `href`
+    /// across native backends. With string SVGs, build shared `<image>` elements
+    /// before calling this method, or recreate them from their `ImageData` for
+    /// each sample. Image references created by `moment` last for that sample.
     /// See [`render_svgr`](Self::render_svgr) for backend-specific requirements.
     ///
     /// ```
     /// # pub use fframes::*;
     /// # fn main() {}
-    /// # fn draw(ctx: &FFramesContext<'_, '_>, frame: Frame) {
-    /// let ball = ctx.render_svgr_motion_blur(320, 80, 8, |offset| {
+    /// # pub fn draw(ctx: &FFramesContext<'_, '_>, frame: Frame) -> Svgr<'static> {
+    /// let Some(ball) = ctx.render_svgr_motion_blur(320, 80, 8, |offset| {
     ///     let t = frame.seconds() + offset * 0.5 / frame.fps as f32;
     ///     svgr!(<svg xmlns="http://www.w3.org/2000/svg" width="320" height="80">
     ///         <circle cx={40.0 + t * 240.0} cy="40" r="12" fill="red" />
     ///     </svg>)
-    /// });
-    /// if let Some(ball) = ball {
-    ///     let layer = svgr!(<image width="320" height="80" href={ball.href()} />);
-    /// }
+    /// }) else {
+    ///     return svgr!(<svg xmlns="http://www.w3.org/2000/svg" width="320" height="80" />);
+    /// };
+    /// // The white line stays sharp as the ball passes behind it.
+    /// svgr!(<svg xmlns="http://www.w3.org/2000/svg" width="320" height="80">
+    ///     <image width="320" height="80" href={ball.href()} />
+    ///     <path d="M160 0V80" stroke="white" />
+    /// </svg>)
     /// # }
     /// ```
     ///
@@ -66,9 +74,17 @@ impl FFramesContext<'_, '_> {
             let svg = moment(offset);
             (!aborted()).then_some(svg)
         };
+        let mut render = |offset| {
+            #[cfg(not(target_arch = "wasm32"))]
+            let image = crate::svgr_image::with_sample_images(|| {
+                self.render_svgr(sample(offset)?, width, height)
+            })?;
+            #[cfg(target_arch = "wasm32")]
+            let image = self.render_svgr(sample(offset)?, width, height)?;
+            (!aborted()).then_some(image)
+        };
         if samples <= 1 {
-            let image = self.render_svgr(sample(0.0)?, width, height)?;
-            return (!aborted()).then_some(image);
+            return render(0.0);
         }
 
         #[cfg(all(target_arch = "wasm32", not(feature = "cpu_renderer")))]
@@ -77,12 +93,14 @@ impl FFramesContext<'_, '_> {
         #[cfg(any(not(target_arch = "wasm32"), feature = "cpu_renderer"))]
         {
             let count = usize::try_from(u64::from(width) * u64::from(height)).ok()?;
+            // Reject a size that cannot fit before handing it to a rasterizer.
+            std::alloc::Layout::array::<[f32; 4]>(count).ok()?;
             let mut sum = Vec::new();
             for i in 0..samples {
-                let svg = sample((i as f32 + 0.5) / samples as f32 - 0.5)?;
+                let offset = (i as f32 + 0.5) / samples as f32 - 0.5;
                 #[cfg(not(target_arch = "wasm32"))]
                 {
-                    let image = self.render_svgr(svg, width, height)?;
+                    let image = render(offset)?;
                     let pixels = crate::image_pixels(&image.href())?;
                     if (pixels.width, pixels.height) != (width, height) {
                         return None;
@@ -91,6 +109,7 @@ impl FFramesContext<'_, '_> {
                 }
                 #[cfg(target_arch = "wasm32")]
                 {
+                    let svg = sample(offset)?;
                     let cache = self
                         .font_source
                         .and_then(crate::FontSource::editor_svg_cache);
@@ -101,10 +120,11 @@ impl FFramesContext<'_, '_> {
                     return None;
                 }
             }
-            let rgba = sum
-                .into_iter()
-                .flat_map(|color| encode(color, samples))
-                .collect();
+            let mut rgba = Vec::new();
+            rgba.try_reserve_exact(count.checked_mul(4)?).ok()?;
+            for color in sum {
+                rgba.extend_from_slice(&encode(color, samples));
+            }
             #[cfg(not(target_arch = "wasm32"))]
             let image = crate::rendered_image(width, height, rgba);
             #[cfg(target_arch = "wasm32")]
@@ -187,4 +207,14 @@ fn svg_exposure_preserves_saturated_edges_at_half_coverage() {
         let alpha = a.div_ceil(2);
         assert_eq!(encode(color[0], 2), [alpha, 0, 0, alpha]);
     }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn partially_covered_samples_contribute_in_proportion_to_their_alpha() {
+    let mut color = Vec::new();
+    accumulate(&mut color, 1, &[128, 0, 0, 128]).unwrap();
+    accumulate(&mut color, 1, &[0, 0, 255, 255]).unwrap();
+    // Linear red and blue have weights 128/383 and 255/383 at mean alpha 192.
+    assert_eq!(encode(color[0], 2), [118, 0, 160, 192]);
 }
