@@ -122,13 +122,19 @@ fn check(range: Range<usize>, fps: Option<usize>, samples: Vec<usize>, end_cs: u
         .collect_frames()
         .unwrap();
     assert_eq!(frames.len(), samples.len());
+    let mut first_picture = [None, None];
     let mut elapsed = std::time::Duration::ZERO;
     let rate = fps.unwrap_or(Marker::FPS).min(30);
     for (i, frame) in frames.iter().enumerate() {
         let image = frame.buffer();
         assert_eq!(image.dimensions(), (32, 24));
         let [r, _, b, a] = image.get_pixel(8, 12).0;
-        let (high, low) = if samples[i] % 4 < 2 { (r, b) } else { (b, r) };
+        let red = samples[i] % 4 < 2;
+        // The two marker images repeat. No dither error from a previous
+        // picture should change the same image later in the stream.
+        let first = first_picture[usize::from(red)].get_or_insert(image);
+        assert!(*first == image, "colors changed on repeated picture {i}");
+        let (high, low) = if red { (r, b) } else { (b, r) };
         assert!(
             high > 180 && low < 70,
             "picture {i} has red {r} and blue {b}"

@@ -4,7 +4,7 @@ use super::renderer_error::{
     FFramesRendererError, FFramesRendererResult, RenderEncodingError, RenderEncodingResult,
 };
 use super::{FrameRenderer, encoder::av_error_to_string, stream};
-use crate::media::ffmpeg_sys_fframes::SwsFlags::SWS_BICUBIC;
+use crate::media::ffmpeg_sys_fframes::SwsFlags::{SWS_BICUBIC, SWS_BITEXACT};
 use crate::media::ffmpeg_sys_fframes::*;
 use crate::{Color, usvgr};
 use std::ffi::{CStr, c_void};
@@ -873,6 +873,12 @@ impl RgbaFrameConverter {
         let sws = if format == AVPixelFormat::AV_PIX_FMT_YUV420P {
             std::ptr::null_mut()
         } else {
+            let mut flags = SWS_BICUBIC as i32;
+            if format == AVPixelFormat::AV_PIX_FMT_RGB8 {
+                // Reset swscale's error diffusion at each picture. Otherwise the
+                // previous frame's last row can tint the next one across a cut.
+                flags |= SWS_BITEXACT as i32;
+            }
             let sws = unsafe {
                 sws_getContext(
                     width,
@@ -881,7 +887,7 @@ impl RgbaFrameConverter {
                     width,
                     height,
                     format,
-                    SWS_BICUBIC as i32,
+                    flags,
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),

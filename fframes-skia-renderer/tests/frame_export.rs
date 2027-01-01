@@ -58,21 +58,28 @@ impl Video for TwoColors {
     }
 }
 
-fn center_pixel(decoder: &mut FFmpegDecoder, frame: usize) -> [u8; 4] {
+fn decoded_image(
+    decoder: &mut FFmpegDecoder,
+    frame: usize,
+) -> std::sync::Arc<fframes::media::PreloadedImageData> {
     unsafe {
         assert!(
             decoder.decode_up_to(frame as i64).unwrap(),
             "frame {frame} is missing from the rendered video"
         );
 
-        let image = decoder
+        decoder
             .get_raw_frame()
             .convert_last_decoded_frame_into_svg_image(None)
-            .unwrap();
-        let offset =
-            ((image.height as usize / 2) * image.width as usize + image.width as usize / 2) * 4;
-        image.data[offset..offset + 4].try_into().unwrap()
+            .unwrap()
     }
+}
+
+fn center_pixel(decoder: &mut FFmpegDecoder, frame: usize) -> [u8; 4] {
+    let image = decoded_image(decoder, frame);
+    let offset =
+        ((image.height as usize / 2) * image.width as usize + image.width as usize / 2) * 4;
+    image.data[offset..offset + 4].try_into().unwrap()
 }
 
 fn assert_color_close(actual: [u8; 4], expected: [u8; 3], frame: usize) {
@@ -147,18 +154,26 @@ fn gif_preserves_the_color_change_across_a_cut() {
             &RenderOptions {
                 logger: fframes::FFramesLoggerVariant::Silent,
                 frame_range: Some(SWITCH_AT - 2..SWITCH_AT + 2),
-                scale_resolution: 0.5,
                 ..Default::default()
             },
         )
         .unwrap();
         let mut decoder = unsafe { FFmpegDecoder::new(&path, FPS, 1) }.unwrap();
-        for i in 0..4 {
-            let [r, _, b, _] = center_pixel(&mut decoder, i);
-            let (high, low) = if i < 2 { (r, b) } else { (b, r) };
+        for (i, high, low) in [(0, 0, 2), (2, 2, 0)] {
+            let image = decoded_image(&mut decoder, i);
+            let repeated = decoded_image(&mut decoder, i + 1);
+            assert_eq!((image.width, image.height), (WIDTH, HEIGHT));
             assert!(
-                high > 180 && low < 70,
-                "GIF frame {i} has red {r} and blue {b}"
+                image.data == repeated.data,
+                "GIF frame {i} changed on repeat"
+            );
+            let (pixels, _) = image.data.as_chunks::<4>();
+            assert_eq!(pixels.len(), (WIDTH * HEIGHT) as usize);
+            assert!(
+                pixels
+                    .iter()
+                    .all(|p| p[high] > 180 && p[low] < 70 && p[1] < 70 && p[3] == 255),
+                "GIF frame {i} has pixels of the wrong color"
             );
         }
         drop(decoder);
