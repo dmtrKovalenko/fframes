@@ -4175,9 +4175,9 @@ dependencies = [
 
 [[package]]
 name = "svgr"
-version = "0.51.0"
+version = "0.51.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc62121defc5d874eb9e47acb1462b837160f64b9b68e78d8638013a0ed9f014"
+checksum = "2aa89bf683c3c6a3dfbd1a8942ee92696984aa0d0a152fe4413ccad8b664f5cd"
 dependencies = [
  "bytemuck",
  "gif",
@@ -4206,9 +4206,9 @@ dependencies = [
 
 [[package]]
 name = "svgrtypes"
-version = "0.51.0"
+version = "0.51.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab91e91f6c217d2fcfdda844740239d4fed8eb0ebef51cbb3fe057e716690b33"
+checksum = "04b702813d36c217a269c41b6a43b9c9c6279e8f87ca159dc4cfb2d82da4dfbf"
 dependencies = [
  "kurbo",
  "proc-macro2",
@@ -4683,9 +4683,9 @@ checksum = "81e544489bf3d8ef66c953931f56617f423cd4b5494be343d9b9d3dda037b9a3"
 
 [[package]]
 name = "usvgr"
-version = "0.51.0"
+version = "0.51.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "572b0eb8cc9799cdb28f7e2d4d5c560ffab1304567ab589d8b81b3041b134de1"
+checksum = "6a08ce0747a9cf553ff3652683800c09507de6665b8d0546f29f0020d84e2ff6"
 dependencies = [
  "ahash",
  "base64 0.22.1",
