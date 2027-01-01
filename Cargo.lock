@@ -1433,6 +1433,7 @@ dependencies = [
  "pollster",
  "skia-safe",
  "svgr",
+ "tempfile",
  "thingbuf",
  "uuid",
  "wgpu",

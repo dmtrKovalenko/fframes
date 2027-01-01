@@ -146,7 +146,8 @@ fn renders_videos_through_every_export_mode() {
 #[test]
 fn gif_preserves_the_color_change_across_a_cut() {
     fn check(backend: impl fframes::FFramesRenderBackend) {
-        let path = std::env::temp_dir().join(format!("fframes-{}.gif", uuid::Uuid::new_v4()));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cut.gif");
         fframes::render(
             &path,
             &TwoColors,
@@ -177,7 +178,7 @@ fn gif_preserves_the_color_change_across_a_cut() {
             );
         }
         drop(decoder);
-        std::fs::remove_file(path).unwrap();
+        dir.close().unwrap();
     }
 
     let cpu = fframes_skia_renderer::SkiaCpuCtx::new(WIDTH as usize, HEIGHT as usize);

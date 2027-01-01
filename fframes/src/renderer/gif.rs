@@ -86,8 +86,16 @@ pub(super) fn render<'a, V: Video>(
         Err(e) => return Err(e.into()),
     }
     let destination = std::path::absolute(output)?;
-    let file = tempfile::Builder::new()
-        .suffix(".gif")
+    let mut builder = tempfile::Builder::new();
+    builder.suffix(".gif");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // The final GIF keeps this file's permissions. Match ordinary FFmpeg
+        // output and let the OS apply the caller's umask at creation time.
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
+    }
+    let file = builder
         .tempfile_in(
             destination
                 .parent()

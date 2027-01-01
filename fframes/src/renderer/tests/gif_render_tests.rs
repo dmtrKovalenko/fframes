@@ -226,6 +226,30 @@ fn gif_never_replaces_an_existing_or_concurrently_created_file() {
     assert_eq!(marker.samples.lock().unwrap().len(), 1);
 }
 
+#[cfg(unix)]
+#[test]
+fn gif_uses_regular_output_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let reference = dir.path().join("regular");
+    let gif = dir.path().join("preview.gif");
+    fs::write(&reference, []).unwrap();
+    render(
+        &gif,
+        &Marker::default(),
+        CpuRenderingBackend::default(),
+        &RenderOptions {
+            frame_range: Some(0..1),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // Respect the process umask without changing it for concurrent tests.
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&gif), mode(&reference));
+}
+
 #[test]
 fn gif_discards_an_incomplete_export() {
     let dir = tempfile::tempdir().unwrap();
