@@ -571,6 +571,8 @@ pub struct FFmpegDecoder {
     /// Workers that request frames out of order take one of these instead of seeking back.
     recent: VecDeque<*mut AVFrame>,
     recent_capacity: usize,
+    /// File length for skipping complete intraframe packets on the explicit RAW path.
+    raw_movie_len: Option<i64>,
     seeks: u64,
 }
 
@@ -1092,6 +1094,7 @@ impl FFmpegDecoder {
                 } else {
                     RECENT_FRAMES
                 },
+                raw_movie_len: None,
                 seeks: 0,
             };
 
@@ -1678,6 +1681,11 @@ impl FFmpegDecoder {
                         // Retry once, the target stays the same.
                         self.awaiting_seek_packet = false;
                         self.last_pts = Some(target_pts);
+                        continue;
+                    }
+                    if let Some(len) = self.raw_movie_len
+                        && self.can_skip_raw_packet(target_pts, len)
+                    {
                         continue;
                     }
                     break ret;

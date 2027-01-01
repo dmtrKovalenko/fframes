@@ -128,6 +128,8 @@ pub struct ProResRawFrame {
 impl FFmpegDecoder {
     /// Opens the software decoder with the entire `ProRes RAW` sensor area available.
     /// This path keeps no additional decoded frames for scrubbing.
+    /// On indexed local MOV files, a short forward jump can read earlier
+    /// independent packets without decoding their image data.
     ///
     /// # Safety
     /// Has the same libav initialization requirements as [`Self::new`].
@@ -145,7 +147,72 @@ impl FFmpegDecoder {
         }
         // An eight-frame scrubbing history would pin eight full sensor planes.
         decoder.recent_capacity = 0;
+        decoder.raw_movie_len = decoder.local_movie_len();
         Ok(decoder)
+    }
+
+    // Use the open file handle, and never probe remote or sequential inputs.
+    fn local_movie_len(&self) -> Option<i64> {
+        // SAFETY: new_with_mode opened and owns the demuxer and its IO context.
+        unsafe {
+            let input = &*self.fmt_ctx;
+            if input.iformat != av_find_input_format(c"mov".as_ptr())
+                || input.ctx_flags & AVFMTCTX_UNSEEKABLE != 0
+                || input.pb.as_ref()?.seekable & AVIO_SEEKABLE_NORMAL == 0
+                || input.url.is_null()
+            {
+                return None;
+            }
+            let protocol = avio_find_protocol_name(input.url);
+            if protocol.is_null() || std::ffi::CStr::from_ptr(protocol) != c"file" {
+                return None;
+            }
+            let len = avio_size(input.pb);
+            (len > 0).then_some(len)
+        }
+    }
+
+    // ProRes RAW stores each sensor image and calibration independently. For
+    // short jumps, read through to an indexed sample without decoding earlier
+    // images. The MOV index uses decode time, so keep checking actual packet
+    // PTS and preserve side data, edits and the last frame before EOF.
+    pub(super) fn can_skip_raw_packet(&self, target_pts: i64, len: i64) -> bool {
+        // SAFETY: called with a live packet from this decoder's video stream.
+        // The borrowed index entry is read before advancing the demuxer.
+        unsafe {
+            let packet = &*self.pkt;
+            if packet.pts == AV_NOPTS_VALUE
+                || packet.pts != packet.dts
+                || packet.pts >= target_pts
+                || packet.flags != AV_PKT_FLAG_KEY
+                || packet.side_data_elems != 0
+                || packet.pos < 0
+                || packet.size <= 0
+            {
+                return false;
+            }
+            let stream = *(*self.fmt_ctx)
+                .streams
+                .add(self.video_stream_info.stream_index as usize);
+            if (*stream).nb_frames != i64::from(avformat_index_get_entries_count(stream)) {
+                return false;
+            }
+            avformat_index_get_entry_from_timestamp(
+                stream,
+                target_pts,
+                AVSEEK_FLAG_BACKWARD | AVSEEK_FLAG_ANY,
+            )
+            .as_ref()
+            .is_some_and(|entry| {
+                entry.timestamp == target_pts
+                    && entry.flags() == AVINDEX_KEYFRAME
+                    && entry.pos >= packet.pos
+                    && entry.pos - packet.pos >= i64::from(packet.size)
+                    // A fast-start MOV can have a complete index but a truncated payload.
+                    && entry.size() > 0
+                    && entry.pos <= len - i64::from(entry.size())
+            })
+        }
     }
 
     /// Keeps the current frame and its camera metadata for [`ProResRawFrame::develop`].
@@ -436,4 +503,50 @@ fn rejects_missing_truncated_or_invalid_color_data() {
         (*side).size = size_of::<AVRawColorParams>() - 1;
         assert!(read().is_err());
     }
+}
+
+#[test]
+#[cfg(ffmpeg_9_0)]
+fn short_jumps_skip_only_complete_indexed_sensor_frames() {
+    if require_decoder().is_err() {
+        return;
+    }
+    let source = Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/prores_raw/prores_raw.mov"
+    ));
+    let open = || unsafe { FFmpegDecoder::new_prores_raw(source, 50).unwrap() };
+    let sample = |decoder: &mut FFmpegDecoder, offset| {
+        assert!(unsafe { decoder.decode_up_to(offset).unwrap() });
+        decoder
+            .retained_prores_raw_frame()
+            .unwrap()
+            .develop(0.)
+            .unwrap()
+    };
+    // FFmpeg increments frame_num for each frame it returns to the caller.
+    let decoded = |decoder: &FFmpegDecoder| unsafe { (*decoder.codec_ctx).frame_num };
+    let mut ordinary =
+        unsafe { FFmpegDecoder::new_with_mode(source, 50, 1, DecodeMode::Software).unwrap() };
+    let last = sample(&mut ordinary, 8);
+    assert_eq!(decoded(&ordinary), 5);
+
+    let mut decoder = open();
+    sample(&mut decoder, 0);
+    for offset in [8, 8, 9] {
+        assert_eq!(sample(&mut decoder, offset).image.data, last.image.data);
+    }
+    assert!(!unsafe { decoder.decode_up_to(10).unwrap() });
+    assert_eq!(decoded(&decoder), 2);
+    assert_eq!(decoder.seeks(), 0);
+
+    // No exact indexed time at 7/50 s. Keep decoding available samples if
+    // the index advertises a frame beyond the end of the file as well.
+    let mut off_grid = open();
+    assert_eq!(sample(&mut off_grid, 7).image.data, last.image.data);
+    assert_eq!(decoded(&off_grid), 5);
+    let mut short_file = open();
+    short_file.raw_movie_len = Some(32);
+    assert_eq!(sample(&mut short_file, 8).image.data, last.image.data);
+    assert_eq!(decoded(&short_file), 5);
 }
