@@ -187,7 +187,7 @@ mod tests {
         let directory = SegmentDirectory::new(None, &dir).unwrap();
         let file = scratch();
         fs::write(&file, b"keep").unwrap();
-        let warnings = Warnings(Default::default());
+        let warnings = Warnings(std::sync::Mutex::default());
         assert_eq!(
             directory.finish(std::slice::from_ref(&file), &warnings),
             Some(&dir)
