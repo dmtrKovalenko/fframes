@@ -188,33 +188,41 @@ fn h264_renders_decode_with_or_without_a_hardware_decoder() {
 #[test]
 fn an_encoder_that_does_not_open_fails_the_render() {
     let Some(vulkan) = vulkan() else { return };
-    let dir = std::env::temp_dir().join(format!("fframes-skia-export-{}-bad", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    // Exercise both normal queue backpressure and a generator waiting for the
+    // first segment's single encoder slot while that encoder fails to open.
+    for (budget, segment_frames) in [(8 << 30, None), (0, Some(1))] {
+        let dir = std::env::temp_dir().join(format!(
+            "fframes-skia-export-{}-bad-{budget}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
 
-    // The encoder is opened by the encoding threads. When they give up, the stages
-    // feeding them have to stop too instead of waiting for room in the queues.
-    let result = fframes::render(
-        dir.join("out.mp4"),
-        &TwoColors,
-        SkiaFFramesRenderer::new_vulkan(&vulkan, SkiaPipelineConfig::default()).unwrap(),
-        &RenderOptions {
-            logger: fframes::fframes_logger::FFramesLoggerVariant::Silent,
-            tmp_files_directory: Some(&dir.join("chunks")),
-            video_encoder_options: EncoderOptions {
-                preferred_encoder: Some("mpeg4"),
-                // a maximum bitrate needs a buffer size, which is not set
-                codec_params: Some(&[("maxrate", "1000")]),
+        let result = fframes::render(
+            dir.join("out.mp4"),
+            &TwoColors,
+            SkiaFFramesRenderer::new_vulkan(&vulkan, SkiaPipelineConfig::default())
+                .unwrap()
+                .software_encoder_memory_budget(budget),
+            &RenderOptions {
+                logger: fframes::fframes_logger::FFramesLoggerVariant::Silent,
+                tmp_files_directory: Some(&dir.join("chunks")),
+                video_encoder_options: EncoderOptions {
+                    preferred_encoder: Some("mpeg4"),
+                    segment_frames,
+                    // a maximum bitrate needs a buffer size, which is not set
+                    codec_params: Some(&[("maxrate", "1000")]),
+                    ..Default::default()
+                },
                 ..Default::default()
             },
-            ..Default::default()
-        },
-    );
+        );
 
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(
-        result.is_err(),
-        "the encoder was expected to reject its options"
-    );
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            result.is_err(),
+            "the encoder was expected to reject its options"
+        );
+    }
 }
 
 #[cfg(feature = "vulkan-video")]

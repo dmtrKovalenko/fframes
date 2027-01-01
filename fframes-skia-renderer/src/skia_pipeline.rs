@@ -32,7 +32,9 @@ pub enum SkiaPipelineConcurrencyPolicy {
 pub struct SkiaPipelineConfig {
     /// How many frames can wait between the pipeline stages.
     pub buffer_queue_size: usize,
-    /// The number of threads that build frame trees and encode the rendered frames.
+    /// Base thread count for frame generation and encoding. Software encoding
+    /// schedules up to 1.5 times this many workers in each stage, subject to
+    /// [the encoder budget](crate::SkiaFFramesRenderer::software_encoder_memory_budget).
     pub encoder_threads: usize,
     pub concurrency_policy: SkiaPipelineConcurrencyPolicy,
     /// Per-worker SVG text and Skia geometry cache limits.
@@ -61,13 +63,32 @@ impl SkiaPipelineConfig {
     }
 }
 
-/// Memory budget for the software encoders running at once.
-const SOFTWARE_ENCODERS_MEMORY: usize = 8 << 30;
+/// Estimate of how much memory to allow for software encoder workers by default.
+pub(crate) const SOFTWARE_ENCODERS_MEMORY: u64 = 8 << 30;
+
+/// The worker count and the maximum number of live software encoders. A
+/// previous segment can still be draining when its worker starts the next.
+/// Keep at least one even if the estimate exceeds the budget or overflows.
+fn software_encoder_plan(
+    workers: usize,
+    size: &fframes::VideoSize,
+    bytes_per_pixel: u64,
+    budget: u64,
+) -> (usize, usize) {
+    let limit = (size.width as u64)
+        .checked_mul(size.height as u64)
+        .and_then(|pixels| pixels.checked_mul(bytes_per_pixel))
+        .and_then(|bytes| budget.checked_div(bytes))
+        .unwrap_or(0);
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX).max(1);
+    let target = workers.saturating_add(workers / 2).max(1);
+    (target.min(limit), limit)
+}
 
 /// x264 ultrafast has no rate-control lookahead. Budgeting for medium's
 /// buffered frames leaves cores idle at 4K. Only lower the estimate for
 /// known settings since custom codec options can turn buffering back on.
-fn software_encoder_bytes_per_pixel(name: &str, params: Option<&[(&str, &str)]>) -> usize {
+fn software_encoder_bytes_per_pixel(name: &str, params: Option<&[(&str, &str)]>) -> u64 {
     // With no codec options fframes opens libx264 with the ultrafast preset.
     let ultrafast = name == "libx264"
         && params.is_none_or(|params| {
@@ -93,6 +114,7 @@ pub(crate) struct Pipeline<'p, 'a, 'media, TVideo: Video + Sync + Send, TBackend
     pub(crate) pipeline_config: SkiaPipelineConfig,
     pub(crate) frame_export: SkiaFrameExport,
     pub(crate) gpu_video_frames: bool,
+    pub(crate) software_encoder_memory_budget: u64,
     pub(crate) skia: &'p TBackend,
     pub(crate) timeline: &'a ResolvedRenderingTimeline<'a, AudioTimelineSamples>,
     pub(crate) usvg_options: &'a usvgr::Options<'a>,
@@ -126,6 +148,18 @@ impl BufferPool {
     }
 }
 
+// A generator can be waiting for a segment whose frame was lost when a
+// worker panicked. Signal it before joining the worker threads.
+struct StopOnPanic<'a>(&'a AtomicBool);
+
+impl Drop for StopOnPanic<'_> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 /// Renders a video through three pools of threads connected by bounded queues:
 ///
 /// ```text
@@ -150,6 +184,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
         pipeline_config,
         frame_export,
         gpu_video_frames,
+        software_encoder_memory_budget,
         skia,
         timeline,
         usvg_options,
@@ -193,29 +228,21 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
             })
         })
         .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
-    let hardware_encoder = writer.is_hardware_encoder();
 
-    // Generators own the segments, so their count also caps how many segments encode at
-    // once. Half of the threads keeps the GPU fed and is enough for hardware encoders: they
-    // encode on the device, and every one is a session of which the device allows only so
-    // many (`SegmentWriter::ensure_encoder` makes the segments above that number wait). A
-    // software encoder runs each segment on one thread and uses almost all the CPU of a
-    // render, so we start more segments than threads: while some encoders wait for a frame,
-    // the rest keep the cores busy. With 1.5x the threads, the 1080p60 x264 fframes-intro
-    // renders twice as fast as with half. Account for buffered frames before
-    // increasing the count above half of the threads.
-    let generators = (workers / 2).max(1);
-    let generators = if hardware_encoder {
-        generators
+    // Hardware encoders run on the device. Half the workers keep it fed, and
+    // SegmentWriter::ensure_encoder waits when all sessions are occupied.
+    // Software encoders usually use one CPU thread per segment. Extra segments
+    // keep cores busy while other encoders wait for frames, up to the budget.
+    let (generators, writer) = if writer.is_hardware_encoder() {
+        ((workers / 2).max(1), writer)
     } else {
-        let frame_bytes = ctx
-            .current_video_size
-            .width
-            .saturating_mul(ctx.current_video_size.height)
-            .saturating_mul(bytes_per_pixel);
-        (workers + workers / 2)
-            .min(SOFTWARE_ENCODERS_MEMORY / frame_bytes.max(1))
-            .max(generators)
+        let (generators, limit) = software_encoder_plan(
+            workers,
+            &ctx.current_video_size,
+            bytes_per_pixel,
+            software_encoder_memory_budget,
+        );
+        (generators, writer.with_software_encoder_limit(limit))
     };
     // The scheduler and segments work in output frames; `frame_offset` maps them back to
     // video frames when only a range is rendered.
@@ -292,6 +319,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
             #[cfg(feature = "debug")]
             let metrics = metrics.generator_metrics.clone();
             handles.push(scope.spawn(move || {
+                let _guard = StopOnPanic(failed);
                 mark_failed(svgr_images.enter(usvg_options, font_db, || {
                     generate_frames(
                         worker,
@@ -323,6 +351,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
             #[cfg(feature = "debug")]
             let metrics = metrics.renderer_metrics.clone();
             handles.push(scope.spawn(move || {
+                let _guard = StopOnPanic(failed);
                 mark_failed(render_frames(
                     skia,
                     frame_export,
@@ -349,6 +378,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
             #[cfg(feature = "debug")]
             let metrics = metrics.encoder_metrics.clone();
             handles.push(scope.spawn(move || {
+                let _guard = StopOnPanic(failed);
                 mark_failed(encode_frames(
                     &frame_receiver,
                     writer,
@@ -513,7 +543,7 @@ fn generate_frames<'a, 'media: 'a, TVideo: Video + Sync + Send>(
     let mut generator = FrameGenerator::new(text_cache_capacity, gpu_frame_limit);
 
     while let Some(claim) = scheduler.claim(worker) {
-        // blocks while the device has no session for the encoder of the segment
+        // Wait for a slot before creating any frames for the segment.
         writer
             .ensure_encoder(claim, failed)
             .map_err(|err| FFramesRendererError::RenderChunkError(claim.segment, err))?;
@@ -687,7 +717,54 @@ fn encode_frames(
 
 #[cfg(test)]
 mod tests {
-    use super::software_encoder_bytes_per_pixel;
+    use super::{
+        SOFTWARE_ENCODERS_MEMORY, StopOnPanic, software_encoder_bytes_per_pixel,
+        software_encoder_plan,
+    };
+    use fframes::VideoSize;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn worker_panic_signals_generators_waiting_for_slots() {
+        let failed = AtomicBool::new(false);
+        let result = std::panic::catch_unwind(|| {
+            let _guard = StopOnPanic(&failed);
+            panic!("worker lost a frame");
+        });
+        assert!(result.is_err());
+        assert!(failed.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn software_workers_fit_the_budget_even_below_half_the_threads() {
+        let plan = |threads, width, height, bytes, budget| {
+            software_encoder_plan(threads, &VideoSize { width, height }, bytes, budget)
+        };
+        let default = SOFTWARE_ENCODERS_MEMORY;
+        assert_eq!(plan(32, 3840, 2160, 150, default), (6, 6));
+        assert_eq!(plan(32, 7680, 4320, 150, default), (1, 1));
+        assert_eq!(plan(32, 3840, 2160, 56, default), (18, 18));
+        assert_eq!(plan(8, 1920, 1080, 150, 1 << 30), (3, 3));
+        assert_eq!(plan(8, 1920, 1080, 150, default), (12, 27));
+        assert_eq!(plan(3, 1920, 1080, 150, default), (4, 27));
+    }
+
+    #[test]
+    fn software_workers_round_down_and_keep_at_least_one() {
+        let size = VideoSize {
+            width: 10,
+            height: 10,
+        };
+        assert_eq!(software_encoder_plan(8, &size, 150, 30_000).0, 2);
+        assert_eq!(software_encoder_plan(8, &size, 150, 29_999).0, 1);
+        assert_eq!(software_encoder_plan(8, &size, 150, 0).0, 1);
+        assert_eq!(software_encoder_plan(0, &size, 150, u64::MAX).0, 1);
+        assert_eq!(software_encoder_plan(usize::MAX, &size, 150, 30_000).0, 2);
+        for (width, height) in [(0, 10), (10, 0), (usize::MAX, usize::MAX)] {
+            let size = VideoSize { width, height };
+            assert_eq!(software_encoder_plan(8, &size, 150, u64::MAX).0, 1);
+        }
+    }
 
     #[test]
     fn only_known_ultrafast_settings_get_a_smaller_memory_estimate() {
