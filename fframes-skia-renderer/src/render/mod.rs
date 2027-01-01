@@ -1557,7 +1557,46 @@ fn to_matrix(ts: usvgr::Transform) -> Matrix {
 
 #[cfg(test)]
 mod tests {
-    use super::{Matrix, RenderCache, usvgr, video_needs_filtering};
+    use super::{Matrix, RenderCache, exact_content_fingerprint, usvgr, video_needs_filtering};
+
+    #[test]
+    fn a_faded_filtered_group_keeps_its_cached_layer() {
+        let fingerprint = |group: &str, child: &str| {
+            let tree = usvgr::Tree::from_str(
+                &format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                        <filter id="f"><feGaussianBlur stdDeviation="2"/></filter>
+                        <g filter="url(#f)" {group}><g {child}>
+                            <path d="M20 20 L70 30 L40 70 Z"/><path d="M30 30 L80 40 L50 80 Z"/>
+                        </g></g>
+                    </svg>"##
+                ),
+                &usvgr::Options::default(),
+                &usvgr::fontdb::Database::new(),
+            )
+            .unwrap();
+            let [usvgr::Node::Group(group)] = tree.root().children() else {
+                panic!("the filtered group");
+            };
+            exact_content_fingerprint(group).unwrap()
+        };
+
+        let plain = fingerprint("", r#"opacity=".5""#);
+        for group in [
+            r#"opacity=".3""#,
+            r#"style="mix-blend-mode: screen""#,
+            r#"transform="translate(5 5)""#,
+        ] {
+            assert_eq!(plain, fingerprint(group, r#"opacity=".5""#), "{group}");
+        }
+        for child in [
+            r#"opacity=".6""#,
+            r#"opacity=".5" style="mix-blend-mode: screen""#,
+            r#"opacity=".5" transform="translate(5 5)""#,
+        ] {
+            assert_ne!(plain, fingerprint("", child), "{child}");
+        }
+    }
 
     #[test]
     fn filtering_uses_the_scale_from_decoded_picture_to_device() {

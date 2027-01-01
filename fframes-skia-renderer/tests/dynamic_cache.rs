@@ -58,6 +58,25 @@ fn frames() -> Vec<usvgr::Tree> {
         )));
     }
 
+    // Only the opacity or the blend mode of a filtered group changes, then only that of a
+    // group inside it.
+    for (outer, blend, inner) in [
+        (0.2, "normal", 1.0),
+        (0.6, "normal", 1.0),
+        (0.6, "screen", 1.0),
+        (1.0, "normal", 1.0),
+        (1.0, "normal", 0.4),
+    ] {
+        frames.push(tree(&format!(
+            r##"<defs><filter id="f"><feGaussianBlur stdDeviation="3"/></filter></defs>
+            <rect width="100" height="100" fill="#204060"/>
+            <g filter="url(#f)" opacity="{outer}" style="mix-blend-mode: {blend}">
+                <g opacity="{inner}"><path d="M20 20 L70 30 L40 70 Z" fill="#88ccff"/>
+                <path d="M30 30 L80 40 L50 80 Z" fill="#ffcc88"/></g>
+            </g>"##
+        )));
+    }
+
     // Same point count and bounds, but an interior point beyond a strided
     // fingerprint changes. Dynamic geometry must examine every point.
     for offset in [0, 12, 0] {
