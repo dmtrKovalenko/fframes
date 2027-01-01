@@ -374,7 +374,7 @@ impl TimelineIndex {
     }
 }
 
-/// Seconds (`3.2s`, `500ms`) or clock time.
+/// Seconds (`3.2s`, `500ms`) or clock time. A four-field review timecode selects a frame.
 fn parse_seconds(spec: &str) -> Option<f64> {
     if let Some(ms) = spec.strip_suffix("ms") {
         return Some(ms.trim().parse::<f64>().ok()? / 1000.);
@@ -382,7 +382,7 @@ fn parse_seconds(spec: &str) -> Option<f64> {
     if let Some(seconds) = spec.strip_suffix('s') {
         return seconds.trim().parse().ok();
     }
-    if spec.contains(':') {
+    if matches!(spec.matches(':').count(), 1 | 2) {
         let mut seconds = 0.;
         for part in spec.split(':') {
             seconds = seconds * 60. + part.trim().parse::<f64>().ok()?;
@@ -482,6 +482,8 @@ mod tests {
     fn audio_time_preserves_timestamps_between_frames() {
         let mut t = index();
         assert_eq!(t.resolve_audio_time("515ms", 48000), Ok((15, 0.515)));
+        assert_eq!(t.resolve_audio_time("0:00.515", 48000), Ok((15, 0.515)));
+        assert_eq!(t.resolve_audio_time("0:00:00.515", 48000), Ok((15, 0.515)));
         assert_eq!(t.resolve_audio_time("#1@15ms", 48000), Ok((90, 3.015)));
         assert_eq!(t.resolve_audio_time("Intro@15", 48000), Ok((15, 0.5)));
         assert!(t.resolve_audio_time("10s", 48000).is_err());
@@ -489,6 +491,39 @@ mod tests {
         // A frame is 1837.5 samples, the audio of frame 1 starts at sample 1837.
         t.fps = 24;
         assert_eq!(t.resolve_audio_time("1", 44100), Ok((1, 1837. / 44100.)));
+    }
+
+    #[test]
+    #[cfg(all(feature = "cli", not(target_arch = "wasm32")))]
+    fn audio_at_review_timecodes_uses_the_first_sample_of_the_frame() {
+        let t = TimelineIndex::new(30, 900, None);
+        for (timecode, frame) in [
+            ("00:00:12:26", 386),
+            ("00:00:12:29", 389),
+            ("00:00:13:00", 390),
+            ("00:00:29:29", 899),
+        ] {
+            let expected = Ok((frame, frame as f64 / 30.));
+            assert_eq!(
+                t.resolve_audio_time(timecode, 48000),
+                expected,
+                "{timecode}"
+            );
+            assert_eq!(t.resolve_audio_time(&frame.to_string(), 48000), expected);
+        }
+        assert!(t.resolve_audio_time("00:00:12:30", 48000).is_err());
+        assert!(t.resolve_audio_time("00:00:30:00", 48000).is_err());
+
+        // At 24 fps a frame spans 1837.5 samples. Resolve the global frame
+        // before rounding, even when the timecode is relative to a scene.
+        let mut t = index();
+        t.fps = 24;
+        t.scenes[1].frames.start = 11;
+        assert_eq!(
+            t.resolve_audio_time("#1@00:00:00:00", 44100),
+            Ok((11, 20212. / 44100.))
+        );
+        assert_eq!(t.resolve_audio_time("#1@00:00:00:01", 44100), Ok((12, 0.5)));
     }
 
     #[test]
