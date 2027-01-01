@@ -287,6 +287,13 @@ impl Material {
         self
     }
 
+    /// Sets the glTF data map with roughness in green and metalness in blue.
+    /// Use a linear texture so that the channel values stay proportional.
+    pub fn metal_rough_map(mut self, texture: impl Into<Arc<Texture>>) -> Self {
+        self.metal_rough_map = Some(texture.into());
+        self
+    }
+
     /// Sets the normal map.
     pub fn normal_map(mut self, texture: impl Into<Arc<Texture>>) -> Self {
         self.normal_map = Some(texture.into());

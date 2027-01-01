@@ -1,6 +1,34 @@
 use crate::assert_compile_time_svgr_eq_runtime;
 use fframes::{animation, svgr};
 
+#[cfg(not(feature = "compile-time-svgtree"))]
+#[test]
+fn literal_braces_and_dynamic_values_keep_their_order() {
+    let x = 42;
+    let text = svgr!(
+        <text id="{literal}" x={x}> "é{}{{" {"nested}"} "{x}" </text>
+    );
+    assert_eq!(
+        text.value,
+        r#"<text id="{literal}" x="42" xml:space="preserve">é{}{{nested}{x}</text>"#
+    );
+}
+
+#[cfg(not(feature = "compile-time-svgtree"))]
+#[test]
+fn literal_and_dynamic_values_are_escaped_alike() {
+    let value = "<b> & \"{x}\"";
+    let escaped = "&lt;b&gt; &amp; &quot;{x}&quot;";
+    assert_eq!(
+        svgr!(<g id="<b> & \"{x}\"">"<b> & \"{x}\""</g>).value,
+        format!(r#"<g id="{escaped}">{escaped}</g>"#)
+    );
+    assert_eq!(
+        svgr!(<g id={value}>{value}</g>).value,
+        format!(r#"<g id="{escaped}">{escaped}</g>"#)
+    );
+}
+
 #[test]
 pub fn inlined_tree_1() {
     assert_compile_time_svgr_eq_runtime(

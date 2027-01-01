@@ -86,7 +86,9 @@ pub struct AudioTimelineSamples(pub(crate) usize);
 
 impl AudioTimelineUnit for AudioTimelineSamples {
     fn from_frames(frames: usize, tb: &TimeBase) -> Self {
-        AudioTimelineSamples(frames * tb.sample_rate / tb.fps)
+        // The product can exceed 32 bits for ordinary videos on wasm32.
+        let samples = frames as u64 * tb.sample_rate as u64 / tb.fps as u64;
+        AudioTimelineSamples(usize::try_from(samples).unwrap_or(usize::MAX))
     }
     fn from_seconds(seconds: f64, tb: &TimeBase) -> Self {
         AudioTimelineSamples((seconds.max(0.) * tb.sample_rate as f64).round() as usize)
@@ -98,7 +100,7 @@ impl AudioTimelineUnit for AudioTimelineSamples {
         AudioTimelineSamples(val)
     }
     fn to_frames(&self, tb: &TimeBase) -> usize {
-        self.0 * tb.fps / tb.sample_rate
+        (self.0 as u64 * tb.fps as u64 / tb.sample_rate as u64) as usize
     }
     fn to_seconds(&self, tb: &TimeBase) -> f64 {
         self.0 as f64 / tb.sample_rate as f64
@@ -242,7 +244,8 @@ impl Default for Ducking {
 /// `gain_db`, pan, fades and ducking.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TrackMix {
-    /// Level in decibels, `0.0` is the file's level.
+    /// Level in decibels. `0.0` keeps the file's level. Silence is `f32::NEG_INFINITY`
+    /// (`null` in JSON).
     pub gain_db: f32,
     /// `-1.0` left .. `1.0` right. Mono files are centered at unity gain.
     pub pan: f32,
@@ -313,9 +316,10 @@ impl<'a> AudioTrack<'a> {
         self
     }
 
-    /// Linear level, `0.5` is about -6 dB.
+    /// Linear level, `0.5` is about -6 dB. Zero and negative values silence the track
+    /// without changing its timing or its role in voice ducking.
     pub fn volume(mut self, volume: f32) -> Self {
-        self.mix.gain_db = 20. * volume.max(1e-6).log10();
+        self.mix.gain_db = 20. * volume.max(0.).log10();
         self
     }
 
@@ -488,19 +492,6 @@ type AudioTimeline<TUnit> = Vec<ResolvedAudioTrack<TUnit>>;
 pub struct ResolvedAudioMap<TUnit: AudioTimelineUnit>(pub(crate) AudioTimeline<TUnit>);
 
 impl<TUnit: AudioTimelineUnit + Copy> ResolvedAudioMap<TUnit> {
-    pub(crate) fn round_max_duration(&mut self, max_duration: TUnit) {
-        let max_duration_usize = max_duration.as_usize();
-
-        for track in &mut self.0 {
-            if track.range.end.as_usize() > max_duration_usize {
-                track.range.end = max_duration;
-            }
-        }
-        // Tracks starting after the end are not played at all.
-        self.0
-            .retain(|track| track.range.start.as_usize() < max_duration_usize);
-    }
-
     pub fn calc_stream_duration(&self) -> usize {
         self.0
             .iter()
@@ -571,42 +562,45 @@ impl<'a> AudioMap<'a> {
         &self,
         offset: TUnit,
         tb: &TimeBase,
+        limit: usize,
         resolve_audio_duration: impl Fn(&str) -> error::Result<f64>,
     ) -> error::Result<Option<AudioTimeline<TUnit>>> {
+        let Some(tracks) = &self.0 else {
+            return Ok(None);
+        };
+        if offset.as_usize() >= limit {
+            return Ok(Some(Vec::new()));
+        }
         let offset = offset.to_seconds(tb);
-        self.0
-            .as_ref()
-            .map(|tracks| {
-                tracks
-                    .iter()
-                    .map(|AudioTrack { file, range, mix }| {
-                        let start = range.start.to_seconds(
-                            file,
-                            tb.fps,
-                            None,
-                            1.,
-                            &resolve_audio_duration,
-                        )?;
-
-                        let rate = f64::from(mix.rate);
-                        let end = range.end.to_seconds(
-                            file,
-                            tb.fps,
-                            Some(start - f64::from(mix.offset) / rate),
-                            rate,
-                            &resolve_audio_duration,
-                        )?;
-
-                        Ok(ResolvedAudioTrack {
-                            file: file.to_string(),
-                            range: TUnit::from_seconds(start + offset, tb)
-                                ..TUnit::from_seconds(end.max(start) + offset, tb),
-                            mix: mix.clone(),
-                        })
-                    })
-                    .collect::<error::Result<Vec<_>>>()
-            })
-            .transpose()
+        let mut timeline = Vec::with_capacity(tracks.len());
+        for AudioTrack { file, range, mix } in tracks {
+            let start = range
+                .start
+                .to_seconds(file, tb.fps, None, 1., &resolve_audio_duration)?;
+            let first = TUnit::from_seconds(start + offset, tb);
+            // An Eof beyond the picture does not depend on a playable source.
+            if first.as_usize() >= limit {
+                continue;
+            }
+            let rate = f64::from(mix.rate);
+            let end = range.end.to_seconds(
+                file,
+                tb.fps,
+                Some(start - f64::from(mix.offset) / rate),
+                rate,
+                &resolve_audio_duration,
+            )?;
+            let mut last = TUnit::from_seconds(end.max(start) + offset, tb);
+            if last.as_usize() > limit {
+                last = TUnit::from_usize(limit);
+            }
+            timeline.push(ResolvedAudioTrack {
+                file: file.to_string(),
+                range: first..last,
+                mix: mix.clone(),
+            });
+        }
+        Ok(Some(timeline))
     }
 
     pub fn resolve_with_scenes<TUnit: AudioTimelineUnit + std::fmt::Debug>(
@@ -615,8 +609,18 @@ impl<'a> AudioMap<'a> {
         tb: &TimeBase,
         resolve_audio_duration: impl Fn(&str) -> error::Result<f64>,
     ) -> error::Result<Option<ResolvedAudioMap<TUnit>>> {
+        self.resolve_until(scenes, tb, usize::MAX, resolve_audio_duration)
+    }
+
+    pub(crate) fn resolve_until<TUnit: AudioTimelineUnit + std::fmt::Debug>(
+        &'a self,
+        scenes: Option<&ResolvedScenesTimeline>,
+        tb: &TimeBase,
+        limit: usize,
+        resolve_audio_duration: impl Fn(&str) -> error::Result<f64>,
+    ) -> error::Result<Option<ResolvedAudioMap<TUnit>>> {
         let global_resolved_map =
-            self.resolve(TUnit::from_usize(0), tb, &resolve_audio_duration)?;
+            self.resolve(TUnit::from_usize(0), tb, limit, &resolve_audio_duration)?;
 
         let scenes_resolved_map = scenes
             .map(|scenes| -> crate::error::Result<_> {
@@ -626,6 +630,7 @@ impl<'a> AudioMap<'a> {
                         scene.audio().resolve(
                             TUnit::from_frames(range.start, tb),
                             tb,
+                            limit,
                             &resolve_audio_duration,
                         )
                     })
@@ -648,15 +653,19 @@ impl<'a> AudioMap<'a> {
         })
     }
 
+    /// Resolves this map and the tracks of the scenes in frames or output samples, with the
+    /// same positions as the renderer. The ranges can extend past the end of the video.
     pub fn resolve_with_ctx<'media: 'a, TUnit: AudioTimelineUnit + std::fmt::Debug>(
-        &'a self,
-        ctx: &'a FFramesContext<'a, 'media>,
+        &self,
+        ctx: &FFramesContext<'a, 'media>,
     ) -> error::Result<Option<ResolvedAudioMap<TUnit>>> {
         self.resolve_with_scenes(ctx.scenes, &ctx.time_base, |filename| {
             let audio_data = ctx.get_audio(filename).ok_or_else(|| {
                 crate::error::FFramesError::RequiredAudioNotFound(filename.to_string())
             })?;
-            Ok(f64::from(audio_data.duration_in_seconds()))
+            // A lazy file has no samples and no rate.
+            let rate = audio_data.sample_rate().max(1);
+            Ok(audio_data.duration_in_samples() as f64 / f64::from(rate))
         })
     }
 }
@@ -688,5 +697,78 @@ impl<'a> FromIterator<(&'a str, AudioDuration<'a>)> for AudioMap<'a> {
 impl<'a> FromIterator<AudioTrack<'a>> for AudioMap<'a> {
     fn from_iter<T: IntoIterator<Item = AudioTrack<'a>>>(iter: T) -> Self {
         AudioMap(Some(iter.into_iter().collect()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AudioMap, AudioTimelineFrames, AudioTimelineSamples, AudioTimestamp::*, TimeBase};
+
+    #[test]
+    fn context_resolves_a_trimmed_file_at_its_exact_end() {
+        use crate::{
+            AudioData, AudioTrack, DynamicMediaProvider, FFramesContext, FFramesMode, VideoSize,
+            media::PreloadedAudioData,
+        };
+
+        // 600.1 seconds, the low rate keeps it small.
+        let media = DynamicMediaProvider::default().with_audio(
+            "long",
+            AudioData::Preloaded(PreloadedAudioData {
+                samples: vec![0.; 6001].into(),
+                sample_rate: 10,
+                right: None,
+            }),
+        );
+        let ctx = FFramesContext {
+            time_base: TimeBase {
+                fps: 60,
+                sample_rate: 48_000,
+            },
+            current_video_size: VideoSize {
+                width: 64,
+                height: 64,
+            },
+            duration_in_frames: 120,
+            mode: FFramesMode::Renderer,
+            media_source: Some(&media),
+            scenes: None,
+            markers: &[],
+            font_source: None,
+            abort_signal: None,
+        };
+        // In f32 the file is a sample and a frame shorter.
+        let map = AudioMap::from([AudioTrack::new("long", Second(0.)..Eof).offset(599.)]);
+        let samples = map.resolve_with_ctx::<AudioTimelineSamples>(&ctx);
+        let frames = map.resolve_with_ctx::<AudioTimelineFrames>(&ctx);
+        assert_eq!(samples.unwrap().unwrap().calc_stream_duration(), 52_800);
+        assert_eq!(frames.unwrap().unwrap().calc_stream_duration(), 66);
+    }
+
+    #[test]
+    fn clip_at_the_last_sample_before_requesting_unused_media() {
+        let map = AudioMap::from([
+            ("short.wav", Second(0.01)..Second(0.025)),
+            ("active.wav", Second(0.5)..Eof),
+            ("unused.wav", Second(1.)..Eof),
+        ]);
+        let time = TimeBase {
+            fps: 30,
+            sample_rate: 48000,
+        };
+        let resolved = map
+            .resolve_until::<AudioTimelineSamples>(None, &time, 48000, |file| {
+                assert_eq!(file, "active.wav");
+                Ok(2.)
+            })
+            .unwrap()
+            .unwrap();
+        let tracks = resolved.tracks();
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(
+            tracks[0].range,
+            AudioTimelineSamples(480)..AudioTimelineSamples(1200)
+        );
+        assert_eq!(tracks[1].range.end, AudioTimelineSamples(48000));
     }
 }

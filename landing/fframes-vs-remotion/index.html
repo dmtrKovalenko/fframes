@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>fframes vs Remotion | A 10-second 4K video exported in 4.07s</title>
+    <meta
+      name="description"
+      content="fframes exported a 10-second 4K animation in 4.07 seconds. Remotion with FFmpeg took nearly two minutes on the same Mac. See the results and try fframes."
+    />
+    <link rel="canonical" href="https://fframes.studio/fframes-vs-remotion/" />
+    <link rel="icon" href="/brand/fframes-mark.svg" type="image/svg+xml" />
+    <meta name="theme-color" content="#f2f1eb" />
+    <meta name="robots" content="max-image-preview:large" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="fframes" />
+    <meta
+      property="og:url"
+      content="https://fframes.studio/fframes-vs-remotion/"
+    />
+    <meta
+      property="og:title"
+      content="fframes vs Remotion | A 10-second 4K video exported in 4.07s"
+    />
+    <meta
+      property="og:description"
+      content="100,000 animated elements per frame. On the same M4 Max, fframes exported this 4K animation 29× faster than Remotion with FFmpeg."
+    />
+    <meta
+      property="og:image"
+      content="https://fframes.studio/fframes-vs-remotion/m4-max.png"
+    />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="M4 Max export times for the SVG test range from 4.07 seconds with fframes GPU to 131.64 seconds with Remotion and MediaBunny."
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:site" content="@fframes_rust" />
+    <link rel="stylesheet" href="benchmark.css" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "Dataset",
+        "name": "fframes vs Remotion 4K SVG export benchmark on Apple M4 Max",
+        "description": "MP4 export times and file sizes for four pipelines rendering a 300-frame SVG animation at 3840 × 2160. One run per pipeline on the same Apple M4 Max.",
+        "url": "https://fframes.studio/fframes-vs-remotion/",
+        "variableMeasured": [
+          "Export time in milliseconds",
+          "MP4 file size in bytes"
+        ],
+        "isBasedOn": "https://github.com/dmtrKovalenko/fframes/blob/5a062f9a5ff783ef30f8a47344eb3b45b4df9754/render-bench/vs-remotion/measurements/m4-max-skia-fast-shapes.json",
+        "distribution": {
+          "@type": "DataDownload",
+          "encodingFormat": "text/csv",
+          "contentUrl": "https://fframes.studio/fframes-vs-remotion/m4-max.csv"
+        }
+      }
+    </script>
+    <script>
+      // Keep preview traffic out of production analytics.
+      if (
+        ["fframes.studio", "www.fframes.studio"].includes(location.hostname)
+      ) {
+        const tracker = document.createElement("script");
+        tracker.fetchPriority = "low";
+        tracker.dataset.domain = "fframes.studio";
+        tracker.src = "https://plausible.io/js/script.js";
+        document.head.append(tracker);
+      }
+    </script>
+  </head>
+  <body>
+    <header>
+      <a href="/"
+        ><img
+          src="/brand/fframes-wordmark.svg"
+          width="106"
+          height="27"
+          alt="fframes home"
+      /></a>
+      <a href="#results">See the results ↓</a>
+    </header>
+    <main>
+      <p class="label">fframes vs Remotion</p>
+      <h1>
+        10 seconds of 4K video.<br />Exported in <em>4.07 seconds</em
+        ><span>.</span>
+      </h1>
+      <p class="lead">
+        <strong>fframes exported this animation 29× faster</strong> than
+        Remotion with FFmpeg. On the same Mac, the fframes GPU renderer cut the
+        wait from nearly two minutes to just over four seconds.
+      </p>
+      <div class="actions">
+        <a class="primary" href="/#start"
+          >Try fframes <span aria-hidden="true">→</span></a
+        >
+        <a href="/#showcase">Watch examples</a>
+      </div>
+      <figure id="results">
+        <figcaption>
+          <strong>Time to export the same 4K animation</strong>
+          <span>Apple M4 Max · One run each</span>
+        </figcaption>
+        <p class="scene">
+          Every frame has 99,000 moving circles and 1,000 changing digits. We
+          rendered all 300 frames and saved the finished MP4.
+        </p>
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Renderer</th>
+              <th scope="col">Time</th>
+              <th scope="col">File size</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr style="--bar: 3.095%">
+              <th scope="row">fframes <span>Skia GPU</span></th>
+              <td>4.07 s</td>
+              <td>75.60 MB</td>
+            </tr>
+            <tr style="--bar: 61.64%">
+              <th scope="row">fframes <span>CPU</span></th>
+              <td>81.14 s</td>
+              <td>31.44 MB</td>
+            </tr>
+            <tr style="--bar: 90.16%">
+              <th scope="row">Remotion <span>FFmpeg</span></th>
+              <td>118.68 s</td>
+              <td>73.29 MB</td>
+            </tr>
+            <tr style="--bar: 100%">
+              <th scope="row">Remotion <span>MediaBunny</span></th>
+              <td>131.64 s</td>
+              <td>66.63 MB</td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="links">
+          <a href="m4-max.png" download>Download chart</a>
+          <a href="m4-max.csv" download>CSV</a>
+          <a
+            href="https://github.com/dmtrKovalenko/fframes/blob/5a062f9a5ff783ef30f8a47344eb3b45b4df9754/render-bench/vs-remotion/measurements/m4-max-skia-fast-shapes.json"
+            >Raw data ↗</a
+          >
+        </div>
+      </figure>
+      <article>
+        <h2>Get the timing just right.</h2>
+        <p>
+          Does the title disappear a beat too early? Give it six more frames.
+          With fframes, you can change the timing in Rust or ask your AI agent
+          to do it. Play the scene in real time, step through the transition
+          frame by frame, then export the version you like.
+        </p>
+        <p>
+          Want to compare two cuts? In this test, fframes exported the whole
+          animation in less time than it takes to watch the first half. You can
+          try another edit while the first one is still fresh in your mind.
+        </p>
+        <p><a href="/#review">See the fframes player in action →</a></p>
+        <details id="ratios">
+          <summary>How we measured export speed</summary>
+          <p>
+            We exported the same 10-second SVG animation at 3840 × 2160 and 30
+            fps on an Apple M4 Max with 64 GB of memory. Each circle moves and
+            changes color on every frame. This test favors fast graphics
+            rendering. A video made mostly of camera footage or audio will put
+            different demands on your machine.
+          </p>
+          <p>
+            We timed one complete export per setup after three warm-up frames.
+            We timed everything from drawing the frames to encoding and writing
+            the file. We left out compilation, media preparation, bundling and
+            browser startup. For MediaBunny, we stopped the clock when the
+            browser finished writing the file.
+          </p>
+          <p>
+            Our fastest export used Skia on the GPU. Using the unrounded times
+            in the CSV, the fframes CPU export took 19.92× as long, Remotion
+            with FFmpeg took 29.13× as long and Remotion with MediaBunny took
+            32.31× as long.
+          </p>
+          <p>
+            Both fframes on the GPU and Remotion with FFmpeg used Apple’s
+            VideoToolbox encoder. Remotion 4.0.529 used 16 tabs for the FFmpeg
+            export. All four runs targeted 8 Mbps H.264 without audio. File
+            sizes varied, and we didn’t measure visual quality.
+          </p>
+        </details>
+        <details id="run">
+          <summary>Run the benchmark on your Mac</summary>
+          <p>
+            Install Rust, Node.js with npm, ffprobe and Chrome with H.264
+            WebCodecs support. See the
+            <a
+              href="https://github.com/dmtrKovalenko/fframes/tree/main/render-bench/vs-remotion"
+              >benchmark source and setup instructions</a
+            >
+            for dependencies and platform settings.
+          </p>
+          <pre><code>git clone https://github.com/dmtrKovalenko/fframes.git
+cd fframes
+./render-bench/vs-remotion/run.sh</code></pre>
+          <p>
+            This runs the latest code. The original build included local
+            changes, so the recorded commit alone won’t reproduce the exact
+            binary. Check <code>results.json</code> for your timings.
+          </p>
+        </details>
+      </article>
+    </main>
+    <footer>
+      <a href="/#start">Get started with fframes →</a
+      ><a href="/#showcase">Watch examples</a>
+    </footer>
+  </body>
+</html>

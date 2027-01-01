@@ -1,17 +1,20 @@
 #![cfg(target_arch = "wasm32")]
+use std::sync::LazyLock;
+
 use fframes_editor_controller::prelude::*;
-use shaders_example::{ShadersMedia, ShadersVideo};
+use shaders_example::{ShaderArgs, ShadersMedia, ShadersVideo};
 
-impl_wasm_bridge_for!(ShadersVideo<'static>, ShadersMedia);
+impl_wasm_bridge_for!(ShadersVideo<'static>, ShadersMedia; params = ShaderArgs, build = build_video);
 
-lazy_static! {
-    static ref MEDIA: ShadersMedia =
-        ShadersMedia::prepare().expect("Failed static media processing for wasm bridge");
+static MEDIA: LazyLock<ShadersMedia> =
+    LazyLock::new(|| ShadersMedia::prepare().expect("Shader media"));
+
+fn build_video(args: ShaderArgs) -> ShadersVideo<'static> {
+    ShadersVideo::new(&MEDIA, args)
 }
 
 #[wasm_bindgen]
-pub fn create_wasm_bridge() -> WasmBridge {
+pub fn create_wasm_bridge() -> Result<WasmBridge, JsValue> {
     console_error_panic_hook::set_once();
-
-    WasmBridge::new(ShadersVideo::new(&MEDIA), &MEDIA)
+    WasmBridge::from_params(&MEDIA)
 }

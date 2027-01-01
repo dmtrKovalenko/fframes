@@ -36,9 +36,9 @@ pub enum TextAlign {
 ///     font-size={font.size}
 ///     height={font.height}
 ///     font-family={font.family}
-///     font-style={font.style}
+///     font-style={font.style.to_string()}
 ///     font-weight={font.weight}
-///     font-stretch={font.stretch}
+///     font-stretch={font.stretch.to_string()}
 ///  > "Hello world!" </text>
 /// )
 /// ```
@@ -132,10 +132,11 @@ where
             fill,
             dominant_baseline,
             text_anchor,
+            opacity,
             ..
         } = self;
 
-        svgr!(
+        let text = svgr!(
           <text
             x={x.into()}
             y={y.into()}
@@ -146,10 +147,12 @@ where
             font-stretch={font.stretch.to_string()}
             dominant-baseline={dominant_baseline}
             text-anchor={text_anchor}
+            opacity={opacity}
           >
              {children}
           </text>
-        )
+        );
+        with_font_face(font, text)
     }
 }
 
@@ -219,6 +222,19 @@ impl TextCache {
     }
 }
 
+/// Draws `text` with the style and stretch it was measured with. A normal font adds nothing,
+/// so the text still inherits these attributes from its parents.
+fn with_font_face<'a>(font: FontQuery<'a>, text: Svgr<'a>) -> Svgr<'a> {
+    if font.style == FontStyle::Normal && font.stretch == FontStretch::Normal {
+        return text;
+    }
+    svgr!(
+        <g font-style={font.style.to_string()} font-stretch={font.stretch.to_string()}>
+            {text}
+        </g>
+    )
+}
+
 #[derive(Debug, Clone)]
 pub struct WrappedTextLine {
     pub words: Vec<String>,
@@ -255,7 +271,7 @@ impl WrappedTextStructure {
         let svgr_x: SvgAttributeValue = x.into();
         let svgr_y: SvgAttributeValue = y.into();
 
-        svgr_macro::svgr! {
+        let text = svgr_macro::svgr! {
             <text
                 id={self.hash}
                 x={svgr_x.clone()}
@@ -281,7 +297,8 @@ impl WrappedTextStructure {
                         }
                     }).collect::<Svgr>()}
             </text>
-        }
+        };
+        with_font_face(font, text)
     }
 
     pub fn occupied_height(&self) -> usize {
@@ -457,22 +474,26 @@ pub(crate) fn text_wrap_impl<
     for line in value.split('\n') {
         let mut is_first_word_in_line = true;
 
-        for word in line.split_whitespace() {
-            let word_width = resolved.text_width(word);
+        for piece in crate::line_break::pieces(line) {
+            let word_width = resolved.text_width(piece.text);
             let (last_line, last_line_width) = structure.last_mut()?;
 
             // The first word of a line is never preceded by a space.
-            let separator_width = if *last_line_width == 0 {
-                0
-            } else {
+            let separator_width = if piece.space_before && *last_line_width != 0 {
                 space_width
+            } else {
+                0
             };
 
             if *last_line_width + separator_width + word_width > width && !last_line.is_empty() {
-                structure.push((vec![word.to_owned()], word_width));
+                structure.push((vec![piece.text.to_owned()], word_width));
             } else {
                 *last_line_width += separator_width + word_width;
-                last_line.push(word.to_owned());
+                match last_line.last_mut() {
+                    // Lines are drawn with spaces between the words.
+                    Some(previous) if !piece.space_before => previous.push_str(piece.text),
+                    _ => last_line.push(piece.text.to_owned()),
+                }
             }
             is_first_word_in_line = false;
         }
@@ -526,12 +547,10 @@ pub struct EstimateTextWidthOptions<'a> {
 
 /// Estimates the width of the text in pixels.
 /// Returns `None` if the font is not resolved.
-///
-/// **Important! font**
-pub fn estimate_text_width<'a>(
-    ctx: &FFramesContext<'a, '_>,
-    text: &'a str,
-    options: EstimateTextWidthOptions<'a>,
+pub fn estimate_text_width(
+    ctx: &FFramesContext<'_, '_>,
+    text: &str,
+    options: EstimateTextWidthOptions<'_>,
 ) -> Option<usize> {
     let font_query = FontQuery {
         family: options.font_family,

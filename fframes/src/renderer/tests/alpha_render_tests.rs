@@ -128,3 +128,86 @@ fn profiles_without_alpha_composite_over_black() {
         assert_close(pixel, [128, 0, 0, 255], 3, &profile);
     }
 }
+
+#[test]
+fn a_video_without_audio_opens_no_audio_encoder() {
+    let output = std::env::temp_dir().join(format!("fframes-silent-{}.mkv", uuid::Uuid::new_v4()));
+    let options = RenderOptions {
+        logger: FFramesLoggerVariant::Silent,
+        video_encoder_options: EncoderOptions {
+            preferred_encoder: Some("ffv1"),
+            ..Default::default()
+        },
+        audio_encoder_options: EncoderOptions {
+            preferred_encoder: Some("invalid\0name"),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    crate::render(&output, &HalfRed, CpuRenderingBackend::default(), &options).unwrap();
+    std::fs::remove_file(output).unwrap();
+}
+
+#[cfg(feature = "vpx")]
+#[test]
+fn joined_webm_preserves_alpha_and_the_frame_clock() {
+    use std::ffi::{CStr, CString};
+    use std::ptr;
+
+    use crate::ffmpeg_sys_fframes::{
+        AVRational, av_dict_get, av_packet_unref, av_read_frame, av_rescale_q,
+        avformat_close_input, avformat_open_input,
+    };
+    use crate::renderer::concatenator::AvPacketAutoFree;
+
+    let dir = std::env::temp_dir().join(format!("fframes-webm-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let output = dir.join("out.webm");
+    crate::render(
+        &output,
+        &HalfRed,
+        CpuRenderingBackend::default(),
+        &RenderOptions {
+            logger: FFramesLoggerVariant::Silent,
+            tmp_files_directory: Some(&dir.join("chunks")),
+            video_encoder_options: EncoderOptions {
+                preferred_encoder: Some("libvpx-vp9"),
+                pixel_format: AV_PIX_FMT_YUVA420P,
+                segment_frames: Some(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // An explicitly requested segment directory is kept after a successful join.
+    assert_eq!(std::fs::read_dir(dir.join("chunks")).unwrap().count(), 2);
+    let path = CString::new(output.to_str().unwrap()).unwrap();
+    let mut input = ptr::null_mut();
+    unsafe {
+        let status =
+            avformat_open_input(&raw mut input, path.as_ptr(), ptr::null(), ptr::null_mut());
+        assert_eq!(status, 0);
+        assert_eq!((*input).nb_streams, 1);
+        let video = *(*input).streams;
+        let alpha = av_dict_get((*video).metadata, c"alpha_mode".as_ptr(), ptr::null(), 0);
+        let has_alpha = !alpha.is_null() && CStr::from_ptr((*alpha).value) == c"1";
+        let mut packets = AvPacketAutoFree::new();
+        let mut timestamps = Vec::new();
+        let frame_time = AVRational {
+            num: 1,
+            den: HalfRed::FPS as i32,
+        };
+        while av_read_frame(input, packets.get()) >= 0 {
+            let packet = packets.get_mut();
+            if packet.stream_index == (*video).index {
+                timestamps.push(av_rescale_q(packet.pts, (*video).time_base, frame_time));
+            }
+            av_packet_unref(packets.get());
+        }
+        avformat_close_input(&raw mut input);
+        assert!(has_alpha);
+        assert_eq!(timestamps, [0, 1]);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

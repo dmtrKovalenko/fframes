@@ -1,9 +1,9 @@
 use std::ffi::CStr;
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use fframes_skia_renderer::render::RenderCache;
 use fframes_skia_renderer::skia_safe::gpu::ganesh::vk::backend_render_targets;
 use fframes_skia_renderer::skia_safe::gpu::{
     self, DirectContext, FlushInfo, SemaphoresSubmitted, SurfaceOrigin, SyncCpu, backend_semaphores,
@@ -14,7 +14,7 @@ use fframes_skia_renderer::vulkan::ash::{
     vk::{self, Handle},
 };
 use fframes_skia_renderer::vulkan::{SkiaVulkanCtx, VulkanContext};
-use fframes_skia_renderer::{QueueLock, lock_queue};
+use fframes_skia_renderer::{QueueLock, SkiaBackend, lock_queue};
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle};
 use winit::window::Window;
 
@@ -47,7 +47,7 @@ pub(super) struct VulkanTarget {
     /// The window size in physical pixels.
     size: (u32, u32),
     _layer: SurfaceLayer,
-    backend: SkiaVulkanCtx,
+    backend: Arc<SkiaVulkanCtx>,
     _window: Rc<Window>,
 }
 
@@ -120,7 +120,7 @@ impl VulkanTarget {
             present_mode: vk::PresentModeKHR::FIFO,
             size: (size.width, size.height),
             _layer: layer,
-            backend,
+            backend: Arc::new(backend),
             _window: window,
         };
 
@@ -391,12 +391,21 @@ impl VulkanTarget {
 }
 
 impl WindowTarget for VulkanTarget {
+    fn review_context(
+        &mut self,
+    ) -> (
+        Option<&mut DirectContext>,
+        Option<&fframes_skia_renderer::QueueLock>,
+    ) {
+        (Some(&mut self.gpu), Some(&self.queue_lock))
+    }
+
     fn is_gpu(&self) -> bool {
         true
     }
 
-    fn render_cache(&self) -> RenderCache {
-        RenderCache::new().for_backend(&self.backend)
+    fn backend(&self) -> Option<Arc<dyn SkiaBackend>> {
+        Some(self.backend.clone())
     }
 
     fn resize(&mut self, width: u32, height: u32) -> PlayerResult<()> {

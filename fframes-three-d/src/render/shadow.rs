@@ -97,6 +97,14 @@ impl ShadowMap {
         }
 
         let size = settings.map_size.clamp(64, 8192) as usize;
+        let softness = settings.softness.max(0.0);
+        // Match the shadow map to the preview resolution. Keep the same
+        // world-space penumbra when the map has fewer texels.
+        #[cfg(target_arch = "wasm32")]
+        let (size, softness) = {
+            let reduced = (size / fframes_media::WEB_IMAGE_DIVISOR.get() as usize).max(64);
+            (reduced, softness * (reduced as f32 / size as f32))
+        };
         let fit = fit(direction, &bounds, size);
 
         // the casters in map space
@@ -108,7 +116,10 @@ impl ShadowMap {
             y1: usize,
         }
         let s = size as f32;
-        let map_tris: Vec<MapTri> = casters()
+        let map_tris: Vec<MapTri> = world
+            .tris
+            .par_iter()
+            .filter(casts)
             .filter_map(|tri| {
                 let p = tri
                     .v
@@ -161,9 +172,11 @@ impl ShadowMap {
                         let py = y as f32 + 0.5;
                         // The texels between the points where the row crosses the edges. A thin
                         // triangle covers a small part of its bounding box. The test below
-                        // decides each texel, so the span has a margin of one texel.
+                        // decides each texel, so the span has a margin of one texel. A box
+                        // of a few texels is faster to test as a whole.
                         let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
-                        for j in 0..3 {
+                        let edges = if x_max - x_min > 4.0 { 0..3 } else { 0..0 };
+                        for j in edges {
                             let k = (j + 1) % 3;
                             let dy = t.y[k] - t.y[j];
                             let s = (py - t.y[j]) / dy;
@@ -199,7 +212,7 @@ impl ShadowMap {
             size,
             depth,
             fit,
-            softness: settings.softness.max(0.0),
+            softness,
             strength: settings.strength.clamp(0.0, 1.0),
             bias: settings.bias,
         })
@@ -225,9 +238,13 @@ impl ShadowMap {
         let lit = if corners == 0.0 || corners == 4.0 {
             corners / 4.0
         } else {
-            let mut sum = 0.0;
+            // the other 12 taps of the 4x4 grid
+            let mut sum = corners;
             for j in 0..4 {
                 for i in 0..4 {
+                    if matches!((i, j), (0 | 3, 0 | 3)) {
+                        continue;
+                    }
                     let du = (i as f32 - 1.5) / 1.5 * r;
                     let dv = (j as f32 - 1.5) / 1.5 * r;
                     sum += self.tap(u + du, v + dv, z);
@@ -273,5 +290,44 @@ impl ShadowMap {
         let top = lit(xi, yi) * (1.0 - fx) + lit(xi1, yi) * fx;
         let bottom = lit(xi, yi1) * (1.0 - fx) + lit(xi1, yi1) * fx;
         top * (1.0 - fy) + bottom * fy
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::vec3;
+
+    use super::*;
+
+    #[test]
+    fn visibility_averages_a_grid_of_sixteen_taps() {
+        let bounds = Aabb::from_points([Vec3::splat(-1.0), Vec3::splat(1.0)]);
+        let size = 64;
+        let map = ShadowMap {
+            size,
+            // an irregular occluder above half of the texels
+            depth: (0..size * size)
+                .map(|i| if i * i % 7 < 3 { 0.0 } else { 1.0 })
+                .collect(),
+            fit: fit(Vec3::NEG_Y, &bounds, size),
+            softness: 2.3,
+            strength: 0.75,
+            bias: 1.0,
+        };
+        for i in 0..200 {
+            let i = i as f32;
+            let position = vec3((i * 0.7).sin(), 0.0, (i * 1.3).cos()) * 0.9;
+            // the point moves out by one texel, as for a surface that faces the light
+            let (u, v, z) = map
+                .project(position + Vec3::Y * map.fit.texel_world)
+                .unwrap();
+            let offsets = [-1.0, -1.0 / 3.0, 1.0 / 3.0, 1.0].map(|o| o * map.softness);
+            let taps = offsets
+                .iter()
+                .flat_map(|dv| offsets.iter().map(move |du| (u + du, v + dv)));
+            let lit = taps.map(|(u, v)| map.tap(u, v, z)).sum::<f32>() / 16.0;
+            let got = map.visibility(position, Vec3::Y, 1.0);
+            assert!((got - (1.0 - 0.75 * (1.0 - lit))).abs() < 1e-5);
+        }
     }
 }

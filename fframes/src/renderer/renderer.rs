@@ -6,7 +6,7 @@ use crate::Scenes;
 use crate::Video;
 use crate::VideoDecodersWorker;
 use crate::VideoSize;
-use crate::{AudioData, FFramesContext, ScenesWithAudio, TimeBase};
+use crate::{FFramesContext, ScenesWithAudio, TimeBase};
 use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
@@ -24,13 +24,16 @@ use super::renderer_font_source::RendererFontSource;
 pub struct RenderOptions<'a, 'media> {
     pub media: Option<&'media dyn MediaProvider<'media>>,
     pub logger: FFramesLoggerVariant,
+    /// Not used by a video without audio and scenes: its output has no audio stream.
     pub audio_encoder_options: EncoderOptions<'a>,
     pub video_encoder_options: EncoderOptions<'a>,
     /// Renders and encodes at this frame rate instead of `Video::FPS`. `Frame::seconds`
     /// follows it, so a 2 s video at `Some(30)` has 60 frames whatever `Video::FPS` is.
-    /// `Some(0)` makes rendering return an error.
+    /// Rendering returns an error for 0 and for a rate that does not fit in an `i32`.
     pub override_fps: Option<usize>,
     /// Directory used to store temporary files and artifacts generated for rendering and encoding.
+    /// The built-in CPU backend keeps the segments when a directory is supplied.
+    /// Otherwise it creates a private directory and removes its segments after a successful export.
     pub tmp_files_directory: Option<&'a PathBuf>,
     /// Scale resolution factor, in svg terms this is basically increases the `viewBox` size,
     /// allowing to scale the video down or up, e.g. if the `WIDTH` and `HEIGHT` of the video
@@ -62,12 +65,15 @@ pub struct RenderOptions<'a, 'media> {
 impl RenderOptions<'_, '_> {
     /// The frame rate to render at: `override_fps`, or `video_fps` when it is `None`.
     pub(crate) fn fps(&self, video_fps: usize) -> FFramesRendererResult<usize> {
-        match self.override_fps {
-            Some(0) => Err(super::FFramesRendererError::Custom(
-                "override_fps must be positive".to_owned(),
-            )),
-            Some(fps) => Ok(fps),
-            None => Ok(video_fps),
+        let (fps, source) = match self.override_fps {
+            Some(fps) => (fps, "override_fps"),
+            None => (video_fps, "Video::FPS"),
+        };
+        match i32::try_from(fps) {
+            Ok(1..) => Ok(fps),
+            _ => Err(super::FFramesRendererError::Custom(format!(
+                "{source} is {fps}, it must be positive and fit in an i32"
+            ))),
         }
     }
 
@@ -158,19 +164,27 @@ impl<'a, 'media: 'a> FFramesRendererRuntime<'a> {
         })
     }
 
+    /// Resolve CLI times and scene names without loading fonts and images.
+    /// The renderer or player loads those once it starts.
     #[cfg(feature = "cli")]
-    pub(super) fn resolve_video_timeline<TVideo: Video>(
-        time_base: TimeBase,
+    pub(super) fn timeline_index<TVideo: Video>(
         video: &'a TVideo,
-        scenes: &Scenes<'a>,
-        media: Option<&'media dyn MediaProvider<'media>>,
-    ) -> FFramesRendererResult<ResolvedRenderingTimeline<'a, AudioTimelineSamples>> {
-        Self::resolve_audio_timeline(
-            time_base,
+        options: &RenderOptions<'a, 'media>,
+        fps: usize,
+    ) -> FFramesRendererResult<crate::TimelineIndex> {
+        let timeline = Self::resolve_audio_timeline(
+            TimeBase {
+                fps,
+                sample_rate: options.audio_encoder_options.sample_rate,
+            },
             video,
-            &ScenesWithAudio::new(scenes),
+            &ScenesWithAudio::new(&video.define_scenes()),
             &video.audio(),
-            media,
+            options.media,
+        )?;
+        Ok(
+            crate::TimelineIndex::new(fps, timeline.duration_in_frames, timeline.scenes.as_ref())
+                .with_markers(timeline.markers),
         )
     }
 
@@ -181,38 +195,17 @@ impl<'a, 'media: 'a> FFramesRendererRuntime<'a> {
         audio: &crate::AudioMap<'_>,
         media: Option<&'media dyn MediaProvider<'media>>,
     ) -> FFramesRendererResult<ResolvedRenderingTimeline<'a, AudioTimelineSamples>> {
-        Ok(crate::resolve_timeline(
+        Ok(crate::resolve_media_timeline(
             &video.duration(),
             scenes,
             &time_base,
             audio,
             &video.markers(),
-            |name| {
-                let media = media.ok_or_else(|| {
-                    crate::error::FFramesError::RequiredAudioNotFound(name.to_owned())
-                })?;
-
-                // A video file's own duration wins over its (possibly shorter
-                // or missing) audio track.
-                let video_duration = media
-                    .resolve_video(name)
-                    .and_then(|video| video.metadata)
-                    .map(|metadata| f64::from(metadata.duration));
-
-                video_duration
-                    .or_else(|| {
-                        media
-                            .resolve_audio(name)
-                            .and_then(|main_audio| match main_audio {
-                                AudioData::Preloaded(data) => {
-                                    Some(data.samples.len() as f64 / f64::from(data.sample_rate))
-                                }
-                                AudioData::Lazy => None,
-                            })
-                    })
-                    .ok_or_else(|| {
-                        crate::error::FFramesError::CanNotProcessAudioDuration(name.to_owned())
-                    })
+            media,
+            |file| {
+                Err(crate::error::FFramesError::CanNotProcessAudioDuration(
+                    file.to_owned(),
+                ))
             },
         )?)
     }
@@ -415,4 +408,19 @@ pub fn get_thread_count() -> usize {
     }
 
     rayon::current_num_threads()
+}
+
+#[test]
+fn the_effective_frame_rate_is_checked() {
+    let fps = |override_fps, video_fps| {
+        let options = RenderOptions {
+            override_fps,
+            ..Default::default()
+        };
+        options.fps(video_fps).ok()
+    };
+    assert_eq!(fps(None, 30), Some(30));
+    assert_eq!(fps(Some(24), 0), Some(24));
+    assert_eq!(fps(None, 0), None);
+    assert_eq!(fps(Some(i32::MAX as usize + 1), 30), None);
 }

@@ -37,7 +37,11 @@ const observer = new IntersectionObserver(entries => {
 }, { threshold: 0.12 });
 document.querySelectorAll('.reveal').forEach(el => observer.observe(el));
 const playlist = 'assets/hls/master.m3u8';
-const nativeHls = Boolean(document.createElement('video').canPlayType('application/vnd.apple.mpegurl'));
+// Chrome plays HLS without hls.js too, but then nothing limits the quality to the
+// player size or the buffer. Keep the built-in player for WebKit and for browsers
+// without Media Source Extensions.
+const supportsNative = Boolean(document.createElement('video').canPlayType('application/vnd.apple.mpegurl'));
+const nativeHls = supportsNative && (navigator.vendor.startsWith('Apple') || !(window.MediaSource || window.ManagedMediaSource));
 // hls.js is 540 KB, so it loads only once a player is close to being used.
 let hlsLoader = null;
 function loadHls() {
@@ -57,28 +61,49 @@ function createPlayback(video, report) {
   video.addEventListener('loadedmetadata', () => {
     if (pendingTime !== null) { video.currentTime = pendingTime; pendingTime = null; }
   });
+  function startPlayback(current) {
+    video.play().catch(error => {
+      if (current === request && error.name !== 'AbortError') report('Press play in the video controls to start.');
+    });
+  }
   async function initialize(current) {
     if (initialized) return true;
     if (!nativeHls) {
-      try { await loadHls(); } catch { report('The player could not load. Check your connection and try again.'); return false; }
+      try { await loadHls(); } catch {
+        if (current !== request) return false;
+        if (!supportsNative) {
+          report('The player could not load. Check your connection and try again.');
+          track('Film error', { reason: 'player unavailable' });
+          return false;
+        }
+      }
       if (current !== request) return false;
     }
     video.querySelector('source')?.remove();
-    if (nativeHls) {
-      video.src = playlist;
-    } else if (window.Hls?.isSupported()) {
+    if (!nativeHls && window.Hls?.isSupported()) {
       hls = new Hls({ autoStartLoad: false, capLevelToPlayerSize: true, maxBufferLength: 20 });
       hls.loadSource(playlist);
       hls.attachMedia(video);
       let recoveries = 0;
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (!data.fatal) return;
-        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && recoveries++ < 1) hls.recoverMediaError();
-        else {
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && recoveries++ < 1) {
+          hls.recoverMediaError();
+        } else if (supportsNative) {
+          const resume = !video.paused;
+          pendingTime ??= video.currentTime;
+          hls.destroy();
+          hls = null;
+          video.src = playlist;
+          if (resume) startPlayback(request);
+          else video.load();
+        } else {
           report('Playback interrupted. Close this preview and try again.');
           track('Film error', { reason: data.details });
         }
       });
+    } else if (supportsNative) {
+      video.src = playlist;
     } else {
       report('Streaming is not supported in this browser. Try Safari, Chrome, Firefox or Edge.');
       track('Film error', { reason: 'unsupported' });
@@ -96,13 +121,15 @@ function createPlayback(video, report) {
     async play(time) {
       const current = ++request;
       report('');
-      if (!(await initialize(current))) return;
+      if (!(await initialize(current)) || current !== request) return;
       pendingTime = time;
       if (video.readyState >= 1) { video.currentTime = time; pendingTime = null; }
       hls?.startLoad(time);
-      video.play().catch(error => {
-        if (current === request && error.name !== 'AbortError') report('Press play in the video controls to start.');
-      });
+      startPlayback(current);
+    },
+    pause() {
+      request++;
+      video.pause();
     },
     reset() {
       request++;
@@ -147,6 +174,7 @@ function collapseFilm(restoreFocus = true) {
 }
 closeFilm.addEventListener('click', () => collapseFilm());
 movie.addEventListener('play', () => {
+  if (movie.paused) return;
   showEndScreen(false);
   closeScene(false);
   player.classList.add('started');
@@ -196,7 +224,9 @@ function closeScene(restoreFocus = true) {
 }
 document.querySelectorAll('[data-scene]').forEach(trigger => trigger.addEventListener('click', () => {
   closeScene(false);
-  movie.pause();
+  // A newer scene wins even if the original film is still loading hls.js.
+  if (player.classList.contains('started') && !movie.readyState) collapseFilm(false);
+  else filmPlayback.pause();
   const picture = trigger.closest('.scene-picture');
   const shell = document.createElement('div');
   shell.className = 'scene-inline';
@@ -270,7 +300,7 @@ document.addEventListener('click', event => {
 const shareData = {
   title: 'THE WHY',
   text: 'THE WHY, a 98-second film written in Rust and rendered with fframes.',
-  url: 'https://fframes.studio/the-why',
+  url: document.querySelector('link[rel="canonical"]').href,
 };
 function flash(button, text) {
   const label = button.querySelector('span') ?? button.firstChild;
@@ -292,7 +322,7 @@ document.querySelectorAll('[data-share]').forEach(button => button.addEventListe
     track('Share', { method: 'copy link', location: from });
     flash(button, 'Link copied ');
   } catch {
-    flash(button, 'Copy fframes.studio/the-why ');
+    flash(button, 'Copy fframes.studio/the-why/ ');
   }
 }));
 

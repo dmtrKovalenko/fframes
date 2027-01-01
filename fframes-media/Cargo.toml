@@ -1,6 +1,6 @@
 [package]
 name = "fframes-media"
-version = "1.4.4"
+version = "1.5.0"
 description = "Media loaders used by different fframes packages. This crate is not meant to be used directly."
 authors = ["Dmitriy Kovalenko <dmtr.kovalenko@outlook.com>"]
 edition = "2024"
@@ -38,18 +38,18 @@ tracing = { version = "0.1", optional = true, default-features = false, features
 # The `wgpu` feature only: the editor never shares a GPU.
 wgpu = { version = "30", optional = true, default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan", "metal", "dx12"] }
 
-# FFmpeg is linked statically everywhere except Windows. ffmpeg-sys-fframes downloads a
-# prebuilt static FFmpeg for the target and codec features from its GitHub releases and
-# compiles it from source only when there is none (FFMPEG_FORCE_BUILD=1 forces that). On
-# Windows building it needs an MSYS2 + MSVC toolchain, so there it is linked from a prebuilt
-# FFmpeg 9 distribution found through FFMPEG_DIR or vcpkg (see README).
+# FFmpeg is linked statically. ffmpeg-sys-fframes downloads a prebuilt static FFmpeg, x264 and
+# x265 included, for the target and codec features from its GitHub releases and compiles it from
+# source only when there is none (FFMPEG_FORCE_BUILD=1 forces that). On Windows there are archives
+# for x86_64 MSVC; FFMPEG_DIR links the shared FFmpeg in that directory instead. Other Windows
+# targets need FFMPEG_DIR or vcpkg (see README).
 #
 # `fframes_docsrs` is set by the docs.rs build (see [package.metadata.docs.rs] below). docs.rs has no
 # network access, so the from-source build is skipped there and ffmpeg-sys-fframes falls back to
 # the FFmpeg headers of the docs.rs image through pkg-config. It is a project cfg on purpose:
 # `--cfg docsrs` in RUSTFLAGS would also reach every dependency, and some enable removed
 # nightly features under it.
-[target.'cfg(not(any(target_arch = "wasm32", windows, fframes_docsrs)))'.dependencies]
+[target.'cfg(not(any(target_arch = "wasm32", fframes_docsrs, all(windows, not(all(target_arch = "x86_64", target_env = "msvc"))))))'.dependencies]
 ffmpeg-sys-fframes = { workspace = true, features = ["build", "static"] }
 
 [features]

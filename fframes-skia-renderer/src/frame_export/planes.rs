@@ -2,7 +2,6 @@ use fframes::YuvMatrix;
 use fframes::ffmpeg_sys_fframes::AVPixelFormat::{self, *};
 use fframes::{
     FFramesRendererError, FFramesRendererResult, FrameLayout, FramePool, RenderEncodingError,
-    VideoFrame,
 };
 use skia_safe::runtime_effect::ChildPtr;
 use skia_safe::{
@@ -10,7 +9,7 @@ use skia_safe::{
     RuntimeEffect, SamplingOptions, Surface, TileMode, gpu,
 };
 
-/// A channel of the encoded picture as weights of the premultiplied RGBA the renderer draws.
+/// A channel of the encoded picture as weights of RGBA, straight when retaining alpha.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Channel {
     Y,
@@ -159,11 +158,13 @@ impl Packing {
     fn frame_layout(&self) -> FrameLayout {
         let mut layout = FrameLayout {
             // encoders may read whole macroblocks, past the last line of the last plane
-            size: (self.width * (self.height + Self::BOTTOM_PADDING) + Self::LINE_ALIGN) as usize,
+            size: self.width as usize * (self.height as usize + Self::BOTTOM_PADDING as usize)
+                + Self::LINE_ALIGN as usize,
             ..Default::default()
         };
         for (index, plane) in self.planes.iter().enumerate() {
-            layout.planes[index] = Some(((plane.y * self.width + plane.x) as usize, self.width));
+            let offset = plane.y as usize * self.width as usize + plane.x as usize;
+            layout.planes[index] = Some((offset, self.width));
         }
         layout
     }
@@ -181,10 +182,28 @@ uniform float4 evenWeights;
 uniform float4 oddWeights;
 uniform float2 offsets;
 
-// The center of a subsampled sample is the corner between the frame pixels it covers,
-// where bilinear filtering returns their average.
+float4 straight(float2 p) {
+    float4 c = float4(frame.eval(p));
+    if (c.a > 0.0) {
+        c.rgb = min(c.rgb / c.a, float3(1.0));
+    }
+    return c;
+}
+
 float4 color(float index, float row) {
-    return float4(frame.eval(float2(index + 0.5, row) * subsampling));
+    float2 p = float2(index + 0.5, row) * subsampling;
+    // Without alpha, bilinear filtering averages the colors over black.
+    if (!straightAlpha) {
+        return float4(frame.eval(p));
+    }
+    if (subsampling.x == 1.0) {
+        return straight(p);
+    }
+    // Average straight colors: premultiplied ones would weight chroma by opacity.
+    return 0.25 * (straight(p + float2(-0.5, -0.5)) +
+                   straight(p + float2( 0.5, -0.5)) +
+                   straight(p + float2(-0.5,  0.5)) +
+                   straight(p + float2( 0.5,  0.5)));
 }
 
 half4 main(float2 coord) {
@@ -221,43 +240,57 @@ fn encoding_error(err: RenderEncodingError) -> FFramesRendererError {
 
 /// Converts rendered frames into planar YUV frames on the GPU, see the module docs.
 pub(crate) struct PlaneExporter {
-    surface: Surface,
-    info: ImageInfo,
+    target: Target,
+    conversion: Conversion,
+}
+
+enum Target {
+    Readback {
+        surface: Surface,
+        info: ImageInfo,
+        pool: FramePool,
+    },
+    #[cfg(feature = "metal")]
+    Linear(super::metal_planes::LinearPlanes),
+}
+
+struct Conversion {
     effect: RuntimeEffect,
-    packing: Packing,
-    pool: FramePool,
-    matrix: YuvMatrix,
+    planes: Vec<(PlacedPlane, Data)>,
+    straight_alpha: bool,
 }
 
 impl PlaneExporter {
-    /// `None` when `format` has no GPU conversion.
+    /// Returns `None` to use CPU conversion if the format or device is unsupported.
     pub(crate) fn new(
         gpu: &mut gpu::DirectContext,
         format: AVPixelFormat,
         matrix: YuvMatrix,
         width: i32,
         height: i32,
-    ) -> Option<FFramesRendererResult<Self>> {
-        let specs = plane_specs(format)?;
-        Some(Self::with_specs(gpu, format, matrix, specs, width, height))
-    }
-
-    fn with_specs(
-        gpu: &mut gpu::DirectContext,
-        format: AVPixelFormat,
-        matrix: YuvMatrix,
-        specs: &[PlaneSpec],
-        width: i32,
-        height: i32,
-    ) -> FFramesRendererResult<Self> {
-        let packing = Packing::new(specs, width, height);
-
+        #[cfg(feature = "metal")] metal_queue: Option<&metal_rs::CommandQueueRef>,
+    ) -> Option<Self> {
+        let packing = Packing::new(plane_specs(format)?, width, height);
         let info = ImageInfo::new(
             (packing.width / Packing::TEXEL_BYTES, packing.height),
             ColorType::RGBA8888,
             AlphaType::Premul,
             None,
         );
+        let layout = packing.frame_layout();
+        let conversion = Conversion::new(packing, matrix)?;
+
+        #[cfg(feature = "metal")]
+        if let Some(queue) = metal_queue
+            && let Some(target) = super::metal_planes::LinearPlanes::new(
+                queue, gpu, format, width, height, &info, layout,
+            )
+        {
+            return Some(Self {
+                target: Target::Linear(target),
+                conversion,
+            });
+        }
         let surface = gpu::surfaces::render_target(
             gpu,
             gpu::Budgeted::Yes,
@@ -267,36 +300,107 @@ impl PlaneExporter {
             None,
             false,
             None,
-        )
-        .ok_or_else(|| skia_error("can not create the GPU surface for the converted planes"))?;
-
-        let effect = RuntimeEffect::make_for_shader(PLANE_SHADER, None)
-            .map_err(|err| FFramesRendererError::Skia(format!("plane shader: {err}")))?;
-        let pool = FramePool::with_layout(format, width, height, packing.frame_layout())
-            .map_err(encoding_error)?;
-
-        Ok(Self {
-            surface,
-            info,
-            effect,
-            packing,
-            pool,
-            matrix,
+        )?;
+        let pool = FramePool::with_layout(format, width, height, layout).ok()?;
+        Some(Self {
+            target: Target::Readback {
+                surface,
+                info,
+                pool,
+            },
+            conversion,
         })
     }
 
-    fn uniforms(&self, plane: &PlacedPlane) -> FFramesRendererResult<Data> {
-        let (even_weights, even_offset) = plane.spec.channels.0.weights(self.matrix);
+    pub(super) fn export(
+        &mut self,
+        source: &mut Surface,
+        gpu: &mut gpu::DirectContext,
+        queue: &mut super::ContextQueue,
+        #[cfg_attr(not(feature = "metal"), allow(unused_variables))] asynchronous: bool,
+    ) -> FFramesRendererResult<super::SubmittedFrame> {
+        match &mut self.target {
+            #[cfg(feature = "metal")]
+            Target::Linear(planes) => {
+                let (frame, surface) = planes.take(gpu)?;
+                self.conversion.draw(source, surface)?;
+                gpu.flush_surface(surface);
+                let sync = if asynchronous {
+                    gpu::SyncCpu::No
+                } else {
+                    gpu::SyncCpu::Yes
+                };
+                if !gpu.submit(sync) {
+                    return Err(skia_error("Metal plane submission failed"));
+                }
+                if asynchronous {
+                    Ok(planes.submitted(frame))
+                } else {
+                    Ok(frame.into())
+                }
+            }
+            Target::Readback {
+                surface,
+                info,
+                pool,
+            } => {
+                self.conversion.draw(source, surface)?;
+                let frame = pool.get().map_err(encoding_error)?;
+                // The first plane begins at the start of the allocation. The
+                // packed surface fits in the buffer, before the bottom padding.
+                let pixels = unsafe {
+                    std::slice::from_raw_parts_mut(
+                        frame.plane(0).0,
+                        info.compute_byte_size(info.min_row_bytes()),
+                    )
+                };
+                queue.read(Some(gpu), surface, info, pixels)?;
+                Ok(frame.into())
+            }
+        }
+    }
+}
+
+impl Conversion {
+    fn new(packing: Packing, matrix: YuvMatrix) -> Option<Self> {
+        // Specialize once so formats without alpha keep the single filtered sample.
+        let straight_alpha = packing
+            .planes
+            .iter()
+            .any(|p| p.spec.channels.0 == Channel::A);
+        let shader = format!("const bool straightAlpha = {straight_alpha};\n{PLANE_SHADER}");
+        let effect = RuntimeEffect::make_for_shader(&shader, None).ok()?;
+        let planes = packing
+            .planes
+            .into_iter()
+            .map(|plane| {
+                let data = Self::uniforms(&effect, matrix, &plane).ok()?;
+                Some((plane, data))
+            })
+            .collect::<Option<_>>()?;
+        Some(Self {
+            effect,
+            planes,
+            straight_alpha,
+        })
+    }
+
+    fn uniforms(
+        effect: &RuntimeEffect,
+        matrix: YuvMatrix,
+        plane: &PlacedPlane,
+    ) -> FFramesRendererResult<Data> {
+        let (even_weights, even_offset) = plane.spec.channels.0.weights(matrix);
         let (odd_weights, odd_offset) = plane
             .spec
             .channels
             .1
             .map_or((even_weights, even_offset), |channel| {
-                channel.weights(self.matrix)
+                channel.weights(matrix)
             });
 
         super::pack_uniforms(
-            &self.effect,
+            effect,
             &[
                 (
                     "origin",
@@ -322,7 +426,7 @@ impl PlaneExporter {
 
     /// Draws the planes of what was drawn into `source`. Nothing reaches the GPU before
     /// the context is flushed or the planes are read back.
-    pub(crate) fn convert(&mut self, source: &mut Surface) -> FFramesRendererResult<()> {
+    fn draw(&self, source: &mut Surface, dest: &mut Surface) -> FFramesRendererResult<()> {
         let image = source.image_snapshot();
         let shader_with = |filter: FilterMode| {
             image
@@ -334,9 +438,13 @@ impl PlaneExporter {
                 .ok_or_else(|| skia_error("can not sample the rendered frame"))
         };
         let full_resolution = shader_with(FilterMode::Nearest)?;
-        let subsampled = shader_with(FilterMode::Linear)?;
+        let subsampled = if self.straight_alpha {
+            full_resolution.clone()
+        } else {
+            shader_with(FilterMode::Linear)?
+        };
 
-        for plane in &self.packing.planes {
+        for (plane, uniforms) in &self.planes {
             let frame = if plane.spec.subsampling == (1, 1) {
                 full_resolution.clone()
             } else {
@@ -344,14 +452,14 @@ impl PlaneExporter {
             };
             let shader = self
                 .effect
-                .make_shader(self.uniforms(plane)?, &[ChildPtr::Shader(frame)], None)
+                .make_shader(uniforms.clone(), &[ChildPtr::Shader(frame)], None)
                 .ok_or_else(|| skia_error("can not instantiate the plane shader"))?;
 
             let mut paint = Paint::default();
             paint.set_shader(shader);
             paint.set_blend_mode(BlendMode::Src);
             // The last texel of a line may reach into the padding next to the plane.
-            self.surface.canvas().draw_rect(
+            dest.canvas().draw_rect(
                 Rect::from_xywh(
                     (plane.x / Packing::TEXEL_BYTES) as f32,
                     plane.y as f32,
@@ -364,23 +472,130 @@ impl PlaneExporter {
 
         Ok(())
     }
+}
 
-    /// Reads the converted planes back into a frame. `read` submits what was drawn and
-    /// copies the packed surface into the buffer it is given (rows without padding).
-    pub(crate) fn read_back(
-        &mut self,
-        read: impl FnOnce(&mut Surface, &ImageInfo, &mut [u8]) -> FFramesRendererResult<()>,
-    ) -> FFramesRendererResult<VideoFrame> {
-        let frame = self.pool.get().map_err(encoding_error)?;
-        // The first plane starts at the beginning of the buffer the whole surface fits in.
-        let pixels = unsafe {
-            std::slice::from_raw_parts_mut(
-                frame.plane(0).0,
-                self.packing.width as usize * self.packing.height as usize,
-            )
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yuva_uses_straight_color_before_subsampling() {
+        // The packing shader on raster surfaces: 4x2 pixels, premultiplied.
+        let red = [255, 0, 0, 255];
+        let green = [0, 64, 0, 64];
+        let mut pixels = [red, green, [0; 4], [0; 4], red, green, [0; 4], [0; 4]];
+        let packing = Packing::new(plane_specs(AV_PIX_FMT_YUVA420P).unwrap(), 4, 2);
+        let info = |size| ImageInfo::new(size, ColorType::RGBA8888, AlphaType::Premul, None);
+        let output = info((packing.width / Packing::TEXEL_BYTES, packing.height));
+        let stride = packing.width as usize;
+        let mut bytes = vec![0; stride * packing.height as usize];
+        let conversion = Conversion::new(packing, YuvMatrix::Bt709).unwrap();
+        {
+            use skia_safe::surfaces::wrap_pixels;
+            let mut source =
+                wrap_pixels(&info((4, 2)), pixels.as_flattened_mut(), None, None).unwrap();
+            let mut dest = wrap_pixels(&output, &mut bytes, None, None).unwrap();
+            conversion.draw(&mut source, &mut dest).unwrap();
+        }
+
+        // Red and green contribute equally to chroma despite different opacity.
+        let expected: [&[u8]; 4] = [
+            &[63, 172, 16, 16],
+            &[72, 128],
+            &[133, 128],
+            &[255, 64, 0, 0],
+        ];
+        for ((plane, _), expected) in conversion.planes.iter().zip(expected) {
+            let line = &bytes[plane.y as usize * stride + plane.x as usize..][..expected.len()];
+            assert!(
+                line.iter().zip(expected).all(|(a, b)| a.abs_diff(*b) <= 1),
+                "{line:?}, expected {expected:?}"
+            );
+        }
+    }
+
+    #[cfg(feature = "metal")]
+    #[test]
+    fn linear_frames_match_readback_and_outlive_the_exporter() {
+        use crate::{SkiaBackend, metal::SkiaMetalCtx};
+
+        let Some(device) = metal_rs::Device::system_default() else {
+            return;
         };
-        read(&mut self.surface, &self.info, pixels)?;
-
-        Ok(frame)
+        if !device.supports_family(metal_rs::MTLGPUFamily::Apple7) {
+            return;
+        }
+        // Odd sizes exercise the partial last texel, chroma edges and row padding.
+        let (w, h) = (67, 45);
+        let commands = device.new_command_queue();
+        let backend = SkiaMetalCtx::new_with_device(device, commands, w, h).unwrap();
+        let (mut source, gpu) = backend.create_skia_surface().unwrap();
+        let mut gpu = gpu.unwrap();
+        let mut queue = crate::frame_export::ContextQueue {
+            lock: None,
+            reader: None,
+        };
+        for (format, matrix) in [
+            (AV_PIX_FMT_YUV420P, YuvMatrix::Bt601),
+            (AV_PIX_FMT_YUVA420P, YuvMatrix::Bt709),
+            (AV_PIX_FMT_YUV422P, YuvMatrix::Bt601),
+            (AV_PIX_FMT_YUV444P, YuvMatrix::Bt709),
+            (AV_PIX_FMT_NV12, YuvMatrix::Bt709),
+            (AV_PIX_FMT_NV21, YuvMatrix::Bt601),
+        ] {
+            let mut reference =
+                PlaneExporter::new(&mut gpu, format, matrix, w as i32, h as i32, None).unwrap();
+            let mut linear = PlaneExporter::new(
+                &mut gpu,
+                format,
+                matrix,
+                w as i32,
+                h as i32,
+                Some(backend.command_queue()),
+            )
+            .unwrap();
+            assert!(matches!(linear.target, Target::Linear(_)));
+            let draw = |source: &mut Surface, i: u8| {
+                source
+                    .canvas()
+                    .clear(skia_safe::Color::from_argb(182, i * 31, 65, 211));
+                let mut paint = Paint::default();
+                paint.set_color(skia_safe::Color::RED);
+                source
+                    .canvas()
+                    .draw_rect(Rect::from_xywh(31., 29., 36., 16.), &paint);
+            };
+            let mut sent = Vec::new();
+            for i in 0..6 {
+                draw(&mut source, i);
+                let frame = linear
+                    .export(&mut source, &mut gpu, &mut queue, true)
+                    .unwrap();
+                if i % 2 == 0 {
+                    // Cancellation without an explicit wait must be safe too.
+                    drop(frame);
+                } else {
+                    sent.push((i, frame));
+                }
+            }
+            drop(linear);
+            for (i, frame) in sent.into_iter().rev() {
+                let frame = frame.wait().unwrap();
+                draw(&mut source, i);
+                let original = reference
+                    .export(&mut source, &mut gpu, &mut queue, false)
+                    .unwrap()
+                    .wait()
+                    .unwrap();
+                for (index, (plane, _)) in reference.conversion.planes.iter().enumerate() {
+                    let (width, height) = (plane.width as usize, plane.height as usize);
+                    assert_eq!(
+                        frame.copy_plane(index, width, height),
+                        original.copy_plane(index, width, height),
+                        "{format:?} plane {index}"
+                    );
+                }
+            }
+        }
     }
 }

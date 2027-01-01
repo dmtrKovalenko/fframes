@@ -1,14 +1,15 @@
 @import "tailwindcss";
 /* ChatGPT design tokens: system colors, type scale, radii, shadows */
 @import "@openai/apps-sdk-ui/css";
+@import "./studio.css";
 @source "./";
 
 @theme {
-  /* fframes brand orange: only on the primary action and the playhead, per the ChatGPT guidelines */
-  --color-brand: #fb6a22;
-  --color-brand-hover: #e25507;
-  --color-brand-active: #c94a05;
-  --color-on-brand: #ffffff;
+  /* fframes orange ties the player and render actions together. */
+  --color-brand: var(--fframes-accent, #fb6a22);
+  --color-brand-hover: var(--fframes-accent, #e25507);
+  --color-brand-active: var(--fframes-accent, #c94a05);
+  --color-on-brand: var(--fframes-on-accent, #ffffff);
 
   --animate-tooltip-in: tooltipIn 150ms var(--cubic-enter);
 
@@ -25,11 +26,11 @@
 }
 
 @layer base {
-  html,
-  body {
-    margin: 0;
-    background: var(--color-surface);
-    /* The system font stack, never a custom font */
+  .ff-studio,
+  .ff-tooltip {
+    line-height: 1.5;
+    font-size: 16px;
+    font-synthesis-weight: none;
     font-family: var(--font-sans);
   }
 }

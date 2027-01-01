@@ -1,0 +1,28 @@
+[package]
+name = "paper-light"
+version = "1.5.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+fframes = { workspace = true, features = ["3d", "wgpu", "cli", "compile-time-svgtree"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+fframes_skia_renderer = { workspace = true, features = ["metal", "cli"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+fframes_skia_renderer = { workspace = true, features = ["vulkan", "cli"] }
+
+[target.'cfg(not(any(target_arch = "wasm32", windows)))'.dependencies]
+fframes = { workspace = true, features = ["build-portable"] }
+
+# The H.264 encoder of `render`.
+[target.'cfg(not(windows))'.dependencies]
+fframes = { workspace = true, features = ["h264", "libav-agree-gpl"] }
+
+[features]
+videotoolbox = ["fframes/videotoolbox"]
+ray-query = ["fframes/ray-query"]
+
+[lints]
+workspace = true

@@ -264,7 +264,7 @@ impl<'a> SpiralHeapGallery<'a> {
     }
 
     pub fn generate(rng: &mut impl Rng, tempo: f32, images: &mut RandomPhotos<'a>) -> Self {
-        let photo_count = rng.gen_range(6..=10);
+        let photo_count = rng.gen_range(6_u64..=10) as usize;
         let photos = images.choose(photo_count);
         Self::create(&photos, tempo, rng)
     }

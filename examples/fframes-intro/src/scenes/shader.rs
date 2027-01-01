@@ -39,7 +39,7 @@ impl Scene for ShaderScene {
                 let y = 300.0 + i as f32 * 26.0 - lb * 40.0;
                 let text: String = l.chars().take(60).collect();
                 let o = if (250.0..900.0).contains(&y) { 1.0 } else { 0.0 };
-                fframes::svgr!(<text x="150" y={y} font-family={MONO} font-size="17" fill="#d8d0c4" opacity={o * 0.85}>{text}</text>)
+                fframes::svgr!(<text x="150" y={y} font-family={MONO} font-size="17" fill="#d8d0c4" opacity={o * 0.85}>{Svgr::text(text)}</text>)
             })
             .collect();
         let panel = prog(lb, 1.0, 1.6);

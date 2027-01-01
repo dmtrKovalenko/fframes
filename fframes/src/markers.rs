@@ -4,6 +4,7 @@
 //! used as time specs (`title-hit`, `title-hit..cta`) and are always included when `inspect`
 //! samples frames. Look them up from `render_frame` with [`FFramesContext::marker`](crate::FFramesContext::marker).
 use crate::audio_map::AudioMap;
+use crate::diagnostics::MediaKind;
 use crate::duration::Duration;
 use crate::error::{FFramesError, Result};
 use serde::Serialize;
@@ -117,7 +118,8 @@ pub(crate) fn resolve_markers(
     markers: &Markers<'_>,
     fps: usize,
     audio_map: &AudioMap,
-    resolve_media_duration: &impl Fn(&str) -> Result<f64>,
+    resolve_media_duration: &impl Fn(MediaKind, &str) -> Result<f64>,
+    scene_frames: Option<usize>,
     duration_in_frames: usize,
 ) -> Result<Vec<TimelineMarker>> {
     let last_frame = duration_in_frames.saturating_sub(1);
@@ -133,7 +135,7 @@ pub(crate) fn resolve_markers(
 
         let frame = marker
             .at
-            .to_frames_async(fps, audio_map, resolve_media_duration)?
+            .to_frames_with_scenes(fps, audio_map, resolve_media_duration, scene_frames)?
             .min(last_frame);
 
         let key = normalize_marker_name(name);
@@ -162,7 +164,7 @@ mod tests {
     use crate::AudioMap;
 
     fn resolve(markers: Markers<'_>) -> Result<Vec<TimelineMarker>> {
-        resolve_markers(&markers, 30, &AudioMap::none(), &|_| Ok(4.0), 300)
+        resolve_markers(&markers, 30, &AudioMap::none(), &|_, _| Ok(4.0), None, 300)
     }
 
     #[test]
@@ -211,10 +213,11 @@ mod tests {
             &markers,
             10,
             &AudioMap::none(),
-            &|name| {
+            &|_, name| {
                 assert_eq!(name, "hit.wav");
                 Ok(1.5)
             },
+            None,
             100,
         )
         .unwrap();

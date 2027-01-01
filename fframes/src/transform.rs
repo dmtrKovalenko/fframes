@@ -84,26 +84,65 @@ impl Transform {
             ..Default::default()
         }
     }
+
+    /// Maps a point inside the transformed group to the coordinates of its parent. For nested
+    /// groups, apply the innermost transform first: `parent.map_point(child.map_point(p))`.
+    ///
+    /// The point moves like the content of `transform={...}`. A separate `transform-origin`
+    /// or `viewBox` attribute is not part of the calculation.
+    pub fn map_point(&self, (x, y): (f64, f64)) -> (f64, f64) {
+        let m = self.matrix();
+        (m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f)
+    }
+
+    /// The inverse of [`Transform::map_point`]: maps a point of the parent into the group.
+    /// `None` when the transform has no inverse, for example with a scale of 0.
+    ///
+    /// Use both to connect two groups with a line: map the target to the shared parent and
+    /// then into the group of the line.
+    ///
+    /// ```rust
+    /// use fframes::Transform;
+    ///
+    /// let target = Transform::translate(40, 20);
+    /// let lines = Transform::scale(2.0);
+    /// let anchor = target.map_point((8.0, 4.0));
+    /// assert_eq!(lines.unmap_point(anchor), Some((24.0, 12.0)));
+    /// ```
+    pub fn unmap_point(&self, (x, y): (f64, f64)) -> Option<(f64, f64)> {
+        // Rotation and skew can round the zero determinant of a collapsed axis.
+        if self.scale.x == 0.0 || self.scale.y == 0.0 {
+            return None;
+        }
+        let m = self.matrix();
+        let det = m.a * m.d - m.b * m.c;
+        let (x, y) = (x - m.e, y - m.f);
+        let (x, y) = ((m.d * x - m.c * y) / det, (m.a * y - m.b * x) / det);
+        (x.is_finite() && y.is_finite()).then_some((x, y))
+    }
 }
 
 impl Animatable for Transform {
     fn apply_progress(&self, to: &Self, progress: f32) -> Self {
         Transform {
-            translate_x: self.translate_x
-                + (to.translate_x - self.translate_x) * f64::from(progress),
-            translate_y: self.translate_y
-                + (to.translate_y - self.translate_y) * f64::from(progress),
+            translate_x: self.translate_x.apply_progress(&to.translate_x, progress),
+            translate_y: self.translate_y.apply_progress(&to.translate_y, progress),
             rotate: Rotate {
-                angle: self.rotate.angle
-                    + (to.rotate.angle - self.rotate.angle) * f64::from(progress),
-                origin: self.rotate.origin.or(to.rotate.origin),
+                angle: self.rotate.angle.apply_progress(&to.rotate.angle, progress),
+                origin: match (self.rotate.origin, to.rotate.origin) {
+                    (Some((x, y)), Some((target_x, target_y))) => Some((
+                        x.apply_progress(&target_x, progress),
+                        y.apply_progress(&target_y, progress),
+                    )),
+                    (from, to) => from.or(to),
+                },
             },
             scale: Scale {
-                x: self.scale.x + (to.scale.x - self.scale.x) * f64::from(progress),
-                y: self.scale.y + (to.scale.y - self.scale.y) * f64::from(progress),
+                x: self.scale.x.apply_progress(&to.scale.x, progress),
+                y: self.scale.y.apply_progress(&to.scale.y, progress),
             },
-            skew_x: self.skew_x + (to.skew_x - self.skew_x) * f64::from(progress),
-            skew_y: self.skew_y + (to.skew_y - self.skew_y) * f64::from(progress),
+            skew_x: self.skew_x.apply_progress(&to.skew_x, progress),
+            skew_y: self.skew_y.apply_progress(&to.skew_y, progress),
         }
     }
 }
@@ -111,6 +150,8 @@ impl Animatable for Transform {
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub struct Rotate {
     pub angle: f64,
+    /// Two explicit origins interpolate with the angle. A single origin
+    /// stays fixed throughout the rotation.
     pub origin: Option<(f64, f64)>,
 }
 
@@ -177,17 +218,16 @@ fn multiply(ts1: &svgrtypes::Transform, ts2: &svgrtypes::Transform) -> svgrtypes
     }
 }
 
-impl From<Transform> for SvgAttributeValue<'static> {
-    fn from(
-        Transform {
+impl Transform {
+    fn matrix(&self) -> svgrtypes::Transform {
+        let Self {
             translate_x,
             translate_y,
             scale,
             rotate,
             skew_x,
             skew_y,
-        }: Transform,
-    ) -> Self {
+        } = *self;
         let mut final_transform = svgrtypes::Transform::default();
 
         // Apply translate transformation
@@ -308,7 +348,13 @@ impl From<Transform> for SvgAttributeValue<'static> {
             );
         }
 
-        Self::Transform(final_transform)
+        final_transform
+    }
+}
+
+impl From<Transform> for SvgAttributeValue<'static> {
+    fn from(transform: Transform) -> Self {
+        Self::Transform(transform.matrix())
     }
 }
 
@@ -376,6 +422,37 @@ impl std::fmt::Display for Transform {
 mod tests {
     use super::*;
     use approx::assert_relative_eq;
+
+    #[test]
+    fn point_mapping_uses_svg_order_and_the_rotation_pivot() {
+        let transform = Transform {
+            rotate: Rotate {
+                angle: 90.0,
+                origin: Some((5.0, 7.0)),
+            },
+            scale: (-2.0, 3.0).into(),
+            skew_x: 45.0,
+            skew_y: -45.0,
+            ..Transform::translate(30, 8)
+        };
+        // (2,4) -> (2,2) -> (4,2) -> (-8,6) -> (6,-6) -> (36,2).
+        let (x, y) = transform.map_point((2.0, 4.0));
+        assert_relative_eq!(x, 36.0, epsilon = 1e-10);
+        assert_relative_eq!(y, 2.0, epsilon = 1e-10);
+        let (x, y) = transform.unmap_point((36.0, 2.0)).unwrap();
+        assert_relative_eq!(x, 2.0, epsilon = 1e-10);
+        assert_relative_eq!(y, 4.0, epsilon = 1e-10);
+    }
+
+    #[test]
+    fn a_collapsed_axis_has_no_inverse() {
+        let collapsed = Transform {
+            rotate: 50.0.into(),
+            skew_y: 44.0,
+            ..Transform::scale((0.0, 2.0))
+        };
+        assert_eq!(collapsed.unmap_point((0.0, 0.0)), None);
+    }
 
     #[test]
     fn transform_translate_only() {
@@ -455,6 +532,26 @@ mod tests {
         assert_relative_eq!(t.d, 0.866_025_403_784_438_7, epsilon = 1e-10);
         assert_relative_eq!(t.e, 11.339_745_962_155_611, epsilon = 1e-10);
         assert_relative_eq!(t.f, -2.320_508_075_688_774_6, epsilon = 1e-10);
+    }
+
+    #[test]
+    fn rotation_matrix_preserves_the_interpolated_pivot() {
+        let from = Transform::rotate(Rotate {
+            angle: 90.0,
+            origin: Some((-20.0, 30.0)),
+        });
+        let to = Transform::rotate(Rotate {
+            angle: 90.0,
+            origin: Some((60.0, -10.0)),
+        });
+        // A spring can overshoot. The pivot follows the same progress as the angle.
+        for (progress, x, y) in [(0.25, 0.0, 20.0), (0.5, 20.0, 10.0), (1.25, 80.0, -20.0)] {
+            let SvgAttributeValue::Transform(t) = from.apply_progress(&to, progress).into() else {
+                panic!("Expected a transform attribute");
+            };
+            assert_relative_eq!(t.a * x + t.c * y + t.e, x, epsilon = 1e-10);
+            assert_relative_eq!(t.b * x + t.d * y + t.f, y, epsilon = 1e-10);
+        }
     }
 
     #[test]

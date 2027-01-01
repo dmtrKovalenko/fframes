@@ -64,9 +64,11 @@ pub struct Compressor {
     /// Input dB above the threshold for each output dB. `1.0` does nothing, `20.0` and more
     /// is a limiter. Default `3.0`.
     pub ratio: f32,
-    /// Time constant in seconds of the gain going down (63% of a step). Default `0.01`.
+    /// Time constant in seconds of the gain going down (63% of a step). Zero follows the
+    /// peak detector immediately. Default `0.01`.
     pub attack: f32,
-    /// Time constant in seconds of the gain coming back. Default `0.15`.
+    /// Time constant in seconds of the gain coming back. Zero releases the detector
+    /// immediately. Attack smoothing still applies. Default `0.15`.
     pub release: f32,
     /// Width in dB of the soft knee around the threshold, `0.0` is a hard knee. Default `6.0`.
     pub knee_db: f32,
@@ -103,15 +105,23 @@ impl Compressor {
     }
 
     fn process(&self, channels: &mut [Vec<f32>], sample_rate: f64) {
-        let coefficient = |seconds: f32| (-1. / (f64::from(seconds).max(1e-5) * sample_rate)).exp();
-        let (attack, release) = (coefficient(self.attack), coefficient(self.release));
+        let attack = decay_coefficient(f64::from(self.attack), sample_rate);
+        let release = decay_coefficient(f64::from(self.release), sample_rate);
         let makeup = f64::from(self.makeup_db);
         let (mut held, mut reduction) = (0f64, 0.);
+        // Peaks below the knee need no reduction, which saves their logarithm. The margin of
+        // 0.01 dB keeps the rounding of the level away from the knee.
+        let knee_start = self.threshold_db - self.knee_db.max(0.) / 2. - 0.01;
+        let idle_below = db_to_gain(f64::from(knee_start)) as f32;
 
         for i in 0..channels[0].len() {
             let peak = channels.iter().fold(0f32, |m, c| m.max(c[i].abs()));
-            let level = 20. * peak.max(1e-9).log10();
-            let target = f64::from(level - self.static_curve(level));
+            let target = if peak < idle_below {
+                0.
+            } else {
+                let level = 20. * peak.max(1e-9).log10();
+                f64::from(level - self.static_curve(level))
+            };
             held = target.max(release * held + (1. - release) * target);
             reduction = attack * reduction + (1. - attack) * held;
             let gain = db_to_gain(makeup - reduction);
@@ -122,8 +132,17 @@ impl Compressor {
     }
 }
 
+/// Fraction of the previous value retained after one sample of exponential smoothing.
+pub(crate) fn decay_coefficient(seconds: f64, sample_rate: f64) -> f64 {
+    if seconds > 0. {
+        (-1. / (seconds * sample_rate)).exp()
+    } else {
+        0.
+    }
+}
+
 fn db_to_gain(db: f64) -> f64 {
-    10f64.powf(db / 20.)
+    (db * (std::f64::consts::LN_10 / 20.)).exp()
 }
 
 /// RBJ Audio EQ Cookbook filters. Frequencies stay below Nyquist.
@@ -362,6 +381,29 @@ mod tests {
     }
 
     #[test]
+    fn compressor_honors_zero_and_one_sample_time_constants() {
+        let rate = 48000;
+        let decay = (-1_f64).exp();
+        // Fractions of the static gain reduction (in dB) on a hit and one sample later.
+        for (release, next) in [(0., 0.), (1. / rate as f32, decay)] {
+            let compressor = Compressor {
+                threshold_db: -20.,
+                ratio: 20.,
+                knee_db: 0.,
+                attack: 0.,
+                release,
+                makeup_db: 0.,
+            };
+            let mut channels = vec![vec![1., 0.01]];
+            apply_effects(&[Effect::Compress(compressor)], rate, &mut channels);
+
+            let gain = |fraction| db_to_gain(f64::from(compressor.static_curve(0.)) * fraction);
+            assert_near(f64::from(channels[0][0]), gain(1.), 1e-7);
+            assert_near(f64::from(channels[0][1]), 0.01 * gain(next), 1e-7);
+        }
+    }
+
+    #[test]
     fn compressor_follows_its_static_curve() {
         let compressor = Compressor {
             threshold_db: -20.,
@@ -398,6 +440,33 @@ mod tests {
             0.5,
         );
         assert_near(f64::from(peak_db(RATE + 500 * ms..2 * RATE)), -15., 0.1);
+    }
+
+    #[test]
+    fn compressor_skips_only_peaks_below_the_knee() {
+        for (threshold_db, knee_db) in [(-20., 6.), (-20., 0.), (0., 12.), (-60., 6.)] {
+            let compressor = Compressor {
+                threshold_db,
+                knee_db,
+                ratio: 4.,
+                attack: 0.,
+                release: 0.,
+                makeup_db: 0.,
+            };
+            // Without time constants every sample is on the static curve.
+            for step in 0..400 {
+                let level = threshold_db - knee_db / 2. - 2. + step as f32 * 0.01;
+                let input = 10f32.powf(level / 20.);
+                let mut channels = vec![vec![input]];
+                apply_effects(&[Effect::Compress(compressor)], RATE, &mut channels);
+                let expected = compressor.static_curve(level);
+                assert_near(
+                    f64::from(20. * channels[0][0].log10()),
+                    f64::from(expected),
+                    1e-4,
+                );
+            }
+        }
     }
 
     #[test]

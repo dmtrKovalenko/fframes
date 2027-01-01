@@ -1,4 +1,3 @@
-use clap::Args;
 use fframes::{EncoderOptions, RenderOptions, StaticMediaProvider, cli};
 #[cfg(all(
     not(test),
@@ -8,24 +7,16 @@ use fframes::{EncoderOptions, RenderOptions, StaticMediaProvider, cli};
 ))]
 use fframes_dylib as _;
 use fframes_skia_renderer::cli::SkiaRenderers;
-use hello_world_example::{HelloWorldMedia, HelloWorldVideo};
+use hello_world_example::{HelloWorldArgs, HelloWorldMedia, HelloWorldVideo};
 use std::path::PathBuf;
 use std::process::ExitCode;
-
-/// Flags of this video, next to the standard ones of `fframes::cli`.
-#[derive(Debug, Args)]
-struct HelloWorldArgs {
-    /// The text after "Hello".
-    #[arg(long, default_value = "Renderer!", global = true)]
-    slug: String,
-}
 
 fn main() -> ExitCode {
     let args = cli::parse::<HelloWorldArgs>();
     let media = HelloWorldMedia::prepare().unwrap();
     let video = HelloWorldVideo {
         media: &media,
-        slug: &args.app.slug.clone(),
+        args: args.app.clone(),
     };
     let tmp = PathBuf::from("test_render");
 

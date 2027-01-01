@@ -148,15 +148,28 @@ impl Camera {
         (self.target - self.position).normalize_or(Vec3::NEG_Z)
     }
 
-    /// The unit direction to the right of the image.
+    /// The unit direction to the right of the image, after roll.
     pub fn right(&self) -> Vec3 {
-        self.forward().cross(self.up).normalize_or(Vec3::X)
+        Quat::from_axis_angle(self.forward(), self.roll) * self.right_before_roll()
+    }
+
+    fn right_before_roll(&self) -> Vec3 {
+        let forward = self.forward();
+        forward.cross(self.up).try_normalize().unwrap_or_else(|| {
+            // Even with a parallel up vector, keep a complete orthonormal basis.
+            if forward.y.abs() > 0.99 {
+                let right = Vec3::X - forward.x * forward;
+                right.normalize()
+            } else {
+                forward.cross(Vec3::Y).normalize()
+            }
+        })
     }
 
     /// The unit up direction of the image, after roll.
     pub fn up_vector(&self) -> Vec3 {
         let forward = self.forward();
-        let up = self.right().cross(forward);
+        let up = self.right_before_roll().cross(forward);
         Quat::from_axis_angle(forward, self.roll) * up
     }
 

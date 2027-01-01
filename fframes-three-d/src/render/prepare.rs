@@ -2,13 +2,14 @@
 //! world space once per frame. Then each view projects them into screen triangles and
 //! screen particles.
 
-use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
+use glam::{DMat3, DVec3, Mat3, Mat4, Vec2, Vec3, Vec4};
 
 use crate::scene::{Mesh, Object};
-use crate::{Blending, Camera, Light, Material, Scene, Side};
+use crate::{Blending, Camera, Light, Material, NodeId, Scene, Side};
 
 /// A mesh instance of the frame.
 pub(crate) struct Draw<'s> {
+    pub node: NodeId,
     pub material: &'s Material,
     pub cast_shadow: bool,
     pub receive_shadow: bool,
@@ -121,7 +122,7 @@ pub(crate) fn build_world(scene: &Scene) -> (World<'_>, Lights) {
         let m = worlds[id.index()];
         match &node.object {
             Object::Group => {}
-            Object::Mesh(mesh) => push_mesh(&mut world, mesh, &m, &worlds),
+            Object::Mesh(mesh) => push_mesh(&mut world, scene, id, mesh, &worlds),
             Object::Light(light) => push_light(&mut lights, light, &m),
             Object::Particles(particles) => {
                 let scale = m.x_axis.truncate().length();
@@ -190,9 +191,15 @@ pub(crate) fn push_light(lights: &mut Lights, light: &Light, m: &Mat4) {
     }
 }
 
-/// Adds `mesh` with the world matrix `m`. `worlds` holds the world matrices of all nodes,
-/// for the joints of skinned meshes.
-fn push_mesh<'s>(world: &mut World<'s>, mesh: &'s Mesh, m: &Mat4, worlds: &[Mat4]) {
+/// Adds `mesh` using the world matrices of the node and its skin joints.
+fn push_mesh<'s>(
+    world: &mut World<'s>,
+    scene: &Scene,
+    node: NodeId,
+    mesh: &'s Mesh,
+    worlds: &[Mat4],
+) {
+    let m = &worlds[node.index()];
     let g = &*mesh.geometry;
     if g.indices.is_empty() || g.positions.is_empty() {
         return;
@@ -208,6 +215,7 @@ fn push_mesh<'s>(world: &mut World<'s>, mesh: &'s Mesh, m: &Mat4, worlds: &[Mat4
     };
     let draw = world.draws.len() as u32;
     world.draws.push(Draw {
+        node,
         material: &mesh.material,
         cast_shadow: mesh.cast_shadow,
         receive_shadow: mesh.receive_shadow,
@@ -241,8 +249,7 @@ fn push_mesh<'s>(world: &mut World<'s>, mesh: &'s Mesh, m: &Mat4, worlds: &[Mat4
             s.col.extend(std::iter::repeat_n(tint, count));
         }
 
-        // A mirroring world matrix turns the winding around. Skinned vertices do not use it.
-        let mirrored = mesh.skin.is_none() && m.determinant() < 0.0;
+        let mirrored = scene.mirrored(node, mesh, &m, worlds);
         let tris = g.indices.as_chunks::<3>().0.iter();
         world.tris.extend(
             tris.filter(|t| t.iter().all(|&i| (i as usize) < count))
@@ -310,7 +317,7 @@ pub(crate) fn deformed(mesh: &Mesh, m: &Mat4, worlds: &[Mat4]) -> Option<(Vec<Ve
                 }
             }
             pos[i] = skin_m.transform_point3(pos[i]);
-            nrm[i] = (Mat3::from_mat4(skin_m) * nrm[i]).normalize_or(Vec3::Y);
+            nrm[i] = skinned_normal(Mat3::from_mat4(skin_m), nrm[i]);
         }
     } else {
         let normal_matrix = Mat3::from_mat4(*m).inverse().transpose();
@@ -320,6 +327,20 @@ pub(crate) fn deformed(mesh: &Mesh, m: &Mat4, worlds: &[Mat4]) -> Option<(Vec<Ve
         }
     }
     Some((pos, nrm))
+}
+
+/// Applies the inverse transpose of a blended joint matrix to a normal. The cofactor matrix
+/// is the inverse transpose times the determinant and exists for a flattened axis too.
+/// Blended joints can nearly cancel out, so the products need `f64`.
+fn skinned_normal(joint: Mat3, normal: Vec3) -> Vec3 {
+    let (joint, normal) = (joint.as_dmat3(), normal.as_dvec3());
+    let (x, y, z) = (joint.x_axis, joint.y_axis, joint.z_axis);
+    let cofactors = DMat3::from_cols(y.cross(z), z.cross(x), x.cross(y));
+    let sign = if joint.determinant() < 0.0 { -1.0 } else { 1.0 };
+    (cofactors * normal * sign)
+        .try_normalize()
+        .unwrap_or_else(|| (joint * normal).normalize_or(DVec3::Y))
+        .as_vec3()
 }
 
 /// Pixel bounds, half open: `x0..x1` and `y0..y1`.

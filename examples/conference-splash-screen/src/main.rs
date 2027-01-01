@@ -1,11 +1,9 @@
 //! One talk's splash screen through `fframes::cli`. `render_all` renders every talk.
-use conference_splash_screen::ConferenceMedia;
+use conference_splash_screen::{ConferenceMedia, talks};
 use fframes::cli::{self, clap};
 use fframes::{CombinedMediaProvider, MediaProvider, StaticMediaProvider};
 use fframes_skia_renderer::cli::SkiaRenderers;
 use std::process::ExitCode;
-
-mod talks;
 
 #[derive(Debug, clap::Args)]
 struct Args {

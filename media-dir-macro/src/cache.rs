@@ -141,11 +141,6 @@ impl MediaCache {
             .find_map(|(name, size)| Some((name[prefix.len()..].strip_suffix(suffix)?, *size)))
     }
 
-    /// Whether an earlier invocation left this file.
-    pub fn has(&self, name: &str) -> bool {
-        self.existing.contains_key(name)
-    }
-
     /// Writes a file of the entry. Another compiler process may write the same file at the
     /// same time, so the content goes to a temporary file that is renamed into place.
     ///

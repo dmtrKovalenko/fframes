@@ -1,5 +1,6 @@
 use crate::audio_map::AudioMap;
-use crate::error::Result;
+use crate::diagnostics::MediaKind;
+use crate::error::{FFramesError, Result};
 use crate::markers::{Markers, resolve_markers};
 use crate::{
     AudioTimelineUnit, Color, Duration, FFramesContext, Frame, ResolvedAudioMap, SceneInfo, Svgr,
@@ -17,7 +18,7 @@ pub trait Video: Sync + Sized {
     ///
     /// Make sure if you want to render a transparent video use `Color::TRANSPARENT` here
     /// **and** set the proper encoder and `pixel_format` that supports transparency
-    /// (e.g. encoder libx265 with yuva420p pixel format) when rendering the video.
+    /// (e.g. encoder `prores_ks` with yuva444p10le pixel format) when rendering the video.
     const BACKGROUND_COLOR: Color = Color::BLACK;
 
     /// Defines either dynamic or inferred duration of the video
@@ -122,21 +123,40 @@ impl<'a> ResolvedScenesTimeline<'a> {
     fn from_scenes(
         time_base: &TimeBase,
         scenes: &[SceneWithAudio<'a>],
-        resolve_audio_duration: &impl Fn(&str) -> super::error::Result<f64>,
+        media_duration: &impl Fn(MediaKind, &str) -> Result<f64>,
     ) -> Result<Self> {
         let scenes_count = scenes.len();
-        let mut final_duration = 0;
+        let mut final_duration = 0_usize;
         let mut resolved_scenes = Vec::new();
+        // The current run of scenes with `use_cumulative_seconds`.
+        let mut run_seconds = 0.;
+        let mut run_frames = 0;
 
         for (index, SceneWithAudio { scene, audio_map }) in scenes.iter().enumerate() {
-            let duration = scene.duration().to_frames_async(
-                time_base.fps,
-                audio_map,
-                &resolve_audio_duration,
-            )?;
+            let duration = match scene.duration() {
+                Duration::Seconds(seconds)
+                    if scene.use_cumulative_seconds() && seconds.is_finite() && seconds >= 0. =>
+                {
+                    run_seconds += f64::from(seconds);
+                    let start = run_frames;
+                    run_frames = time_base.seconds_to_frames(run_seconds);
+                    run_frames - start
+                }
+                duration => {
+                    run_seconds = 0.;
+                    run_frames = 0;
+                    duration.to_frames_async(time_base.fps, audio_map, media_duration)?
+                }
+            };
 
             let (overlap_prev, overlap_next) = scene.overlap().to_frames(time_base.fps);
-            let start_frame = final_duration - overlap_prev;
+            let start_frame = final_duration.checked_sub(overlap_prev).ok_or_else(|| {
+                FFramesError::UserError(format!(
+                    "Scene #{index} ({}) would start before frame 0. Its previous overlap is \
+                     {overlap_prev} frames, but only {final_duration} frames precede it.",
+                    crate::short_scene_name(scene.name())
+                ))
+            })?;
             let end_frame = final_duration + duration + overlap_next;
             resolved_scenes.push((
                 start_frame..end_frame,
@@ -182,56 +202,108 @@ pub fn resolve_timeline<
     markers: &Markers<'_>,
     resolve_audio_duration: TFun,
 ) -> Result<ResolvedRenderingTimeline<'a, TAudioUnit>> {
-    let (duration, resolved_scenes) = match (scenes.0.as_deref(), duration) {
-        (Some(scenes), Duration::Auto) => {
-            let timeline =
-                ResolvedScenesTimeline::from_scenes(time_base, scenes, &resolve_audio_duration)?;
-
-            (timeline.total_scenes_duration, Some(timeline))
-        }
-        // if both duration and scenes provided we use duration
-        (Some(scenes), duration) => {
-            let timeline =
-                ResolvedScenesTimeline::from_scenes(time_base, scenes, &resolve_audio_duration)?;
-            let total_duration = duration.to_frames_async(
-                time_base.fps,
-                top_level_audio_map,
-                &resolve_audio_duration,
-            )?;
-
-            (total_duration, Some(timeline))
-        }
-        (None, duration) => {
-            let total_duration = duration.to_frames_async(
-                time_base.fps,
-                top_level_audio_map,
-                &resolve_audio_duration,
-            )?;
-
-            (total_duration, None)
-        }
-    };
-
-    let mut resolved_audio_map = top_level_audio_map.resolve_with_scenes::<TAudioUnit>(
-        resolved_scenes.as_ref(),
+    resolve_timeline_with_tracks(
+        duration,
+        scenes,
         time_base,
+        top_level_audio_map,
+        markers,
+        |_, file| resolve_audio_duration(file),
         &resolve_audio_duration,
+    )
+}
+
+/// Resolve each duration from the requested stream. The editor can tolerate
+/// unavailable tracks only after the project and scene lengths are known.
+#[doc(hidden)]
+pub fn resolve_media_timeline<'a, 'm, TAudioUnit: AudioTimelineUnit + std::fmt::Debug + Copy>(
+    duration: &Duration,
+    scenes: &ScenesWithAudio<'a>,
+    time_base: &TimeBase,
+    top_level_audio_map: &AudioMap,
+    markers: &Markers<'_>,
+    media: Option<&'m dyn crate::MediaProvider<'m>>,
+    missing_track: impl Fn(&str) -> Result<f64>,
+) -> Result<ResolvedRenderingTimeline<'a, TAudioUnit>> {
+    let audio_duration = |file: &str| match media?.resolve_audio(file)? {
+        crate::AudioData::Preloaded(data) if data.sample_rate > 0 => {
+            Some(data.samples.len() as f64 / f64::from(data.sample_rate))
+        }
+        _ => None,
+    };
+    resolve_timeline_with_tracks(
+        duration,
+        scenes,
+        time_base,
+        top_level_audio_map,
+        markers,
+        |kind, file| {
+            if kind == MediaKind::Video {
+                let missing = || FFramesError::UserError(format!("Missing video: {file}"));
+                let provider = media.ok_or_else(missing)?;
+                let video = provider.resolve_video(file).ok_or_else(missing)?;
+                #[cfg(target_arch = "wasm32")]
+                if let Some(source) = provider.editor_video_source(&video.path) {
+                    return Ok(source.duration);
+                }
+                if let Some(metadata) = video.metadata {
+                    return Ok(f64::from(metadata.duration));
+                }
+                // MediaDirectory defers opening movies until a timeline or frame needs them.
+                #[cfg(not(target_arch = "wasm32"))]
+                return Ok(crate::media::FFmpegDecoder::probe_duration(&video.path)?);
+                #[cfg(target_arch = "wasm32")]
+                return Err(missing());
+            }
+            audio_duration(file).ok_or_else(|| FFramesError::RequiredAudioNotFound(file.to_owned()))
+        },
+        |file| audio_duration(file).map_or_else(|| missing_track(file), Ok),
+    )
+}
+
+fn resolve_timeline_with_tracks<'a, TAudioUnit: AudioTimelineUnit + std::fmt::Debug + Copy>(
+    duration: &Duration,
+    scenes: &ScenesWithAudio<'a>,
+    time_base: &TimeBase,
+    top_level_audio_map: &AudioMap,
+    markers: &Markers<'_>,
+    media_duration: impl Fn(MediaKind, &str) -> Result<f64>,
+    track_duration: impl Fn(&str) -> Result<f64>,
+) -> Result<ResolvedRenderingTimeline<'a, TAudioUnit>> {
+    let resolved_scenes = scenes
+        .0
+        .as_deref()
+        .map(|scenes| ResolvedScenesTimeline::from_scenes(time_base, scenes, &media_duration))
+        .transpose()?;
+    let scene_frames = resolved_scenes
+        .as_ref()
+        .filter(|scenes| !scenes.timeline.is_empty())
+        .map(|scenes| scenes.total_scenes_duration);
+    let duration = duration.to_frames_with_scenes(
+        time_base.fps,
+        top_level_audio_map,
+        &media_duration,
+        scene_frames,
     )?;
 
-    if let Some(resolved_audio_map) = resolved_audio_map.as_mut() {
-        resolved_audio_map.round_max_duration(TAudioUnit::from_frames(duration, time_base));
-    }
+    let audio_map = top_level_audio_map.resolve_until::<TAudioUnit>(
+        resolved_scenes.as_ref(),
+        time_base,
+        TAudioUnit::from_frames(duration, time_base).as_usize(),
+        track_duration,
+    )?;
 
     let markers = resolve_markers(
         markers,
         time_base.fps,
         top_level_audio_map,
-        &resolve_audio_duration,
+        &media_duration,
+        scene_frames,
         duration,
     )?;
 
     Ok(ResolvedRenderingTimeline {
-        audio_map: resolved_audio_map,
+        audio_map,
         scenes: resolved_scenes,
         duration_in_frames: duration,
         markers,

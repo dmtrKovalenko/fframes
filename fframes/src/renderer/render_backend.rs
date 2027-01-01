@@ -9,6 +9,13 @@ use usvgr::fontdb;
 
 #[allow(clippy::too_many_arguments)]
 pub trait FFramesRenderBackend {
+    /// The backend selected by an explicit `--renderer cpu`. The built-in
+    /// renderer keeps its configured worker count and cache capacities.
+    #[cfg(feature = "cli")]
+    fn cpu_backend(&self) -> super::cpu::CpuRenderingBackend {
+        super::cpu::CpuRenderingBackend::default()
+    }
+
     /// Whether this backend draws [`usvgr::Node::FastShape`] natively. When `true`, frames are
     /// converted with [`usvgr::Options::fast_shapes`]: `circle`, `ellipse` and rounded `rect`
     /// stay shapes instead of becoming generic paths.

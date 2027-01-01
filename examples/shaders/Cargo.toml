@@ -1,14 +1,12 @@
 [package]
 name = "shaders-example"
-version = "1.4.4"
+version = "1.5.0"
 edition = "2024"
 
 [dependencies]
-fframes.workspace = true
+fframes = { workspace = true, features = ["params"] }
 clap = { version = "4.3.4", features = ["derive"] }
 
-# Shaders are executed by the Skia backend; the editor bridge (wasm) only
-# needs `fframes` and shows a placeholder in their place.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 image = "0.25.5"
 

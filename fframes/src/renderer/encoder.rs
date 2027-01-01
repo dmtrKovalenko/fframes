@@ -9,7 +9,7 @@ pub use super::{
     encoder_frame::EncoderFrame, pix_fmt::YuvMatrix, renderer_error::RenderEncodingResult,
 };
 use crate::ffmpeg_sys_fframes::*;
-use crate::{RenderOptions, ffmpeg_action};
+use crate::{FrameRate, RenderOptions, ffmpeg_action};
 use std::ops::Range;
 use std::path::Path;
 use std::{
@@ -26,15 +26,16 @@ pub const fn FFMPEG_AVERROR(e: std::os::raw::c_int) -> std::os::raw::c_int {
     -e
 }
 
-/// Writes the container header.  With `faststart`, mp4/mov/3gp files get the
+/// Writes the container header. With `faststart`, MP4, M4V, MOV and 3GP files get the
 /// `moov` atom moved to the front (`movflags +faststart`, a second pass over
 /// the file when the trailer is written) so browsers and NLEs can start
 /// playback before the whole file is downloaded.
 pub(crate) unsafe fn write_header(
-    oc: *mut AVFormatContext,
+    encoder: &mut Encoder,
     faststart: bool,
 ) -> Result<(), renderer_error::RenderEncodingError> {
     unsafe {
+        let oc = encoder.oc;
         let format_name_ptr = (*(*oc).oformat).name;
         let format_name = if format_name_ptr.is_null() {
             std::borrow::Cow::Borrowed("")
@@ -43,14 +44,24 @@ pub(crate) unsafe fn write_header(
         };
 
         let mut opts: *mut AVDictionary = std::ptr::null_mut();
+        // "ipod" is the muxer of .m4v files.
         if faststart
-            && ["mp4", "mov", "3gp"]
+            && ["mp4", "mov", "3gp", "ipod"]
                 .iter()
                 .any(|container| format_name.contains(container))
         {
             let key = CString::new("movflags").unwrap();
             let value = CString::new("+faststart").unwrap();
             av_dict_set(&raw mut opts, key.as_ptr(), value.as_ptr(), 0);
+        }
+
+        if needs_mpeg4_colr(&format_name, &*(*encoder.video_stream.st).codecpar) {
+            let key = c"movflags".as_ptr();
+            // libav calls the flag experimental, and an unknown one fails the header.
+            let flag = av_opt_find((*oc).priv_data, c"write_colr".as_ptr(), key, 0, 0);
+            if !flag.is_null() {
+                av_dict_set(&raw mut opts, key, c"+write_colr".as_ptr(), AV_DICT_APPEND);
+            }
         }
 
         crate::media::libav_log::clear_last_error();
@@ -61,8 +72,18 @@ pub(crate) unsafe fn write_header(
             return Err(ffmpeg_error_with_cause(status));
         }
 
+        encoder.header_written = true;
         Ok(())
     }
+}
+
+/// MPEG-4 Visual has no matrix in its bitstream, and libav leaves out the `colr` atom unless
+/// primaries and transfer are set too. Segments need it as well: the final file takes its
+/// parameters from the first one.
+fn needs_mpeg4_colr(format: &str, par: &AVCodecParameters) -> bool {
+    matches!(format, "mp4" | "mov")
+        && par.codec_id == AVCodecID::AV_CODEC_ID_MPEG4
+        && par.color_space == AVColorSpace::AVCOL_SPC_SMPTE170M
 }
 
 /// The error of a failed libav call: what the code means and the last error line libav
@@ -117,16 +138,15 @@ unsafe fn tag_frame_colors(enc: *const AVCodecContext, frame: *mut AVFrame) {
 
 #[derive(Debug, Clone)]
 pub struct EncoderOptions<'a> {
-    /// Force the codec to be used for encoding audio/video stream. If not provided the codec will
-    /// be inferred from the output file extensions + preferred encoder (if specified).
+    /// The codec of the stream, the default one of the container if not set. An available
+    /// `preferred_encoder` takes precedence, whatever codec it encodes.
     pub codec: Option<AVCodecID>,
     /// If several encoders available for the specified codec and/or container format here you can
     /// specify the ffmpeg-compatible name of the encoder that should be used. If nothing provided
     /// fallback toe the first available encoder for the specified output format.
     pub preferred_encoder: Option<&'a str>,
-    /// Pixel format used to store encoded frame. By default equals to `AVPixelFormat::AV_PIX_FMT_YUV420P`
-    /// If not supported by the encoder the first supported pixel format will be used (which may
-    /// lead to quality of alpha channel loss)
+    /// Pixel format used to store encoded frames. A format the encoder does not take is an error.
+    /// An explicit `profile` in [`Self::codec_params`] has to support it.
     ///
     /// Ignored for audio streams.
     /// @default `AV_PIX_FMT_YUV420P`
@@ -182,6 +202,13 @@ pub struct EncoderOptions<'a> {
     ///
     /// Intermediate segments encode in parallel and default to one codec thread each.
     /// Override this with `("threads", "N")`, or `("threads", "0")` for automatic sizing.
+    /// libvpx-vp9 segments share the threads of the machine when there are fewer segments
+    /// than threads. The encoded video is the same with any number of threads.
+    /// On the CPU backend, eight or more concurrent libx265 encoders also default
+    /// to four row workers per encoder. An explicit `threads` or `x265-params`
+    /// setting for the pool takes precedence.
+    ///
+    /// `prores_ks` ignores [`EncoderOptions::bitrate`], set `("bits_per_mb", "1024")` instead.
     ///
     /// You can pass this set of options like:
     /// ```rust
@@ -200,12 +227,17 @@ pub struct EncoderOptions<'a> {
     /// ### So it is very important to validate the function parameters before usage
     /// ### because segfaults **won't be caught** by fframes.
     pub codec_params: Option<&'a [(&'a str, &'a str)]>,
-    /// Tag used to identify video stream in the output file.
-    /// to create a tag use the `MKTAG!` macro:
+    /// Tag used to identify the stream in the output file. It does not select an encoder.
+    /// To create a tag use the `MKTAG!` macro, e.g. for HEVC that Apple players take:
     ///
     /// ```rust
-    /// use fframes_renderer::MKTAG;
-    /// let video_tag = MKTAG!('h', 'v', 'c', '1');
+    /// use fframes::{EncoderOptions, MKTAG, ffmpeg_sys_fframes::AVCodecID};
+    ///
+    /// let video_encoder_options = EncoderOptions {
+    ///     codec: Some(AVCodecID::AV_CODEC_ID_HEVC),
+    ///     tag: Some(MKTAG!('h', 'v', 'c', '1')),
+    ///     ..Default::default()
+    /// };
     /// ```
     pub tag: Option<isize>,
 }
@@ -284,6 +316,7 @@ pub struct Encoder {
     pub video_stream: stream::Stream,
     pub audio_stream: Option<stream::Stream>,
     pub(crate) oc: *mut AVFormatContext,
+    pub(crate) header_written: bool,
 }
 
 impl Drop for Encoder {
@@ -294,7 +327,11 @@ impl Drop for Encoder {
                 // `flush_stream` already wrote every packet of a finished stream, and for an
                 // unfinished one (a render that failed) libx264 would encode its whole
                 // lookahead only to throw it away.
-                av_write_trailer(self.oc);
+                // An encoder can fail after the device session opened. Release
+                // it on every exit, but never write a trailer without a header.
+                if self.header_written {
+                    av_write_trailer(self.oc);
+                }
                 self.video_stream.free();
 
                 if let Some(mut audio_stream) = self.audio_stream.take() {
@@ -349,6 +386,53 @@ impl Encoder {
         }
     }
 
+    /// Like [`Self::new`] at an exact frame rate, for callers that supply the frames. The PTS
+    /// of a frame is its index. MP4 and MOV store 1001/30000 s exactly, `WebM` rounds to
+    /// milliseconds. [`crate::render`] and the audio timeline keep their integer rate, use
+    /// [`FrameRate::sample_at`] to cut the audio.
+    ///
+    /// ```no_run
+    /// use fframes::{Encoder, EncoderFrame, EncoderOutput, FFramesLoggerVariant,
+    ///               FrameRate, RenderOptions, make_logger};
+    ///
+    /// let rate = FrameRate::new(24_000, 1_001).unwrap();
+    /// let logger = make_logger(FFramesLoggerVariant::Silent);
+    /// unsafe {
+    ///     let encoder = Encoder::new_with_frame_rate(
+    ///         EncoderOutput::Final { with_audio: false }, 64, 64, rate,
+    ///         "out.mp4".as_ref(), &RenderOptions::default(), &logger,
+    ///     ).unwrap();
+    ///     let mut frame = EncoderFrame::new(&encoder.video_stream).unwrap();
+    ///     for i in 0..24 {
+    ///         frame.fill_from_rgba_pixmap(&[128; 64 * 64 * 4]);
+    ///         frame.set_pts(i);
+    ///         encoder.send_frame(&encoder.video_stream, &frame).unwrap();
+    ///     }
+    ///     encoder.flush_stream(&encoder.video_stream).unwrap();
+    /// }
+    /// ```
+    pub unsafe fn new_with_frame_rate(
+        output: EncoderOutput,
+        width: i32,
+        height: i32,
+        frame_rate: FrameRate,
+        filename: &Path,
+        render_options: &RenderOptions,
+        logger: &Arc<dyn FFramesLogger>,
+    ) -> RenderEncodingResult<Self> {
+        unsafe {
+            Self::open(
+                output,
+                (width, height, stream::EncoderRate::Explicit(frame_rate)),
+                filename,
+                render_options,
+                &EncoderInput::for_options(&render_options.video_encoder_options),
+                1,
+                logger,
+            )
+        }
+    }
+
     /// Like [`Self::new`] with the video encoder opened for the frames a rendering backend
     /// negotiated (`FFramesRenderBackend::negotiate_encoder_input`).
     #[allow(clippy::too_many_arguments)]
@@ -362,13 +446,35 @@ impl Encoder {
         input: &EncoderInput,
         logger: &Arc<dyn FFramesLogger>,
     ) -> RenderEncodingResult<Self> {
+        unsafe {
+            Self::open(
+                output,
+                (width, height, stream::EncoderRate::Integer(fps)),
+                filename,
+                render_options,
+                input,
+                1,
+                logger,
+            )
+        }
+    }
+
+    /// Like [`Self::new_with_input`], an intermediate chunk is encoded with `segment_threads`.
+    pub(super) unsafe fn open(
+        output: EncoderOutput,
+        (width, height, fps): (i32, i32, stream::EncoderRate),
+        filename: &Path,
+        render_options: &RenderOptions,
+        input: &EncoderInput,
+        segment_threads: i32,
+        logger: &Arc<dyn FFramesLogger>,
+    ) -> RenderEncodingResult<Self> {
         crate::media::libav_log::install();
         crate::log::raise_libav_level(crate::media::libav_log::level_filter(
             logger.get_libav_log_level(),
         ));
         unsafe {
-            let c_filename = CString::new(filename.to_string_lossy().as_ref())
-                .map_err(RenderEncodingError::CStringError)?;
+            let c_filename = super::ffmpeg_helper::c_path(filename)?;
             let mut oc: *mut AVFormatContext = std::ptr::null_mut();
 
             ffmpeg_action!(
@@ -390,28 +496,35 @@ impl Encoder {
                 input,
                 // Segments already encode in parallel. Letting each encoder auto-size
                 // its own thread pool multiplies both threads and buffered frames.
-                i32::from(matches!(output, EncoderOutput::IntermediateChunk)),
-            )?;
+                match output {
+                    EncoderOutput::IntermediateChunk => segment_threads,
+                    EncoderOutput::Final { .. } => 0,
+                },
+            )
+            .inspect_err(|_| avformat_free_context(oc))?;
             if logger.should_dump_format_info() || av_log_get_level() >= AV_LOG_INFO {
                 av_dump_format(oc, 0, c_filename.as_ptr(), 1);
             }
 
+            let mut encoder = Encoder {
+                video_stream,
+                audio_stream: None,
+                oc,
+                header_written: false,
+            };
+            // `avio_open` truncates the file: open both encoders first.
+            if matches!(output, EncoderOutput::Final { with_audio: true }) {
+                encoder.audio_stream = Some(Stream::make_audio(
+                    oc,
+                    &render_options.audio_encoder_options,
+                )?);
+            }
             ffmpeg_action!(
-                avio_open(&raw mut (*oc).pb, c_filename.as_ptr(), 2),
+                avio_open(&raw mut (*oc).pb, c_filename.as_ptr(), AVIO_FLAG_WRITE),
                 RenderEncodingError::CantOpenFile(filename.to_owned())
             );
-
-            let audio_stream = matches!(output, EncoderOutput::Final { with_audio: true })
-                .then(|| Stream::make_audio(oc, &render_options.audio_encoder_options))
-                .transpose()?;
-
-            write_header(oc, matches!(output, EncoderOutput::Final { .. }))?;
-
-            Ok(Encoder {
-                video_stream,
-                audio_stream,
-                oc,
-            })
+            write_header(&mut encoder, matches!(output, EncoderOutput::Final { .. }))?;
+            Ok(encoder)
         }
     }
 
@@ -435,7 +548,7 @@ impl Encoder {
         }
     }
 
-    pub unsafe fn send_customizable_frame_packet<F: Fn(*mut AVPacket) -> i32>(
+    pub unsafe fn send_customizable_frame_packet<F: FnMut(*mut AVPacket) -> i32>(
         &self,
         stream: &stream::Stream,
         EncoderFrame {
@@ -448,11 +561,11 @@ impl Encoder {
         unsafe { Self::send_raw_frame(stream, *frame, *packet, customize_frame) }
     }
 
-    unsafe fn send_raw_frame<F: Fn(*mut AVPacket) -> i32>(
+    unsafe fn send_raw_frame<F: FnMut(*mut AVPacket) -> i32>(
         stream: &stream::Stream,
         frame: *mut AVFrame,
         packet: *mut AVPacket,
-        customize_frame: F,
+        mut customize_frame: F,
     ) -> RenderEncodingResult<()> {
         unsafe {
             if matches!(stream.variant, stream::StreamVariant::Video) {
@@ -499,24 +612,28 @@ impl Encoder {
         }
     }
 
+    /// Writes a packet whose timestamps are still in the encoder's time base.
+    pub(super) unsafe fn write_packet(&self, stream: &Stream, packet: *mut AVPacket) -> i32 {
+        unsafe {
+            // Some video encoders omit the duration. Even the last frame
+            // needs one tick or an MP4 edit list can discard that picture.
+            if matches!(stream.variant, stream::StreamVariant::Video) && (*packet).duration == 0 {
+                (*packet).duration = 1;
+            }
+            av_packet_rescale_ts(packet, (*stream.enc).time_base, (*stream.st).time_base);
+            (*packet).stream_index = (*stream.st).index;
+            av_interleaved_write_frame(self.oc, packet)
+        }
+    }
+
     pub unsafe fn send_frame(
         &self,
         stream: &stream::Stream,
         frame: &EncoderFrame,
     ) -> RenderEncodingResult<()> {
         unsafe {
-            let oc = self.oc;
-
             self.send_customizable_frame_packet(stream, frame, |packet| {
-                // Encoders may omit duration; video frames use a 1/fps time base.
-                if matches!(stream.variant, stream::StreamVariant::Video) && (*packet).duration == 0
-                {
-                    (*packet).duration = 1;
-                }
-                av_packet_rescale_ts(packet, (*stream.enc).time_base, (*stream.st).time_base);
-
-                (*packet).stream_index = (*stream.st).index;
-                av_interleaved_write_frame(oc, packet)
+                self.write_packet(stream, packet)
             })
         }
     }
@@ -531,20 +648,10 @@ impl Encoder {
     ) -> RenderEncodingResult<()> {
         unsafe {
             let stream = &self.video_stream;
-            let oc = self.oc;
             (*frame.as_ptr()).pts = pts;
 
             Self::send_raw_frame(stream, frame.as_ptr(), packet, |packet| {
-                // VideoToolbox can return packets without a duration. Our video time
-                // base is one frame, including the final packet: otherwise MP4 can
-                // end its edit list at that frame's PTS and discard the last picture.
-                if (*packet).duration == 0 {
-                    (*packet).duration = 1;
-                }
-                av_packet_rescale_ts(packet, (*stream.enc).time_base, (*stream.st).time_base);
-
-                (*packet).stream_index = (*stream.st).index;
-                av_interleaved_write_frame(oc, packet)
+                self.write_packet(stream, packet)
             })
         }
     }
@@ -578,13 +685,7 @@ impl Encoder {
                     });
                 }
 
-                if matches!(stream.variant, stream::StreamVariant::Video) && (*packet).duration == 0
-                {
-                    (*packet).duration = 1;
-                }
-                av_packet_rescale_ts(packet, (*stream.enc).time_base, (*stream.st).time_base);
-                (*packet).stream_index = (*stream.st).index;
-                let status = av_interleaved_write_frame(self.oc, packet);
+                let status = self.write_packet(stream, packet);
                 if status < 0 {
                     break Err(renderer_error::RenderEncodingError::CantWriteFrame(
                         av_error_to_string(status),
@@ -615,6 +716,36 @@ unsafe impl Sync for Encoder {}
 mod tests {
     use super::*;
     use crate::{FFramesLoggerVariant, renderer::fframes_logger::make_logger};
+
+    #[test]
+    fn an_audio_encoder_that_does_not_open_preserves_the_existing_output() {
+        let path = std::env::temp_dir().join(format!("fframes-audio-{}.mkv", uuid::Uuid::new_v4()));
+        std::fs::write(&path, b"existing output").unwrap();
+        let options = RenderOptions {
+            audio_encoder_options: EncoderOptions {
+                codec: Some(AVCodecID::AV_CODEC_ID_NONE),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let encoder = unsafe {
+            Encoder::new(
+                EncoderOutput::Final { with_audio: true },
+                64,
+                64,
+                30,
+                &path,
+                &options,
+                &make_logger(FFramesLoggerVariant::Silent),
+            )
+        };
+        assert!(matches!(
+            encoder,
+            Err(RenderEncodingError::CannotLocateCodec)
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), b"existing output");
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn mp4_preserves_final_frame_duration() {
@@ -687,6 +818,33 @@ mod tests {
             assert_eq!(frames, 4);
         }
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn m4v_index_is_ahead_of_the_media() {
+        let path = std::env::temp_dir().join(format!("fframes-{}.m4v", uuid::Uuid::new_v4()));
+        let options = RenderOptions::default();
+        unsafe {
+            let encoder = Encoder::new(
+                EncoderOutput::Final { with_audio: false },
+                64,
+                48,
+                30,
+                &path,
+                &options,
+                &make_logger(FFramesLoggerVariant::Silent),
+            )
+            .unwrap();
+            let mut frame = EncoderFrame::new(&encoder.video_stream).unwrap();
+            frame.fill_from_rgba_pixmap(&[128; 64 * 48 * 4]);
+            frame.set_pts(0);
+            encoder.send_frame(&encoder.video_stream, &frame).unwrap();
+            encoder.flush_stream(&encoder.video_stream).unwrap();
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let atom = |name| bytes.windows(4).position(|window| window == name).unwrap();
+        assert!(atom(b"moov") < atom(b"mdat"));
     }
 
     #[test]

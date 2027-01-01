@@ -229,6 +229,26 @@ fn camera_at_its_target_renders() {
     assert!(corner[2] > corner[0], "{corner:?}");
 }
 
+#[test]
+fn camera_right_follows_roll() {
+    let camera = Camera::orthographic(4.0).roll(std::f32::consts::FRAC_PI_2);
+    let mut scene = Scene::new();
+    // A quarter turn puts world +X at the top. Camera right stays on the right.
+    scene.add(
+        Node::mesh(Geometry::plane(0.5, 0.5), Material::unlit(0xff0000)).with_position(Vec3::X),
+    );
+    scene.add(
+        Node::mesh(Geometry::plane(0.5, 0.5), Material::unlit(0x0000ff))
+            .with_position(camera.right()),
+    );
+    let pixels = Renderer::new(96, 64).cpu().render_pixels(&scene, &camera);
+    let (top, right) = (pixels.get(48, 16), pixels.get(64, 32));
+    assert!(
+        top[0] > 200 && top[2] < 50 && right[2] > 200 && right[0] < 50,
+        "top {top:?}, right {right:?}"
+    );
+}
+
 /// An orthographic camera leaves out a particle behind it and blends transparent surfaces
 /// from back to front, like a perspective camera. Both renderers.
 #[test]
@@ -269,5 +289,50 @@ fn orthographic_cameras_cull_and_order_like_perspective_ones() {
             "gpu: {}, red in front of blue: {r} {g} {b}",
             renderer.uses_gpu()
         );
+    }
+}
+
+#[test]
+fn motion_blur_averages_every_moment() {
+    let renderer = Renderer::new(8, 8).cpu().tone_mapping(ToneMapping::Linear);
+    let scene =
+        |light: f32| Scene::new().background(Background::Color(Rgb::linear(light, 0.5, 0.0)));
+    for samples in [1, 4, 5, 9] {
+        let mut lights = Vec::new();
+        let blurred = renderer.render_motion_blur_pixels(samples, |offset| {
+            // uneven steps, so a missing or repeated moment changes the mean
+            let light = (offset + 0.5) * (offset + 0.5);
+            lights.push(light);
+            (scene(light), Camera::default())
+        });
+        assert_eq!(lights.len(), samples);
+        let mean = lights.iter().sum::<f32>() / samples as f32;
+        let expected = renderer.render_pixels(&scene(mean), &Camera::default());
+        for (a, b) in blurred.rgba.iter().zip(&expected.rgba) {
+            assert!(a.abs_diff(*b) <= 1, "{samples} samples: {a} is not {b}");
+        }
+    }
+}
+
+#[test]
+fn empty_tiles_show_the_background() {
+    for background in [
+        Background::Transparent,
+        Background::Color(Rgb::hex(0x336699)),
+        Background::Environment { blur: 0.3 },
+    ] {
+        let mut scene = Scene::new()
+            .environment(Environment::studio())
+            .background(background);
+        let camera = Camera::perspective(40.0).at(0.0, 0.0, 5.0);
+        let renderer = Renderer::new(100, 70).cpu();
+        let empty = renderer.render_linear(&scene, &camera);
+        // An invisible plane over the whole frame takes the path of the tiles with triangles.
+        scene.add(Node::mesh(
+            Geometry::plane(50.0, 50.0),
+            Material::unlit(0xffffff).opacity(0.0),
+        ));
+        let covered = renderer.render_linear(&scene, &camera);
+        assert_eq!(empty.pixels(), covered.pixels());
     }
 }

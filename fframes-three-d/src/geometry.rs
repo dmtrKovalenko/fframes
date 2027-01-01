@@ -3,8 +3,8 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use glam::{IVec2, IVec3, Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 
-use crate::Rgb;
 use crate::math::Aabb;
+use crate::{Rgb, Texture};
 
 /// Joint indices and weights of the skinned vertices, one entry per vertex. See
 /// [`Geometry::skin`].
@@ -220,6 +220,76 @@ impl Geometry {
             *n = n.normalize_or(Vec3::Y);
         }
         self.normals = normals;
+    }
+
+    /// Moves each vertex using its rest position, normal and UV. Rebuilds
+    /// the smooth normals and bounds without changing vertex order, indices
+    /// or UVs. Split vertices along sharp folds before deforming.
+    ///
+    /// ```rust
+    /// use fframes::three_d::*;
+    ///
+    /// let sheet = Geometry::floor_segments(1., 1., 64, 64);
+    /// let bend = sheet.deform(|p, _, _| vec3(p.x, 0.3*p.x*p.x, p.z));
+    /// ```
+    pub fn deform(mut self, mut position: impl FnMut(Vec3, Vec3, Vec2) -> Vec3) -> Self {
+        if self.normals.len() != self.positions.len() {
+            self.compute_vertex_normals();
+        }
+        for (i, point) in self.positions.iter_mut().enumerate() {
+            let uv = self.uvs.get(i).copied().unwrap_or(Vec2::ZERO);
+            *point = position(*point, self.normals[i], uv);
+        }
+        self.compute_vertex_normals();
+        self.update_bounds();
+        self
+    }
+
+    /// Displaces vertices along their normals by `red * scale + bias` meters.
+    /// Use a linear height texture. Displacement affects silhouettes, shadow
+    /// rays and reflection. Subdivide the mesh first for finer relief.
+    pub fn displacement_map(self, map: &Texture, scale: f32, bias: f32) -> Self {
+        self.deform(|p, n, uv| p + n * (map.sample(uv).x * scale + bias))
+    }
+
+    /// A regular grid in the unit square, like three.js `ParametricGeometry`.
+    /// The front faces in the direction of the U derivative crossed with the V
+    /// derivative. UVs and triangle order are stable as the function animates.
+    pub fn parametric(columns: u32, rows: u32, mut position: impl FnMut(f32, f32) -> Vec3) -> Self {
+        let (cols, rows) = (columns.max(1), rows.max(1));
+        let mut b = Builder::default();
+        for j in 0..=rows {
+            for i in 0..=cols {
+                let (u, v) = (i as f32 / cols as f32, j as f32 / rows as f32);
+                b.vertex(position(u, v), Vec3::ZERO, Vec2::new(u, v));
+            }
+        }
+        b.grid(0, cols + 1, rows + 1);
+        b.normals.clear();
+        b.build()
+    }
+
+    /// A height field with the same orientation and UV convention as
+    /// [`Geometry::floor`]. The callback takes world X and Z in meters
+    /// before the node transform and returns height in meters.
+    ///
+    /// ```rust
+    /// use fframes::three_d::*;
+    ///
+    /// let surface = Geometry::height_field(2., 2., 128, 128, |x,z| {
+    ///     let r = x.hypot(z);
+    ///     0.005 * (r*60.).cos() * (-3.*r).exp()
+    /// });
+    /// ```
+    pub fn height_field(
+        width: f32,
+        depth: f32,
+        columns: u32,
+        rows: u32,
+        mut height: impl FnMut(f32, f32) -> f32,
+    ) -> Self {
+        Self::floor_segments(width, depth, columns, rows)
+            .deform(|p, _, _| Vec3::new(p.x, height(p.x, p.z), p.z))
     }
 
     /// A box, like three.js `BoxGeometry(width, height, depth)`.
@@ -951,16 +1021,25 @@ impl Geometry {
         for p in &mut self.positions {
             *p = m.transform_point3(*p);
         }
-        for n in &mut self.normals {
-            *n = (normal_matrix * *n).normalize_or_zero();
+        for (i, n) in self.normals.iter_mut().enumerate() {
+            let transformed = normal_matrix * *n;
+            let length = transformed.length();
+            *n = transformed.normalize_or_zero();
+            // A morph adds its offsets to the base normal, so both need the same scale.
+            for target in &mut self.morph_targets {
+                if let Some(d) = target.normals.get_mut(i) {
+                    *d = if length.is_normal() {
+                        normal_matrix * *d / length
+                    } else {
+                        Vec3::ZERO
+                    };
+                }
+            }
         }
-        // the targets hold offsets: no translation, and normal offsets stay unnormalized
+        // the targets hold offsets: no translation
         for target in &mut self.morph_targets {
             for d in &mut target.positions {
                 *d = linear * *d;
-            }
-            for d in &mut target.normals {
-                *d = normal_matrix * *d;
             }
         }
         if m.determinant() < 0.0 {
@@ -1488,9 +1567,14 @@ fn fill_nonzero(contours: &[Vec<Vec2>]) -> Vec<[Vec2; 3]> {
         .filter(|(a, b)| (a.y - b.y).abs() > 1e-9)
         .collect();
     let mut ys: Vec<f32> = edges.iter().flat_map(|(a, b)| [a.y, b.y]).collect();
-    for i in 0..edges.len() {
-        for j in i + 1..edges.len() {
-            if let Some(y) = crossing_y(edges[i], edges[j]) {
+    // The edges from bottom to top. An edge meets only the edges that start below its top.
+    let bottom = |i: usize| edges[i].0.y.min(edges[i].1.y);
+    let top = |i: usize| edges[i].0.y.max(edges[i].1.y);
+    let mut order: Vec<usize> = (0..edges.len()).collect();
+    order.sort_by(|&i, &j| bottom(i).total_cmp(&bottom(j)));
+    for (k, &i) in order.iter().enumerate() {
+        for &j in order[k + 1..].iter().take_while(|&&j| bottom(j) <= top(i)) {
+            if let Some(y) = crossing_y(edges[i.min(j)], edges[i.max(j)]) {
                 ys.push(y);
             }
         }
@@ -1502,17 +1586,25 @@ fn fill_nonzero(contours: &[Vec<Vec2>]) -> Vec<[Vec2; 3]> {
     let mut out = Vec::new();
     // The edges in the current slab: X at the middle, bottom and top, and the winding.
     let mut active: Vec<(f32, f32, f32, i32)> = Vec::new();
+    // The edges that the slabs so far reached and did not pass, by index.
+    let mut open: Vec<usize> = Vec::new();
+    let mut next = 0;
     for slab in ys.windows(2) {
         let (y0, y1) = (slab[0], slab[1]);
         let ym = f32::midpoint(y0, y1);
-        active.clear();
-        for &edge in &edges {
-            let (a, b) = edge;
-            if (a.y.min(b.y)..a.y.max(b.y)).contains(&ym) {
-                let winding = if b.y > a.y { 1 } else { -1 };
-                active.push((x_at(edge, ym), x_at(edge, y0), x_at(edge, y1), winding));
+        open.retain(|&i| ym < top(i));
+        while let Some(&i) = order.get(next).filter(|&&i| bottom(i) <= ym) {
+            next += 1;
+            if ym < top(i) {
+                open.insert(open.partition_point(|&other| other < i), i);
             }
         }
+        active.clear();
+        active.extend(open.iter().map(|&i| {
+            let edge = edges[i];
+            let winding = if edge.1.y > edge.0.y { 1 } else { -1 };
+            (x_at(edge, ym), x_at(edge, y0), x_at(edge, y1), winding)
+        }));
         active.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut winding = 0;
         let mut left: Option<(f32, f32)> = None;
@@ -1904,5 +1996,52 @@ mod tests {
         for g in [Geometry::cuboid(0.0, 1.0, 1.0), Geometry::circle(0.0, 8)] {
             assert!(g.uvs.iter().all(|uv| uv.is_finite()));
         }
+    }
+
+    /// The winding number of `contours` around `p`.
+    fn winding(p: Vec2, contours: &[Vec<Vec2>]) -> i32 {
+        contours
+            .iter()
+            .flat_map(|c| closed_edges(c))
+            .filter(|(a, b)| (a.y <= p.y) != (b.y <= p.y))
+            .filter(|(a, b)| a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y) > p.x)
+            .map(|(a, b)| if b.y > a.y { 1 } else { -1 })
+            .sum()
+    }
+
+    #[test]
+    fn fill_covers_contours_that_cross_themselves() {
+        // two scribbles with many crossings, and a square with shared heights
+        let scribble = |n: usize, phase: f32| -> Vec<Vec2> {
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 + phase;
+                    Vec2::new((t * 2.3).sin(), (t * 1.7).cos())
+                })
+                .collect()
+        };
+        let square = [(0.0, 0.0), (0.5, 0.0), (0.5, 0.5), (0.0, 0.5)];
+        let contours = [
+            scribble(40, 0.0),
+            scribble(25, 0.4),
+            square.map(Vec2::from).to_vec(),
+        ];
+        let triangles = fill_nonzero(&contours);
+        let mut filled = 0;
+        for i in 0..2000 {
+            let t = i as f32;
+            let p = Vec2::new((t * 0.37).sin(), (t * 0.73).cos()) * 1.1;
+            let covering = triangles
+                .iter()
+                .filter(|[a, b, c]| {
+                    let sides = [(a, b), (b, c), (c, a)].map(|(a, b)| (*b - *a).perp_dot(p - *a));
+                    sides.iter().all(|s| *s > 0.0)
+                })
+                .count();
+            let inside = winding(p, &contours) != 0;
+            assert_eq!(covering, usize::from(inside), "{p}");
+            filled += covering;
+        }
+        assert!((400..1900).contains(&filled), "{filled}");
     }
 }
