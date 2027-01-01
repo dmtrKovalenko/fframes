@@ -12,8 +12,8 @@ mod common;
 
 const SIZE: u32 = 256;
 
-/// A device of its own, registered as the GPU of a backend.
-fn shared_gpu() -> Option<fframes_media::wgpu_layer::SharedGpu> {
+/// A device of its own.
+fn open_gpu() -> Option<fframes_media::wgpu_layer::SharedGpu> {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
     let adapter =
@@ -21,7 +21,16 @@ fn shared_gpu() -> Option<fframes_media::wgpu_layer::SharedGpu> {
             .ok()?;
     let (device, queue) =
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
-    let gpu = fframes_media::wgpu_layer::SharedGpu::new(device, queue, Arc::new(Mutex::new(())));
+    Some(fframes_media::wgpu_layer::SharedGpu::new(
+        device,
+        queue,
+        Arc::new(Mutex::new(())),
+    ))
+}
+
+/// A device of its own, registered as the GPU of a backend.
+fn shared_gpu() -> Option<fframes_media::wgpu_layer::SharedGpu> {
+    let gpu = open_gpu()?;
     fframes_media::wgpu_layer::register_shared_gpu(&gpu);
     Some(gpu)
 }
@@ -168,5 +177,23 @@ fn images_on_the_gpu_get_the_mipmaps_of_the_cpu() {
             error < tolerance,
             "frame {frame} differs by {error} on average"
         );
+    }
+}
+
+#[test]
+fn a_layer_reads_back_without_the_row_padding() {
+    let Some(gpu) = open_gpu() else {
+        eprintln!("no GPU, skipped");
+        return;
+    };
+    // 64 texels fill the 256 byte row alignment of a readback exactly.
+    for (width, height) in [(1, 3), (30, 7), (64, 2), (65, 5)] {
+        let rgba: Vec<u8> = (0..width * height * 4).map(|i| (i % 251) as u8).collect();
+        let image = layer(&gpu, width, height, &rgba);
+        let pixels = fframes_media::wgpu_layer::resolve_wgpu_layer(&image.href())
+            .and_then(|layer| layer.pixels())
+            .expect("a readable layer");
+        assert_eq!((pixels.width, pixels.height), (width, height));
+        assert_eq!(pixels.data.as_ref(), rgba.as_slice());
     }
 }
