@@ -28,7 +28,7 @@ use std::sync::OnceLock;
 use glam::{Vec2, Vec3, Vec3A, Vec4};
 
 use crate::render::prepare::{self, Lights, World};
-use crate::{Aabb, NodeId, Ray, Scene, Side};
+use crate::{Aabb, Material, NodeId, Ray, Scene, Shading, Side};
 
 use bvh::Bvh;
 
@@ -74,6 +74,8 @@ pub struct RayScene<'s> {
     lights: Lights,
     emitters: lights::Emitters,
     filtered_shadows: bool,
+    /// For each draw, whether it stops all light, see [`blocks_light`].
+    solid: Vec<bool>,
     world: World<'s>,
     bvh: OnceLock<Bvh>,
     #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
@@ -87,15 +89,14 @@ impl<'s> RayScene<'s> {
     /// structure on first use. Native ray queries never need the CPU hierarchy.
     pub fn new(scene: &'s Scene) -> Self {
         let (world, lights) = prepare::build_world(scene);
-        let filtered_shadows = world.draws.iter().any(|d| {
-            d.cast_shadow
-                && (d.material.is_blended()
-                    || d.material.shading == crate::Shading::ShadowCatcher
-                    || scene[d.node].optics.is_some())
-        });
+        let solid: Vec<_> = (world.draws.iter())
+            .map(|d| blocks_light(d.material, scene[d.node].optics.as_deref()))
+            .collect();
+        let filtered_shadows = (world.draws.iter().zip(&solid)).any(|(d, s)| d.cast_shadow && !s);
         Self {
             emitters: lights::Emitters::new(&world),
             filtered_shadows,
+            solid,
             scene,
             lights,
             world,
@@ -205,7 +206,10 @@ impl<'s> RayScene<'s> {
                     Side::Double
                 };
                 if let Some(hit) = projection.intersect(ray, points, side, triangle) {
-                    if query == Query::AnyShadow {
+                    // No light passes a solid surface, whatever is in front of it.
+                    if query == Query::AnyShadow
+                        || (query == Query::ClosestShadow && self.solid[tri.draw as usize])
+                    {
                         return Some(hit);
                     }
                     ray.max = hit.distance;
@@ -217,6 +221,14 @@ impl<'s> RayScene<'s> {
     }
 }
 
+/// Whether no light passes through the surface, so that a shadow ray can stop at any hit
+/// without its material.
+fn blocks_light(material: &Material, optics: Option<&Optics>) -> bool {
+    !material.is_blended()
+        && material.shading != Shading::ShadowCatcher
+        && optics.is_none_or(|o| o.transmission == Transmission::Opaque)
+}
+
 /// Widens the far side of a box by the rounding of the slab test, so that a grazing ray
 /// does not miss a triangle on the edge of its box.
 const SLAB_ERROR: f32 = 1. + 4. * f32::EPSILON;
@@ -225,6 +237,7 @@ const SLAB_ERROR: f32 = 1. + 4. * f32::EPSILON;
 enum Query {
     Closest,
     AnyShadow,
+    /// The closest caster, or any solid one on the ray.
     ClosestShadow,
 }
 

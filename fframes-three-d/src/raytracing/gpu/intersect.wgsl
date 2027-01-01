@@ -53,7 +53,7 @@ fn intersect(ray: Ray, shadow: bool) -> Hit {
             let t = dot(weights,vec3f(p[z],q[z],r[z])) * inv[z];
             if t >= ray.t_min && t <= hit.t {
                 hit = Hit(j,t,weights,front);
-                if shadow && cfg.options.x == 0u { return hit; }
+                if shadow && (materials[tri.w].state.z & SOLID) != 0u { return hit; }
             }
         }
     }

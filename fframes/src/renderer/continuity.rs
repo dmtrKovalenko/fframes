@@ -166,21 +166,23 @@ impl PopDetector {
                 &self.differences[n - 2],
                 &self.differences[n - 1],
             );
+            let mut flagged: Vec<(usize, f32)> = (0..blocks)
+                .filter(|&b| {
+                    into[b] >= SUDDEN && out_of[b] >= SUDDEN && self.around(before, b) < STILL
+                })
+                .map(|b| (b, into[b]))
+                .collect();
+            // Most frames have no candidate, so they skip this comparison of whole frames.
+            if flagged.is_empty() {
+                return;
+            }
             let returned = block_differences(
                 &self.frames[self.frames.len() - 3],
                 &self.frames[self.frames.len() - 1],
                 self.columns,
                 self.rows,
             );
-            let flagged: Vec<(usize, f32)> = (0..blocks)
-                .filter(|&b| {
-                    into[b] >= SUDDEN
-                        && out_of[b] >= SUDDEN
-                        && returned[b] < STILL
-                        && self.around(before, b) < STILL
-                })
-                .map(|b| (b, into[b]))
-                .collect();
+            flagged.retain(|&(b, _)| returned[b] < STILL);
             self.report(&flagged, PopKind::Flash, self.pushed - 2);
         }
     }
@@ -298,6 +300,25 @@ mod tests {
                 .any(|p| p.kind == PopKind::Flash && p.frame == 2 && p.x == 40),
             "{pops:?}"
         );
+    }
+
+    #[test]
+    fn element_that_jumps_twice_is_not_a_flash() {
+        // Block (40, 8) changes twice in a row but does not return to its first color.
+        let mut second = frame(Some((40, 8, 8)));
+        for pixel in second.pixels.as_chunks_mut::<4>().0 {
+            if pixel[0] == 255 {
+                pixel[..3].copy_from_slice(&[160, 160, 160]);
+            }
+        }
+        let pops = scan(vec![
+            frame(None),
+            frame(None),
+            frame(Some((40, 8, 8))),
+            second.clone(),
+            second,
+        ]);
+        assert!(pops.iter().all(|p| p.kind != PopKind::Flash), "{pops:?}");
     }
 
     #[test]

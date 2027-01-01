@@ -147,16 +147,8 @@ impl SincResampler {
         }
     }
 
-    /// Value of `samples` at the fractional position `t`. NaN and infinite samples are silent.
-    fn sample(&self, samples: &[f32], t: f64) -> f32 {
-        let value = self.convolve(samples, t, |sample| sample);
-        if value.is_finite() {
-            return value;
-        }
-        self.convolve(samples, t, |s| if s.is_finite() { s } else { 0. })
-    }
-
-    fn convolve(&self, samples: &[f32], t: f64, read: impl Fn(f32) -> f32) -> f32 {
+    /// The filter for the fractional position `t`, the same for every channel.
+    fn at(&self, t: f64) -> SincPhase<'_> {
         let base = t.floor();
         let frac = t - base;
         let base = base as isize;
@@ -164,18 +156,45 @@ impl SincResampler {
         let p0 = (p.floor() as usize).min(self.phases - 1);
         let w = (p - p0 as f64) as f32;
         let taps = 2 * self.half;
-        let row0 = &self.table[p0 * taps..(p0 + 1) * taps];
-        let row1 = &self.table[(p0 + 1) * taps..(p0 + 2) * taps];
-
-        let mut acc = 0.;
-        for j in 0..taps {
-            let index = base + j as isize - self.half as isize + 1;
-            if index >= 0 && (index as usize) < samples.len() {
-                let coef = row0[j] + (row1[j] - row0[j]) * w;
-                acc += read(samples[index as usize]) * coef;
-            }
+        SincPhase {
+            first: base - self.half as isize + 1,
+            row0: &self.table[p0 * taps..(p0 + 1) * taps],
+            row1: &self.table[(p0 + 1) * taps..(p0 + 2) * taps],
+            w,
         }
-        acc
+    }
+}
+
+/// The coefficients of `SincResampler` at one position, between two rows of its table.
+struct SincPhase<'t> {
+    /// Source sample of the first coefficient, negative before the start of the file.
+    first: isize,
+    row0: &'t [f32],
+    row1: &'t [f32],
+    w: f32,
+}
+
+impl SincPhase<'_> {
+    /// Value of `samples` at the position. NaN and infinite samples are silent.
+    fn sample(&self, samples: &[f32]) -> f32 {
+        let value = self.convolve(samples, |sample| sample);
+        if value.is_finite() {
+            return value;
+        }
+        self.convolve(samples, |s| if s.is_finite() { s } else { 0. })
+    }
+
+    fn convolve(&self, samples: &[f32], read: impl Fn(f32) -> f32) -> f32 {
+        // Only the coefficients that lie on samples of the file.
+        let skip = self.first.min(0).unsigned_abs().min(self.row0.len());
+        let samples = samples.get(self.first.max(0) as usize..).unwrap_or(&[]);
+        self.row0[skip..]
+            .iter()
+            .zip(&self.row1[skip..])
+            .zip(samples)
+            .fold(0., |acc, ((c0, c1), &sample)| {
+                acc + read(sample) * (c0 + (c1 - c0) * self.w)
+            })
     }
 }
 
@@ -287,7 +306,7 @@ fn read_sample(resampler: Option<&SincResampler>, channel: &[f32], position: f64
             .copied()
             .filter(|sample| sample.is_finite())
             .unwrap_or(0.),
-        Some(resampler) => resampler.sample(channel, position),
+        Some(resampler) => resampler.at(position).sample(channel),
     }
 }
 
@@ -327,11 +346,16 @@ impl PreparedTrack<'_> {
             return (channels[0][i], channels.get(1).map(|right| right[i]));
         }
         let position = self.source_start + (n - self.range.start) as f64 * self.ratio;
-        let resampler = self.resampler.as_ref();
+        if let Some(resampler) = &self.resampler {
+            let phase = resampler.at(position);
+            return (
+                phase.sample(self.left),
+                self.right.map(|right| phase.sample(right)),
+            );
+        }
         (
-            read_sample(resampler, self.left, position),
-            self.right
-                .map(|right| read_sample(resampler, right, position)),
+            read_sample(None, self.left, position),
+            self.right.map(|right| read_sample(None, right, position)),
         )
     }
 
@@ -870,6 +894,27 @@ mod tests {
             limiter: None,
             declick: false,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn resampler_reads_silence_outside_of_the_file() {
+        let resampler = SincResampler::new(0.95);
+        let taps = 2 * resampler.half;
+        for len in [0, 1, taps / 2, 3 * taps] {
+            let samples: Vec<f32> = (0..len).map(|i| (i as f32 * 0.9).sin()).collect();
+            // The same samples with enough silence around them for every position below.
+            let mut padded = vec![0.; 2 * taps];
+            padded.extend(&samples);
+            padded.resize(len + 4 * taps, 0.);
+            for step in 0..(len + 2 * taps) * 4 {
+                let t = f64::from(step as u32) * 0.25 - taps as f64;
+                assert_eq!(
+                    resampler.at(t).sample(&samples),
+                    resampler.at(t + 2. * taps as f64).sample(&padded),
+                    "{len} samples at {t}"
+                );
+            }
         }
     }
 

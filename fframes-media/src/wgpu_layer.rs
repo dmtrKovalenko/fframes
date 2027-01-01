@@ -343,11 +343,10 @@ impl WgpuLayer {
             .ok()?;
         receiver.recv().ok()?.ok()?;
         let mapped = slice.get_mapped_range().ok()?;
-        let rgba: Vec<u8> = mapped
-            .chunks(padded as usize)
-            .flat_map(|line| &line[..row as usize])
-            .copied()
-            .collect();
+        let mut rgba = Vec::with_capacity(row as usize * height as usize);
+        for line in mapped.chunks(padded as usize) {
+            rgba.extend_from_slice(&line[..row as usize]);
+        }
         drop(mapped);
         buffer.unmap();
         Some(Arc::new(usvgr::PreloadedImageData {

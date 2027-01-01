@@ -49,7 +49,7 @@ impl Default for Denoiser {
 }
 
 impl Denoiser {
-    /// Filters `frame` in place using one extra frame of storage. Supply the
+    /// Filters `frame` in place using an extra frame and a normal per pixel. Supply the
     /// previous linear result and its guides only when the current guides
     /// contain motion to that view. Omit history at cuts or when evaluating
     /// unrelated frames in parallel. No state persists in the renderer.
@@ -100,6 +100,12 @@ impl Denoiser {
                 });
             std::mem::swap(frame, &mut next);
         }
+        // Every pass reads the normal of a pixel nine times. Decode them once.
+        let normals: Vec<Vec3> = if passes > 0 {
+            guides.surfaces().par_iter().map(|g| g.normal()).collect()
+        } else {
+            Vec::new()
+        };
         for pass in 0..passes {
             // Odd strides keep successive passes from isolating the two
             // parities of a fine alternating pattern.
@@ -112,7 +118,7 @@ impl Denoiser {
                 .enumerate()
                 .for_each(|(y, row)| {
                     for (x, pixel) in row.iter_mut().enumerate() {
-                        *pixel = view.spatial(x, y, step, sigma, strength);
+                        *pixel = view.spatial(&normals, x, y, step, sigma, strength);
                     }
                 });
             std::mem::swap(frame, &mut next);
@@ -206,7 +212,15 @@ impl View<'_> {
         Some((color, weight.min(1.)))
     }
 
-    fn spatial(&self, x: usize, y: usize, step: usize, sigma: f32, strength: f32) -> Vec4 {
+    fn spatial(
+        &self,
+        normals: &[Vec3],
+        x: usize,
+        y: usize,
+        step: usize,
+        sigma: f32,
+        strength: f32,
+    ) -> Vec4 {
         let (guide, center) = self.at(x, y);
         if guide.node().is_none() || center.w <= 1e-5 {
             return center;
@@ -214,7 +228,8 @@ impl View<'_> {
         let rgb = center.truncate() / center.w;
         let mut sum = rgb * 4.;
         let mut total = 4.;
-        let normal = guide.normal();
+        let width = self.frame.width() as usize;
+        let normal = normals[y * width + x];
         let threshold = (0.01 * guide.depth * step as f32).max(1e-6);
         let range2 = (sigma * sigma).max(1e-8);
         for v in [y.wrapping_sub(step), y, y + step] {
@@ -222,7 +237,7 @@ impl View<'_> {
                 continue;
             }
             for u in [x.wrapping_sub(step), x, x + step] {
-                if u >= self.frame.width() as usize || (x == u && y == v) {
+                if u >= width || (x == u && y == v) {
                     continue;
                 }
                 let (g, pixel) = self.at(u, v);
@@ -231,7 +246,8 @@ impl View<'_> {
                 }
                 let sample = pixel.truncate() / pixel.w;
                 let depth = (g.depth - guide.depth) / threshold;
-                let geometry = depth * depth + normal.distance_squared(g.normal()) * 16.;
+                let geometry =
+                    depth * depth + normal.distance_squared(normals[v * width + u]) * 16.;
                 let albedo = guide.color_distance(g) * 48.;
                 let light = sample.distance_squared(rgb)
                     / (0.0001 + sample.length_squared() + rgb.length_squared());
