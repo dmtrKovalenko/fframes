@@ -209,12 +209,7 @@ impl<'a> Clip<'a> {
         frame: &Frame,
         ctx: &FFramesContext<'_, '_>,
     ) -> Option<Arc<impl FFramesSyncedVideoFrame<'a> + use<'a>>> {
-        let start_frame = frame.second_to_frame(self.at);
-        let index = frame.index.checked_sub(start_frame)?;
-        let seconds = self.source_seconds(index, frame.fps)?;
-        // The end of an open clip is known to the decoder only, so it wraps the time there.
-        let loop_start =
-            (self.looping && !self.source.end.is_finite()).then_some(self.source.start);
+        let (seconds, loop_start) = self.request(frame)?;
         frame.video_frame_at_keyed(
             ctx,
             self.video,
@@ -222,6 +217,64 @@ impl<'a> Clip<'a> {
             loop_start,
             self.decoder_key(),
             self.editor_fallback_image,
+        )
+    }
+
+    fn request(&self, frame: &Frame) -> Option<(f64, Option<f64>)> {
+        let start_frame = frame.second_to_frame(self.at);
+        let index = frame.index.checked_sub(start_frame)?;
+        let seconds = self.source_seconds(index, frame.fps)?;
+        // The end of an open clip is known to the decoder only, so it wraps the time there.
+        let loop_start =
+            (self.looping && !self.source.end.is_finite()).then_some(self.source.start);
+        Some((seconds, loop_start))
+    }
+
+    /// Retains the full 16-bit sensor frame and its as-shot color metadata for
+    /// development on the CPU. Native only, with `FFmpeg` 9 or newer and the
+    /// `ProRes RAW` decoder. Uses the same timing as [`Clip::frame`].
+    ///
+    /// Returns `Ok(None)` outside the clip. Missing media, other codecs, missing
+    /// color metadata and decode failures are errors. There is no automatic
+    /// fallback to the generic video conversion.
+    ///
+    /// ```rust
+    /// # #[cfg(not(target_arch = "wasm32"))]
+    /// fn layer(frame: &fframes::Frame, ctx: &fframes::FFramesContext<'_, '_>)
+    ///     -> fframes::error::Result<fframes::Svgr<'static>> {
+    ///     let clip = fframes::Clip::new("take.mov", 2.0..5.0);
+    ///     let Some(raw) = clip.prores_raw_frame(frame, ctx)? else {
+    ///         return Ok(fframes::Svgr::empty());
+    ///     };
+    ///     // Lower exposure by one stop before SDR clipping.
+    ///     let image = raw.develop(-1.0)?;
+    ///     Ok(fframes::svgr!(
+    ///         <image href={image.href()} width={image.metadata.width}
+    ///                height={image.metadata.height} />
+    ///     ))
+    /// }
+    /// ```
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn prores_raw_frame(
+        &self,
+        frame: &Frame,
+        ctx: &FFramesContext<'_, '_>,
+    ) -> crate::error::Result<Option<crate::media::ProResRawFrame>> {
+        let Some((seconds, loop_start)) = self.request(frame) else {
+            return Ok(None);
+        };
+        let video = ctx.get_video(self.video).ok_or_else(|| {
+            crate::error::FFramesError::UserError(format!(
+                "Missing ProRes RAW source '{}'",
+                self.video
+            ))
+        })?;
+        frame.worker_local_video_decoders.get_prores_raw_at(
+            video,
+            seconds,
+            loop_start,
+            self.decoder_key(),
+            ctx,
         )
     }
 
