@@ -158,3 +158,41 @@ fn a_node_cycle_loads() {
         model.add_to(&mut scene, None);
     }
 }
+
+#[test]
+fn nodes_with_the_same_mesh_share_its_geometry() {
+    let gltf = String::from_utf8(small_gltf()).unwrap();
+    // the second node now shows the mesh of the first one
+    let gltf = gltf.replace(
+        r#""name": "Double", "mesh": 1"#,
+        r#""name": "Double", "mesh": 0"#,
+    );
+    let model = Model::from_gltf(gltf.as_bytes()).unwrap();
+    let geometries: Vec<_> = model
+        .scene
+        .nodes()
+        .filter_map(|(_, node)| node.as_mesh())
+        .map(|mesh| &mesh.geometry)
+        .collect();
+    assert_eq!(geometries.len(), 2);
+    assert!(std::sync::Arc::ptr_eq(geometries[0], geometries[1]));
+}
+
+#[test]
+fn model_bounds_cover_every_root() {
+    let mut scene = Scene::new();
+    let cube = || Node::mesh(Geometry::cuboid(1.0, 1.0, 1.0), Material::default());
+    scene.add(cube());
+    let second = scene.add(cube().at(4.0, 0.0, 0.0));
+    scene.add_to(second, cube().at(0.0, 3.0, 0.0));
+    let mut hidden = cube().at(0.0, 0.0, 50.0);
+    hidden.visible = false;
+    scene.add(hidden);
+    let bounds = Model {
+        scene,
+        animations: Vec::new(),
+    }
+    .bounds();
+    assert_eq!(bounds.min, vec3(-0.5, -0.5, -0.5));
+    assert_eq!(bounds.max, vec3(4.5, 3.5, 0.5));
+}
