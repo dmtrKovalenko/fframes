@@ -161,6 +161,7 @@ pub(crate) struct App<'s> {
     review: Review,
     modifiers: ModifiersState,
     inherited_keys: HashSet<PhysicalKey>,
+    down_keys: HashSet<PhysicalKey>,
 
     stats_since: Instant,
     /// New frames drawn into the window since `stats_since`. Frames taken from the
@@ -229,6 +230,7 @@ impl<'s> App<'s> {
             review: Review::new(now).with_output(config.review_output),
             modifiers: ModifiersState::default(),
             inherited_keys: HashSet::new(),
+            down_keys: HashSet::new(),
             stats_since: now,
             frames_shown: 0,
             presented: None,
@@ -394,6 +396,10 @@ impl<'s> App<'s> {
     }
 
     fn set_shortcuts(&mut self, page: Option<ShortcutPage>) {
+        if page.is_some() {
+            // The sheet may close before an already-held key repeats even once.
+            self.inherited_keys.extend(self.down_keys.drain());
+        }
         self.shortcuts = page;
         self.needs_redraw = true;
         self.hovered = None;
@@ -451,12 +457,18 @@ impl<'s> App<'s> {
             other => other,
         };
         match state {
-            ElementState::Released => self.inherited_keys.remove(&key),
+            ElementState::Released => {
+                self.down_keys.remove(&key);
+                self.inherited_keys.remove(&key)
+            }
             ElementState::Pressed if capture => {
                 self.inherited_keys.insert(key);
                 true
             }
-            ElementState::Pressed => self.inherited_keys.contains(&key),
+            ElementState::Pressed => {
+                self.down_keys.insert(key);
+                self.inherited_keys.contains(&key)
+            }
         }
     }
 
@@ -1178,6 +1190,7 @@ impl ApplicationHandler<FrameReady> for App<'_> {
                 }
             }
             WindowEvent::Focused(false) => {
+                self.down_keys.clear();
                 self.inherited_keys.clear();
                 self.divider.last_press = None;
                 self.set_drag(None);
@@ -1311,6 +1324,8 @@ mod tests {
         let scheduler = Scheduler::new(100, 3, false, 0, false);
         let mut app = paused_app(&scheduler);
         app.seek_to(22, true);
+        let before = PhysicalKey::Code(KeyCode::ArrowLeft);
+        assert!(!app.inherited_key(before, Pressed, false));
         app.modifiers = ModifiersState::SHIFT;
         assert!(app.shortcut_key(Key::Character("?"), KeyCode::Slash.into(), false));
         assert_eq!(app.shortcuts, Some(ShortcutPage::Playback));
@@ -1323,6 +1338,10 @@ mod tests {
         assert!(app.shortcut_key(Key::Named(NamedKey::ArrowRight), arrow, false));
         assert!(app.shortcut_key(Key::Named(NamedKey::Escape), KeyCode::Escape.into(), false));
         assert_eq!(app.shortcuts, None);
+        // No event for Left arrived while the sheet was visible.
+        assert!(app.inherited_key(before, Pressed, false));
+        app.inherited_key(before, Released, false);
+        assert!(!app.inherited_key(before, Pressed, false));
         assert!(app.inherited_key(arrow, Pressed, false));
         app.inherited_key(arrow, Released, false);
         assert!(!app.inherited_key(arrow, Pressed, false));
