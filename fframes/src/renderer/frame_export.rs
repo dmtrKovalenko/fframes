@@ -4,7 +4,7 @@ use super::renderer_error::{
     FFramesRendererError, FFramesRendererResult, RenderEncodingError, RenderEncodingResult,
 };
 use super::{FrameRenderer, encoder::av_error_to_string, stream};
-use crate::media::ffmpeg_sys_fframes::SwsFlags::{SWS_BICUBIC, SWS_BITEXACT};
+use crate::media::ffmpeg_sys_fframes::SwsFlags::SWS_BICUBIC;
 use crate::media::ffmpeg_sys_fframes::*;
 use crate::{Color, usvgr};
 use std::ffi::{CStr, c_void};
@@ -838,9 +838,28 @@ impl Drop for FramePool {
     }
 }
 
-/// Converts premultiplied RGBA8 pixels into frames of a software pixel format on the CPU:
-/// the built-in SIMD converter for yuv420p, swscale for every other format. Alpha formats
-/// receive straight colors; formats without alpha keep the colors composited over black.
+// Error diffusion makes a static background shimmer when another part of the
+// picture changes. Even swscale's Bayer mode falls back to it at odd widths.
+// Use a 4×4 Bayer threshold anchored to the pixel, independent of other pixels.
+fn rgb8_index([r, g, b, a]: [u8; 4], x: usize, y: usize, premultiplied: bool) -> u8 {
+    const BAYER: [[u16; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+    let threshold = 2 * BAYER[y % 4][x % 4] + 1;
+    let level = |c: u8, step: u8| {
+        let c = if premultiplied {
+            c
+        } else {
+            ((u16::from(c) * u16::from(a) + 127) / 255) as u8
+        };
+        let offset = (threshold * u16::from(step) / 32) as u8;
+        c.saturating_add(offset) / step
+    };
+    // FFmpeg's fixed 3:3:2 palette has levels 0..252 for red and green, 0..255 for blue.
+    (level(r, 36) << 5) | (level(g, 36) << 2) | level(b, 85)
+}
+
+/// Converts premultiplied RGBA8 pixels into software frames on the CPU. Uses the built-in
+/// SIMD converter for YUV420P, ordered dithering for RGB8 and swscale for other formats.
+/// Alpha formats receive straight colors. Other formats composite over black.
 pub struct RgbaFrameConverter {
     pool: FramePool,
     sws: *mut SwsContext,
@@ -870,15 +889,12 @@ impl RgbaFrameConverter {
         }
 
         let pool = FramePool::new(format, width, height)?;
-        let sws = if format == AVPixelFormat::AV_PIX_FMT_YUV420P {
+        let sws = if matches!(
+            format,
+            AVPixelFormat::AV_PIX_FMT_YUV420P | AVPixelFormat::AV_PIX_FMT_RGB8
+        ) {
             std::ptr::null_mut()
         } else {
-            let mut flags = SWS_BICUBIC as i32;
-            if format == AVPixelFormat::AV_PIX_FMT_RGB8 {
-                // Reset swscale's error diffusion at each picture. Otherwise the
-                // previous frame's last row can tint the next one across a cut.
-                flags |= SWS_BITEXACT as i32;
-            }
             let sws = unsafe {
                 sws_getContext(
                     width,
@@ -887,7 +903,7 @@ impl RgbaFrameConverter {
                     width,
                     height,
                     format,
-                    flags,
+                    SWS_BICUBIC as i32,
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
@@ -930,7 +946,9 @@ impl RgbaFrameConverter {
         premultiplied: bool,
     ) -> RenderEncodingResult<VideoFrame> {
         let (width, height) = (self.pool.width, self.pool.height);
-        let byte_len = width as usize * height as usize * 4;
+        let byte_len = (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(4);
         if rgba.len() < byte_len {
             return Err(RenderEncodingError::Internal(format!(
                 "{} bytes of RGBA do not make a {width}x{height} frame",
@@ -949,7 +967,17 @@ impl RgbaFrameConverter {
         let frame = self.pool.get()?;
         unsafe {
             let raw = &*frame.as_ptr();
-            if self.sws.is_null() {
+            if self.pool.format == AVPixelFormat::AV_PIX_FMT_RGB8 {
+                let (pixels, _) = rgba[..byte_len].as_chunks::<4>();
+                for (y, row) in pixels.chunks_exact(width as usize).enumerate() {
+                    // The pool validates the stride and owns this writable plane.
+                    // RGB8 stores one byte per pixel, followed by any row padding.
+                    let dst = raw.data[0].add(y * raw.linesize[0] as usize);
+                    for (x, &pixel) in row.iter().enumerate() {
+                        dst.add(x).write(rgb8_index(pixel, x, y, premultiplied));
+                    }
+                }
+            } else if self.sws.is_null() {
                 super::pix_fmt::fill_yuv420_from_rgba_pixmap_accelerated(
                     self.matrix,
                     width,
@@ -1099,6 +1127,40 @@ impl<R: FrameRenderer> EncoderFrameRenderer for RgbaEncoderFrameRenderer<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rgb8_preserves_the_palette_and_composites_straight_alpha() {
+        let mut red_sum = 0_u16;
+        for y in 0..4 {
+            for x in 0..4 {
+                for i in 0..=u8::MAX {
+                    let rgba = [(i >> 5) * 36, ((i >> 2) & 7) * 36, (i & 3) * 85, 255];
+                    assert_eq!(rgb8_index(rgba, x, y, true), i);
+                }
+                assert_eq!(rgb8_index([255, 255, 255, 0], x, y, false), 0);
+                let red = rgb8_index([128, 0, 0, 128], x, y, true);
+                assert_eq!(rgb8_index([255, 0, 0, 128], x, y, false), red);
+                red_sum += u16::from(red >> 5) * 36;
+            }
+        }
+        // The tile should reproduce half red on average, between palette levels.
+        assert!(red_sum.abs_diff(16 * 128) <= 16);
+    }
+
+    #[test]
+    fn rgb8_writes_odd_width_rows_with_padding() {
+        let mut converter = RgbaFrameConverter::new(AVPixelFormat::AV_PIX_FMT_RGB8, 3, 2).unwrap();
+        let pixels = [
+            [255, 0, 0, 255],
+            [0, 255, 0, 255],
+            [0, 0, 255, 255],
+            [0, 0, 0, 0],
+            [255, 255, 255, 255],
+            [255, 0, 255, 255],
+        ];
+        let frame = converter.convert(pixels.as_flattened()).unwrap();
+        assert_eq!(frame.copy_plane(0, 3, 2), [224, 28, 3, 0, 255, 227]);
+    }
 
     #[test]
     fn frame_releases_external_storage_after_its_last_reference() {

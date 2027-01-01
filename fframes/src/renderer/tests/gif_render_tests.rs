@@ -134,6 +134,14 @@ fn check(range: Range<usize>, fps: Option<usize>, samples: Vec<usize>, end_cs: u
         // picture should change the same image later in the stream.
         let first = first_picture[usize::from(red)].get_or_insert(image);
         assert!(*first == image, "colors changed on repeated picture {i}");
+        // Changing the left marker must not make the static right half shimmer.
+        assert!(
+            image
+                .rows()
+                .zip(frames[0].buffer().rows())
+                .all(|(row, original)| row.skip(16).eq(original.skip(16))),
+            "static pixels changed on picture {i}"
+        );
         let (high, low) = if red { (r, b) } else { (b, r) };
         assert!(
             high > 180 && low < 70,

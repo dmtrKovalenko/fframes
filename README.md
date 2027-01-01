@@ -104,9 +104,10 @@ Select up to 10 seconds. The GIF samples up to 30 frames per second and preserve
 rates. At 60 FPS, `120..360` and `2s..6s` both export 120 pictures over four seconds.
 An explicit `RenderOptions::override_fps` sets the timeline rate before this selection.
 
-The GIF loops forever without audio. FFmpeg uses a fixed 256-color palette and composites
-transparency over black. GIF delays use hundredths of a second. A final delay shorter
-than 20 ms extends the previous picture instead. A single picture lasts at least 20 ms.
+The GIF loops forever without audio. It uses FFmpeg’s fixed 256-color palette with
+ordered dithering and composites transparency over black. GIF delays use hundredths
+of a second. A final delay shorter than 20 ms extends the previous picture instead.
+A single picture lasts at least 20 ms.
 
 ## Native preview
 
