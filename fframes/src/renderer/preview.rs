@@ -701,21 +701,47 @@ impl<'a, 'media: 'a, TVideo: Video> Previewer<'a, 'media, TVideo> {
         threads: usize,
         mut each: impl FnMut(FrameReport) -> FFramesRendererResult<()>,
     ) -> FFramesRendererResult<()> {
+        // Only the problems are needed, so the trees are dropped on the threads.
+        self.inspect_map(frames, threads, Schedule::Parts, drop, |report, _| {
+            each(report)
+        })
+    }
+
+    /// Measure each tree on its conversion thread, with a bounded number of measurements
+    /// waiting in memory. A panicked frame has a report but no measurement.
+    #[cfg(feature = "cli")]
+    pub(super) fn inspect_each_with<T: Send>(
+        &mut self,
+        frames: &[usize],
+        measure: impl Fn(usvgr::Tree) -> T + Sync,
+        each: impl FnMut(FrameReport, Option<T>) -> FFramesRendererResult<()>,
+    ) -> FFramesRendererResult<()> {
+        self.inspect_map(frames, convert_threads(), Schedule::Ahead, measure, each)
+    }
+
+    fn inspect_map<T: Send>(
+        &mut self,
+        frames: &[usize],
+        threads: usize,
+        schedule: Schedule,
+        measure: impl Fn(usvgr::Tree) -> T + Sync,
+        mut each: impl FnMut(FrameReport, Option<T>) -> FFramesRendererResult<()>,
+    ) -> FFramesRendererResult<()> {
         let batch = Batch {
             fast_shapes: false,
             inspect: true,
             threads,
-            schedule: Schedule::Parts,
+            schedule,
         };
         let index = self.timeline_index.clone();
-        // Only the problems are needed, so the trees are dropped on the threads.
-        self.convert_each(frames, batch, drop, |frame, tree, found| {
-            match tree {
+        self.convert_each(frames, batch, measure, |frame, tree, found| {
+            let measured = match tree {
+                Ok(value) => Some(value),
                 // The panic is already reported as a diagnostic.
-                Ok(()) | Err(FFramesRendererError::FramePanicked(_)) => {}
+                Err(FFramesRendererError::FramePanicked(_)) => None,
                 Err(err) => return Err(err),
-            }
-            each(report(&index, frame, found))
+            };
+            each(report(&index, frame, found), measured)
         })
     }
 }
