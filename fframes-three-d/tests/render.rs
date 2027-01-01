@@ -293,6 +293,28 @@ fn orthographic_cameras_cull_and_order_like_perspective_ones() {
 }
 
 #[test]
+fn motion_blur_averages_every_moment() {
+    let renderer = Renderer::new(8, 8).cpu().tone_mapping(ToneMapping::Linear);
+    let scene =
+        |light: f32| Scene::new().background(Background::Color(Rgb::linear(light, 0.5, 0.0)));
+    for samples in [1, 4, 5, 9] {
+        let mut lights = Vec::new();
+        let blurred = renderer.render_motion_blur_pixels(samples, |offset| {
+            // uneven steps, so a missing or repeated moment changes the mean
+            let light = (offset + 0.5) * (offset + 0.5);
+            lights.push(light);
+            (scene(light), Camera::default())
+        });
+        assert_eq!(lights.len(), samples);
+        let mean = lights.iter().sum::<f32>() / samples as f32;
+        let expected = renderer.render_pixels(&scene(mean), &Camera::default());
+        for (a, b) in blurred.rgba.iter().zip(&expected.rgba) {
+            assert!(a.abs_diff(*b) <= 1, "{samples} samples: {a} is not {b}");
+        }
+    }
+}
+
+#[test]
 fn empty_tiles_show_the_background() {
     for background in [
         Background::Transparent,

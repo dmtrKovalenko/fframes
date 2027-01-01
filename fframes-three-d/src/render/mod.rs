@@ -320,16 +320,22 @@ impl Renderer {
     /// The average of the moments as pixels of the CPU rasterizer. The moments render at
     /// the same time.
     fn cpu_pixels(&self, moments: &[(&Scene, &Camera)]) -> Pixels {
-        let mut hdr = moments
-            .par_iter()
-            .map(|(scene, camera)| self.render_hdr(scene, camera))
-            .collect::<Vec<_>>()
-            .into_iter()
-            .reduce(|mut sum, hdr| {
-                sum.iter_mut().zip(&hdr).for_each(|(a, b)| *a += *b);
-                sum
-            })
-            .unwrap_or_default();
+        let mut hdr: Vec<Vec4> = Vec::new();
+        // A few moments at a time: they overlap their serial parts, and the frames of a long
+        // exposure do not all stay in memory.
+        for moments in moments.chunks(4) {
+            let frames: Vec<Vec<Vec4>> = moments
+                .par_iter()
+                .map(|(scene, camera)| self.render_hdr(scene, camera))
+                .collect();
+            for frame in frames {
+                if hdr.is_empty() {
+                    hdr = frame;
+                } else {
+                    hdr.par_iter_mut().zip(&frame).for_each(|(a, b)| *a += *b);
+                }
+            }
+        }
         if moments.len() > 1 {
             let scale = 1.0 / moments.len() as f32;
             for p in &mut hdr {
