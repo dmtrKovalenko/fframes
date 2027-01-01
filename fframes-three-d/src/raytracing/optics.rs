@@ -276,8 +276,11 @@ impl RayScene<'_> {
                 let (filter, _) = media.segment(self, AIR, true, ray.max - last, 1);
                 return Rgb(weight * filter);
             };
+            let draw = self.world.tris[intersection.triangle as usize].draw;
+            if self.solid[draw as usize] {
+                return Rgb::BLACK;
+            }
             let hit = self.surface(intersection);
-            let draw = self.world.tris[hit.triangle as usize].draw;
             let (filter, eta) = media.segment(self, draw, hit.front_face, hit.distance - last, 1);
             weight *= filter;
             last = hit.distance;

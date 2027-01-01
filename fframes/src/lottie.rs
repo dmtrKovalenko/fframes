@@ -8,10 +8,17 @@
 //! expressions. Those parts of a file are not drawn. The position of a shape group with separate
 //! X and Y tracks must be static.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    fmt,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
-use kurbo::{Affine, Cap, Join, Shape};
+use kurbo::{Affine, BezPath, Cap, Join, PathEl, Shape};
 use peniko::{BlendMode, Brush, Compose, Gradient, GradientKind};
+use usvgr::svgtree::{
+    SvgAttributeValue,
+    svgrtypes::{self, PathSegment},
+};
 use velato::{RenderSink, Renderer, model::ImageAsset, model::fixed};
 
 use crate::{Duration, FFramesContext, Frame, Svgr, svgr};
@@ -262,18 +269,14 @@ struct ActiveLayer {
 
 enum Layer {
     /// velato pushes a layer for opacity and for track mattes. It does not draw blend modes.
-    Group {
-        opacity: f32,
-    },
+    Group { opacity: f32 },
     Clip {
-        path: String,
-        transform: String,
+        path: SvgPath,
+        transform: SvgTransform,
     },
     /// velato draws a track matte in two layers: a `Normal` layer with the matte, then a `SrcIn`
     /// layer with the content (`SrcOut` for an inverted matte). In SVG this is a `<mask>`.
-    Matte {
-        inverted: bool,
-    },
+    Matte { inverted: bool },
 }
 
 /// Writes the draw calls of velato as `svgr!` nodes. Each open layer keeps its children.
@@ -401,8 +404,8 @@ impl RenderSink for SvgrSink<'_> {
         // A degenerate mask has NaN coordinates. It has no area, so it hides its content.
         let layer = if path.is_finite() && transform.is_finite() {
             Layer::Clip {
-                path: path.to_svg(),
-                transform: svg_transform(transform),
+                path: SvgPath(path),
+                transform: SvgTransform(transform),
             }
         } else {
             Layer::Group { opacity: 0.0 }
@@ -472,8 +475,8 @@ impl RenderSink for SvgrSink<'_> {
         if !path.is_finite() || !transform.is_finite() {
             return;
         }
-        let d = path.to_svg();
-        let transform = svg_transform(transform);
+        let d = SvgPath(path);
+        let transform = SvgTransform(transform);
         let (paint, opacity, definition) = self.paint(brush);
 
         let node = match stroke {
@@ -692,9 +695,70 @@ fn normalize_color(color: &mut serde_json::Value) {
     }
 }
 
-fn svg_transform(transform: Affine) -> String {
-    let [a, b, c, d, e, f] = transform.as_coeffs();
-    format!("matrix({a} {b} {c} {d} {e} {f})")
+/// The `d` of a path. The compile-time tree gets its segments, markup gets the text.
+struct SvgPath(BezPath);
+
+impl From<SvgPath> for SvgAttributeValue<'_> {
+    fn from(path: SvgPath) -> Self {
+        let abs = true;
+        let segments: Vec<PathSegment> = path
+            .0
+            .iter()
+            .map(|element| match element {
+                PathEl::MoveTo(p) => PathSegment::MoveTo {
+                    abs,
+                    x: p.x,
+                    y: p.y,
+                },
+                PathEl::LineTo(p) => PathSegment::LineTo {
+                    abs,
+                    x: p.x,
+                    y: p.y,
+                },
+                PathEl::QuadTo(p1, p) => PathSegment::Quadratic {
+                    abs,
+                    x1: p1.x,
+                    y1: p1.y,
+                    x: p.x,
+                    y: p.y,
+                },
+                PathEl::CurveTo(p1, p2, p) => PathSegment::CurveTo {
+                    abs,
+                    x1: p1.x,
+                    y1: p1.y,
+                    x2: p2.x,
+                    y2: p2.y,
+                    x: p.x,
+                    y: p.y,
+                },
+                PathEl::ClosePath => PathSegment::ClosePath { abs },
+            })
+            .collect();
+        segments.into()
+    }
+}
+
+impl fmt::Display for SvgPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0.to_svg())
+    }
+}
+
+/// A `transform` attribute, see [`SvgPath`].
+struct SvgTransform(Affine);
+
+impl From<SvgTransform> for SvgAttributeValue<'_> {
+    fn from(transform: SvgTransform) -> Self {
+        let [a, b, c, d, e, f] = transform.0.as_coeffs();
+        svgrtypes::Transform { a, b, c, d, e, f }.into()
+    }
+}
+
+impl fmt::Display for SvgTransform {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [a, b, c, d, e, g] = self.0.as_coeffs();
+        write!(f, "matrix({a} {b} {c} {d} {e} {g})")
+    }
 }
 
 fn gradient_definition(id: String, gradient: &Gradient) -> Svgr<'static> {
@@ -799,5 +863,44 @@ mod tests {
             let expected = if inside { [255, 0, 0, 255] } else { [0; 4] };
             assert_eq!(*pixel, expected, "at ({x}, {y})");
         }
+    }
+
+    #[test]
+    fn typed_paths_and_transforms_match_their_markup() {
+        let mut path = BezPath::new();
+        path.move_to((0.1, 1.0 / 3.0));
+        path.line_to((20.7, -1.25e-7));
+        path.quad_to((30.3, 5.5), (25.0, 12.123_456_789));
+        path.close_path();
+        // A segment after `Z` starts at the first point of the closed contour.
+        path.line_to((3.0, 30.0));
+        path.curve_to((1e-9, 20.0), (-4.2, 18.0), (7.7, 9.9));
+        path.move_to((40.0, 1.0));
+        path.line_to((50.0, 2.0));
+        let transform = Affine::new([1.0 / 3.0, 0.2, -0.1, 1.7, 1e-8, -12.3]);
+
+        let convert = |node: Svgr<'static>| {
+            let tree = svgr!(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">
+                {node}
+            </svg>)
+            .into_svg_tree(
+                &usvgr::Options::default(),
+                &mut usvgr::Cache::default(),
+                &usvgr::fontdb::Database::new(),
+            )
+            .unwrap();
+            let [usvgr::Node::Group(group)] = tree.root().children() else {
+                panic!("the group of the transform");
+            };
+            let [usvgr::Node::Path(path)] = group.children() else {
+                panic!("the path");
+            };
+            (path.data().clone(), group.transform())
+        };
+        let (d, matrix) = (SvgPath(path.clone()), SvgTransform(transform));
+        let markup = convert(
+            svgr!(<path d={path.to_svg()} transform={SvgTransform(transform).to_string()} />),
+        );
+        assert_eq!(convert(svgr!(<path d={d} transform={matrix} />)), markup);
     }
 }

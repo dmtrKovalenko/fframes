@@ -1567,9 +1567,14 @@ fn fill_nonzero(contours: &[Vec<Vec2>]) -> Vec<[Vec2; 3]> {
         .filter(|(a, b)| (a.y - b.y).abs() > 1e-9)
         .collect();
     let mut ys: Vec<f32> = edges.iter().flat_map(|(a, b)| [a.y, b.y]).collect();
-    for i in 0..edges.len() {
-        for j in i + 1..edges.len() {
-            if let Some(y) = crossing_y(edges[i], edges[j]) {
+    // The edges from bottom to top. An edge meets only the edges that start below its top.
+    let bottom = |i: usize| edges[i].0.y.min(edges[i].1.y);
+    let top = |i: usize| edges[i].0.y.max(edges[i].1.y);
+    let mut order: Vec<usize> = (0..edges.len()).collect();
+    order.sort_by(|&i, &j| bottom(i).total_cmp(&bottom(j)));
+    for (k, &i) in order.iter().enumerate() {
+        for &j in order[k + 1..].iter().take_while(|&&j| bottom(j) <= top(i)) {
+            if let Some(y) = crossing_y(edges[i.min(j)], edges[i.max(j)]) {
                 ys.push(y);
             }
         }
@@ -1581,17 +1586,25 @@ fn fill_nonzero(contours: &[Vec<Vec2>]) -> Vec<[Vec2; 3]> {
     let mut out = Vec::new();
     // The edges in the current slab: X at the middle, bottom and top, and the winding.
     let mut active: Vec<(f32, f32, f32, i32)> = Vec::new();
+    // The edges that the slabs so far reached and did not pass, by index.
+    let mut open: Vec<usize> = Vec::new();
+    let mut next = 0;
     for slab in ys.windows(2) {
         let (y0, y1) = (slab[0], slab[1]);
         let ym = f32::midpoint(y0, y1);
-        active.clear();
-        for &edge in &edges {
-            let (a, b) = edge;
-            if (a.y.min(b.y)..a.y.max(b.y)).contains(&ym) {
-                let winding = if b.y > a.y { 1 } else { -1 };
-                active.push((x_at(edge, ym), x_at(edge, y0), x_at(edge, y1), winding));
+        open.retain(|&i| ym < top(i));
+        while let Some(&i) = order.get(next).filter(|&&i| bottom(i) <= ym) {
+            next += 1;
+            if ym < top(i) {
+                open.insert(open.partition_point(|&other| other < i), i);
             }
         }
+        active.clear();
+        active.extend(open.iter().map(|&i| {
+            let edge = edges[i];
+            let winding = if edge.1.y > edge.0.y { 1 } else { -1 };
+            (x_at(edge, ym), x_at(edge, y0), x_at(edge, y1), winding)
+        }));
         active.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut winding = 0;
         let mut left: Option<(f32, f32)> = None;
@@ -1983,5 +1996,52 @@ mod tests {
         for g in [Geometry::cuboid(0.0, 1.0, 1.0), Geometry::circle(0.0, 8)] {
             assert!(g.uvs.iter().all(|uv| uv.is_finite()));
         }
+    }
+
+    /// The winding number of `contours` around `p`.
+    fn winding(p: Vec2, contours: &[Vec<Vec2>]) -> i32 {
+        contours
+            .iter()
+            .flat_map(|c| closed_edges(c))
+            .filter(|(a, b)| (a.y <= p.y) != (b.y <= p.y))
+            .filter(|(a, b)| a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y) > p.x)
+            .map(|(a, b)| if b.y > a.y { 1 } else { -1 })
+            .sum()
+    }
+
+    #[test]
+    fn fill_covers_contours_that_cross_themselves() {
+        // two scribbles with many crossings, and a square with shared heights
+        let scribble = |n: usize, phase: f32| -> Vec<Vec2> {
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 + phase;
+                    Vec2::new((t * 2.3).sin(), (t * 1.7).cos())
+                })
+                .collect()
+        };
+        let square = [(0.0, 0.0), (0.5, 0.0), (0.5, 0.5), (0.0, 0.5)];
+        let contours = [
+            scribble(40, 0.0),
+            scribble(25, 0.4),
+            square.map(Vec2::from).to_vec(),
+        ];
+        let triangles = fill_nonzero(&contours);
+        let mut filled = 0;
+        for i in 0..2000 {
+            let t = i as f32;
+            let p = Vec2::new((t * 0.37).sin(), (t * 0.73).cos()) * 1.1;
+            let covering = triangles
+                .iter()
+                .filter(|[a, b, c]| {
+                    let sides = [(a, b), (b, c), (c, a)].map(|(a, b)| (*b - *a).perp_dot(p - *a));
+                    sides.iter().all(|s| *s > 0.0)
+                })
+                .count();
+            let inside = winding(p, &contours) != 0;
+            assert_eq!(covering, usize::from(inside), "{p}");
+            filled += covering;
+        }
+        assert!((400..1900).contains(&filled), "{filled}");
     }
 }

@@ -10,6 +10,7 @@ use rayon::prelude::*;
 use crate::render::prepare::WorldTri;
 use crate::{Blending, Camera, CameraRays, NodeId, Object, Ray, RayHit, Renderer, Rgb, Scene};
 
+use super::bsdf::Surface;
 use super::cpu::secondary;
 use super::{Intersection, RayScene};
 
@@ -241,6 +242,42 @@ impl GuidePass {
         }
     }
 
+    /// The subject that `ray` sees, directly or in one of the mirrors.
+    fn follow(
+        &self,
+        scene: &RayScene<'_>,
+        ray: Ray,
+        rays: &CameraRays,
+        size: Vec2,
+    ) -> Option<Subject> {
+        let pitch = 2. * rays.half_size.y / size.y;
+        let diameter = |t| if rays.ortho { pitch } else { t * pitch };
+        let first = scene.visible(ray, diameter, 0.)?;
+        if self.mirrors.contains(&first.hit.node) {
+            let distance = first.hit.distance;
+            let normal = first.surface(scene).normal;
+            let out = secondary(
+                first.hit.position,
+                first.hit.geometric_normal,
+                scene.epsilon(first.hit.triangle),
+                ray.direction.reflect(normal),
+                f32::INFINITY,
+            );
+            if let Some(second) = scene.visible(out, diameter, distance) {
+                return Some(Subject {
+                    distance: distance + second.hit.distance,
+                    visible: second,
+                    mirror: Some(first.hit),
+                });
+            }
+        }
+        Some(Subject {
+            distance: first.hit.distance,
+            visible: first,
+            mirror: None,
+        })
+    }
+
     fn observe(
         &self,
         scene: &RayScene<'_>,
@@ -248,29 +285,15 @@ impl GuidePass {
         rays: &CameraRays,
         size: Vec2,
     ) -> Option<Observation> {
-        let pitch = 2. * rays.half_size.y / size.y;
-        let diameter = |t| if rays.ortho { pitch } else { t * pitch };
-        let (mut hit, mut normal, mut color) = scene.visible(ray, diameter, 0.)?;
-        let mut distance = hit.distance;
-        let mut mirror = None;
-        if self.mirrors.contains(&hit.node) {
-            let direction = ray.direction.reflect(normal);
-            let out = secondary(
-                hit.position,
-                hit.geometric_normal,
-                scene.epsilon(hit.triangle),
-                direction,
-                f32::INFINITY,
-            );
-            if let Some((second, n, c)) = scene.visible(out, diameter, distance) {
-                mirror = Some(hit);
-                hit = second;
-                normal = n;
-                color = c;
-                distance += hit.distance;
-            }
-        }
-        let [x, y, z] = normal
+        let Subject {
+            visible,
+            mirror,
+            distance,
+        } = self.follow(scene, ray, rays, size)?;
+        let hit = visible.hit;
+        let surface = visible.surface(scene);
+        let [x, y, z] = surface
+            .normal
             .to_array()
             .map(|n| ((n * 0.5 + 0.5).clamp(0., 1.) * 1023.).round() as u32);
         let guide = SurfaceGuide {
@@ -278,7 +301,7 @@ impl GuidePass {
             mirror: mirror.map_or(NONE, |h| h.node.0),
             depth: distance * ray.direction.dot(rays.forward),
             normal: x | (y << 10) | (z << 20),
-            base: color.to_srgb8(),
+            base: Rgb(surface.base).to_srgb8(),
         };
         Some(Observation { guide, hit, mirror })
     }
@@ -315,11 +338,14 @@ impl GuidePass {
         if !uv.is_finite() || uv.min_element() < 0. || uv.max_element() >= 1. {
             return None;
         }
-        let check = self.observe(old, past.ray(uv, Vec2::ZERO), past, size)?;
+        // Only the hit decides visibility, so skip the material of the previous view.
+        let check = self.follow(old, past.ray(uv, Vec2::ZERO), past, size)?;
         let footprint = 2. * past.half_size.y * scale / size.y;
         let threshold = (footprint * 0.5).max(depth * 1e-5);
-        if !obs.guide.same_subject(check.guide)
-            || check.hit.position.distance_squared(target) > threshold * threshold
+        let seen = check.visible.hit;
+        if obs.hit.node != seen.node
+            || obs.mirror.map(|h| h.node) != check.mirror.map(|h| h.node)
+            || seen.position.distance_squared(target) > threshold * threshold
         {
             return None;
         }
@@ -333,22 +359,52 @@ struct Observation {
     mirror: Option<RayHit>,
 }
 
+/// A hit of a path through a camera pixel, before its guide is encoded.
+struct Subject {
+    visible: Visible,
+    mirror: Option<RayHit>,
+    /// Length of the path, including the part before the mirror.
+    distance: f32,
+}
+
+/// The first surface that covers most of the light behind it.
+struct Visible {
+    hit: RayHit,
+    view: Vec3,
+    diameter: f32,
+    /// Set if the opacity already needed the material.
+    surface: Option<Surface>,
+}
+
+impl Visible {
+    fn surface(&self, scene: &RayScene<'_>) -> Surface {
+        self.surface
+            .unwrap_or_else(|| scene.evaluate(&self.hit, self.view, self.diameter))
+    }
+}
+
 impl RayScene<'_> {
-    fn visible(
-        &self,
-        mut ray: Ray,
-        diameter: impl Fn(f32) -> f32,
-        start: f32,
-    ) -> Option<(RayHit, Vec3, Rgb)> {
+    fn visible(&self, mut ray: Ray, diameter: impl Fn(f32) -> f32, start: f32) -> Option<Visible> {
         let mut remaining = 1.;
         for _ in 0..24 {
             let hit = self.hit(ray)?;
             let m = self.world.draws[self.world.tris[hit.triangle as usize].draw as usize].material;
             if m.blending != Blending::Additive {
-                let surface = self.evaluate(&hit, -ray.direction, diameter(start + hit.distance));
+                let mut visible = Visible {
+                    hit,
+                    view: -ray.direction,
+                    diameter: diameter(start + hit.distance),
+                    surface: None,
+                };
+                // Every other material has an opacity of one.
+                if !m.is_blended() {
+                    return Some(visible);
+                }
+                let surface = visible.surface(self);
                 remaining *= 1. - surface.opacity;
                 if remaining <= 0.5 {
-                    return Some((hit, surface.normal, Rgb(surface.base)));
+                    visible.surface = Some(surface);
+                    return Some(visible);
                 }
             }
             ray.min = hit.distance.next_up();
