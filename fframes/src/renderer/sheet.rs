@@ -37,16 +37,29 @@ pub(super) fn escape_xml(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// Font families for labels: the requested one, then whatever the database has.
-pub(crate) fn label_font_family(fontdb: &usvgr::fontdb::Database, preferred: &str) -> String {
-    let mut families = vec![format!("'{}'", preferred)];
-    if let Some(face) = fontdb.faces().next()
-        && let Some((family, _)) = face.families.first()
-    {
-        families.push(format!("'{family}'"));
-    }
-    families.push("sans-serif".to_owned());
-    families.join(", ")
+/// Use the requested face when loaded, otherwise the first available family.
+pub(super) fn label_tree(
+    svg: &str,
+    fontdb: &usvgr::fontdb::Database,
+    preferred: &str,
+) -> Result<usvgr::Tree, usvgr::Error> {
+    let families = || {
+        fontdb
+            .faces()
+            .flat_map(|face| &face.families)
+            .map(|(name, _)| name.as_str())
+            .filter(|name| !name.is_empty())
+    };
+    let family = families()
+        .find(|&name| name == preferred)
+        .or_else(|| families().next())
+        .unwrap_or(preferred);
+    // Pass the literal name to the parser. Quotes in a name can break a CSS font list.
+    let options = usvgr::Options {
+        font_family: family.to_owned(),
+        ..Default::default()
+    };
+    usvgr::Tree::from_str(svg, &options, fontdb)
 }
 
 /// Lays `cells` out in a grid with `columns` columns and a label bar under every frame.
@@ -72,7 +85,6 @@ pub fn contact_sheet(
     sheet.fill(tiny_skia::Color::from_rgba8(24, 24, 27, 255));
 
     let mut labels = String::new();
-    let family = escape_xml(&label_font_family(fontdb, font_family));
     for (i, cell) in cells.iter().enumerate() {
         let col = i as u32 % columns;
         let row = i as u32 / columns;
@@ -90,7 +102,7 @@ pub fn contact_sheet(
 
         let _ = write!(
             labels,
-            r##"<text x="{}" y="{}" font-size="{}" font-family="{family}" fill="#f4f4f5">{}</text>"##,
+            r##"<text x="{}" y="{}" font-size="{}" fill="#f4f4f5">{}</text>"##,
             x + 6,
             y + cell_h + label_h * 3 / 4,
             label_h * 3 / 5,
@@ -101,7 +113,7 @@ pub fn contact_sheet(
     let svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{sheet_w}" height="{sheet_h}">{labels}</svg>"#
     );
-    let tree = usvgr::Tree::from_str(&svg, &usvgr::Options::default(), fontdb)
+    let tree = label_tree(&svg, fontdb, font_family)
         .map_err(|err| FFramesRendererError::Internal(format!("contact sheet labels: {err}")))?;
     let ctx = svgr::Context::new_from_pixmap_unsafe(&sheet);
     svgr::render(
