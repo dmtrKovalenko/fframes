@@ -172,6 +172,25 @@ impl FFmpegDecoder {
         }
     }
 
+    // The MOV index uses decode time. The key packet it finds can be
+    // presented too late even though an earlier packet covers the request.
+    pub(super) fn raw_seek_preroll(&self, target_pts: i64, seek_pts: i64) -> Option<i64> {
+        self.raw_movie_len?;
+        // SAFETY: the decoder just read the first video packet after a seek.
+        let packet = unsafe { &*self.pkt };
+        if !(1..=seek_pts).contains(&packet.dts)
+            || packet.pts <= target_pts
+            || packet.flags & !AV_PKT_FLAG_DISPOSABLE != AV_PKT_FLAG_KEY
+            || packet.side_data_elems != 0
+        {
+            return None;
+        }
+        // Move back by the observed overshoot. If the offset changes, at
+        // least double the lookback each time. 0 < DTS <= seek <= target < PTS.
+        let rewind = (packet.pts - target_pts).max(target_pts - seek_pts);
+        Some((packet.dts - rewind).max(0))
+    }
+
     // ProRes RAW stores each sensor image and calibration independently. For
     // short jumps, read through to an indexed sample without decoding earlier
     // images. The MOV index uses decode time, so keep checking actual packet

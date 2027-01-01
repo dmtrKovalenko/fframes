@@ -1,4 +1,4 @@
-"""Rebuild prores_raw.mov with Python 3. No external tools or source media.
+"""Rebuild both MOV fixtures with Python 3. No external tools or source media.
 
 Original synthetic data for FFmpeg's decoder, not camera or conformance data.
 Packet fields follow https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavcodec/prores_raw.c
@@ -39,7 +39,7 @@ def frame(margins, white, red, blue, gain, matrix=MATRIX, cct=6500):
     return box(b"prrf", header, pack(">HH", len(left), len(right)), left, right, box(b"eomd"))
 
 
-def movie():
+def movie(shifted=False):
     # Swap red and blue on the third frame, then use a signed camera matrix.
     swapped = tuple(MATRIX[i] for i in (2, 1, 0, 5, 4, 3, 8, 7, 6))
     camera = (0.580, 0.337, 0.033, 0.251, 0.849, -0.100, -0.044, -0.191, 1.324)
@@ -63,10 +63,17 @@ def movie():
     entry = box(b"aprn", pack(">6xH16xHHII4xH32xHH", 1, W, H, 72 << 16, 72 << 16, 1, 24, 65535))
     stsd = box(b"stsd", pack(">4xI", 1), entry)
     stts = box(b"stts", pack(">4x3I", 1, n, ticks))
+    # The second movie presents the same five packets at 0, 301, 302, 303, 400.
+    timing = b""
+    if shifted:
+        timing = box(b"ctts", pack(">4xI", n),
+                     *(pack(">II", 1, offset) for offset in (0, 201, 102, 3, 0)))
+        # Independent samples that no other sample uses as a reference.
+        timing += box(b"sdtp", bytes(4), b"\x28" * n)
     stsc = box(b"stsc", pack(">4x4I", 1, 1, n, 1))
     stsz = box(b"stsz", pack(">4xII", len(frames[0]), n))
     stco = box(b"stco", pack(">4xII", 1, len(ftyp) + 8))
-    stbl = box(b"stbl", stsd, stts, stsc, stsz, stco)
+    stbl = box(b"stbl", stsd, stts, timing, stsc, stsz, stco)
     minf = box(b"minf", vmhd, box(b"dinf", dref), stbl)
     track = box(b"trak", tkhd, box(b"mdia", mdhd, hdlr, minf))
     return ftyp + box(b"mdat", *frames) + box(b"moov", mvhd, track)
@@ -74,3 +81,4 @@ def movie():
 
 if __name__ == "__main__":
     Path(__file__).with_name("prores_raw.mov").write_bytes(movie())
+    Path(__file__).with_name("prores_raw_ctts.mov").write_bytes(movie(shifted=True))

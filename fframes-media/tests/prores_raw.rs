@@ -132,6 +132,36 @@ fn develops_retained_sensor_frames_before_cropping_and_quantization() {
 
 #[test]
 #[cfg(ffmpeg_9_0)]
+fn seeks_by_presentation_time_when_composition_offsets_change() {
+    if !has_decoder() {
+        return;
+    }
+    // The MOV seek index uses DTS (0, 100, 200, 300, 400). At tick 300 the
+    // first frame due has PTS 301, even though a seek lands on PTS 303.
+    let source = Path::new(SOURCE).with_file_name("prores_raw_ctts.mov");
+    let mut decoder = unsafe { FFmpegDecoder::new_prores_raw(&source, 25).unwrap() };
+    assert!(unsafe { decoder.decode_up_to(3).unwrap() });
+    let forward = decoder.retained_prores_raw_frame().unwrap();
+    let expected = forward.develop(0.).unwrap();
+    pixel(&expected, 0, 0, [70, 137, 225]);
+
+    assert!(unsafe { decoder.decode_up_to(4).unwrap() });
+    let last = decoder.retained_prores_raw_frame().unwrap();
+    for explicit in [false, true] {
+        let before = decoder.seeks();
+        if explicit {
+            unsafe { decoder.seek_to_offset(3).unwrap() };
+        }
+        assert!(unsafe { decoder.decode_up_to(3).unwrap() });
+        assert!((1..=4).contains(&(decoder.seeks() - before)));
+        let frame = decoder.retained_prores_raw_frame().unwrap();
+        assert_eq!(frame.develop(0.).unwrap().image.data, expected.image.data);
+    }
+    pixel(&last.develop(-1.).unwrap(), 0, 0, [0, 106, 158]);
+}
+
+#[test]
+#[cfg(ffmpeg_9_0)]
 fn uses_signed_camera_matrix_and_neighbors_outside_asymmetric_crops() {
     if !has_decoder() {
         return;

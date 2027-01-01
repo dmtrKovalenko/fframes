@@ -1597,6 +1597,7 @@ impl FFmpegDecoder {
                 self.hw_frame
             };
 
+            let mut seek_pts = target_pts;
             loop {
                 // A previous call may have returned with more decoded frames queued.
                 // Consume them before sending another packet (which could return EAGAIN).
@@ -1674,14 +1675,17 @@ impl FFmpegDecoder {
                     if (*self.pkt).stream_index != self.video_stream_info.stream_index {
                         continue;
                     }
-                    if std::mem::take(&mut self.awaiting_seek_packet)
-                        && let Some(start) = self.open_gop_preroll(target_pts)
-                    {
-                        self.seek_to_pts(start)?;
-                        // Retry once, the target stays the same.
-                        self.awaiting_seek_packet = false;
-                        self.last_pts = Some(target_pts);
-                        continue;
+                    if std::mem::take(&mut self.awaiting_seek_packet) {
+                        let raw_start = self.raw_seek_preroll(target_pts, seek_pts);
+                        if let Some(start) = raw_start.or_else(|| self.open_gop_preroll(target_pts))
+                        {
+                            self.seek_to_pts(start)?;
+                            // Open GOPs retry once. A RAW composition offset can change again.
+                            self.awaiting_seek_packet = raw_start.is_some();
+                            seek_pts = start;
+                            self.last_pts = Some(target_pts);
+                            continue;
+                        }
                     }
                     if let Some(len) = self.raw_movie_len
                         && self.can_skip_raw_packet(target_pts, len)
