@@ -1325,6 +1325,7 @@ dependencies = [
  "serde_json",
  "svgr",
  "svgr-macro",
+ "tempfile",
  "ttf-parser",
  "usvgr",
  "uuid",
@@ -4297,6 +4298,19 @@ dependencies = [
  "fframes",
  "fframes_native_player",
  "fframes_skia_renderer",
+]
+
+[[package]]
+name = "tempfile"
+version = "3.23.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d31c77bdf42a745371d260a26ca7163f1e0924b64afa0b688e61b5a9fa02f16"
+dependencies = [
+ "fastrand",
+ "getrandom 0.3.2",
+ "once_cell",
+ "rustix 1.0.5",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

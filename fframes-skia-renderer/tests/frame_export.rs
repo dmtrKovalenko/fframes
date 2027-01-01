@@ -137,6 +137,45 @@ fn renders_videos_through_every_export_mode() {
 }
 
 #[test]
+fn gif_preserves_the_color_change_across_a_cut() {
+    fn check(backend: impl fframes::FFramesRenderBackend) {
+        let path = std::env::temp_dir().join(format!("fframes-{}.gif", uuid::Uuid::new_v4()));
+        fframes::render(
+            &path,
+            &TwoColors,
+            backend,
+            &RenderOptions {
+                logger: fframes::FFramesLoggerVariant::Silent,
+                frame_range: Some(SWITCH_AT - 2..SWITCH_AT + 2),
+                scale_resolution: 0.5,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut decoder = unsafe { FFmpegDecoder::new(&path, FPS, 1) }.unwrap();
+        for i in 0..4 {
+            let [r, _, b, _] = center_pixel(&mut decoder, i);
+            let (high, low) = if i < 2 { (r, b) } else { (b, r) };
+            assert!(
+                high > 180 && low < 70,
+                "GIF frame {i} has red {r} and blue {b}"
+            );
+        }
+        drop(decoder);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    let cpu = fframes_skia_renderer::SkiaCpuCtx::new(WIDTH as usize, HEIGHT as usize);
+    check(SkiaFFramesRenderer::new(
+        SkiaPipelineConfig::default(),
+        &cpu,
+    ));
+    if let Some(gpu) = vulkan() {
+        check(SkiaFFramesRenderer::new_vulkan(&gpu, SkiaPipelineConfig::default()).unwrap());
+    }
+}
+
+#[test]
 fn h264_renders_decode_with_or_without_a_hardware_decoder() {
     let Some(vulkan) = vulkan() else { return };
     let encoder_options = EncoderOptions {
