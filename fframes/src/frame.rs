@@ -22,7 +22,7 @@ pub struct Frame {
     /// FPS of the video: `Video::FPS`, or `RenderOptions::override_fps` when it is set.
     pub fps: usize,
     text_cache: Option<TextCache>,
-    worker_local_video_decoders: VideoDecodersWorker,
+    pub(crate) worker_local_video_decoders: VideoDecodersWorker,
     scene_index: Option<usize>,
 }
 

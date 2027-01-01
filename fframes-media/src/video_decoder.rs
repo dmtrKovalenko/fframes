@@ -13,6 +13,9 @@ use std::ptr;
 use std::sync::{Arc, Mutex};
 use usvgr::PreloadedImageData;
 
+mod prores_raw;
+pub use prores_raw::{ProResRawFrame, ProResRawMetadata};
+
 /// The video stream's duration in its own time base. Matroska and `WebM` leave the stream
 /// duration unset (`AV_NOPTS_VALUE`); their muxers write each track's length as a `DURATION`
 /// tag instead, so use that. Only when the tag is missing too fall back to the container's
@@ -117,6 +120,7 @@ fn yuv_coefficients(space: AVColorSpace, width: i32, height: i32) -> libc::c_int
 struct VideoStreamInfo {
     hw_pix_fmt: Option<AVPixelFormat>,
     stream_index: i32,
+    prores_raw: bool,
     width: i32,
     height: i32,
     display_width: i32,
@@ -567,6 +571,8 @@ pub struct FFmpegDecoder {
     /// Workers that request frames out of order take one of these instead of seeking back.
     recent: VecDeque<*mut AVFrame>,
     recent_capacity: usize,
+    /// File length for skipping complete intraframe packets on the explicit RAW path.
+    raw_movie_len: Option<i64>,
     seeks: u64,
 }
 
@@ -729,6 +735,17 @@ impl FFmpegFrameBuf {
         // A frame that stayed on the GPU is downloaded first.
         let downloaded = unsafe { download_gpu_frame(self.latest_av_frame)? };
         let source = downloaded.as_ref().map_or(self.latest_av_frame, |f| f.0);
+        // The scaler is shared by every retained frame from this decoder.
+        // Warn only on the first ordinary conversion, never on RAW development.
+        if self.video_stream_info.prores_raw
+            && scaler.source_format.is_none()
+            && unsafe { (*source).format } == prores_raw::SENSOR_FORMAT as i32
+        {
+            crate::log::warn!(
+                "Showing '{}' as an uncropped Bayer preview without camera color corrections. Use Clip::prores_raw_frame with FFmpeg 9 or newer for ProRes RAW development.",
+                self.resource_name
+            );
+        }
         unsafe { scaler.convert(options, source, &mut pixels)? };
         if scaler.source_has_alpha {
             // FFmpeg 9.1 and later read it from the graphics mode of QuickTime files.
@@ -1077,6 +1094,7 @@ impl FFmpegDecoder {
                 } else {
                     RECENT_FRAMES
                 },
+                raw_movie_len: None,
                 seeks: 0,
             };
 
@@ -1166,6 +1184,16 @@ impl FFmpegDecoder {
                 (*video_dec_ctx).get_format = Some(get_hw_format);
             }
 
+            // Keep the original Bayer phase and the samples just outside the
+            // visible area for interpolation, including on software fallback.
+            #[cfg(ffmpeg_8_0)]
+            let prores_raw = (*video_dec_ctx).codec_id == AVCodecID::AV_CODEC_ID_PRORES_RAW;
+            #[cfg(not(ffmpeg_8_0))]
+            let prores_raw = false;
+            if prores_raw {
+                (*video_dec_ctx).apply_cropping = 0;
+            }
+
             let ret = avcodec_open2(video_dec_ctx, dec, ptr::null_mut());
             if ret < 0 {
                 avcodec_free_context(&raw mut video_dec_ctx);
@@ -1200,6 +1228,7 @@ impl FFmpegDecoder {
                 VideoStreamInfo {
                     hw_pix_fmt,
                     stream_index: video_stream_idx,
+                    prores_raw,
                     width,
                     height,
                     display_width,
@@ -1568,6 +1597,7 @@ impl FFmpegDecoder {
                 self.hw_frame
             };
 
+            let mut seek_pts = target_pts;
             loop {
                 // A previous call may have returned with more decoded frames queued.
                 // Consume them before sending another packet (which could return EAGAIN).
@@ -1645,13 +1675,21 @@ impl FFmpegDecoder {
                     if (*self.pkt).stream_index != self.video_stream_info.stream_index {
                         continue;
                     }
-                    if std::mem::take(&mut self.awaiting_seek_packet)
-                        && let Some(start) = self.open_gop_preroll(target_pts)
+                    if std::mem::take(&mut self.awaiting_seek_packet) {
+                        let raw_start = self.raw_seek_preroll(target_pts, seek_pts);
+                        if let Some(start) = raw_start.or_else(|| self.open_gop_preroll(target_pts))
+                        {
+                            self.seek_to_pts(start)?;
+                            // Open GOPs retry once. A RAW composition offset can change again.
+                            self.awaiting_seek_packet = raw_start.is_some();
+                            seek_pts = start;
+                            self.last_pts = Some(target_pts);
+                            continue;
+                        }
+                    }
+                    if let Some(len) = self.raw_movie_len
+                        && self.can_skip_raw_packet(target_pts, len)
                     {
-                        self.seek_to_pts(start)?;
-                        // Retry once, the target stays the same.
-                        self.awaiting_seek_packet = false;
-                        self.last_pts = Some(target_pts);
                         continue;
                     }
                     break ret;
@@ -2131,6 +2169,7 @@ mod color_tests {
         SwsScaler::new(VideoStreamInfo {
             hw_pix_fmt: None,
             stream_index: 0,
+            prores_raw: false,
             width,
             height,
             display_width: width,
