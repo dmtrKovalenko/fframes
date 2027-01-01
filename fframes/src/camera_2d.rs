@@ -6,6 +6,8 @@ use crate::{Rotate, Transform, animation::Animatable};
 /// interpolating the two endpoint translations would move the subject off its mark.
 ///
 /// ```
+/// # use fframes::{Escaped, Svgr, lazy_static, usvgr};
+/// # fn main() {
 /// use fframes::{Camera2D, Frame, animation::Easing, svgr, timeline};
 ///
 /// let wide = Camera2D { center: (100.0, 50.0), ..Camera2D::default() };
@@ -22,6 +24,7 @@ use crate::{Rotate, Transform, animation::Animatable};
 ///         <rect x="8" y="8" width="6" height="4" fill="blue" />
 ///     </svg>
 /// );
+/// # }
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera2D {
