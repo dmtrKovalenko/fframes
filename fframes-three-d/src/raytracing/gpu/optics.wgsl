@@ -70,9 +70,9 @@ fn transmittance(input_ray: Ray) -> vec3f {
         if hit.triangle==NONE {
             return weight*exp(-medium(stack.x,1u).xyz*(ray.t_max-last));
         }
-        if cfg.options.x==0u { return vec3f(0); }
         let tri = triangles[hit.triangle];
         let m = materials[tri.w];
+        if (m.state.z & SOLID)!=0u {return vec3f(0);}
         let seg = segment(stack,tri.w,hit.front,hit.t-last,1u);
         weight *= seg.rgb;
         last = hit.t;

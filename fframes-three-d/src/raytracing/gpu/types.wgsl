@@ -9,6 +9,7 @@ const BLEND = 4u;
 const ADD = 8u;
 const FOG = 16u;
 const FLAT = 32u;
+const SOLID = 64u;
 
 struct Config {
     size: vec4u,       // width, height, first tile row, rows

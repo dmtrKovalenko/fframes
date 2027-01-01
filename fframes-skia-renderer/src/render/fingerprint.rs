@@ -123,8 +123,9 @@ pub(super) fn group_fingerprint(group: &usvgr::Group) -> u64 {
     hasher.finish()
 }
 
-/// Exact fingerprint of what a group draws in its own coordinate space: its own
-/// transform is left out, so the same content moved around hashes the same. Unlike
+/// Exact fingerprint of the isolated layer a group draws in its own coordinate space: its own
+/// transform, opacity and blend mode apply when the layer is drawn, so they are left out and
+/// the same content moved around or faded hashes the same. Unlike
 /// [`group_fingerprint`] every point of every path is hashed, so the result can identify
 /// dynamic content that no `static_hash` vouches for.
 ///
@@ -141,18 +142,18 @@ fn hash_exact_group(
     h: &mut FxHasher,
     group: &usvgr::Group,
     points_budget: &mut usize,
-    include_transform: bool,
+    nested: bool,
 ) -> Option<()> {
     if group.clip_path().is_some() || group.mask().is_some() {
         return None;
     }
 
-    if include_transform {
+    if nested {
         h.transform(group.transform());
+        h.f32(group.opacity().get());
+        h.write_u8(group.blend_mode() as u8);
+        h.bool(group.isolate());
     }
-    h.f32(group.opacity().get());
-    h.write_u8(group.blend_mode() as u8);
-    h.bool(group.isolate());
 
     h.write_usize(group.filters().len());
     for filter in group.filters() {

@@ -109,11 +109,19 @@ impl Compressor {
         let release = decay_coefficient(f64::from(self.release), sample_rate);
         let makeup = f64::from(self.makeup_db);
         let (mut held, mut reduction) = (0f64, 0.);
+        // Peaks below the knee need no reduction, which saves their logarithm. The margin of
+        // 0.01 dB keeps the rounding of the level away from the knee.
+        let knee_start = self.threshold_db - self.knee_db.max(0.) / 2. - 0.01;
+        let idle_below = db_to_gain(f64::from(knee_start)) as f32;
 
         for i in 0..channels[0].len() {
             let peak = channels.iter().fold(0f32, |m, c| m.max(c[i].abs()));
-            let level = 20. * peak.max(1e-9).log10();
-            let target = f64::from(level - self.static_curve(level));
+            let target = if peak < idle_below {
+                0.
+            } else {
+                let level = 20. * peak.max(1e-9).log10();
+                f64::from(level - self.static_curve(level))
+            };
             held = target.max(release * held + (1. - release) * target);
             reduction = attack * reduction + (1. - attack) * held;
             let gain = db_to_gain(makeup - reduction);
@@ -134,7 +142,7 @@ pub(crate) fn decay_coefficient(seconds: f64, sample_rate: f64) -> f64 {
 }
 
 fn db_to_gain(db: f64) -> f64 {
-    10f64.powf(db / 20.)
+    (db * (std::f64::consts::LN_10 / 20.)).exp()
 }
 
 /// RBJ Audio EQ Cookbook filters. Frequencies stay below Nyquist.
@@ -432,6 +440,33 @@ mod tests {
             0.5,
         );
         assert_near(f64::from(peak_db(RATE + 500 * ms..2 * RATE)), -15., 0.1);
+    }
+
+    #[test]
+    fn compressor_skips_only_peaks_below_the_knee() {
+        for (threshold_db, knee_db) in [(-20., 6.), (-20., 0.), (0., 12.), (-60., 6.)] {
+            let compressor = Compressor {
+                threshold_db,
+                knee_db,
+                ratio: 4.,
+                attack: 0.,
+                release: 0.,
+                makeup_db: 0.,
+            };
+            // Without time constants every sample is on the static curve.
+            for step in 0..400 {
+                let level = threshold_db - knee_db / 2. - 2. + step as f32 * 0.01;
+                let input = 10f32.powf(level / 20.);
+                let mut channels = vec![vec![input]];
+                apply_effects(&[Effect::Compress(compressor)], RATE, &mut channels);
+                let expected = compressor.static_curve(level);
+                assert_near(
+                    f64::from(20. * channels[0][0].log10()),
+                    f64::from(expected),
+                    1e-4,
+                );
+            }
+        }
     }
 
     #[test]

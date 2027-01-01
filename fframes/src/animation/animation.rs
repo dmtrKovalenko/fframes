@@ -420,6 +420,25 @@ impl<T: Animatable + Copy + Default> KeyFramesAnimation<T> {
     }
 }
 
+/// A lower bound for the denominators of the fractions from `lower` to `upper`, found with the
+/// continued fraction both ends share. Above 1000 the value only says so.
+fn smallest_denominator(lower: f64, upper: f64) -> u32 {
+    // The margin covers the rounding of the reciprocals. A wider range never has a larger
+    // smallest denominator.
+    let (mut lower, mut upper) = (lower * (1. - 1e-12), upper * (1. + 1e-12));
+    let (mut previous, mut denominator) = (1., 0.);
+    while denominator <= 1000. {
+        let term = lower.ceil();
+        if term <= upper {
+            return (term * denominator + previous).max(1.) as u32;
+        }
+        let term = lower.floor();
+        (previous, denominator) = (denominator, term * denominator + previous);
+        (lower, upper) = (1. / (upper - term), 1. / (lower - term));
+    }
+    u32::MAX
+}
+
 fn source_period(duration: f32) -> Option<Ratio<u32>> {
     // Fractions that round to duration lie between the two midpoints.
     // Round the quotient once to settle ties at the ends of the interval.
@@ -439,7 +458,11 @@ fn source_period(duration: f32) -> Option<Ratio<u32>> {
     // Prefer video rates, then milliseconds, then faster video rates.
     // Equivalent periods (1/24 = 5/120) agree. Distinct matches are
     // ambiguous, so keep the binary duration.
-    for rates in [1..=120, 1000..=1000, 121..=999] {
+    let min_rate = smallest_denominator(lower, upper);
+    if min_rate > 1000 {
+        return None;
+    }
+    for rates in [min_rate..=120, 1000..=1000, min_rate.max(121)..=999] {
         let mut periods = rates.flat_map(periods_at);
         if let Some(first) = periods.next() {
             return periods.all(|other| other == first).then_some(first);
@@ -558,6 +581,30 @@ mod tests {
                 let duration = f32::from_bits(bits);
                 assert_eq!(source_period(duration), expected, "duration={duration}");
             }
+        }
+    }
+
+    #[test]
+    fn skipped_rates_have_no_period() {
+        let mut durations = vec![f32::MIN_POSITIVE, 1e-3, 1.0, 20_000.5, 1e9, f32::MAX];
+        let authored = (1..2000).map(|i| i as f32 * 0.05);
+        // Sums like `index * 0.05 + 0.1` miss the decimal value by a few representable floats.
+        durations.extend(authored.flat_map(|d| [d, d.next_up(), d + 0.1, d.sqrt()]));
+        for duration in durations {
+            let seconds = f64::from(duration);
+            let lower = seconds.midpoint(f64::from(duration.next_down()));
+            let upper = seconds.midpoint(f64::from(duration.next_up()));
+            for rate in 1..smallest_denominator(lower, upper).min(1001) {
+                let ticks = (seconds * f64::from(rate)).round();
+                assert_ne!(
+                    (ticks / f64::from(rate)) as f32,
+                    duration,
+                    "{duration} is {ticks}/{rate}"
+                );
+            }
+        }
+        for invalid in [f32::NAN, f32::INFINITY, 0.0, -1.0] {
+            assert_eq!(source_period(invalid), None);
         }
     }
 

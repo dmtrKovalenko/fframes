@@ -167,3 +167,32 @@ fn primary_fresnel_events_are_stratified_across_resume_points() {
         assert!(pixel.abs_diff_eq((*x * 7. + *y * 9.) / 16., 1e-6));
     }
 }
+
+#[test]
+fn an_opaque_surface_blocks_light_at_any_place_on_the_ray() {
+    let glass = || slab(0.2, Optics::glass(1.5)).at(0., 0., 1.);
+    let wall =
+        |z| Node::mesh(Geometry::plane(3., 3.), Material::standard(Rgb::WHITE)).at(0., 0., z);
+    for (z, blocked) in [(2., true), (0., true), (-3., false)] {
+        let mut scene = Scene::new();
+        scene.add(glass());
+        let id = scene.add(wall(z));
+        let mut ray = normal_ray();
+        ray.max = 5.;
+        let light = |scene: &Scene| RayScene::new(scene).transmittance(ray);
+        assert_eq!(light(&scene) == Rgb::BLACK, blocked, "wall at {z}");
+        // The wall still blocks with optics that transmit nothing.
+        scene[id].optics = Some(Optics::default().into());
+        assert_eq!(light(&scene) == Rgb::BLACK, blocked, "optics at {z}");
+        // Surfaces that let light through and meshes without a shadow do not.
+        for edit in [
+            |node: &mut Node| node.material_mut().unwrap().opacity = 0.5,
+            |node: &mut Node| node.material_mut().unwrap().shading = Shading::ShadowCatcher,
+            |node: &mut Node| node.mesh_mut().unwrap().cast_shadow = false,
+        ] {
+            let mut scene = scene.clone();
+            edit(&mut scene[id]);
+            assert_ne!(light(&scene), Rgb::BLACK);
+        }
+    }
+}
