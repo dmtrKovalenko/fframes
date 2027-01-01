@@ -349,7 +349,7 @@ impl FFramesRenderBackend for CpuRenderingBackend {
                 .is_some_and(crate::MediaProvider::has_video_sources)
         {
             (0..scheduler.initial_runs())
-                .map(|_| Mutex::new(VideoDecodersWorker::default()))
+                .map(|_| Mutex::new(VideoDecodersWorker::for_export(scheduler.initial_runs())))
                 .collect::<Vec<_>>()
         } else {
             Vec::new()
@@ -361,7 +361,7 @@ impl FFramesRenderBackend for CpuRenderingBackend {
             } else {
                 worker % shared_decoders.len()
             };
-            let worker_local_decoders = VideoDecodersWorker::default();
+            let worker_local_decoders = VideoDecodersWorker::for_export(scheduler.workers());
             let break_lines_cache = TextCache::new(self.text_cache_capacity);
             let mut converter_cache = usvgr::Cache::new_with_text_cache(self.text_cache_capacity);
             let mut renderer = self.encoder_frame_renderer(

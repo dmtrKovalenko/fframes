@@ -567,11 +567,44 @@ pub struct FFmpegDecoder {
     /// Workers that request frames out of order take one of these instead of seeking back.
     recent: VecDeque<*mut AVFrame>,
     recent_capacity: usize,
+    /// Only set for software exports of a reversed clip.
+    reverse_bytes: Option<usize>,
+    /// The PTS immediately before the oldest retained reverse frame.
+    preceding_pts: Option<i64>,
     seeks: u64,
 }
 
 /// Frames the preview keeps for out-of-order requests, see `FFmpegDecoder::recent`.
 const RECENT_FRAMES: usize = 8;
+const REVERSE_FRAMES: usize = 32;
+
+/// Count the plane buffers (including stride and padding) and side data.
+/// A surface or an unfamiliar layout is not eligible for reverse history.
+unsafe fn frame_bytes(frame: *const AVFrame) -> Option<usize> {
+    unsafe {
+        // Read only the fields we need. Like color_tags, allow raw frames
+        // with color codes that have no corresponding Rust enum variants.
+        if !(*frame).hw_frames_ctx.is_null()
+            || !(*frame).opaque_ref.is_null()
+            || (*frame).nb_extended_buf != 0
+            || (*frame).buf[0].is_null()
+        {
+            return None;
+        }
+        let mut bytes = 0usize;
+        for buffer in (*frame).buf {
+            if !buffer.is_null() {
+                bytes = bytes.checked_add((*buffer).size)?;
+            }
+        }
+        for i in 0..(*frame).nb_side_data {
+            let side = *(*frame).side_data.add(i as usize);
+            let size = (*side).buf.as_ref().map_or((*side).size, |buf| buf.size);
+            bytes = bytes.checked_add(size)?;
+        }
+        (bytes > 0).then_some(bytes)
+    }
+}
 
 unsafe impl Send for FFmpegDecoder {}
 unsafe impl Sync for FFmpegDecoder {}
@@ -1068,7 +1101,7 @@ impl FFmpegDecoder {
                 has_decoded_frame: false,
                 awaiting_seek_packet: false,
                 recent: VecDeque::new(),
-                // Export workers own their decoders and read in order.
+                // Export decoders start without history. Reversed clips opt in.
                 recent_capacity: if matches!(
                     mode,
                     DecodeMode::Configured | DecodeMode::GpuFrames { .. }
@@ -1077,6 +1110,8 @@ impl FFmpegDecoder {
                 } else {
                     RECENT_FRAMES
                 },
+                reverse_bytes: None,
+                preceding_pts: None,
                 seeks: 0,
             };
 
@@ -1252,6 +1287,9 @@ impl FFmpegDecoder {
             self.awaiting_seek_packet = true;
             self.seeks += 1;
             self.forget_recent();
+            if self.reverse_bytes.is_some() {
+                self.recent_capacity = REVERSE_FRAMES;
+            }
             av_packet_unref(self.pkt);
 
             Ok(())
@@ -1280,36 +1318,85 @@ impl FFmpegDecoder {
         self.seeks
     }
 
+    /// Only software export decoders may hold extra frame references.
+    #[doc(hidden)]
+    pub fn supports_reverse_history(&self) -> bool {
+        self.video_stream_info.hw_pix_fmt.is_none()
+            && (self.recent_capacity == 0 || self.reverse_bytes.is_some())
+    }
+
+    /// Enable a bounded history for the lifetime of a reversed clip's decoder.
+    #[doc(hidden)]
+    pub fn enable_reverse_history(&mut self, bytes: usize) {
+        if bytes > 0 && self.reverse_bytes.is_none() && self.supports_reverse_history() {
+            self.reverse_bytes = Some(bytes);
+            self.recent_capacity = REVERSE_FRAMES;
+        }
+    }
+
     /// Keeps a reference to the frame that was just received.
     unsafe fn remember(&mut self, frame: *mut AVFrame) {
         if self.recent_capacity == 0 {
             return;
         }
+        if let Some(budget) = self.reverse_bytes {
+            let pts = unsafe { (*frame).pts };
+            let Some(bytes) = (unsafe { frame_bytes(frame) }) else {
+                self.forget_recent();
+                return;
+            };
+            // Size this run for its largest picture, including changes midstream.
+            let limit = budget / bytes;
+            if limit < 2
+                || pts == AV_NOPTS_VALUE
+                || self
+                    .recent
+                    .back()
+                    .is_some_and(|&last| unsafe { (*last).pts } >= pts)
+            {
+                self.forget_recent();
+                return;
+            }
+            self.recent_capacity = self.recent_capacity.min(limit);
+        }
+        while self.recent.len() >= self.recent_capacity {
+            let mut oldest = self.recent.pop_front().unwrap();
+            if self.reverse_bytes.is_some() {
+                self.preceding_pts = Some(unsafe { (*oldest).pts });
+            }
+            unsafe { av_frame_free(&raw mut oldest) };
+        }
         let clone = unsafe { av_frame_clone(frame) };
         if clone.is_null() {
+            // The following frames would no longer be consecutive.
+            self.forget_recent();
             return;
-        }
-        if self.recent.len() == self.recent_capacity
-            && let Some(mut oldest) = self.recent.pop_front()
-        {
-            unsafe { av_frame_free(&raw mut oldest) };
         }
         self.recent.push_back(clone);
     }
 
     fn forget_recent(&mut self) {
+        self.preceding_pts = None;
         for mut frame in self.recent.drain(..) {
             unsafe { av_frame_free(&raw mut frame) };
+        }
+        if self.reverse_bytes.is_some() {
+            // A new suffix after a gap or a backwards PTS could overlap an
+            // earlier frame. Only a fresh seek starts a trustworthy run.
+            self.recent_capacity = 0;
         }
     }
 
     /// The frame the stream shows at `target_pts`, if the recent frames cover it. They
     /// are consecutive, so the first one at or after the target is the right one.
     fn recent_frame(&self, target_pts: i64) -> Option<*mut AVFrame> {
-        let covered = self
-            .recent
-            .front()
-            .is_some_and(|&oldest| unsafe { (*oldest).pts } <= target_pts);
+        // A fractional trim can fall between the last evicted PTS and
+        // the oldest retained one. Only the latter is still available.
+        let covered = self.preceding_pts.is_some_and(|pts| pts < target_pts)
+            || self
+                .recent
+                .front()
+                .is_some_and(|&oldest| unsafe { (*oldest).pts } <= target_pts);
         if !covered {
             return None;
         }

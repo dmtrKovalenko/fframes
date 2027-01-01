@@ -332,6 +332,86 @@ fn preview_decoders_serve_recent_frames_out_of_order_without_seeking() {
 }
 
 #[test]
+fn a_small_reverse_budget_falls_back_to_seeking() {
+    let video = VideoFixture::new(3);
+    for (budget, expected_seeks) in [(0, 1), (1024, 1), (1024 * 1024, 0)] {
+        let mut decoder = unsafe { FFmpegDecoder::new(&video.path(), FPS, 1) }.unwrap();
+        let software = decoder.supports_reverse_history();
+        decoder.enable_reverse_history(budget);
+        assert_frame(&mut decoder, 28);
+        assert_frame(&mut decoder, 27);
+        assert_eq!(decoder.seeks(), if software { expected_seeks } else { 1 });
+    }
+}
+
+#[test]
+fn a_subframe_trim_can_reuse_the_oldest_retained_picture() {
+    let source = VideoFixture::new(3);
+    let mut decoder = unsafe { FFmpegDecoder::new(&source.path(), FPS, 1) }.unwrap();
+    if !decoder.supports_reverse_history() {
+        return;
+    }
+    decoder.enable_reverse_history(4 * 1024 * 1024);
+    unsafe {
+        // Decoding up to 40.5 leaves pictures 10..=41. The retained window
+        // covers a request at 9.5, but does not include picture 9 itself.
+        assert!(decoder.decode_at_seconds(40.5 / FPS as f64).unwrap());
+        assert!((decoder.get_raw_frame().timestamp_seconds() - 41.0 / FPS as f32).abs() < 0.0001);
+        assert!(decoder.decode_at_seconds(9.5 / FPS as f64).unwrap());
+        assert!((decoder.get_raw_frame().timestamp_seconds() - 10.0 / FPS as f32).abs() < 0.0001);
+    }
+    assert_eq!(decoder.seeks(), 0);
+    assert_frame(&mut decoder, 9);
+    assert_eq!(decoder.seeks(), 1);
+    // The predecessor of the old window must not span a subsequent seek.
+    assert_frame(&mut decoder, 41);
+    unsafe { decoder.seek_to_offset(60).unwrap() };
+    assert_frame(&mut decoder, 62);
+    assert_frame(&mut decoder, 15);
+}
+
+#[test]
+fn a_backwards_timestamp_disables_reverse_history_until_the_next_seek() {
+    let source = VideoFixture::with_rate(0, FPS, 60);
+    let path = source.0.join("discontinuous.mp4");
+    // PTS in display order start 0, 1, 5, 3, 4, 5, 6. After decoding 6,
+    // a request for 4 must get the first 5, even though 4 is more recent.
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(source.path())
+        .args([
+            "-c",
+            "copy",
+            "-bsf:v",
+            "setts=pts='if(eq(N,2),PTS+3*DURATION,PTS)'",
+        ])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut decoder = unsafe { FFmpegDecoder::new(&path, FPS, 1) }.unwrap();
+    if !decoder.supports_reverse_history() {
+        return;
+    }
+    decoder.enable_reverse_history(1024 * 1024);
+    assert_frame(&mut decoder, 6);
+    decoder.enable_reverse_history(1024 * 1024);
+    unsafe {
+        assert!(decoder.decode_up_to(4).unwrap());
+        assert!((decoder.get_raw_frame().timestamp_seconds() - 5.0 / FPS as f32).abs() < 0.0001);
+        decoder.seek_to_offset(30).unwrap();
+    }
+    let seeks = decoder.seeks();
+    assert_frame(&mut decoder, 58);
+    assert_frame(&mut decoder, 57);
+    assert_eq!(decoder.seeks(), seeks);
+}
+
+#[test]
 fn seeking_before_an_open_gop_keyframe_matches_linear_decode() {
     let video = VideoFixture::with_rate(0, 24, 1);
     let path = video.0.join("open-gop.mp4");
@@ -359,6 +439,15 @@ fn seeking_before_an_open_gop_keyframe_matches_linear_decode() {
         assert!(
             convert_frame(&mut seek, index, None) == expected[index as usize],
             "frame {index}"
+        );
+    }
+
+    let mut reverse = unsafe { FFmpegDecoder::new(&path, 24, 1) }.unwrap();
+    reverse.enable_reverse_history(4 * 1024 * 1024);
+    for index in (0..97).rev() {
+        assert!(
+            convert_frame(&mut reverse, index, None) == expected[index as usize],
+            "reverse frame {index}"
         );
     }
 }
