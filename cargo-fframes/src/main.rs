@@ -411,7 +411,7 @@ fn new(args: NewArgs) -> Result<(), String> {
                 format!("default-features = false, features = [\"{f}\", \"audio\"]")
             };
             format!(
-                "fframes_skia_renderer = {{ {renderer_source}, features = [\"{f}\"] }}\n\
+                "fframes_skia_renderer = {{ {renderer_source}, features = [\"{f}\", \"cli\"] }}\n\
                      fframes_native_player = {{ {player_source}, {player_features} }}\n"
             )
         })
@@ -467,11 +467,10 @@ fn new(args: NewArgs) -> Result<(), String> {
             }
         };
 
-    let (skia_module, skia_ctx, skia_constructor, skia_hint, backend_label) = match project.backend
-    {
-        Backend::Cpu => ("", "", "", "", "built-in CPU"),
-        Backend::SkiaMetal => ("metal", "SkiaMetalCtx", "new_metal", "", "Skia (Metal)"),
-        Backend::SkiaVulkan => ("vulkan", "SkiaVulkanCtx", "new_vulkan", "", "Skia (Vulkan)"),
+    let backend_label = match project.backend {
+        Backend::Cpu => "built-in CPU",
+        Backend::SkiaMetal => "Skia (Metal)",
+        Backend::SkiaVulkan => "Skia (Vulkan)",
     };
 
     let lib_name = project.name.replace('-', "_");
@@ -505,10 +504,6 @@ fn new(args: NewArgs) -> Result<(), String> {
                 .to_owned(),
         ),
         ("standalone_tables", standalone_tables),
-        ("skia_module", skia_module.to_owned()),
-        ("skia_ctx", skia_ctx.to_owned()),
-        ("skia_constructor", skia_constructor.to_owned()),
-        ("skia_hint", skia_hint.to_owned()),
         ("backend_label", backend_label.to_owned()),
         ("run", run.clone()),
         ("strip_range", project.template.strip_range().to_owned()),
@@ -523,7 +518,8 @@ fn new(args: NewArgs) -> Result<(), String> {
                 String::new()
             } else {
                 format!(
-                    "{run} preview                       # real-time GPU window with sound (space, h/l, j/k, q)\n"
+                    "{run} --renderer skia-cpu frame 1s   # render without a GPU (or use --renderer cpu)\n\
+                     {run} preview                       # real-time GPU window with sound (space, h/l, j/k, q)\n"
                 )
             },
         ),
@@ -599,9 +595,14 @@ mod tests {
     }
 
     #[test]
-    fn standalone_videos_use_the_shared_engine_by_default() {
+    fn standalone_videos_use_the_shared_engine_and_configure_their_renderer() {
         let dir = std::env::temp_dir().join(format!("fframes-template-{}", std::process::id()));
-        for (name, flags) in [("platform", &[][..]), ("cpu", &["--backend", "cpu"][..])] {
+        for (name, flags) in [
+            ("platform", &[][..]),
+            ("cpu", &["--backend", "cpu"][..]),
+            ("metal", &["--backend", "skia-metal"][..]),
+            ("vulkan", &["--backend", "skia-vulkan"][..]),
+        ] {
             let project = dir.join(name);
             let cli = Cli::parse_from(
                 ["cargo-fframes", "new", name, "--yes", "--dir"]
@@ -621,6 +622,21 @@ mod tests {
             assert!(!manifest.contains("debug ="));
             let main = std::fs::read_to_string(project.join("src/main.rs")).unwrap();
             assert!(main.contains("use fframes_dylib as _;"));
+            if name == "cpu" {
+                assert!(!manifest.contains("fframes_skia_renderer"));
+            } else {
+                let renderer = manifest
+                    .lines()
+                    .find(|line| line.starts_with("fframes_skia_renderer = "))
+                    .unwrap();
+                assert!(renderer.contains("\"cli\""));
+                if name != "platform" {
+                    assert!(renderer.contains(&format!("\"{name}\"")));
+                }
+                assert!(main.contains(".renderers(SkiaRenderers::gpu("));
+                assert!(!main.contains("Ctx::new("));
+                assert!(main.contains(".preview(fframes_native_player::cli_preview)"));
+            }
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -642,10 +658,6 @@ mod tests {
             "dylib_dep",
             "dylib_target",
             "standalone_tables",
-            "skia_module",
-            "skia_ctx",
-            "skia_constructor",
-            "skia_hint",
             "backend_label",
             "run",
             "preview_line",
