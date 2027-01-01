@@ -101,19 +101,10 @@ impl Image {
     fn downsample(&self) -> Image {
         let width = (self.width / 2).max(1);
         let height = (self.height / 2).max(1);
-        let (du, dv) = (1.0 / self.width as f32, 1.0 / self.height as f32);
+        let columns = taps(self.width, width, &[(-1.0, 0.5), (1.0, 0.5)]);
+        let rows = taps(self.height, height, &[(-1.0, 0.5), (1.0, 0.5)]);
         let mut data = vec![Vec4::ZERO; width * height];
-        data.par_chunks_mut(width).enumerate().for_each(|(y, row)| {
-            let v = (y as f32 + 0.5) / height as f32;
-            for (x, out) in row.iter_mut().enumerate() {
-                let u = (x as f32 + 0.5) / width as f32;
-                *out = (self.sample(u - du, v - dv)
-                    + self.sample(u + du, v - dv)
-                    + self.sample(u - du, v + dv)
-                    + self.sample(u + du, v + dv))
-                    * 0.25;
-            }
-        });
+        self.filter(&columns, &rows, &mut data, |out, color| *out = color);
         Image {
             width,
             height,
@@ -123,29 +114,85 @@ impl Image {
 
     /// Adds `coarse`, upsampled with a 3x3 tent filter, times `weight`.
     pub(super) fn add_upsampled(&mut self, coarse: &Image, weight: f32) {
-        let (width, height) = (self.width, self.height);
-        let (du, dv) = (1.0 / coarse.width as f32, 1.0 / coarse.height as f32);
-        self.data
-            .par_chunks_mut(width)
-            .enumerate()
-            .for_each(|(y, row)| {
-                let v = (y as f32 + 0.5) / height as f32;
-                for (x, out) in row.iter_mut().enumerate() {
-                    let u = (x as f32 + 0.5) / width as f32;
-                    let mut sum = coarse.sample(u, v) * 4.0;
-                    sum += (coarse.sample(u - du, v)
-                        + coarse.sample(u + du, v)
-                        + coarse.sample(u, v - dv)
-                        + coarse.sample(u, v + dv))
-                        * 2.0;
-                    sum += coarse.sample(u - du, v - dv)
-                        + coarse.sample(u + du, v - dv)
-                        + coarse.sample(u - du, v + dv)
-                        + coarse.sample(u + du, v + dv);
-                    *out += sum * (weight / 16.0);
-                }
-            });
+        const TENT: [(f32, f32); 3] = [(-1.0, 0.25), (0.0, 0.5), (1.0, 0.25)];
+        let columns = taps(coarse.width, self.width, &TENT);
+        let rows = taps(coarse.height, self.height, &TENT);
+        coarse.filter(&columns, &rows, &mut self.data, |out, color| {
+            *out += color * weight;
+        });
     }
+
+    /// Resamples the image with a separable filter, first down the columns and then along the
+    /// rows. `columns` and `rows` hold the [`taps`] of each column and row of `out`. `write`
+    /// gets each pixel of `out` and its filtered color.
+    fn filter(
+        &self,
+        columns: &[Taps],
+        rows: &[Taps],
+        out: &mut [Vec4],
+        write: impl Fn(&mut Vec4, Vec4) + Sync,
+    ) {
+        out.par_chunks_mut(columns.len()).zip(rows).for_each_init(
+            || vec![Vec4::ZERO; self.width],
+            |line, (out, row)| {
+                let [a, b, c, d] = row
+                    .index
+                    .map(|y| &self.data[y * self.width..][..self.width]);
+                let w = row.weight;
+                for (x, px) in line.iter_mut().enumerate() {
+                    *px = a[x] * w[0] + b[x] * w[1] + c[x] * w[2] + d[x] * w[3];
+                }
+                for (
+                    out,
+                    Taps {
+                        index: i,
+                        weight: w,
+                    },
+                ) in out.iter_mut().zip(columns)
+                {
+                    let color = line[i[0]] * w[0]
+                        + line[i[1]] * w[1]
+                        + line[i[2]] * w[2]
+                        + line[i[3]] * w[3];
+                    write(out, color);
+                }
+            },
+        );
+    }
+}
+
+/// The source texels that one output texel reads along one axis, and their weights.
+#[derive(Clone, Copy, Default)]
+struct Taps {
+    index: [usize; 4],
+    weight: [f32; 4],
+}
+
+/// The [`Taps`] of `size` texels over `source` texels. `filter` lists bilinear samples as the
+/// offset from the center, `-1.0..=1.0` source texels, and the weight. Like [`Image::sample`],
+/// samples outside the source clamp to the edge.
+fn taps(source: usize, size: usize, filter: &[(f32, f32)]) -> Vec<Taps> {
+    let last = source as f32 - 1.0;
+    (0..size)
+        .map(|i| {
+            let center = (i as f32 + 0.5) / size as f32 * source as f32 - 0.5;
+            // the samples span at most 2 texels, so they read at most 4
+            let first = (center - 1.0).clamp(0.0, last) as usize;
+            let mut taps = Taps {
+                index: std::array::from_fn(|k| (first + k).min(source - 1)),
+                weight: [0.0; 4],
+            };
+            for &(offset, weight) in filter {
+                let at = (center + offset).clamp(0.0, last);
+                let (texel, f) = (at as usize, at.fract());
+                taps.weight[texel - first] += weight * (1.0 - f);
+                if f > 0.0 {
+                    taps.weight[texel - first + 1] += weight * f;
+                }
+            }
+            taps
+        })
+        .collect()
 }
 
 /// Adds the glow of `bloom` to `hdr`, a frame of `width` x `height` pixels.
@@ -426,6 +473,64 @@ pub(crate) fn depth_of_field(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn image(width: usize, height: usize) -> Image {
+        let texel = |i: usize| {
+            let i = i as f32;
+            Vec4::new((i * 1.7).sin(), (i * 0.9).cos(), i % 5.0, 1.0)
+        };
+        Image {
+            width,
+            height,
+            data: (0..width * height).map(texel).collect(),
+        }
+    }
+
+    /// The separable filters against the same bilinear samples taken one by one.
+    #[test]
+    fn pyramid_filters_match_their_bilinear_samples() {
+        for (w, h) in [(1, 1), (2, 3), (5, 4), (9, 16), (31, 17), (64, 37)] {
+            let fine = image(w, h);
+            let coarse = fine.downsample();
+            let (du, dv) = (1.0 / w as f32, 1.0 / h as f32);
+            for (i, got) in coarse.data.iter().enumerate() {
+                let u = ((i % coarse.width) as f32 + 0.5) / coarse.width as f32;
+                let v = ((i / coarse.width) as f32 + 0.5) / coarse.height as f32;
+                let mut expected = Vec4::ZERO;
+                for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                    expected += fine.sample(u + x * du, v + y * dv) * 0.25;
+                }
+                assert!(got.abs_diff_eq(expected, 1e-4), "down {w}x{h} at {i}");
+            }
+
+            let mut sum = image(w, h);
+            sum.add_upsampled(&coarse, 0.7);
+            let (du, dv) = (1.0 / coarse.width as f32, 1.0 / coarse.height as f32);
+            for (i, got) in sum.data.iter().enumerate() {
+                let u = ((i % w) as f32 + 0.5) / w as f32;
+                let v = ((i / w) as f32 + 0.5) / h as f32;
+                let mut expected = fine.data[i];
+                for (y, wy) in [(-1.0, 1.0), (0.0, 2.0), (1.0, 1.0)] {
+                    for (x, wx) in [(-1.0, 1.0), (0.0, 2.0), (1.0, 1.0)] {
+                        expected += coarse.sample(u + x * du, v + y * dv) * (wx * wy * 0.7 / 16.0);
+                    }
+                }
+                assert!(got.abs_diff_eq(expected, 1e-4), "up {w}x{h} at {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn taps_keep_the_light_of_every_size() {
+        for size in (1..400).chain([540, 960, 1080, 1920, 2160, 3840]) {
+            for (source, size) in [(size, (size / 2).max(1)), ((size / 2).max(1), size)] {
+                for taps in taps(source, size, &[(-1.0, 0.25), (0.0, 0.5), (1.0, 0.25)]) {
+                    let sum: f32 = taps.weight.iter().sum();
+                    assert!((sum - 1.0).abs() < 1e-5 && taps.index[3] < source);
+                }
+            }
+        }
+    }
 
     #[test]
     fn depth_of_field_keeps_flat_color_and_sharp_tiles() {
