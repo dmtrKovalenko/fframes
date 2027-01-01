@@ -1,6 +1,6 @@
 [package]
 name = "conference-splash-screen-bridge-example"
-version = "1.4.4"
+version = "1.5.0"
 authors = ["Dmitriy Kovalenko <dmtr.kovalenko@outlook.com>"]
 edition = "2018"
 
@@ -13,7 +13,7 @@ path = "./lib.rs"
 
 [dependencies]
 wasm-bindgen = "0.2.74"
-fframes-editor-controller = { path = "../../../../fframes-editor-controller" }
+fframes-editor-controller = { path = "../../../../fframes-editor-controller", features = ["params"] }
 conference-splash-screen-example = { path = "../../", default-features = false }
 
 [lints]

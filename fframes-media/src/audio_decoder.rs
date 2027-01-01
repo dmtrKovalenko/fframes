@@ -16,6 +16,10 @@ pub enum ChannelMode {
     KeepStereo,
 }
 
+/// The longest silence put before audio that starts after the video. A later start is taken
+/// as a broken timestamp.
+const MAX_LEADING_SILENCE_SECONDS: f64 = 3600.;
+
 pub struct AudioDecoder {
     out_channels: usize,
     fmt_context: *mut AVFormatContext,
@@ -25,6 +29,8 @@ pub struct AudioDecoder {
     frame: *mut AVFrame,
     stream_idx: i32,
     out_sample_rate: u32,
+    /// The first frame was decoded, and the silence before it written.
+    started: bool,
 }
 
 impl AudioDecoder {
@@ -118,6 +124,8 @@ impl AudioDecoder {
             }
 
             avcodec_parameters_to_context(decoding_ctx, audio_stream.codecpar);
+            // Lets libav move the time of a frame by the samples it skips (Opus, AAC).
+            (*decoding_ctx).pkt_timebase = audio_stream.time_base;
             let ret = avcodec_open2(decoding_ctx, codec, ptr::null_mut());
             if ret < 0 {
                 avcodec_free_context(&raw mut decoding_ctx);
@@ -224,7 +232,33 @@ impl AudioDecoder {
                 frame,
                 stream_idx,
                 out_sample_rate,
+                started: false,
             })
+        }
+    }
+
+    /// Output samples between the start of the file's video and the decoded frame, the first
+    /// one of the audio. 0 for a file without video and for audio that starts first.
+    unsafe fn leading_silence(&self) -> usize {
+        unsafe {
+            let video_idx = crate::video_decoder::best_video_stream(self.fmt_context);
+            if video_idx < 0 {
+                return 0;
+            }
+
+            let video = *(*self.fmt_context).streams.add(video_idx as usize);
+            let audio = *(*self.fmt_context).streams.add(self.stream_idx as usize);
+            let audio_start = (*self.frame).best_effort_timestamp;
+            if (*video).start_time == AV_NOPTS_VALUE || audio_start == AV_NOPTS_VALUE {
+                return 0;
+            }
+
+            let seconds = audio_start as f64 * av_q2d((*audio).time_base)
+                - (*video).start_time as f64 * av_q2d((*video).time_base);
+            if !(0. ..=MAX_LEADING_SILENCE_SECONDS).contains(&seconds) {
+                return 0;
+            }
+            (seconds * f64::from(self.out_sample_rate)).round() as usize
         }
     }
 
@@ -300,6 +334,14 @@ impl AudioDecoder {
                     _ => (),
                 }
 
+                if !self.started {
+                    self.started = true;
+                    let silence = self.leading_silence();
+                    for channel in channels.iter_mut() {
+                        channel.resize(silence, 0.);
+                    }
+                }
+
                 let nb_samples = av_rescale_rnd(
                     swr_get_delay(self.swr_ctx, (*self.decoding_ctx).sample_rate.into())
                         + i64::from((*self.frame).nb_samples),
@@ -320,7 +362,8 @@ impl AudioDecoder {
         }
     }
 
-    /// Decodes the whole file into one mono channel (see `ChannelMode`).
+    /// Decodes the whole file into one mono channel (see `ChannelMode`). Sample 0 is the start
+    /// of the file: audio that starts after the video of the file has silence before it.
     pub fn decode_all_samples(&mut self) -> Result<(u32, Vec<f32>)> {
         let (sample_rate, mut channels) = self.decode_all_channels()?;
         Ok((sample_rate, channels.swap_remove(0)))

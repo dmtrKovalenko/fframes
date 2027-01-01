@@ -1,6 +1,6 @@
 {
   "name": "@fframes/editor",
-  "version": "1.4.4",
+  "version": "1.5.0",
   "public": true,
   "keywords": [
     "rescript"
@@ -12,40 +12,97 @@
     "directory": "fframes-editor"
   },
   "license": "MIT",
+  "files": [
+    "dist/*.js",
+    "dist/*.css",
+    "dist/fframes-editor.d.ts",
+    "dist/react.d.ts",
+    "dist/renderer.d.ts",
+    "dist/Studio.d.ts",
+    "dist/skia.d.ts"
+  ],
   "main": "./dist/fframes-editor.js",
-  "types": "./src/fframes-editor.tsx",
+  "types": "./dist/fframes-editor.d.ts",
   "scripts": {
-    "build": "pnpm rescript:build && pnpm bundle:dev",
-    "bundle:dev": "npx @tailwindcss/cli -i src/main.css -o tw.css && node esbuild.mjs",
-    "build:prod": "npx @tailwindcss/cli -m -i src/main.css -o tw.css && pnpm rescript:build && node esbuild.mjs -r",
-    "dev": "concurrently --raw 'rescript build -w' 'npx @tailwindcss/cli -i src/main.css -o tw.css --watch' 'node esbuild.mjs --watch'",
+    "build": "rescript build -with-deps && npm run bundle:dev && npm run declarations",
+    "declarations": "tsc --skipLibCheck --declaration --emitDeclarationOnly --outDir dist",
+    "bundle:dev": "tailwindcss -i src/main.css -o tw.css && node esbuild.mjs",
+    "build:prod": "tailwindcss -m -i src/main.css -o tw.css && rescript build -with-deps && node esbuild.mjs -r && npm run declarations",
+    "dev": "concurrently --raw 'rescript build -w' 'tailwindcss -i src/main.css -o tw.css --watch' 'node esbuild.mjs --watch'",
+    "test:browser": "python3 tests/studio.py",
+    "test:projects": "python3 tests/projects.py",
     "rescript:build": "rescript build -with-deps",
-    "rescript:clean": "rescript clean -with-deps"
+    "rescript:clean": "rescript clean -with-deps",
+    "test:types": "tsc --noEmit --strict --exactOptionalPropertyTypes --target esnext --moduleResolution nodenext --module nodenext --types react tests/renderer.types.ts"
   },
   "dependencies": {
+    "html-react-parser": "^5.2.2",
+    "mediabunny": "^1.66.8"
+  },
+  "devDependencies": {
     "@openai/apps-sdk-ui": "^0.2.2",
     "@radix-ui/react-slider": "^1.2.3",
     "@radix-ui/react-tooltip": "^1.0.5",
     "@rescript/react": "^0.10.3",
     "@tailwindcss/cli": "^4.0.17",
+    "@types/node": "^22.7.9",
     "@types/react": "^19.x",
     "@types/react-dom": "^19.x",
     "bs-webapi": "^0.19.1",
+    "canvaskit-wasm": "^0.42.0",
+    "concurrently": "^7.3.0",
+    "esbuild": "^0.25.1",
     "gentype": "^4.3.0",
-    "html-react-parser": "^5.2.2",
-    "mediabunny": "^1.1.1",
-    "minimp3-wasm": "^0.1.0",
+    "postcss": "^8.5.3",
     "react": "^19.x",
     "react-dom": "^19.x",
     "rescript": "*",
     "rescript-classnames": "^6.0.0",
     "rescript-js": "^0.6.0",
     "tailwindcss": "^4.0.16",
-    "use-debounce": "^8.0.1"
+    "typescript": "4.9.5"
   },
-  "devDependencies": {
-    "@types/node": "^22.7.9",
-    "concurrently": "^7.3.0",
-    "esbuild": "^0.25.1"
+  "type": "module",
+  "peerDependencies": {
+    "react": "^19.x",
+    "react-dom": "^19.x",
+    "canvaskit-wasm": "^0.42.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/fframes-editor.d.ts",
+      "import": "./dist/fframes-editor.js"
+    },
+    "./renderer": {
+      "types": "./dist/renderer.d.ts",
+      "import": "./dist/renderer.js"
+    },
+    "./dist/*": "./dist/*",
+    "./package.json": "./package.json",
+    "./skia": {
+      "types": "./dist/skia.d.ts",
+      "import": "./dist/skia.js"
+    }
+  },
+  "typesVersions": {
+    "*": {
+      "renderer": [
+        "dist/renderer.d.ts"
+      ],
+      "skia": [
+        "dist/skia.d.ts"
+      ]
+    }
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    },
+    "react-dom": {
+      "optional": true
+    },
+    "canvaskit-wasm": {
+      "optional": true
+    }
   }
 }

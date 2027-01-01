@@ -6,6 +6,7 @@ use proc_macro::TokenStream;
 use proc_macro2::{Literal, Span};
 use quote::{ToTokens, quote};
 use std::{
+    collections::HashMap,
     error::Error,
     path::{Path, PathBuf},
     sync::{
@@ -23,8 +24,12 @@ use syn::{Ident, parse_macro_input};
 /// include_media_dir!(pub struct Media, "examples/my-video/media", stereo);
 /// ```
 ///
-/// Every file becomes a field of the struct. Fonts are embedded as they are; images,
-/// and audio are decoded at compile time. Subtitles are parsed once when preparing media.
+/// Each file directly in the directory gets a field. For example, `Title-Card.png`
+/// becomes `title_card_png`. Rename files that produce the same field or an invalid
+/// Rust identifier. Lookups by name still use the original filename.
+///
+/// Fonts are embedded as they are. Images and audio are decoded at compile time.
+/// Subtitles are parsed once when preparing media.
 /// A file is decoded once: the pixels and samples are kept in the build directory
 /// (`OUT_DIR`, or the directory rustc writes the crate to) and embedded with
 /// `include_bytes!`, so a rebuild decodes only the files that changed.
@@ -39,10 +44,18 @@ pub fn include_media_dir(input: TokenStream) -> TokenStream {
         visibility,
         ident,
         path,
+        path_span,
         stereo,
     } = parse_macro_input!(input as parser::IncludeMediaDirInput);
 
-    let media_files = read_media_files_dir(&path, stereo);
+    let media_files = match read_media_files_dir(&path, stereo) {
+        Ok(files) => files,
+        Err(message) => {
+            return syn::Error::new(path_span, message)
+                .into_compile_error()
+                .into();
+        }
+    };
     let fields = media_files
         .iter()
         .map(|field| MediaFile::to_type_tokens(field, &fframes_crate_ident));
@@ -390,19 +403,6 @@ impl Embedded {
             }
         }
     }
-
-    /// A `&'static str` expression. The bytes are UTF-8.
-    fn str_tokens(&self) -> proc_macro2::TokenStream {
-        match self {
-            Embedded::File(path) => {
-                let path = Self::include_path_tokens(path);
-                quote! { include_str!(#path) }
-            }
-            Embedded::Inline(bytes) => {
-                Literal::string(std::str::from_utf8(bytes).expect("UTF-8")).to_token_stream()
-            }
-        }
-    }
 }
 
 /// What the generated code needs of a media file. It is made on worker threads, so it
@@ -414,8 +414,6 @@ enum Prepared {
         height: u32,
         /// RGBA with premultiplied alpha.
         pixels: Embedded,
-        /// The file as a `data:` URL, for the editor.
-        data_url: Embedded,
     },
     Audio {
         sample_rate: u32,
@@ -489,7 +487,7 @@ fn read_source(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|err| format!("Unable to read \"{}\": {err}", path.display()))
 }
 
-/// Files of an image: `<key>.<width>x<height>.rgba` and `<key>.dataurl`.
+/// Cache native pixels as `<key>.<width>x<height>.rgba`. WASM embeds the original file.
 fn prepare_image(path: &Path, cache: Option<&MediaCache>) -> Result<Prepared, String> {
     let file_name = path
         .file_name()
@@ -501,7 +499,6 @@ fn prepare_image(path: &Path, cache: Option<&MediaCache>) -> Result<Prepared, St
         width,
         height,
         pixels: Embedded::file(cache, &format!("{key}.{width}x{height}.rgba")),
-        data_url: Embedded::file(cache, &format!("{key}.dataurl")),
     };
 
     if let Some((cache, key)) = &entry
@@ -509,26 +506,18 @@ fn prepare_image(path: &Path, cache: Option<&MediaCache>) -> Result<Prepared, St
         && let Some((width, height)) = size.split_once('x')
         && let (Ok(width), Ok(height)) = (width.parse::<u32>(), height.parse::<u32>())
         && bytes == u64::from(width) * u64::from(height) * 4
-        && cache.has(&format!("{key}.dataurl"))
     {
         return Ok(image(cache, key, width, height));
     }
 
     let decoded = fframes_media::decode_image(file_name, &file_bytes)
         .map_err(|err| format!("Unable to decode the image {}: {err:?}", path.display()))?;
-    let data_url = image_data_url(file_name, &file_bytes).into_bytes();
     let (width, height) = (decoded.width, decoded.height);
 
     if let Some((cache, key)) = &entry {
         let modified = cache::modified(path);
-        // The entry counts once its pixels are there, so they are written last.
-        let stored = cache
-            .write(&format!("{key}.dataurl"), &data_url, modified)
-            .and_then(|()| {
-                let pixels = format!("{key}.{width}x{height}.rgba");
-                cache.write(&pixels, &decoded.data, modified)
-            });
-        if stored.is_ok() {
+        let pixels = format!("{key}.{width}x{height}.rgba");
+        if cache.write(&pixels, &decoded.data, modified).is_ok() {
             return Ok(image(cache, key, width, height));
         }
     }
@@ -537,7 +526,6 @@ fn prepare_image(path: &Path, cache: Option<&MediaCache>) -> Result<Prepared, St
         width,
         height,
         pixels: Embedded::Inline(decoded.data.into_owned()),
-        data_url: Embedded::Inline(data_url),
     })
 }
 
@@ -629,21 +617,6 @@ fn prepare_audio(
     })
 }
 
-fn image_data_url(file_name: &str, file_bytes: &[u8]) -> String {
-    use base64::Engine;
-    let extension = file_name
-        .split('.')
-        .next_back()
-        .map(str::to_ascii_lowercase);
-    let mime_type = match extension.as_deref() {
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        _ => panic!("File {file_name} is not a valid image file"),
-    };
-    let encoded = base64::engine::general_purpose::STANDARD_NO_PAD.encode(file_bytes);
-    format!("data:{mime_type};base64,{encoded}")
-}
-
 impl MediaFile {
     fn to_type_tokens(&self, fframes_crate_ident: &syn::Ident) -> proc_macro2::TokenStream {
         let ident = &self.ident;
@@ -708,7 +681,6 @@ impl MediaFile {
                 width,
                 height,
                 pixels,
-                data_url,
             } => {
                 let native = create_image_identifier_for_platform(
                     fframes_crate_ident,
@@ -720,10 +692,9 @@ impl MediaFile {
                 let wasm = create_image_identifier_for_platform_wasm(
                     fframes_crate_ident,
                     &self.filename,
-                    &self.path,
                     *width,
                     *height,
-                    data_url,
+                    &self.path,
                 );
 
                 return quote! {
@@ -825,24 +796,14 @@ fn create_image_identifier_for_platform(
 fn create_image_identifier_for_platform_wasm(
     fframes_crate_ident: &syn::Ident,
     file_name: &str,
-    path: impl AsRef<Path>,
     width: u32,
     height: u32,
-    data_url: &Embedded,
+    path: &Path,
 ) -> impl ToTokens {
-    let base64_web_png = data_url.str_tokens();
-    let dev_server_url = format!(
-        "/@fs/{}",
-        path.as_ref()
-            .canonicalize()
-            .expect("Failed to canonicalize image path")
-            .display()
-    );
-
+    let source = read_file_bytes_as_tokens(path);
     quote! {
-        #fframes_crate_ident::media::ImageData::new_from_web_source(
-            #fframes_crate_ident::media::OwnedSharedString::BorrowedStatic(#base64_web_png),
-            String::from(#dev_server_url),
+        #fframes_crate_ident::media::ImageData::from_embedded_web_image(
+            #source,
             String::from(#file_name),
             #fframes_crate_ident::media::ImageMetadata {
                 width: #width,
@@ -852,42 +813,62 @@ fn create_image_identifier_for_platform_wasm(
     }
 }
 
-fn read_media_files_dir(path: &Path, stereo: bool) -> Vec<MediaFile> {
-    let children = read_dir(path).unwrap_or_else(|e| {
-        panic!(
-            "Unable to read the entries in \"{}\": {}",
-            path.display(),
-            e
+fn read_media_files_dir(path: &Path, stereo: bool) -> Result<Vec<MediaFile>, String> {
+    let children = read_dir(path).map_err(|err| {
+        format!(
+            "Unable to read the entries in \"{}\": {err}",
+            path.display()
         )
-    });
-
-    let mut media_files = Vec::new();
+    })?;
+    let mut media_files: Vec<MediaFile> = Vec::new();
+    let mut fields = HashMap::new();
 
     for child in children {
-        if child.is_file() {
-            let file_name = child
-                .file_name()
-                .and_then(|f| f.to_str())
-                .unwrap_or_else(|| {
-                    panic!("Unable to get the file name from \"{}\"", child.display())
-                });
-
-            if let Some(variant) = MediaVariant::from_extension(file_name, &child) {
-                media_files.push(MediaFile {
-                    ident: syn::Ident::new(&to_valid_rust_identifier(file_name), Span::call_site()),
-                    variant,
-                    filename: file_name.to_owned(),
-                    path: child,
-                    stereo,
-                });
-            }
-        } else {
-            // We do not process nested folders because it allows to nest media structure as
-            // different static media provider per scene seamlessly
+        // Nested folders can be separate providers for individual scenes.
+        if !child.is_file() {
+            continue;
         }
+        let file_name = child
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| format!("Unable to get the file name from \"{}\"", child.display()))?;
+        let Some(variant) = MediaVariant::from_extension(file_name, &child) else {
+            continue;
+        };
+
+        let ident = media_field_ident(file_name)?;
+        if let Some(previous) = fields.insert(ident.clone(), media_files.len()) {
+            return Err(format!(
+                "Media files {:?} and {file_name:?} both generate the field `{ident}`. Rename one of the files.",
+                media_files[previous].filename
+            ));
+        }
+        media_files.push(MediaFile {
+            ident,
+            variant,
+            filename: file_name.to_owned(),
+            path: child,
+            stereo,
+        });
     }
 
-    media_files
+    Ok(media_files)
+}
+
+fn media_field_ident(file_name: &str) -> Result<Ident, String> {
+    let field = to_valid_rust_identifier(file_name);
+    // `Ident::new` panics on alphanumeric characters such as ².
+    let invalid = field.char_indices().find(|&(index, ch)| {
+        !(unicode_ident::is_xid_start(ch)
+            || ch == '_'
+            || (index > 0 && unicode_ident::is_xid_continue(ch)))
+    });
+    if let Some((_, ch)) = invalid {
+        return Err(format!(
+            "Media file {file_name:?} generates an invalid Rust field {field:?}. Rename the file to replace {ch:?}."
+        ));
+    }
+    Ok(Ident::new(&field, Span::call_site()))
 }
 
 fn to_valid_rust_identifier(input: &str) -> String {
@@ -931,8 +912,6 @@ fn read_file_bytes_as_tokens(path: &Path) -> proc_macro2::TokenStream {
 }
 
 fn read_dir(dir: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
-    assert!(dir.is_dir(), "\"{}\" is not a directory", dir.display());
-
     track_path(dir);
 
     let mut paths = Vec::new();
@@ -972,4 +951,23 @@ fn verify_correct_algiment_of_the_file() {
 fn track_path(_path: &Path) {
     #[cfg(feature = "nightly")]
     proc_macro::tracked_path::path(_path.to_string_lossy());
+}
+
+#[test]
+fn conflicting_and_invalid_file_names_are_reported() {
+    let dir = std::env::temp_dir().join(format!("fframes-media-names-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["2-Journée.vtt", "a-b.vtt", "a_b.vtt"] {
+        std::fs::write(dir.join(name), "WEBVTT").unwrap();
+    }
+    let conflict = read_media_files_dir(&dir, false);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        conflict.unwrap_err(),
+        "Media files \"a-b.vtt\" and \"a_b.vtt\" both generate the field `a_b_vtt`. Rename one of the files."
+    );
+    assert_eq!(
+        media_field_ident("clip².vtt").unwrap_err(),
+        "Media file \"clip².vtt\" generates an invalid Rust field \"clip²_vtt\". Rename the file to replace '²'."
+    );
 }

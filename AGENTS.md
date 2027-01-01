@@ -360,7 +360,10 @@ Rules for `render_frame`:
 
 `timeline!` builds a keyframe animation once; `frame.animate(&anim)` samples it at the frame's
 time. Keyframes are `at <start> [=> <end> | , duration <d>], animate <from> => <to>, <easing>`.
-Values can be `f32`/`f64`, `Color`, or `Transform`.
+Use `i32` or `i64` for positions that should snap to whole pixels when one SVG unit maps
+to one output pixel. For example, `animate 0_i64 => 1000` lets a final spring end once
+every remaining swing rounds to pixel 1000. Use `f32`, `f64`, or `Transform` for subpixel
+motion. Timelines also support `Color`.
 
 ```rust
 use fframes::{Transform, animation::Easing};
@@ -373,7 +376,7 @@ let slide = frame.animate(&fframes::timeline!(
 let opacity = frame.animate(&fframes::timeline!(at 0.0 => 0.3, animate 0.0_f32 => 1.0, Easing::EaseOut));
 ```
 
-- Before the first keyframe the value is `from`; after the last it stays at `to`.
+- Before the first keyframe the value is `from` (a rotation already has the pivot of `to`); after the last it stays at `to`.
 - `frame.animate_loop(&anim)` wraps the time around the animation's total duration.
 - Easings: `Linear`, `EaseIn`, `EaseOut`, `EaseInOut`, `CubicBezier(x1, y1, x2, y2)`,
   `Spring { mass, stiffness, damping }`. A spring computes its own settle time; an explicit
@@ -451,7 +454,8 @@ impl Video for MyVideo<'_> {
 ```
 
 Scenes must be zero-sized or borrowed from `&self`. `Overlap::{Previous, Next, PreviousAndNext}`
-lets scenes cross-fade; `ctx.get_scene_info(&scene)` gives the resolved frame range.
+lets scenes cross-fade; `frame.scene_info(ctx)` gives the index and frame range of the scene
+being rendered, `ctx.get_scene_info(&scene)` those of any other scene.
 
 ### 7. Video sources, audio visualisation, subtitles
 
@@ -545,9 +549,9 @@ Two renderers draw the same picture:
 - With `fframes = { features = ["3d", "wgpu"] }` the renderer uses wgpu (Vulkan, Metal, DX12).
   A frame differs from the CPU frame by less than one 8-bit step on average. Without a GPU
   it falls back to the CPU. `Renderer::new(w, h).cpu()` forces the CPU.
-- With `fframes_skia_renderer = { features = ["vulkan", "wgpu"] }` as well, the 3D stays on
-  the GPU: Skia draws the wgpu texture in place and converts the frame for the encoder.
-  Nothing is read back. Other backends (the CPU backend, Metal, the editor) get pixels.
+- Enable the `metal-wgpu` feature of `fframes_skia_renderer` for Metal or its `wgpu` feature
+  for Vulkan. Skia then draws the 3D texture in place on the shared GPU. Without a shared
+  device, the renderer returns pixels.
 
 Without these features nothing of wgpu compiles.
 
@@ -600,8 +604,8 @@ svgr!(<image href={image.href()} x="0" y="0" width="1920" height="1080" />)
 
 ### 7e. Your own wgpu passes (`fframes::wgpu_layer`)
 
-With `fframes = { features = ["wgpu"] }` and the Skia Vulkan backend's `wgpu` feature,
-anything rendered with wgpu goes into a frame the way fframes_three_d does:
+Enable `wgpu` on `fframes` and `metal-wgpu` (Metal) or `wgpu` (Vulkan) on
+`fframes_skia_renderer` to draw a wgpu texture in a frame.
 
 ```rust
 use fframes::wgpu;
@@ -630,8 +634,9 @@ svgr!(<image href={layer.href()} x="0" y="0" width="1920" height="1080" />)
   may outlive the backend context (`SkiaVulkanCtx`); they hold the GPU memory until then.
 - Every Skia context then submits to the wgpu queue. The queue orders a layer before the
   frame that samples it. Submit only with `gpu.submit`, which holds the backend's queue lock.
-- The tiny-skia CPU backend draws no layers. Do not keep a shared `SkiaVulkanCtx` alive
-  while it renders.
+- The tiny-skia CPU backend needs pixels. Exports, the CLI and the native player select the
+  backend on each worker. For a standalone `Previewer`, pass
+  `.with_svgr_rasterizer(backend.svgr_rasterizer())` so another active device cannot take over.
 
 ### 7c. Audio mix
 
@@ -789,9 +794,15 @@ See `examples/teej-podcast/src/main.rs`.
 | `timeline` | size, fps, scenes with frame and second ranges, audio tracks |
 | `inspect [RANGE] [--every 0.25s] [--pops]` | missing media/fonts/glyphs, text cut by the canvas edge, NaN transforms, panics; exit code 2 on errors. `--pops` also renders every frame small and warns about pops: parts that change in one frame between still frames (an element appearing, vanishing or jumping in front of another) |
 | `audio render/analyze/at` | WAV of the mix, loudness report and waveform, tracks playing at a time |
-| `preview [TIME] [--paused] [--mute]` | real-time GPU window (`fframes_native_player`), blocks until closed |
+| `preview [TIME] [--paused] [--mute] [--json]` | real-time GPU window (`fframes_native_player`), blocks until closed |
 
-Global flags: `--json` (one JSON document on stdout, JSON progress events on stderr),
+Always open the native preview with audio for the first cut and each revised video unless
+the user opts out. Start just before the change, even if the previous window has closed.
+For [live review](skills/fframes-video/SKILL.md#follow-live-preview-comments), run
+`just preview <example-name> --json`. Follow stdout while the user reviews the video.
+Handle each `fframes.review` line as it arrives and read the remaining output on exit.
+
+Global flags: `--json` (one JSON document on stdout, one line per review for `preview`, JSON progress events on stderr),
 `--scale 0.5`, `--renderer cpu|skia-cpu|gpu` (another backend for this run, see below),
 `-v` (the debug log of fframes on stderr: encoder options, fallbacks), `-vv` (also the info
 log of libav), `-vvv` (traces).
@@ -831,6 +842,25 @@ a scene name.
      the converted planes are read back;
   3. RGBA readback and conversion on the CPU for every other pixel format
      (`SkiaFrameExport::CpuConversion` forces it). The CPU backend always converts this way.
+
+  With `vulkan-video` and a hardware encoder, call `.gpu_video_frames(true)` on
+  the renderer to let Vulkan decoders share the device Skia and the encoder use.
+  The decoder keeps eligible NV12 frames in FFmpeg's pool.
+  Skia copies their planes into GPU textures and samples them as YUVA. This avoids a
+  download, conversion in swscale and upload for each source frame.
+
+  - The decoder retains single-image 8-bit NV12 with square pixels and concurrent
+    queue sharing. Other frames use CPU conversion. Shaders that need pixels can
+    download them with `GpuVideoFrame::pixels()`.
+  - Retained frames share a budget of 25% of device-local memory, capped at 2 GiB.
+    Each decoder reserves space for queued frames and frames being drawn. If the
+    budget or the pool fills up, new frames use CPU conversion until space is free.
+  - Skia uses centered bilinear chroma sampling. Sharp color edges can differ from
+    swscale's output. CPU conversion of decoded frames remains the default and
+    works with hardware encoding.
+  - Run `cargo test -p fframes_skia_renderer --features vulkan-video --test frame_export_vulkan_decode -- --nocapture`
+    to compare both paths. The tests report a skip without Vulkan Video H.264
+    encoding and decoding.
 
   A backend of your own implements
   `FFramesRenderBackend::negotiate_encoder_input` (a software format or

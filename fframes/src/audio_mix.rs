@@ -12,9 +12,11 @@
 use crate::{
     AudioData, AudioTimelineSamples, AudioTimelineUnit, Ducking, Effect, MediaProvider,
     ResolvedAudioMap, TrackMix,
+    audio_analysis::{WavEncoder, wav_header},
 };
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
+use std::sync::Arc;
 
 /// Master bus settings.
 #[derive(Debug, Clone, Copy)]
@@ -23,7 +25,7 @@ pub struct AudioMixOptions {
     /// Peak limiter on the master bus. `None` sums without any protection against clipping.
     pub limiter: Option<LimiterOptions>,
     /// 5 ms fades wherever a track or the rendered range cuts into a sound, so cuts do not
-    /// click.
+    /// click. A track edge with its own fade keeps that fade.
     pub declick: bool,
 }
 
@@ -43,7 +45,8 @@ pub struct LimiterOptions {
     pub ceiling_db: f32,
     /// The limiter starts reducing the level this long before a peak.
     pub lookahead_ms: f32,
-    /// Time constant of the level coming back after a peak.
+    /// Time constant of the level coming back after a peak. Zero disables release
+    /// smoothing. The lookahead window still applies.
     pub release_ms: f32,
 }
 
@@ -62,6 +65,7 @@ fn db_to_gain(db: f32) -> f32 {
 }
 
 const DECLICK_SECONDS: f64 = 0.005;
+const MIX_BLOCK: usize = 4096;
 
 /// Modified Bessel function of the first kind, order 0 (for the Kaiser window).
 fn bessel_i0(x: f64) -> f64 {
@@ -80,10 +84,11 @@ fn bessel_i0(x: f64) -> f64 {
 
 /// Polyphase table of a Kaiser-windowed sinc low-pass. When downsampling the cutoff drops to
 /// the output Nyquist so nothing above it aliases.
+#[derive(Clone)]
 struct SincResampler {
     half: usize,
     phases: usize,
-    table: Vec<f32>,
+    table: Arc<[f32]>,
 }
 
 impl SincResampler {
@@ -91,8 +96,16 @@ impl SincResampler {
     const PHASES: usize = 256;
     const KAISER_BETA: f64 = 8.6;
 
-    fn new(source_rate: f64, output_rate: f64) -> Self {
+    /// The table depends only on the cutoff, tracks with the same one share it.
+    fn for_rates(tables: &mut HashMap<u64, Self>, source_rate: f64, output_rate: f64) -> Self {
         let cutoff = (output_rate / source_rate).min(1.) * 0.95;
+        tables
+            .entry(cutoff.to_bits())
+            .or_insert_with(|| Self::new(cutoff))
+            .clone()
+    }
+
+    fn new(cutoff: f64) -> Self {
         let half = (Self::ZERO_CROSSINGS / cutoff).ceil() as usize;
         let taps = 2 * half;
         let phases = Self::PHASES;
@@ -130,12 +143,12 @@ impl SincResampler {
         Self {
             half,
             phases,
-            table,
+            table: table.into(),
         }
     }
 
-    /// Value of `samples` at the fractional position `t`.
-    fn sample(&self, samples: &[f32], t: f64) -> f32 {
+    /// The filter for the fractional position `t`, the same for every channel.
+    fn at(&self, t: f64) -> SincPhase<'_> {
         let base = t.floor();
         let frac = t - base;
         let base = base as isize;
@@ -143,18 +156,45 @@ impl SincResampler {
         let p0 = (p.floor() as usize).min(self.phases - 1);
         let w = (p - p0 as f64) as f32;
         let taps = 2 * self.half;
-        let row0 = &self.table[p0 * taps..(p0 + 1) * taps];
-        let row1 = &self.table[(p0 + 1) * taps..(p0 + 2) * taps];
-
-        let mut acc = 0.;
-        for j in 0..taps {
-            let index = base + j as isize - self.half as isize + 1;
-            if index >= 0 && (index as usize) < samples.len() {
-                let coef = row0[j] + (row1[j] - row0[j]) * w;
-                acc += samples[index as usize] * coef;
-            }
+        SincPhase {
+            first: base - self.half as isize + 1,
+            row0: &self.table[p0 * taps..(p0 + 1) * taps],
+            row1: &self.table[(p0 + 1) * taps..(p0 + 2) * taps],
+            w,
         }
-        acc
+    }
+}
+
+/// The coefficients of `SincResampler` at one position, between two rows of its table.
+struct SincPhase<'t> {
+    /// Source sample of the first coefficient, negative before the start of the file.
+    first: isize,
+    row0: &'t [f32],
+    row1: &'t [f32],
+    w: f32,
+}
+
+impl SincPhase<'_> {
+    /// Value of `samples` at the position. NaN and infinite samples are silent.
+    fn sample(&self, samples: &[f32]) -> f32 {
+        let value = self.convolve(samples, |sample| sample);
+        if value.is_finite() {
+            return value;
+        }
+        self.convolve(samples, |s| if s.is_finite() { s } else { 0. })
+    }
+
+    fn convolve(&self, samples: &[f32], read: impl Fn(f32) -> f32) -> f32 {
+        // Only the coefficients that lie on samples of the file.
+        let skip = self.first.min(0).unsigned_abs().min(self.row0.len());
+        let samples = samples.get(self.first.max(0) as usize..).unwrap_or(&[]);
+        self.row0[skip..]
+            .iter()
+            .zip(&self.row1[skip..])
+            .zip(samples)
+            .fold(0., |acc, ((c0, c1), &sample)| {
+                acc + read(sample) * (c0 + (c1 - c0) * self.w)
+            })
     }
 }
 
@@ -178,11 +218,11 @@ impl Limiter {
         let lookahead = ((f64::from(options.lookahead_ms) / 1000. * sample_rate as f64).round()
             as usize)
             .max(1);
-        let release = (f64::from(options.release_ms) / 1000.).max(1e-4);
+        let release = f64::from(options.release_ms) / 1000.;
         let mut limiter = Self {
             ceiling: 10f64.powf(f64::from(options.ceiling_db) / 20.),
             lookahead,
-            beta: 1. - (-1. / (release * sample_rate as f64)).exp(),
+            beta: 1. - crate::audio_effects::decay_coefficient(release, sample_rate as f64),
             delay: VecDeque::with_capacity(lookahead),
             min_window: VecDeque::new(),
             released: 1.,
@@ -264,8 +304,9 @@ fn read_sample(resampler: Option<&SincResampler>, channel: &[f32], position: f64
         None => channel
             .get(position.round() as usize)
             .copied()
+            .filter(|sample| sample.is_finite())
             .unwrap_or(0.),
-        Some(resampler) => resampler.sample(channel, position),
+        Some(resampler) => resampler.at(position).sample(channel),
     }
 }
 
@@ -305,36 +346,60 @@ impl PreparedTrack<'_> {
             return (channels[0][i], channels.get(1).map(|right| right[i]));
         }
         let position = self.source_start + (n - self.range.start) as f64 * self.ratio;
-        let resampler = self.resampler.as_ref();
+        if let Some(resampler) = &self.resampler {
+            let phase = resampler.at(position);
+            return (
+                phase.sample(self.left),
+                self.right.map(|right| phase.sample(right)),
+            );
+        }
         (
-            read_sample(resampler, self.left, position),
-            self.right
-                .map(|right| read_sample(resampler, right, position)),
+            read_sample(None, self.left, position),
+            self.right.map(|right| read_sample(None, right, position)),
         )
     }
 
-    fn envelope(&self, n: usize, sample_rate: f64) -> f32 {
+    /// Voice ranges without the leading ones whose release has ended at output sample `n`.
+    fn voices_from(&self, n: usize, sample_rate: f64) -> &[Range<f64>] {
+        let Some(ducking) = self.mix.duck else {
+            return &[];
+        };
+        let hold = f64::from(ducking.hold) * sample_rate;
+        let release = f64::from(ducking.release) * sample_rate;
+        let ended = self
+            .duck_under
+            .iter()
+            .take_while(|voice| n as f64 >= voice.end + hold + release)
+            .count();
+        &self.duck_under[ended..]
+    }
+
+    fn envelope(&self, n: usize, sample_rate: f64, voices: &[Range<f64>]) -> f32 {
         let from_start = (n - self.range.start) as f64;
         let to_end = (self.range.end - n) as f64;
         let mut gain = self.gain;
 
-        if self.fade_in > 0. && from_start < self.fade_in {
-            gain *= self.mix.fade_curve.gain((from_start / self.fade_in) as f32);
+        if self.fade_in > 0. {
+            if from_start < self.fade_in {
+                gain *= self.mix.fade_curve.gain((from_start / self.fade_in) as f32);
+            }
         } else if self.declick_in && from_start < DECLICK_SECONDS * sample_rate {
             gain *= (from_start / (DECLICK_SECONDS * sample_rate)) as f32;
         }
 
-        if self.fade_out > 0. && to_end <= self.fade_out {
-            gain *= self
-                .mix
-                .fade_curve
-                .gain(((to_end - 1.) / self.fade_out) as f32);
+        if self.fade_out > 0. {
+            if to_end <= self.fade_out {
+                gain *= self
+                    .mix
+                    .fade_curve
+                    .gain(((to_end - 1.) / self.fade_out) as f32);
+            }
         } else if self.declick_out && to_end <= DECLICK_SECONDS * sample_rate {
             gain *= ((to_end - 1.) / (DECLICK_SECONDS * sample_rate)).max(0.) as f32;
         }
 
         if let Some(ducking) = self.mix.duck {
-            gain *= db_to_gain(duck_db(&self.duck_under, &ducking, n as f64, sample_rate));
+            gain *= db_to_gain(duck_db(voices, &ducking, n as f64, sample_rate));
         }
 
         gain
@@ -352,7 +417,11 @@ fn duck_db(voices: &[Range<f64>], ducking: &Ducking, n: f64, sample_rate: f64) -
     for voice in voices {
         let down_from = voice.start - attack;
         let up_from = voice.end + hold;
-        if n < down_from || n >= up_from + release {
+        if n < down_from {
+            // The voices are sorted by their start.
+            break;
+        }
+        if n >= up_from + release {
             continue;
         }
         let amount = if n < voice.start {
@@ -421,19 +490,13 @@ impl<'m> AudioMixer<'m> {
         options: AudioMixOptions,
     ) -> Self {
         let mut missing = Vec::new();
+        let mut tables = HashMap::new();
         let resolved = audio_map.map_or_default(super::audio_map::ResolvedAudioMap::tracks);
         let rate = sample_rate as f64;
         let rescale = sample_rate as f64 / map_sample_rate.max(1) as f64;
         let to_output = |sample: usize| (sample as f64 * rescale).round() as usize;
 
-        let voices: Vec<Range<f64>> = resolved
-            .iter()
-            .filter(|t| t.mix.voice)
-            .map(|t| {
-                to_output(t.range.start.as_usize()) as f64..to_output(t.range.end.as_usize()) as f64
-            })
-            .collect();
-
+        let mut voices = Vec::new();
         let mut tracks = Vec::new();
         for track in resolved {
             let audio = match media.and_then(|m| m.resolve_audio(&track.file)) {
@@ -465,7 +528,8 @@ impl<'m> AudioMixer<'m> {
                 clippy::float_cmp,
                 reason = "1.0 means the file is read sample by sample"
             )]
-            let resampler = (ratio != 1.).then(|| SincResampler::new(source_rate * speed, rate));
+            let resampler = (ratio != 1.)
+                .then(|| SincResampler::for_rates(&mut tables, source_rate * speed, rate));
 
             let mut normalize_db = 0.;
             let processed = (!track.mix.effects.is_empty()).then(|| {
@@ -496,8 +560,9 @@ impl<'m> AudioMixer<'m> {
             let pan = if pan.abs() < 1e-6 {
                 (1., 1.)
             } else if stereo {
-                // Balance: attenuate the opposite side.
-                let attenuation = (pan.abs() * std::f32::consts::FRAC_PI_2).cos();
+                // Balance: attenuate the opposite side. The cosine of `FRAC_PI_2` is slightly
+                // negative, the clamp makes a hard pan exact.
+                let attenuation = (pan.abs() * std::f32::consts::FRAC_PI_2).cos().max(0.);
                 if pan > 0. {
                     (attenuation, 1.)
                 } else {
@@ -507,25 +572,15 @@ impl<'m> AudioMixer<'m> {
                 // Equal power, compensated to unity at the center.
                 let x = f32::midpoint(pan, 1.) * std::f32::consts::FRAC_PI_2;
                 (
-                    (std::f32::consts::SQRT_2 * x.cos()).min(1.),
+                    (std::f32::consts::SQRT_2 * x.cos()).clamp(0., 1.),
                     (std::f32::consts::SQRT_2 * x.sin()).min(1.),
                 )
             };
 
-            let duck_under = match track.mix.duck {
-                Some(ducking) => merge_ranges(
-                    voices
-                        .iter()
-                        // A voice track does not duck itself.
-                        .filter(|v| {
-                            !(track.mix.voice && **v == (range.start as f64..range.end as f64))
-                        })
-                        .cloned()
-                        .collect(),
-                    f64::from(ducking.merge_gap) * rate,
-                ),
-                None => Vec::new(),
-            };
+            // Missing or empty narration has no attack or release envelope.
+            if track.mix.voice && source_start < audio.samples.len() as f64 {
+                voices.push(range.start as f64..range.end as f64);
+            }
 
             tracks.push(PreparedTrack {
                 file: track.file.clone(),
@@ -544,8 +599,22 @@ impl<'m> AudioMixer<'m> {
                 declick_in: options.declick && track.mix.offset > 0.,
                 declick_out: options.declick && (range.end as f64) < natural_end - 1.,
                 range,
-                duck_under,
+                duck_under: Vec::new(),
             });
+        }
+
+        for track in &mut tracks {
+            if let Some(ducking) = track.mix.duck {
+                let own_range = track.range.start as f64..track.range.end as f64;
+                track.duck_under = merge_ranges(
+                    voices
+                        .iter()
+                        .filter(|v| !track.mix.voice || **v != own_range)
+                        .cloned()
+                        .collect(),
+                    f64::from(ducking.merge_gap) * rate,
+                );
+            }
         }
 
         Self {
@@ -583,9 +652,10 @@ impl<'m> AudioMixer<'m> {
             if from >= to {
                 continue;
             }
+            let voices = track.voices_from(from, rate);
 
             for n in from..to {
-                let gain = track.envelope(n, rate);
+                let gain = track.envelope(n, rate, voices);
                 if gain == 0. {
                     continue;
                 }
@@ -665,15 +735,37 @@ impl<'m> AudioMixer<'m> {
         }
     }
 
+    /// Writes the whole output range as a WAV file, the same bytes as `encode_wav` of
+    /// `render_all`, without holding the mix in memory.
+    pub fn write_wav(
+        &mut self,
+        mut output: impl std::io::Write,
+        float: bool,
+    ) -> std::io::Result<()> {
+        let range = self.output_range.clone();
+        output.write_all(&wav_header(range.len(), self.sample_rate, float))?;
+        let mut bytes = Vec::new();
+        let mut encoder = WavEncoder::new(float);
+        let mut left = vec![0.; MIX_BLOCK];
+        let mut right = vec![0.; MIX_BLOCK];
+        for start in range.clone().step_by(MIX_BLOCK) {
+            let len = MIX_BLOCK.min(range.end - start);
+            self.render(start, &mut left[..len], &mut right[..len]);
+            bytes.clear();
+            encoder.encode(&left[..len], &right[..len], &mut bytes);
+            output.write_all(&bytes)?;
+        }
+        output.flush()
+    }
+
     /// Mixes the whole output range into two channel buffers.
     pub fn render_all(&mut self) -> (Vec<f32>, Vec<f32>) {
         let len = self.output_range.len();
         let mut left = vec![0.; len];
         let mut right = vec![0.; len];
-        let block = 4096;
         let mut offset = 0;
         while offset < len {
-            let n = block.min(len - offset);
+            let n = MIX_BLOCK.min(len - offset);
             let start = self.output_range.start + offset;
             self.render(
                 start,
@@ -694,7 +786,7 @@ impl<'m> AudioMixer<'m> {
             .map(|t| {
                 let position = t.source_start + (sample - t.range.start) as f64 * t.ratio;
                 let source_rate = t.ratio * rate / f64::from(t.mix.rate);
-                let gain = t.envelope(sample, rate);
+                let gain = t.envelope(sample, rate, &t.duck_under);
                 ActiveTrack {
                     file: t.file.clone(),
                     file_seconds: position / source_rate,
@@ -749,7 +841,6 @@ mod tests {
     use super::*;
     use crate::{AudioMap, AudioTimestamp::*, AudioTrack, TimeBase};
     use std::borrow::Cow;
-    use std::collections::HashMap;
 
     #[derive(Debug)]
     struct Media(HashMap<String, AudioData<'static>>);
@@ -807,6 +898,65 @@ mod tests {
     }
 
     #[test]
+    fn resampler_reads_silence_outside_of_the_file() {
+        let resampler = SincResampler::new(0.95);
+        let taps = 2 * resampler.half;
+        for len in [0, 1, taps / 2, 3 * taps] {
+            let samples: Vec<f32> = (0..len).map(|i| (i as f32 * 0.9).sin()).collect();
+            // The same samples with enough silence around them for every position below.
+            let mut padded = vec![0.; 2 * taps];
+            padded.extend(&samples);
+            padded.resize(len + 4 * taps, 0.);
+            for step in 0..(len + 2 * taps) * 4 {
+                let t = f64::from(step as u32) * 0.25 - taps as f64;
+                assert_eq!(
+                    resampler.at(t).sample(&samples),
+                    resampler.at(t + 2. * taps as f64).sample(&padded),
+                    "{len} samples at {t}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn non_finite_samples_do_not_mask_other_channels_or_tracks() {
+        let stereo = AudioData::Preloaded(crate::media::PreloadedAudioData {
+            samples: Cow::Owned(vec![1.25, f32::NAN, f32::INFINITY]),
+            right: Some(Cow::Owned(vec![f32::NAN, -1.5, 0.25])),
+            sample_rate: RATE as u32,
+        });
+        let media = Media(HashMap::from([
+            ("stereo".into(), stereo),
+            ("bed".into(), audio(vec![0.125; 3], RATE as u32)),
+        ]));
+        let map = resolve(
+            AudioMap::from([("stereo", Second(0.)..Eof), ("bed", Second(0.)..Eof)]),
+            &media,
+        );
+        let mut mixer = AudioMixer::new(Some(&map), Some(&media), RATE, 0..3, 3, no_master());
+        let (left, right) = mixer.render_all();
+        assert_eq!(left, [1.375, 0.125, 0.125]);
+        assert_eq!(right, [0.125, -1.375, 0.375]);
+    }
+
+    #[test]
+    fn non_finite_samples_are_silent_before_resampling_and_filtering() {
+        let mix = |sample| {
+            let mut samples = vec![0.25; 64];
+            samples[12] = sample;
+            let media = Media(HashMap::from([("tone".into(), audio(samples, 48000))]));
+            let map = resolve(
+                AudioMap::from([AudioTrack::new("tone", Second(0.)..Eof).highpass(80.)]),
+                &media,
+            );
+            AudioMixer::new(Some(&map), Some(&media), RATE, 0..64, 64, no_master()).render_all()
+        };
+        let expected = mix(0.);
+        assert_eq!(mix(f32::NAN), expected);
+        assert_eq!(mix(f32::INFINITY), expected);
+    }
+
+    #[test]
     fn short_sounds_start_at_their_exact_sample() {
         // A click of 1000 samples at 0.51s: not frame aligned and in the middle of a 1024
         // sample encoder block. The old mixer dropped its beginning.
@@ -825,6 +975,18 @@ mod tests {
         assert_eq!(right[start + 999], 0.5);
         assert_eq!(left[start + 1000], 0.);
         assert_eq!(left.iter().filter(|s| **s != 0.).count(), 1000);
+    }
+
+    #[test]
+    fn limiter_without_release_recovers_on_the_next_sample() {
+        let options = LimiterOptions {
+            ceiling_db: -6.,
+            lookahead_ms: 0.,
+            release_ms: 0.,
+        };
+        let mut limiter = Limiter::new(options, RATE);
+        assert!((limiter.process(0., 1.).1 - db_to_gain(-6.)).abs() < 1e-6);
+        assert_eq!(limiter.process(0.25, 0.).0, 0.25);
     }
 
     #[test]
@@ -858,6 +1020,32 @@ mod tests {
         let ceiling = db_to_gain(-1.);
         assert!(left.iter().all(|s| s.abs() <= ceiling + 1e-6));
         assert!((left[RATE / 2] - ceiling).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_short_fade_replaces_the_declick_only_at_its_own_cut() {
+        let media = Media(HashMap::from([(
+            "tone".into(),
+            audio(vec![0.5; RATE], RATE as u32),
+        )]));
+        let len = RATE / 2;
+        let render = |fade_out, declick| {
+            let track = AudioTrack::new("tone", Second(0.)..Second(0.5))
+                .offset(0.25)
+                .fade_in(0.001)
+                .fade_out(fade_out);
+            let map = resolve(AudioMap::from([track]), &media);
+            let options = AudioMixOptions {
+                declick,
+                ..no_master()
+            };
+            AudioMixer::new(Some(&map), Some(&media), RATE, 0..len, len, options)
+                .render_all()
+                .0
+        };
+        assert_eq!(render(0.001, true), render(0.001, false));
+        // The cut without a fade is still de-clicked.
+        assert_eq!(render(0., true)[len - 1], 0.);
     }
 
     #[test]
@@ -907,6 +1095,7 @@ mod tests {
             AudioMap::from([
                 AudioTrack::new("music", Second(0.)..Eof).duck_under_voice(),
                 AudioTrack::new("voice", Second(1.)..Eof).voice(),
+                AudioTrack::new("missing", Second(3.2)..Second(4.)).voice(),
             ]),
             &media,
         );
@@ -936,6 +1125,19 @@ mod tests {
             "release"
         );
         assert!((left[3 * RATE + RATE / 5] - 0.5).abs() < 1e-6, "released");
+        assert_eq!(mixer.missing_files(), ["missing"]);
+    }
+
+    #[test]
+    fn tracks_share_only_matching_resampling_tables() {
+        let mut tables = HashMap::new();
+        let mut resampler = |rate| SincResampler::for_rates(&mut tables, rate, 44100.);
+        let first = resampler(48000.);
+        assert!(Arc::ptr_eq(&first.table, &resampler(48000.).table));
+        // As many taps, but another cutoff.
+        let other = resampler(50000.);
+        assert_eq!(first.half, other.half);
+        assert!(!Arc::ptr_eq(&first.table, &other.table));
     }
 
     #[test]
@@ -961,6 +1163,35 @@ mod tests {
     }
 
     #[test]
+    fn ducking_skips_only_voices_that_have_ended() {
+        let len = RATE / 2;
+        let media = Media(HashMap::from([
+            ("bed".into(), audio(vec![1.; len], RATE as u32)),
+            ("voice".into(), audio(vec![0.; len], RATE as u32)),
+        ]));
+        let voice = |at| AudioTrack::new("voice", Second(at)..Second(at + 0.05)).voice();
+        // The release of a voice overlaps the attack of the next one.
+        let bed = AudioTrack::new("bed", Second(0.)..Eof).duck(Ducking {
+            depth_db: -12.,
+            attack: 0.05,
+            hold: 0.01,
+            release: 0.05,
+            merge_gap: 0.,
+        });
+        let map = resolve(
+            AudioMap::from([bed, voice(0.06), voice(0.18), voice(0.4)]),
+            &media,
+        );
+        let mut mixer = AudioMixer::new(Some(&map), Some(&media), RATE, 0..len, len, no_master());
+        let (left, _) = mixer.render_all();
+        for n in (0..len).step_by(100) {
+            // `active_tracks_at` looks at every voice.
+            let expected = db_to_gain(mixer.active_tracks_at(n)[0].ducked_db);
+            assert!((left[n] - expected).abs() < 1e-6, "sample {n}");
+        }
+    }
+
+    #[test]
     fn maps_resolved_at_another_rate_are_rescaled() {
         let media = Media(HashMap::from([(
             "click".into(),
@@ -980,6 +1211,43 @@ mod tests {
         let (left, _) = mixer.render_all();
         assert_eq!(left[23999], 0.);
         assert!(left[24000] > 0.4);
+    }
+
+    #[test]
+    fn zero_volume_is_silent() {
+        let media = Media(HashMap::from([(
+            "tone".into(),
+            audio(vec![0.5; 16], RATE as u32),
+        )]));
+        let track = AudioTrack::new("tone", Second(0.)..Eof).volume(0.);
+        let map = resolve(AudioMap::from([track]), &media);
+        let mut mixer = AudioMixer::new(Some(&map), Some(&media), RATE, 0..16, 16, no_master());
+        assert_eq!(mixer.render_all(), (vec![0.; 16], vec![0.; 16]));
+        assert_eq!(mixer.active_tracks_at(15)[0].gain_db, f32::NEG_INFINITY);
+    }
+
+    #[test]
+    fn hard_pan_silences_the_opposite_channel_for_mono_and_stereo() {
+        let stereo = AudioData::Preloaded(crate::media::PreloadedAudioData {
+            samples: Cow::Owned(vec![0.5; 16]),
+            sample_rate: RATE as u32,
+            right: Some(Cow::Owned(vec![0.25; 16])),
+        });
+        let media = Media(HashMap::from([
+            ("mono".into(), audio(vec![0.5; 16], RATE as u32)),
+            ("stereo".into(), stereo),
+        ]));
+        for (file, right) in [("mono", 0.5), ("stereo", 0.25)] {
+            let render = |pan| {
+                let track = AudioTrack::new(file, Second(0.)..Eof).pan(pan);
+                let map = resolve(AudioMap::from([track]), &media);
+                let mut mixer =
+                    AudioMixer::new(Some(&map), Some(&media), RATE, 0..16, 16, no_master());
+                mixer.render_all()
+            };
+            assert_eq!(render(-1.), (vec![0.5; 16], vec![0.; 16]));
+            assert_eq!(render(1.), (vec![0.; 16], vec![right; 16]));
+        }
     }
 
     #[test]
@@ -1063,6 +1331,31 @@ mod tests {
         );
         let (left, right) = mixer.render_all();
         assert_eq!(fingerprint(&left, &right), 9_847_675_520_623_648_258);
+    }
+
+    #[test]
+    fn streamed_wav_matches_render_all() {
+        let media = Media(HashMap::from([(
+            "tone".into(),
+            audio(sine(317., 1.2, RATE, 1.), RATE as u32),
+        )]));
+        let map = resolve(AudioMap::from([("tone", Second(0.)..Eof)]), &media);
+        let mix = || {
+            AudioMixer::new(
+                Some(&map),
+                Some(&media),
+                RATE,
+                123..123 + 2 * MIX_BLOCK + 17,
+                RATE,
+                AudioMixOptions::default(),
+            )
+        };
+        let (left, right) = mix().render_all();
+        for float in [false, true] {
+            let mut output = Vec::new();
+            mix().write_wav(&mut output, float).unwrap();
+            assert!(output == crate::encode_wav(&left, &right, RATE, float));
+        }
     }
 
     fn sine(frequency: f64, amplitude: f32, rate: usize, seconds: f64) -> Vec<f32> {

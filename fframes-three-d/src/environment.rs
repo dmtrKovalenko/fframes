@@ -372,12 +372,13 @@ impl Level {
     fn sample(&self, uv: Vec2) -> Vec3 {
         let x = uv.x * self.width as f32 - 0.5;
         let y = (uv.y * self.height as f32 - 0.5).clamp(0.0, self.height as f32 - 1.0);
-        let x0 = x.floor();
-        let y0 = y.floor();
-        let (fx, fy) = (x - x0, y - y0);
-        let xi = (x0 as i64).rem_euclid(self.width as i64) as usize;
-        let xi1 = (xi + 1) % self.width;
-        let yi = y0 as usize;
+        // `uv.x` is in 0..=1, so the texel left of `x` is at most one before the first column.
+        // The cast rounds down because the offset makes it positive.
+        let x0 = (x + 1.0) as usize;
+        let yi = y as usize;
+        let (fx, fy) = (x + 1.0 - x0 as f32, y - yi as f32);
+        let xi = if x0 == 0 { self.width - 1 } else { x0 - 1 };
+        let xi1 = if xi + 1 == self.width { 0 } else { xi + 1 };
         let yi1 = (yi + 1).min(self.height - 1);
         let at = |x: usize, y: usize| self.data[y * self.width + x];
         at(xi, yi)
@@ -390,21 +391,27 @@ impl Level {
         const TENT: [f32; 4] = [1.0, 3.0, 3.0, 1.0];
         let width = (self.width / 2).max(2);
         let height = (self.height / 2).max(1);
+        // the four source columns of each texel, they wrap around
+        let columns: Vec<[usize; 4]> = (0..width as i64)
+            .map(|x| [-1, 0, 1, 2].map(|dx| (x * 2 + dx).rem_euclid(self.width as i64) as usize))
+            .collect();
         let mut data = vec![Vec3::ZERO; width * height];
-        for y in 0..height {
-            for x in 0..width {
+        data.par_chunks_mut(width).enumerate().for_each(|(y, out)| {
+            let rows = [-1, 0, 1, 2].map(|dy| {
+                let sy = (y as i64 * 2 + dy).clamp(0, self.height as i64 - 1) as usize;
+                &self.data[sy * self.width..(sy + 1) * self.width]
+            });
+            for (out, columns) in out.iter_mut().zip(&columns) {
                 let mut sum = Vec3::ZERO;
-                for (dy, wy) in (-1i64..=2).zip(TENT) {
-                    for (dx, wx) in (-1i64..=2).zip(TENT) {
-                        let sx = (x as i64 * 2 + dx).rem_euclid(self.width as i64) as usize;
-                        let sy = (y as i64 * 2 + dy).clamp(0, self.height as i64 - 1) as usize;
-                        sum += self.data[sy * self.width + sx] * (wx * wy);
+                for (row, wy) in rows.iter().zip(TENT) {
+                    for (&sx, wx) in columns.iter().zip(TENT) {
+                        sum += row[sx] * (wx * wy);
                     }
                 }
                 // The 16 weights add up to 64.
-                data[y * width + x] = sum / 64.0;
+                *out = sum / 64.0;
             }
-        }
+        });
         Level {
             width,
             height,
@@ -495,5 +502,76 @@ impl EnvironmentMap {
     /// The diffuse light on a surface that faces `normal`, from the smallest level.
     fn irradiance(&self, normal: Vec3) -> Vec3 {
         self.levels[self.levels.len() - 1].sample(Self::uv(normal))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn level_samples_wrap_around_and_stop_at_the_poles() {
+        for (width, height) in [(8, 4), (5, 3), (2, 1), (1, 1)] {
+            let data: Vec<Vec3> = (0..width * height)
+                .map(|i| vec3(i as f32, (i * i % 7) as f32, 1.0))
+                .collect();
+            let level = Level {
+                width,
+                height,
+                data: data.clone(),
+            };
+            for v in 0..=16 {
+                for u in 0..=64 {
+                    let uv = Vec2::new(u as f32 / 64.0, v as f32 / 16.0);
+                    let x = uv.x * width as f32 - 0.5;
+                    let y = (uv.y * height as f32 - 0.5).clamp(0.0, height as f32 - 1.0);
+                    let at = |dx: i64, dy: usize| {
+                        let column = (x.floor() as i64 + dx).rem_euclid(width as i64) as usize;
+                        data[(y as usize + dy).min(height - 1) * width + column]
+                    };
+                    let (fx, fy) = (x - x.floor(), y.fract());
+                    let expected = at(0, 0)
+                        .lerp(at(1, 0), fx)
+                        .lerp(at(0, 1).lerp(at(1, 1), fx), fy);
+                    let got = level.sample(uv);
+                    assert!(
+                        got.abs_diff_eq(expected, 1e-4),
+                        "{width}x{height} at {uv}: {got} is not {expected}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn downsample_wraps_columns_and_clamps_rows() {
+        const TENT: [f32; 4] = [1.0, 3.0, 3.0, 1.0];
+        for (width, height) in [(16, 8), (7, 5), (3, 1), (2, 2), (1, 1)] {
+            let texel = |x: usize, y: usize| vec3(x as f32, y as f32, (x * y) as f32);
+            let level = Level {
+                width,
+                height,
+                data: (0..width * height)
+                    .map(|i| texel(i % width, i / width))
+                    .collect(),
+            };
+            let half = level.downsample();
+            assert_eq!(
+                (half.width, half.height),
+                ((width / 2).max(2), (height / 2).max(1))
+            );
+            for (i, &got) in half.data.iter().enumerate() {
+                let (x, y) = ((i % half.width) as i64, (i / half.width) as i64);
+                let mut sum = Vec3::ZERO;
+                for (dy, wy) in (-1..=2).zip(TENT) {
+                    for (dx, wx) in (-1..=2).zip(TENT) {
+                        let sx = (x * 2 + dx).rem_euclid(width as i64) as usize;
+                        let sy = (y * 2 + dy).clamp(0, height as i64 - 1) as usize;
+                        sum += texel(sx, sy) * (wx * wy);
+                    }
+                }
+                assert_eq!(got, sum / 64.0, "{width}x{height} at {x}, {y}");
+            }
+        }
     }
 }

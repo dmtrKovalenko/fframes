@@ -1,5 +1,5 @@
 use crate::{TimeBase, audio_window_functions, media};
-use std::{convert::TryInto, ops::Range};
+use std::ops::Range;
 
 #[derive(Clone, Debug)]
 pub enum AudioData<'a> {
@@ -68,73 +68,47 @@ pub enum SampleSize {
 #[derive(Debug)]
 pub struct VisualizeFrameInput<'a> {
     pub audio: &'a AudioData<'a>,
+    /// Number of samples per FFT. Silence follows the end of the file.
     pub sample_size: SampleSize,
     pub smooth_level: usize,
     pub window: Option<audio_window_functions::WindowFunction>,
 }
 
-#[allow(clippy::unnecessary_lazy_evaluations)]
+fn fft_buffer<const N: usize>(
+    samples: &[f32],
+    window: Option<audio_window_functions::WindowFunction>,
+) -> [f32; N] {
+    let mut buffer = [0.; N];
+    let count = samples.len().min(N);
+    buffer[..count].copy_from_slice(&samples[..count]);
+
+    if let Some(window) = window {
+        let coefficients = audio_window_functions::window_coefficients::<N>(window);
+        for (sample, coefficient) in buffer.iter_mut().zip(coefficients) {
+            *sample *= coefficient;
+        }
+    }
+    buffer
+}
+
 fn apply_fft_to_frame(
     sample_size: &SampleSize,
-    window: &Option<audio_window_functions::WindowFunction>,
-    audio_data: &AudioData,
-    frame: usize,
-    fps: i64,
+    window: Option<audio_window_functions::WindowFunction>,
+    samples: &[f32],
 ) -> Vec<microfft::Complex32> {
-    let apply_window = |size| -> Vec<f32> {
-        let samples_per_frame = audio_data.get_frame_data(size, frame, fps);
-        if let Some(window_function) = window {
-            audio_window_functions::apply_window_function(*window_function, samples_per_frame)
-        } else {
-            samples_per_frame.to_vec()
-        }
-    };
+    use microfft::real;
 
     match sample_size {
-        SampleSize::S2 => {
-            let mut buffer: [_; 2] = apply_window(2).try_into().unwrap_or_else(|_| [0.0; 2]);
-            microfft::real::rfft_2(&mut buffer).to_vec()
-        }
-        SampleSize::S4 => {
-            let mut buffer: [_; 4] = apply_window(4).try_into().unwrap_or_else(|_| [0.0; 4]);
-            microfft::real::rfft_4(&mut buffer).to_vec()
-        }
-        SampleSize::S8 => {
-            let mut buffer: [_; 8] = apply_window(8).try_into().unwrap_or_else(|_| [0.0; 8]);
-            microfft::real::rfft_8(&mut buffer).to_vec()
-        }
-        SampleSize::S16 => {
-            let mut buffer: [_; 16] = apply_window(16).try_into().unwrap_or_else(|_| [0.0; 16]);
-            microfft::real::rfft_16(&mut buffer).to_vec()
-        }
-        SampleSize::S32 => {
-            let mut buffer: [_; 32] = apply_window(32).try_into().unwrap_or_else(|_| [0.0; 32]);
-
-            microfft::real::rfft_32(&mut buffer).to_vec()
-        }
-        SampleSize::S64 => {
-            let mut buffer: [_; 64] = apply_window(64).try_into().unwrap_or_else(|_| [0.0; 64]);
-            microfft::real::rfft_64(&mut buffer).to_vec()
-        }
-        SampleSize::S128 => {
-            let mut buffer: [_; 128] = apply_window(128).try_into().unwrap_or_else(|_| [0.0; 128]);
-
-            microfft::real::rfft_128(&mut buffer).to_vec()
-        }
-        SampleSize::S256 => {
-            let mut buffer: [_; 256] = apply_window(256).try_into().unwrap_or_else(|_| [0.0; 256]);
-            microfft::real::rfft_256(&mut buffer).to_vec()
-        }
-        SampleSize::S512 => {
-            let mut buffer: [_; 512] = apply_window(512).try_into().unwrap_or_else(|_| [0.0; 512]);
-            microfft::real::rfft_512(&mut buffer).to_vec()
-        }
-        SampleSize::S1024 => {
-            let mut buffer: [_; 1024] = apply_window(1024)
-                .try_into()
-                .unwrap_or_else(|_| [0.0; 1024]);
-            microfft::real::rfft_1024(&mut buffer).to_vec()
-        }
+        SampleSize::S2 => real::rfft_2(&mut fft_buffer(samples, window)).to_vec(),
+        SampleSize::S4 => real::rfft_4(&mut fft_buffer(samples, window)).to_vec(),
+        SampleSize::S8 => real::rfft_8(&mut fft_buffer(samples, window)).to_vec(),
+        SampleSize::S16 => real::rfft_16(&mut fft_buffer(samples, window)).to_vec(),
+        SampleSize::S32 => real::rfft_32(&mut fft_buffer(samples, window)).to_vec(),
+        SampleSize::S64 => real::rfft_64(&mut fft_buffer(samples, window)).to_vec(),
+        SampleSize::S128 => real::rfft_128(&mut fft_buffer(samples, window)).to_vec(),
+        SampleSize::S256 => real::rfft_256(&mut fft_buffer(samples, window)).to_vec(),
+        SampleSize::S512 => real::rfft_512(&mut fft_buffer(samples, window)).to_vec(),
+        SampleSize::S1024 => real::rfft_1024(&mut fft_buffer(samples, window)).to_vec(),
     }
 }
 
@@ -149,7 +123,11 @@ pub fn get_visualization(
     }: &VisualizeFrameInput,
 ) -> Vec<f32> {
     // TODO cache the results per frame to avoid same frame calculation when smoothing
-    let mut spectrum = apply_fft_to_frame(sample_size, window, audio, frame, fps as i64);
+    let samples = match audio {
+        AudioData::Preloaded(data) => data.samples_from_frame(frame, fps as i64).unwrap_or(&[]),
+        AudioData::Lazy => &[],
+    };
+    let mut spectrum = apply_fft_to_frame(sample_size, *window, samples);
 
     // since the real-valued coefficient at the Nyquist frequency is packed into the
     // imaginary part of the DC bin, it must be cleared before computing the amplitudes
@@ -189,5 +167,25 @@ mod tests {
             center_spectrum_low_frequencies([1., 2., 3., 4., 5., 6., 7., 8.].as_slice()),
             vec![7., 5., 3., 1., 2., 4., 6., 8.]
         );
+    }
+
+    #[test]
+    fn spectrum_pads_the_last_samples_with_silence() {
+        let audio = AudioData::Preloaded(media::PreloadedAudioData {
+            samples: vec![1.; 2000].into(),
+            sample_rate: 48_000,
+            right: None,
+        });
+        // The DC bin counts the ones in the window. At 48 fps a frame is 1000 samples.
+        let dc = |frame| {
+            let input = VisualizeFrameInput {
+                audio: &audio,
+                sample_size: SampleSize::S1024,
+                smooth_level: 1,
+                window: None,
+            };
+            get_visualization(frame, 48, &input)[0]
+        };
+        assert_eq!([dc(0), dc(1), dc(2), dc(3)], [1024., 1000., 0., 0.]);
     }
 }

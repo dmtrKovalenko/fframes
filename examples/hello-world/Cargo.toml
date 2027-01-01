@@ -1,11 +1,11 @@
 [package]
 name = "hello-world-example"
-version = "1.4.4"
+version = "1.5.0"
 edition = "2024"
 build = "../../cargo-fframes/templates/build.rs"
 
 [dependencies]
-fframes.workspace = true
+fframes = { workspace = true, features = ["params"] }
 
 clap = { version = "4.3.4", features = ["derive"] }
 

@@ -4,22 +4,23 @@
 <base href="/the-why/">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#10100f"><meta name="description" content="Our first short film made with code and AI. Watch The Why: 98 seconds about engineers and purpose, rendered in Rust with fframes.">
-<title>THE WHY — Our first short film made with code and AI</title>
-<link rel="canonical" href="https://fframes.studio/the-why">
+<title>The Why | Our first short film made with code and AI</title>
+<link rel="canonical" href="https://fframes.studio/the-why/">
 <meta name="robots" content="index, follow, max-image-preview:large, max-video-preview:-1">
 <meta property="og:type" content="video.movie">
 <meta property="og:site_name" content="fframes">
 <meta property="og:locale" content="en_US">
-<meta property="og:title" content="THE WHY — Our first short film made with code and AI">
+<meta property="og:title" content="The Why | Our first short film made with code and AI">
 <meta property="og:description" content="Our first short film made with code and AI. Watch The Why: 98 seconds about engineers and purpose, rendered in Rust with fframes.">
-<meta property="og:url" content="https://fframes.studio/the-why">
+<meta property="og:url" content="https://fframes.studio/the-why/">
 <meta property="og:image" content="https://fframes.studio/the-why/assets/the-why-poster.jpg">
 <meta property="og:image:type" content="image/jpeg">
 <meta property="og:image:width" content="1734">
 <meta property="og:image:height" content="907">
 <meta property="og:image:alt" content="THE WHY film poster: an engineer facing an amber sunrise, a bridge and a glass dome.">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="THE WHY — Our first short film made with code and AI">
+<meta name="twitter:site" content="@fframes_rust">
+<meta name="twitter:title" content="The Why | Our first short film made with code and AI">
 <meta name="twitter:description" content="Our first short film made with code and AI. Watch The Why: 98 seconds about engineers and purpose, rendered in Rust with fframes.">
 <meta name="twitter:image" content="https://fframes.studio/the-why/assets/the-why-poster.jpg">
 <meta name="twitter:image:alt" content="THE WHY film poster: an engineer facing an amber sunrise.">
@@ -29,26 +30,26 @@
   "@graph": [
     {
       "@type": "Movie",
-      "@id": "https://fframes.studio/the-why#movie",
+      "@id": "https://fframes.studio/the-why/#movie",
       "name": "The Why",
-      "url": "https://fframes.studio/the-why",
+      "url": "https://fframes.studio/the-why/",
       "description": "Our first short film made with code and AI. Watch The Why: 98 seconds about engineers and purpose, rendered in Rust with fframes.",
       "image": "https://fframes.studio/the-why/assets/the-why-poster.jpg",
       "duration": "PT1M38S",
       "inLanguage": "en",
       "isAccessibleForFree": true,
-      "video": { "@id": "https://fframes.studio/the-why#video" }
+      "video": { "@id": "https://fframes.studio/the-why/#video" }
     },
     {
       "@type": "VideoObject",
-      "@id": "https://fframes.studio/the-why#video",
+      "@id": "https://fframes.studio/the-why/#video",
       "name": "The Why",
       "description": "Our first short film made with code and AI. 98 seconds about engineers and purpose, rendered in Rust with fframes.",
       "thumbnailUrl": "https://fframes.studio/the-why/assets/the-why-poster.jpg",
       "uploadDate": "2026-10-14",
       "duration": "PT1M38S",
       "contentUrl": "https://fframes.studio/the-why/assets/hls/master.m3u8",
-      "embedUrl": "https://fframes.studio/the-why",
+      "mainEntityOfPage": "https://fframes.studio/the-why/",
       "inLanguage": "en",
       "isFamilyFriendly": true
     }
@@ -57,7 +58,8 @@
 </script>
 
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%2310100f'/%3E%3Cpath d='M8 8l8 10 8-10M16 18v8' fill='none' stroke='%23f7b76d' stroke-width='3'/%3E%3C/svg%3E">
-<link rel="preload" as="image" href="assets/hero.jpg" fetchpriority="high">
+<link rel="preload" as="image" href="assets/hero.jpg" media="(min-width:601px)" fetchpriority="high">
+<link rel="preload" as="image" href="assets/hero-mobile.webp" media="(max-width:600px)" fetchpriority="high">
 <link rel="stylesheet" href="style.css"><script src="app.js" defer></script>
 <script defer data-domain="fframes.studio" src="https://plausible.io/js/script.js"></script>
 <script>window.plausible = window.plausible || function () { (window.plausible.q = window.plausible.q || []).push(arguments); };</script>
@@ -65,7 +67,7 @@
 <body>
 <a class="skip" href="#film">Skip to film</a>
 <div class="reading-progress" aria-hidden="true"></div>
-<header><a class="wordmark" href="/" aria-label="THE WHY, a film by fframes. Visit fframes.studio"><span class="wordmark-studio">fframes</span>THE WHY</a><nav aria-label="Main navigation"><a href="#film">The film</a><a href="#making">Behind the frames</a><a class="source-link" href="https://github.com/dmtrKovalenko/fframes/tree/the-why-mac-render/examples/the-why" target="_blank" rel="noopener noreferrer">Source code <svg
+<header><a class="wordmark" href="/" aria-label="fframes THE WHY. Visit fframes.studio"><span class="wordmark-studio">fframes</span> THE WHY</a><nav aria-label="Main navigation"><a href="#film">The film</a><a href="#making">Behind the frames</a><a class="source-link" href="https://github.com/dmtrKovalenko/fframes/tree/the-why-mac-render/examples/the-why" target="_blank" rel="noopener noreferrer">Source code <svg
   class="icon icon-arrow-up-right" aria-hidden="true" focusable="false"
   xmlns="http://www.w3.org/2000/svg"
   width="24"
@@ -259,8 +261,8 @@
 </template></main><footer class="studio-footer"><div class="footer-wrap"><ul class="footer-links">
         <li><a href="/">fframes.studio</a></li>
         <li><a href="https://github.com/dmtrKovalenko/fframes" target="_blank" rel="noopener noreferrer">GitHub</a></li>
-        <li><a href="https://x.com/fframes_rust" target="_blank" rel="noopener noreferrer">X</a></li>
-        <li><a href="https://discord.gg/5UaUVewRe" target="_blank" rel="noopener noreferrer">Discord</a></li>
+        <li><a href="https://github.com/dmtrKovalenko/fframes/tree/the-why-mac-render/examples/the-why" target="_blank" rel="noopener noreferrer">Sources</a></li>
+        <li><a href="https://discord.gg/yKStdE3uZQ" target="_blank" rel="noopener noreferrer">Discord</a></li>
         <li><a href="https://github.com/sponsors/dmtrKovalenko" target="_blank" rel="noopener noreferrer">Sponsor</a></li>
       </ul></div><svg class="footer-mark" viewBox="0 0 392 99" role="img" aria-label="fframes">
       <defs>

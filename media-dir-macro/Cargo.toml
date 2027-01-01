@@ -1,6 +1,6 @@
 [package]
 name = "fframes-media-dir-macro"
-version = "1.4.4"
+version = "1.5.0"
 edition = "2024"
 description = "A macro for generating SVG trees at compile time"
 license = "MIT"
@@ -13,6 +13,7 @@ proc-macro = true
 proc-macro-crate = "3.2.0"
 proc-macro2 = "1"
 quote = "1.0.38"
+unicode-ident = "1"
 syn = { version = "2.0.98", features = [
   "full",
   "parsing",
@@ -20,7 +21,6 @@ syn = { version = "2.0.98", features = [
   "proc-macro",
 ] }
 bytemuck = "1.21.0"
-base64 = "0.22.1"
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 fframes-media.workspace = true

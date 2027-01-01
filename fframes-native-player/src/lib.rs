@@ -1,6 +1,6 @@
 //! Real-time native preview of an fframes [`Video`] in a desktop window, rendered by the
 //! Skia backend. The GPU backends draw into the swapchain of the window (a `CAMetalLayer`
-//! drawable or a Vulkan swapchain image) and no frame is read back.
+//! drawable or a Vulkan swapchain image). Only sending an annotated review reads pixels back.
 //!
 //! ```rust,ignore
 //! fn main() {
@@ -21,10 +21,23 @@
 //! - `j`/`k` or `↓`/`↑` (also `,`/`.`): step one frame back/forward, pauses
 //! - `g`/`G` or `Home`/`End`: first/last frame, `0`-`9`: jump to 0-90%
 //! - the studio under the video: playback controls, the time ruler, scenes, a film strip
-//!   and the audio lanes. The focus view (the viewfinder button, or `t`) shows the video
+//!   and the audio lanes. In windowed mode, `Shift+T` shows the video
 //!   alone with a floating dock while paused or on pointer activity; `b` hides the dock.
-//! - click a scene to jump to its start, or drag across the timeline to scrub
-//! - `[` / `]`: previous/next scene start, `t`: switch between the studio and the focus view
+//! - hover the ruler to inspect a frame, click a scene to jump to its start, or drag to scrub
+//! - drag the top edge of the bottom timeline to resize it, double-click to restore automatic sizing
+//! - the buttons beside play step by one frame in wide windows. The curved arrows seek one second
+//! - `[` / `]`: previous/next scene start, `t`: restore the timeline
+//! - Right-click to comment or right-drag to draw. Shift-drag selects a rectangle.
+//!   Left-drag to draw. Cmd/Ctrl+Z undoes text and marks, Cmd/Ctrl+Shift+Z redoes them.
+//!   Click away to discard a blank draft. Option+Delete and Ctrl+W delete a word.
+//! - Enter sends, Shift+Enter or Option+Enter adds a line, Esc closes and discards an unsent draft.
+//!   A terminal displays each review as a note. Piping stdout or passing `--json`
+//!   flushes one `fframes.review` JSON line per submission. Copy all above the
+//!   timeline or Cmd/Ctrl+Shift+C copies every sent JSON line in submission order.
+//!   Drawings and selections include an `image_path` to the annotated PNG in the
+//!   temporary review directory. Comments and marks fade within five seconds of their
+//!   frame, limited to the scene. Click a card or timeline marker to read the full
+//!   comment and seek to its frame. Space resumes playback from a sent comment.
 //! - scroll the audio lanes to browse overlapping clips
 //! - `r`: toggle looping, `f`: full screen, `q`/`Esc`: quit
 //!
@@ -40,6 +53,7 @@ mod icons;
 mod motion;
 mod options;
 mod presenter;
+mod review;
 mod scheduler;
 mod studio;
 
@@ -54,7 +68,34 @@ use winit::dpi::LogicalSize;
 use winit::event_loop::EventLoop;
 
 use crate::app::{App, AppConfig, FrameReady};
+use crate::presenter::WorkerBackend;
 use crate::scheduler::{Scheduler, WorkerKind};
+
+/// Give all workers the same static image cache and the device of the window.
+/// Offscreen Skia contexts are created lazily when a video nests an SVG.
+fn render_workers(
+    device: &WorkerBackend,
+    count: usize,
+    work: impl Fn(&fframes::SvgrImages<'_>, WorkerKind<'_>) + Sync,
+) {
+    let backend = device.wait().as_deref();
+    let rasterizer: Box<dyn fframes::SvgrRasterizer + '_> = match backend {
+        Some(gpu) => Box::new(fframes_skia_renderer::SkiaSvgrRasterizer::new(
+            gpu,
+            fframes_skia_renderer::SkiaCacheConfig::default(),
+            count,
+        )),
+        None => Box::new(fframes::cpu::CpuSvgrRasterizer),
+    };
+    let images = fframes::SvgrImages::new(Some(rasterizer));
+    std::thread::scope(|workers| {
+        workers.spawn(|| work(&images, WorkerKind::Thumbnails(backend)));
+        for _ in 1..count {
+            workers.spawn(|| work(&images, WorkerKind::Playback));
+        }
+        work(&images, WorkerKind::Playback);
+    });
+}
 
 /// Opens a window and plays `video` in real time until the window is closed.
 ///
@@ -63,6 +104,14 @@ use crate::scheduler::{Scheduler, WorkerKind};
 pub fn play<'a, 'media: 'a, TVideo: Video + Sync>(
     video: &'a TVideo,
     options: &PlayerOptions<'a, 'media>,
+) -> PlayerResult<()> {
+    play_with_output(video, options, review::OutputFormat::stdout(false))
+}
+
+fn play_with_output<'a, 'media: 'a, TVideo: Video + Sync>(
+    video: &'a TVideo,
+    options: &PlayerOptions<'a, 'media>,
+    review_output: review::OutputFormat,
 ) -> PlayerResult<()> {
     // Warnings on stderr, unless `fframes::log::init` or the application set the log up.
     fframes::log::ensure_init();
@@ -129,8 +178,7 @@ pub fn play<'a, 'media: 'a, TVideo: Video + Sync>(
         },
     };
 
-    // The window owns the Skia context, so the trees of `render_svgr` render on the CPU.
-    let svgr_images = fframes::SvgrImages::new(Some(Box::new(fframes::cpu::CpuSvgrRasterizer)));
+    let worker_backend = WorkerBackend::new();
 
     let window_size = initial_window_size::<TVideo>(options);
     let aspect = TVideo::WIDTH as f32 / TVideo::HEIGHT.max(1) as f32;
@@ -159,9 +207,11 @@ pub fn play<'a, 'media: 'a, TVideo: Video + Sync>(
 
     let mut app = App::new(
         AppConfig {
+            review_output,
             title: options.title,
+            video_size: (TVideo::WIDTH as u32, TVideo::HEIGHT as u32),
             window_size,
-            fit_portrait_to_screen: aspect < 1. && options.window_size.is_none(),
+            fit_to_screen: options.window_size.is_none(),
             backend: options.backend,
             vsync: options.vsync,
             studio: studio::Studio::new(
@@ -179,21 +229,20 @@ pub fn play<'a, 'media: 'a, TVideo: Video + Sync>(
             start_frame: options.start_frame,
         },
         &scheduler,
+        &worker_backend,
         #[cfg(feature = "audio")]
         audio.as_ref(),
     );
 
-    let run_worker = |kind| {
-        let db = font_source.as_db_ref();
-        svgr_images.enter(&usvg_options, db, || {
-            scheduler.run_worker(video, &ctx, &usvg_options, db, kind, &notify_frame_ready);
-        });
-    };
     let result = std::thread::scope(|scope| {
-        for _ in 0..options.render_threads() {
-            scope.spawn(|| run_worker(WorkerKind::Playback));
-        }
-        scope.spawn(|| run_worker(WorkerKind::Thumbnails));
+        scope.spawn(|| {
+            render_workers(&worker_backend, options.render_threads(), |images, kind| {
+                let db = font_source.as_db_ref();
+                images.enter(&usvg_options, db, || {
+                    scheduler.run_worker(video, &ctx, &usvg_options, db, kind, &notify_frame_ready);
+                });
+            });
+        });
 
         #[cfg(feature = "audio")]
         if let (Some(audio), Some(audio_map)) = (audio.as_ref(), timeline.audio_map.as_ref()) {
@@ -204,6 +253,8 @@ pub fn play<'a, 'media: 'a, TVideo: Video + Sync>(
         let result = event_loop.run_app(&mut app);
 
         scheduler.shutdown();
+        // Wake the workers even if creating the window failed before `resumed`.
+        let _ = worker_backend.set(None);
         #[cfg(feature = "audio")]
         if let Some(audio) = audio.as_ref() {
             audio.shutdown();
@@ -261,7 +312,7 @@ pub fn cli_preview<'a, 'media: 'a, TVideo: Video + Sync>(
         })
         .unwrap_or_else(|| "fframes".to_owned());
 
-    play(
+    play_with_output(
         video,
         &PlayerOptions {
             media: options.media,
@@ -277,6 +328,10 @@ pub fn cli_preview<'a, 'media: 'a, TVideo: Video + Sync>(
             audio_mix: options.audio_mix,
             ..Default::default()
         },
+        review::OutputFormat::stdout(matches!(
+            options.logger,
+            fframes::FFramesLoggerVariant::Json
+        )),
     )
     .map_err(|err| err.to_string())
 }
@@ -298,4 +353,69 @@ fn initial_window_size<TVideo: Video>(options: &PlayerOptions) -> LogicalSize<u3
         (width * scale + f64::from(sidebar)) as u32,
         (height * scale) as u32,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use fframes_skia_renderer::SkiaBackend;
+
+    use super::*;
+
+    fn check_worker_images(backend: Option<Arc<dyn SkiaBackend>>) {
+        let shared = backend
+            .as_ref()
+            .is_some_and(|gpu| gpu.shared_gpu_id().is_some());
+        let device = WorkerBackend::new();
+        let count = AtomicUsize::new(0);
+        let thumbnails = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            scope.spawn(|| render_workers(&device, 3, |images, kind| {
+                let ctx = FFramesContext {
+                    time_base: TimeBase { fps: 30, sample_rate: 48_000 },
+                    current_video_size: VideoSize { width: 16, height: 16 },
+                    duration_in_frames: 1,
+                    mode: fframes::FFramesMode::Renderer,
+                    scenes: None,
+                    media_source: None,
+                    font_source: None,
+                    abort_signal: None,
+                };
+                let image = images.enter(&usvgr::Options::default(), &usvgr::fontdb::Database::new(), || {
+                    ctx.render_svgr(fframes::svgr!(
+                        <svg width="16" height="16"><rect width="16" height="16" fill="#ff0000" /></svg>
+                    ), 16, 16)
+                }).unwrap();
+                let pixels = fframes::media::image_pixels(&image.image).unwrap();
+                assert_eq!(&pixels.data[..4], &[255, 0, 0, 255]);
+                // A GPU image yields a distinct allocation on readback.
+                assert_eq!(!Arc::ptr_eq(&image.image, &pixels), shared);
+                match kind {
+                    WorkerKind::Playback => &count,
+                    WorkerKind::Thumbnails(backend) => {
+                        assert_eq!(backend.and_then(SkiaBackend::shared_gpu_id).is_some(), shared);
+                        &thumbnails
+                    }
+                }.fetch_add(1, Ordering::Relaxed);
+            }));
+            assert!(device.set(backend).is_ok());
+        });
+        assert_eq!(count.load(Ordering::Relaxed), 3);
+        assert_eq!(thumbnails.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn workers_render_nested_images_on_the_selected_backend() {
+        check_worker_images(None);
+        #[cfg(feature = "metal")]
+        if let Ok(device) = fframes_skia_renderer::metal::SkiaMetalCtx::new(16, 16) {
+            check_worker_images(Some(Arc::new(device)));
+        }
+        #[cfg(feature = "vulkan")]
+        if let Ok(device) = fframes_skia_renderer::vulkan::SkiaVulkanCtx::new(16, 16) {
+            check_worker_images(Some(Arc::new(device)));
+        }
+    }
 }

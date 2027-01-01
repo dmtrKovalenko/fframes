@@ -1,6 +1,6 @@
 //! Skia images backed by `usvgr::PreloadedImageData`.
 
-use std::sync::Arc;
+use std::{cell::OnceCell, sync::Arc};
 
 use fframes::usvgr::PreloadedImageData;
 use skia_safe::{AlphaType, ColorType, Data, ISize, Image, ImageInfo, images::raster_from_data};
@@ -15,10 +15,15 @@ use skia_safe::{AlphaType, ColorType, Data, ISize, Image, ImageInfo, images::ras
 pub(super) struct SkiaImage {
     _pixels: Arc<PreloadedImageData>,
     image: Image,
+    mipmapped: OnceCell<Image>,
 }
 
 impl SkiaImage {
     pub(super) fn new(pixels: &Arc<PreloadedImageData>) -> Option<Self> {
+        // An unresolved video marker has layout dimensions but no pixels.
+        if pixels.data.is_empty() {
+            return None;
+        }
         let image_info = ImageInfo::new(
             ISize::new(pixels.width as i32, pixels.height as i32),
             ColorType::RGBA8888,
@@ -37,10 +42,30 @@ impl SkiaImage {
         Some(Self {
             _pixels: Arc::clone(pixels),
             image,
+            mipmapped: OnceCell::new(),
         })
     }
 
     pub(super) fn image(&self) -> &Image {
         &self.image
     }
+
+    /// The image with mipmaps, built on first use.
+    ///
+    /// It is a separate Skia image, so it has a texture of its own. When one image is drawn
+    /// without mipmaps and then with them, Skia replaces its texture on the GPU by a
+    /// mipmapped copy, and that copy can get the pixels of another image.
+    pub(super) fn mipmapped(&self) -> &Image {
+        self.mipmapped.get_or_init(|| {
+            self.image
+                .with_default_mipmaps()
+                .unwrap_or_else(|| self.image.clone())
+        })
+    }
+}
+
+#[test]
+fn an_unrecognized_marker_draws_nothing() {
+    let marker = PreloadedImageData::new_blended("unknown".into(), 320, 180, &[]);
+    assert!(SkiaImage::new(&Arc::new(marker)).is_none());
 }

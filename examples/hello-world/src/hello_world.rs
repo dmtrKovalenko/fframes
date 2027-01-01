@@ -1,13 +1,50 @@
 use fframes::{
-    AudioMap, Color, FFramesContext, Frame, Transform, Video, animation::Easing, include_media_dir,
+    AudioMap, Color, FFramesContext, Frame, Video, animation::Easing, include_media_dir,
+    params::ArgExt,
 };
 
 include_media_dir!(pub struct HelloWorldMedia, "examples/hello-world/media");
 
+/// One input model for the CLI, the live player and browser renders.
+#[derive(Debug, Clone, clap::Args)]
+pub struct HelloWorldArgs {
+    /// The text after "Hello".
+    #[arg(long, default_value = "Renderer!", global = true)]
+    pub slug: String,
+    /// Optional full greeting in place of "Hello <slug>".
+    #[arg(long, global = true)]
+    pub greeting: Option<String>,
+    /// Heading size in pixels.
+    #[arg(long, default_value_t = 150, global = true, slider(48.0..=200.0, 1.0))]
+    pub size: u16,
+    /// Heading color.
+    #[arg(long, default_value = "#000000", global = true, color())]
+    pub accent: String,
+    /// Square color.
+    #[arg(long, default_value = "#0000ff", global = true, color())]
+    pub square: String,
+    /// Square side length in pixels.
+    #[arg(long, default_value_t = 200, global = true, slider(40.0..=200.0, 1.0))]
+    pub square_size: u16,
+    /// Show the current frame number and timestamp.
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set, global = true)]
+    pub show_timecode: bool,
+}
+
 #[derive(Debug)]
 pub struct HelloWorldVideo<'a> {
-    pub slug: &'a str,
     pub media: &'a HelloWorldMedia,
+    pub args: HelloWorldArgs,
+}
+
+impl<'a> HelloWorldVideo<'a> {
+    /// Build an example with the same validated defaults as the CLI.
+    pub fn with_slug(media: &'a HelloWorldMedia, slug: &str) -> Self {
+        let mut args = fframes::params::from_json::<HelloWorldArgs>("{}")
+            .expect("valid Hello World parameter defaults");
+        slug.clone_into(&mut args.slug);
+        Self { media, args }
+    }
 }
 
 impl Video for HelloWorldVideo<'_> {
@@ -24,6 +61,27 @@ impl Video for HelloWorldVideo<'_> {
     }
 
     fn render_frame(&self, frame: Frame, ctx: &FFramesContext) -> fframes::Svgr<'_> {
+        let (prefix, text) = match &self.args.greeting {
+            Some(greeting) => ("", greeting),
+            None => ("Hello ", &self.args.slug),
+        };
+        let timecode = if self.args.show_timecode {
+            fframes::svgr!(
+                <text
+                    id="timecode"
+                    x="100"
+                    y="440"
+                    font-family="JetBrains Mono"
+                    font-size="74"
+                    font-weight="500"
+                    fill="#3b5563"
+                >
+                    {format!("This frame index: {}, second: {:.2}", frame.index, frame.seconds())}
+                </text>
+            )
+        } else {
+            fframes::Svgr::empty()
+        };
         fframes::svgr!(
             <svg
                 xmlns="http://www.w3.org/2000/svg"
@@ -44,40 +102,36 @@ impl Video for HelloWorldVideo<'_> {
                     ))}
                 />
 
-                // renders under the text
+                // One SVG unit is one pixel at full resolution. Integer
+                // endpoints keep the moving square on the pixel grid.
                 <rect
-                    x="400"
-                    y="400"
-                    width="200"
-                    height="200"
-                    fill="blue"
-                    transform={frame.animate(fframes::timeline!(
-                        at 0., animate Transform::translate(0, 0) => Transform::translate(200, 480), Easing::Linear,
-                        at 2. => 6.0, animate Transform::translate(200, 480) => Transform::translate(750, -400), Easing::Linear,
-                        at 6.0 => 10.0, animate Transform::translate(750, -400) => Transform::translate(1310, 480), Easing::Linear,
+                    id="square"
+                    x={frame.animate(fframes::timeline!(
+                        at 0., animate 400_i64 => 600, Easing::Linear,
+                        at 2., animate 600 => 1150, Easing::Linear,
+                        at 6. => 10., animate 1150 => 1710, Easing::Linear,
                     ))}
+                    y={frame.animate(fframes::timeline!(
+                        at 0., animate 400_i64 => 880, Easing::Linear,
+                        at 2., animate 880 => 0, Easing::Linear,
+                        at 6. => 10., animate 0 => 880, Easing::Linear,
+                    ))}
+                    width={self.args.square_size as usize}
+                    height={self.args.square_size as usize}
+                    fill={self.args.square.as_str()}
                 />
 
                 <text
+                    id="greeting"
                     x="99"
                     y="300"
                     font-family="DM Sans"
-                    font-size="150"
-                    fill="#000"
+                    font-size={self.args.size as usize}
+                    fill={self.args.accent.as_str()}
                 >
-                    "Hello " {self.slug}
+                    {prefix} {fframes::Svgr::text(text)}
                 </text>
-
-                <text
-                    x="100"
-                    y="440"
-                    font-family="JetBrains Mono"
-                    font-size="74"
-                    font-weight="500"
-                    fill="#3b5563"
-                >
-                    {format!("This frame index: {}, second: {:.2}", frame.index, frame.seconds())}
-                </text>
+                {timecode}
             </svg>
         )
     }

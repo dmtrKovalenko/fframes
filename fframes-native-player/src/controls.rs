@@ -24,8 +24,11 @@ pub(crate) enum Control {
     Forward,
     Seek,
     Timeline,
+    ResizeTimeline,
     Scene(usize),
-    /// The focus view: the video alone, with the dock.
+    Review(usize),
+    CopyAll,
+    /// Restore the timeline from focus view.
     Focus,
     Loop,
     Fullscreen,
@@ -39,6 +42,9 @@ pub(crate) struct ControlsState {
     pub duration_in_frames: usize,
     pub fps: usize,
     pub fullscreen: bool,
+    pub pointer: Option<Point>,
+    pub shown_fps: Option<f64>,
+    pub cpu: bool,
     /// Where every motion of the chrome is right now: the view, the dock, playback,
     /// looping, hover and press of every button.
     pub motion: Sample,
@@ -52,15 +58,15 @@ impl ControlsState {
 }
 
 // Dark theme tokens
-const SURFACE_ELEVATED: Color = Color::from_argb(240, 0x30, 0x30, 0x30);
+const SURFACE_ELEVATED: Color = Color::from_argb(248, 32, 33, 37);
 const HAIRLINE: Color = Color::from_argb(26, 255, 255, 255);
 const TEXT: Color = Color::from_rgb(0xff, 0xff, 0xff);
-const TEXT_SECONDARY: Color = Color::from_rgb(0xaf, 0xaf, 0xaf);
+const TEXT_SECONDARY: Color = Color::from_rgb(205, 206, 213);
 const GHOST_HOVER: Color = Color::from_argb(31, 255, 255, 255);
-const GHOST_ACTIVE: Color = Color::from_argb(41, 255, 255, 255);
+const GHOST_ACTIVE: Color = Color::from_argb(54, 255, 126, 62);
 // fframes brand orange: only on the primary action and the playback progress
 const BRAND: Color = Color::from_rgb(0xfb, 0x6a, 0x22);
-const BRAND_HOVER: Color = Color::from_rgb(0xe2, 0x55, 0x07);
+const BRAND_HOVER: Color = Color::from_rgb(255, 134, 74);
 const TEXT_ON_BRAND: Color = Color::from_rgb(0xff, 0xff, 0xff);
 const TRACK: Color = Color::from_argb(31, 255, 255, 255);
 const THUMB: Color = Color::from_rgb(0x0d, 0x0d, 0x0d);
@@ -114,7 +120,6 @@ struct IconPaths {
     back: Path,
     forward: Path,
     looping: Path,
-    focus: Path,
     expand: Path,
     collapse: Path,
 }
@@ -122,7 +127,7 @@ struct IconPaths {
 /// Where everything sits for a given window size, in physical pixels.
 pub(crate) struct ControlsLayout {
     scale: f32,
-    bar: Rect,
+    pub(crate) bar: Rect,
     back: Rect,
     play: Rect,
     forward: Rect,
@@ -256,7 +261,6 @@ impl Controls {
                 back: icon(icons::BACK),
                 forward: icon(icons::FORWARD),
                 looping: icon(icons::LOOP),
-                focus: icon(icons::FOCUS),
                 expand: icon(icons::EXPAND),
                 collapse: icon(icons::COLLAPSE),
             },
@@ -397,7 +401,6 @@ impl Controls {
             Control::Back => &self.icons.back,
             Control::Forward => &self.icons.forward,
             Control::Loop => &self.icons.looping,
-            Control::Focus => &self.icons.focus,
             Control::Fullscreen => {
                 if state.fullscreen {
                     &self.icons.collapse
@@ -412,7 +415,7 @@ impl Controls {
         } else {
             0.
         };
-        self.ghost_button(canvas, rect, icon, hover, on, press, reveal, scale);
+        self.ghost_button(canvas, rect, control, icon, hover, on, press, reveal, scale);
     }
 
     /// A quiet round button. `hover`, `on` (a toggle that is on) and `press` are each
@@ -422,6 +425,7 @@ impl Controls {
         &self,
         canvas: &Canvas,
         rect: Rect,
+        control: Control,
         icon: &Path,
         hover: f32,
         on: f32,
@@ -437,7 +441,7 @@ impl Controls {
 
         let background = mix(
             mix(TRANSPARENT, GHOST_HOVER, hover),
-            mix(GHOST_HOVER, GHOST_ACTIVE, hover),
+            mix(BRAND.with_a(32), GHOST_ACTIVE, hover),
             on,
         );
         if background.a() > 0 {
@@ -445,8 +449,19 @@ impl Controls {
             canvas.draw_circle(rect.center(), rect.width() / 2., &paint);
         }
 
-        paint.set_color(fade(mix(TEXT_SECONDARY, TEXT, hover.max(on)), reveal));
-        draw_icon(canvas, icon, rect, scale, &paint);
+        paint.set_color(fade(
+            mix(mix(TEXT_SECONDARY, TEXT, hover), BRAND_HOVER, on),
+            reveal,
+        ));
+        if matches!(control, Control::Back | Control::Forward) {
+            draw_icon(canvas, icon, rect, scale * 1.2, &paint);
+            let font = self.font(true, scale * 0.7);
+            let x = rect.center_x() - font.measure_str("1", None).0 / 2.;
+            let y = rect.center_y() + font.metrics().1.cap_height / 2.;
+            canvas.draw_str("1", (x, y), &font, &paint);
+        } else {
+            draw_icon(canvas, icon, rect, scale, &paint);
+        }
         canvas.restore();
     }
 
@@ -471,7 +486,7 @@ impl Controls {
         canvas.draw_circle(rect.center(), rect.width() / 2., &paint);
 
         paint.set_color(fade(TEXT_ON_BRAND, reveal));
-        draw_play_pause(canvas, rect, ICON * scale, glyph, &paint);
+        draw_play_pause(canvas, rect, ICON * scale * 1.2, glyph, &paint);
         canvas.restore();
     }
 
@@ -686,6 +701,9 @@ mod tests {
             duration_in_frames: 900,
             fps: 30,
             fullscreen: false,
+            pointer: None,
+            shown_fps: None,
+            cpu: false,
             motion: Motion::new(
                 Intent {
                     studio: false,

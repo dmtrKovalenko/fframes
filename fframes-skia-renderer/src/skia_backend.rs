@@ -16,6 +16,7 @@ pub struct SkiaFFramesRenderer<'a, T: SkiaBackend + Sync + Send> {
     pub(crate) pipeline_config: SkiaPipelineConfig,
     pub(crate) backend: &'a T,
     pub(crate) frame_export: SkiaFrameExport,
+    pub(crate) gpu_video_frames: bool,
 }
 
 impl<'a, TSkiaBackend: SkiaBackend> SkiaFFramesRenderer<'a, TSkiaBackend> {
@@ -31,6 +32,7 @@ impl<'a, TSkiaBackend: SkiaBackend> SkiaFFramesRenderer<'a, TSkiaBackend> {
             pipeline_config,
             backend: skia_backend_context,
             frame_export: SkiaFrameExport::default(),
+            gpu_video_frames: false,
         }
     }
 
@@ -47,6 +49,15 @@ impl<'a, TSkiaBackend: SkiaBackend> SkiaFFramesRenderer<'a, TSkiaBackend> {
     /// backend and the encoder support is used, see [`SkiaFrameExport`].
     pub fn frame_export(mut self, frame_export: SkiaFrameExport) -> Self {
         self.frame_export = frame_export;
+        self
+    }
+
+    /// Opt in to drawing decoded NV12 frames directly from GPU memory on a shared
+    /// Vulkan device with a hardware encoder. Disabled by default because Skia's
+    /// centered chroma sampling can change sharp color edges. Ineligible frames
+    /// still use CPU conversion. This option does not disable hardware encoding.
+    pub fn gpu_video_frames(mut self, gpu_video_frames: bool) -> Self {
+        self.gpu_video_frames = gpu_video_frames;
         self
     }
 }
@@ -146,6 +157,7 @@ impl<TBackend: SkiaBackend> FFramesRenderBackend for SkiaFFramesRenderer<'_, TBa
             output: output.as_ref(),
             pipeline_config: self.pipeline_config,
             frame_export: self.frame_export,
+            gpu_video_frames: self.gpu_video_frames,
             render_options,
             skia: self.backend,
             timeline,
@@ -154,5 +166,21 @@ impl<TBackend: SkiaBackend> FFramesRenderBackend for SkiaFFramesRenderer<'_, TBa
         })?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SkiaCpuCtx;
+
+    #[test]
+    fn drawing_decoded_frames_from_gpu_memory_requires_opt_in() {
+        let ctx = SkiaCpuCtx::new(32, 32);
+        let renderer = SkiaFFramesRenderer::new(SkiaPipelineConfig::default(), &ctx);
+        assert!(!renderer.gpu_video_frames);
+        let renderer = renderer.gpu_video_frames(true);
+        assert!(renderer.gpu_video_frames);
+        assert!(!renderer.gpu_video_frames(false).gpu_video_frames);
     }
 }

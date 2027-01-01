@@ -1,4 +1,4 @@
-THE WHY — landing page
+The Why landing page
 
 Run locally:
   cd landing/the-why
@@ -70,7 +70,7 @@ Scene cards play HLS inline from their scene start; Close or Escape restores
 the still and returns focus. Only one player plays at a time. Closing either
 player releases its HLS buffers and network activity.
 
-Production route: https://fframes.studio/the-why
+Production route: https://fframes.studio/the-why/
 This directory is deployed as is with the rest of landing/. index.html sets
 /the-why/ as the base URL so both route forms resolve assets.
 Root landing/_headers supplies the production HLS content types.

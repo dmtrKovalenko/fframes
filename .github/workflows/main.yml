@@ -98,7 +98,9 @@ jobs:
 
       - name: Media loading regression test
         working-directory: fframes-editor
-        run: node --test tests/media-loader.test.mjs
+        run: |
+          pnpm test:types
+          node --test tests/media-loader.test.mjs
 
   build-rust:
     name: Build and Test
@@ -211,7 +213,7 @@ jobs:
   # Runs in parallel with `build-rust`: it needs no Skia, only FFmpeg for the
   # `include_media_dir!` proc-macro on the host.
   check-wasm:
-    name: Check examples wasm build
+    name: Check WASM examples and browser renders
     runs-on: ubuntu-latest
     env:
       DEBIAN_FRONTEND: noninteractive
@@ -244,6 +246,30 @@ jobs:
 
       - name: Check examples wasm build
         run: just check-examples
+
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install browser render tools
+        run: |
+          sudo apt-get install -y ffmpeg
+          pnpm install --frozen-lockfile --filter @fframes/editor
+          python -m pip install playwright==1.58.0
+          version=$(awk '/^name = "wasm-bindgen"$/ {getline; print $3}' Cargo.lock | tr -d '"')
+          cargo install --locked wasm-bindgen-cli --version "=$version"
+
+      # Chrome of the runner image: Playwright has no Chromium for the newest Ubuntu.
+      - name: Play projects, render WebM and compare with native snapshots
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          just e2e-web
+          pnpm --dir fframes-editor test:browser
 
   # docs.rs builds in this image without network access, so FFmpeg cannot be compiled from
   # source there; the [package.metadata.docs.rs] tables switch fframes-media to the FFmpeg
@@ -351,34 +377,33 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
-      # Windows links a prebuilt FFmpeg instead of compiling it (see README). The
-      # examples are built by the e2e job.
-      # A month-end FFmpeg-Builds release: "latest" drops old versions (9.0 went on Nov 27),
-      # while month-end releases are kept. 9.1 headers do not generate bindings yet.
-      FFMPEG_RELEASE: autobuild-2026-10-31-12-59
-      FFMPEG_BUILD: ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0
+      # Links the static FFmpeg of ffmpeg-sys-fframes. The e2e job builds the examples and
+      # links a shared FFmpeg through FFMPEG_DIR.
       PACKAGES: -p fframes -p fframes-media -p webvtt-parser -p fframes-media-dir-macro -p svgr-macro -p e2e-tests
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Install FFmpeg 9
+      - name: Set up libclang
+        run: echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> "$GITHUB_ENV"
+
+      # Tests create their videos with the command. Without FFMPEG_DIR nothing links this FFmpeg.
+      - name: Install the ffmpeg command
+        env:
+          FFMPEG_RELEASE: autobuild-2026-10-31-12-59
+          FFMPEG_BUILD: ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0
         run: |
           TMP_DIR="$(cygpath -u "$RUNNER_TEMP")"
           curl -fsSL -o "$TMP_DIR/ffmpeg.zip" \
             "https://github.com/BtbN/FFmpeg-Builds/releases/download/$FFMPEG_RELEASE/$FFMPEG_BUILD.zip"
           7z x "$TMP_DIR/ffmpeg.zip" -o"$TMP_DIR" > /dev/null
-          FFMPEG_DIR="$(cygpath -w "$TMP_DIR/$FFMPEG_BUILD")"
-          echo "FFMPEG_DIR=$FFMPEG_DIR" >> "$GITHUB_ENV"
-          # DLLs are loaded by the tests and by proc macros during compilation
-          echo "$FFMPEG_DIR\bin" >> "$GITHUB_PATH"
-          echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> "$GITHUB_ENV"
+          echo "$(cygpath -w "$TMP_DIR/$FFMPEG_BUILD")\bin" >> "$GITHUB_PATH"
 
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           cache: true
           cache-on-failure: true
-          cache-key: "v1-rust-windows"
+          cache-key: "v2-rust-windows"
           components: clippy
 
       - name: Clippy
@@ -390,6 +415,9 @@ jobs:
 
       - name: Render a video
         run: cargo test -p e2e-tests --test render_smoke -- --nocapture
+
+      - name: Encode with the prebuilt x264 and x265
+        run: cargo test -p fframes-media --features h264,h265,libav-agree-gpl
 
   # Key frames of every example, rendered through its command line by the CPU backend and by
   # Skia on the CPU and on the GPU (Metal on macOS, lavapipe Vulkan on Linux and Windows), all
@@ -438,13 +466,29 @@ jobs:
           echo "$FFMPEG_DIR\bin" >> "$GITHUB_PATH"
           echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> "$GITHUB_ENV"
 
-      - name: Install the Vulkan loader and lavapipe
+      - name: Install the Vulkan loader
         if: runner.os == 'Windows'
         uses: jakoch/install-vulkan-sdk-action@v1.7.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           install_runtime_only: true
-          install_lavapipe: true
+
+      # The lavapipe of the action (25.2.5) compiles the path tracer wrongly for some Xeons.
+      - name: Install lavapipe
+        if: runner.os == 'Windows'
+        env:
+          LAVAPIPE_URL: https://github.com/jakoch/rasterizers/releases/download/20261006/lavapipe-x64-26.2.4.zip
+          LAVAPIPE_SHA256: dd6d69c0df698bacf6633711912e8eb1cf6e70b2796d46240c7ee3708e27a438
+          MSYS_NO_PATHCONV: 1
+        run: |
+          curl -fsSL -o lavapipe.zip "$LAVAPIPE_URL"
+          echo "$LAVAPIPE_SHA256 *lavapipe.zip" | sha256sum -c
+          7z x lavapipe.zip -o'C:\Lavapipe-26' > /dev/null
+          rm lavapipe.zip
+          # The archive has no manifest. The loader reads VK_DRIVER_FILES only without admin rights.
+          echo '{"file_format_version":"1.0.0","ICD":{"library_path":"C:\\Lavapipe-26\\bin\\vulkan_lvp.dll","api_version":"1.4.0"}}' \
+            > 'C:\Lavapipe-26\lvp_icd.json'
+          reg add 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' /v 'C:\Lavapipe-26\lvp_icd.json' /t REG_DWORD /d 0 /f
 
       - name: Identify runner image
         id: runner-image

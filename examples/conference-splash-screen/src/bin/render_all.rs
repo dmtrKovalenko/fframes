@@ -1,12 +1,9 @@
 //! Renders the splash screen, a preview image and a description of every talk into `output/`.
-use conference_splash_screen::ConferenceMedia;
+use conference_splash_screen::{ConferenceMedia, talks};
 use fframes::{
     CombinedMediaProvider, CpuFrameRenderer, MediaProvider, Previewer, StaticMediaProvider,
 };
 use std::{fs, path::PathBuf};
-
-#[path = "../talks.rs"]
-mod talks;
 
 /// The frame used as the preview image.
 const PREVIEW_FRAME: usize = 145;

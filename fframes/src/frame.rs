@@ -23,13 +23,14 @@ pub struct Frame {
     pub fps: usize,
     text_cache: Option<TextCache>,
     worker_local_video_decoders: VideoDecodersWorker,
+    scene_index: Option<usize>,
 }
 
 pub struct AnimateRuntimeInput<'a, TValue: animation::Animatable> {
     /// The second when animation should start.
     /// If you want to animate based on frames then use `frame.animate_runtime(AnimateRuntimeInput { on_second: frame.frame_to_second(10), .. })`
     ///
-    /// If current frame is before this second then `from` value will be returned.
+    /// Before this second the value is `from`. A rotation already has the pivot of `to`.
     pub on_second: f32,
     /// The value to animate from.
     pub from: TValue,
@@ -47,6 +48,7 @@ impl Frame {
             fps,
             text_cache: None,
             worker_local_video_decoders: VideoDecodersWorker::default(),
+            scene_index: None,
         }
     }
 
@@ -68,6 +70,7 @@ impl Frame {
             fps,
             text_cache: breaks_lru_cache,
             worker_local_video_decoders: worker_local_decoders,
+            scene_index: None,
         }
     }
 
@@ -80,7 +83,26 @@ impl Frame {
             fps: frame.fps,
             text_cache: frame.text_cache.clone(),
             worker_local_video_decoders: frame.worker_local_video_decoders.clone(),
+            scene_index: None,
         }
+    }
+
+    pub(crate) fn for_scene(&self, info: &crate::SceneInfo) -> Self {
+        let mut local = Self::clone_with_scene_offset(self, info.start_frame);
+        local.scene_index = Some(info.index);
+        local
+    }
+
+    /// The position of the scene that is being rendered, also when the same scene is on the
+    /// timeline more than once. `ctx` is the context passed to
+    /// [`Scene::render_frame`](crate::Scene::render_frame) with this frame.
+    /// `None` outside of a scene.
+    pub fn scene_info<'a>(
+        &self,
+        ctx: &crate::FFramesContext<'a, '_>,
+    ) -> Option<&'a crate::SceneInfo> {
+        let (_, info, _) = ctx.scenes?.timeline.get(self.scene_index?)?;
+        Some(info)
     }
 
     /// Borrows the frame into the same one, but removes relative index in favor of global one.
@@ -88,6 +110,7 @@ impl Frame {
     pub fn into_global(self) -> Self {
         Self {
             index: self.global_index,
+            scene_index: None,
             ..self
         }
     }
@@ -108,21 +131,18 @@ impl Frame {
         crate::time_base::seconds_to_frames(f64::from(second), self.fps)
     }
 
-    /// Calculates animation in runtime.
-    /// Unlike `frame.animate(fframes::timeline`!()) you can pass dynamic value in the start/from/to properties.
-    /// But it is required to prepare easing function in advance.
-    ///
-    /// Use frame.animate! if possible.
-    ///
-    /// # Examples
+    /// Samples a precomputed easing with a dynamic start time or endpoints.
+    /// Holds the value at progress 1 once the easing finishes.
     ///
     /// ```rust
-    /// use fframes::{animation, AnimationRuntime, AnimateRuntimeInput, Frame};
+    /// use fframes::{animation::{AnimationRuntime, Easing}, AnimateRuntimeInput, Frame};
     ///
-    /// let frame = Frame { index: 0, global_index: 0, fps: 60, ..Default::default() };
-    /// let runtime = AnimationRuntime::from_easing(&animation::Easing::Linear(2.0));
-    ///
-    /// let value = frame.animate_runtime(AnimateRuntimeInput {  on: 3.2, from: 1000., to: 2000., animation_runtime: &runtime }); assert_eq!(value, 1000.);
+    /// let frame = Frame::new(0, 0, 60);
+    /// let runtime = AnimationRuntime::new(2.0, &Easing::Linear);
+    /// let value = frame.animate_runtime(AnimateRuntimeInput {
+    ///     on_second: 3.2, from: 1000., to: 2000., animation_runtime: &runtime,
+    /// });
+    /// assert_eq!(value, 1000.);
     /// ```
     pub fn animate_runtime<TValue: animation::Animatable>(
         &self,
@@ -133,81 +153,116 @@ impl Frame {
             animation_runtime,
         }: AnimateRuntimeInput<TValue>,
     ) -> TValue {
-        let duration = animation_runtime.get_duration();
-
-        match &self.seconds() {
-            second if second < &on_second => from,
-            second if second > &(on_second + duration) => to,
-            second => {
-                let progress = animation_runtime.solve(&(second - on_second));
-
-                from.apply_progress(&to, progress)
-            }
-        }
+        let second = self.seconds();
+        let end = animation_runtime.end_near(on_second, second);
+        animation_runtime.sample(from, to, on_second, end, second)
     }
 
-    fn animate_impl<T: crate::animation::Animatable + Copy + Default + std::fmt::Debug>(
-        &self,
+    fn animate_impl<T: animation::Animatable + Default>(
         animation: &animation::KeyFramesAnimation<T>,
-        current_second: &f32,
+        second: f32,
     ) -> T {
-        let keyframe = animation
+        let started = animation
             .keyframes
+            .partition_point(|k| k.seconds_range.start <= second);
+        let Some(keyframe) = animation.keyframes[..started]
             .iter()
-            .find(|keyframe| keyframe.seconds_range.contains(current_second));
+            .rev()
+            .find(|keyframe| second < keyframe.seconds_range.end)
+        else {
+            return animation.final_value;
+        };
 
-        match keyframe {
-            None => animation.final_value,
-            Some(keyframe) => {
-                let progress = keyframe
-                    .animation_runtime
-                    .solve(&(current_second - keyframe.seconds_range.start));
-
-                keyframe.from.apply_progress(&keyframe.to, progress)
-            }
-        }
+        keyframe.sample(second)
     }
 
-    /// Returns the current value of the animation at the current second.
+    /// Samples a timeline at the current scene time. Holds the first `from`
+    /// before the animation and the last interpolated endpoint in gaps.
+    /// During overlaps, the latest active keyframe takes precedence.
     ///
-    /// Timeline is defined using `fframes::timeline`! macros. All the gaps between frames are filled automatically.
+    /// ```rust
+    /// use fframes::{Frame, animation::Easing, timeline};
     ///
-    /// ## Example
-    ///
-    /// In this example we have the 2 transition and 5 states. Value based on seconds:
-    /// * from 0 to 2.3 -> 1400
-    /// * from 2.3 to 2.9 -> transition from 1400 to 770 (duration calculates based on spring duration)
-    /// * from 2.9 to 4.8 -> 770
-    /// * from 4.8 to 5.4 -> transition from 770 to 1400 (duration calculates based on spring duration)
-    /// * from 5.4 to end of file -> 1400
-    ///
-    /// ```no_run
-    /// use crate::fframes::{ Frame, svgr, Svgr, animation::Easing};
-    /// let frame = fframes::Frame { index: 0, global_index: 0, fps: 60, ..Default::default() };
-    ///
-    /// fframes::svgr!(
-    ///   <rect
-    ///     y={frame.animate(fframes::timeline!(
-    ///         on 2.3, val 1400. => 770., Easing::Spring { mass: 1.85, stiffness: 130.0, damping: 16.0 },
-    ///         on 4.8, val 770. => 1400., Easing::Spring { mass: 1.85, stiffness: 130.0, damping: 16.0 }
-    ///     ))}
-    ///   />
-    /// );
+    /// let animation = timeline!(at 1.0 => 2.0, animate 0.0_f32 => 100.0, Easing::Linear);
+    /// assert_eq!(Frame::new(90, 90, 60).animate(&animation), 50.0);
     /// ```
     pub fn animate<T: crate::animation::Animatable + Copy + Default + std::fmt::Debug>(
         &self,
         animation: &animation::KeyFramesAnimation<T>,
     ) -> T {
-        let current_second = &self.seconds();
-        self.animate_impl(animation, current_second)
+        Self::animate_impl(animation, self.seconds())
     }
 
+    /// Repeats a timeline from zero to its latest end, including any initial delay.
+    ///
+    /// For positions that snap to whole pixels, use an `i32` or `i64` timeline.
+    /// An open final spring ends once every later swing is guaranteed to round
+    /// to the target integer. One coordinate unit should equal one output pixel.
+    /// For subpixel motion use floats or `Transform`. These wait until progress
+    /// rounds to exactly one, which can take longer than the visible motion.
+    /// Set an explicit `=> end` to control the period. An undamped moving
+    /// spring needs an end to repeat.
+    ///
+    /// ```rust
+    /// use fframes::{Frame, animation::Easing, timeline};
+    ///
+    /// let spring = Easing::Spring { mass: 1.0, stiffness: 2.0, damping: 1.2 };
+    /// let slide = timeline!(at 0.0, animate 0_i64 => 1000, spring);
+    /// let x = Frame::new(442, 442, 60).animate_loop(&slide);
+    /// assert_eq!(x, 1012); // The late bounce is still visible.
+    /// assert!(slide.total_duration < 13.0);
+    /// ```
+    ///
+    /// For a loop of exactly `n` frames, set the end to `frame.frame_to_second(n)`.
+    /// Adding individual frame durations can round to a different period.
+    /// For fractional frames, try integer rates through 120 fps, then
+    /// milliseconds, then rates up to 1000 fps. If the first matching group
+    /// gives different periods, use the stored seconds exactly.
+    ///
+    /// ```rust
+    /// use fframes::{Frame, animation::Easing, timeline};
+    ///
+    /// let animation = timeline!(at 0.1 => 0.3, animate 0.0_f32 => 1.0, Easing::Linear);
+    /// // Each cycle includes the first 0.1 seconds at zero.
+    /// assert_eq!(Frame::new(54, 54, 60).animate_loop(&animation), 0.0);
+    /// ```
     pub fn animate_loop<T: crate::animation::Animatable + Copy + Default + std::fmt::Debug>(
         &self,
         animation: &animation::KeyFramesAnimation<T>,
     ) -> T {
-        let current_second = self.seconds() % animation.total_duration;
-        self.animate_impl(animation, &current_second)
+        let duration = animation.total_duration;
+        if duration <= 0.0 || self.fps == 0 {
+            return animation.final_value;
+        }
+        let second = self.loop_seconds(animation);
+        Self::animate_impl(animation, second)
+    }
+
+    fn loop_seconds<T: animation::Animatable + Default>(
+        &self,
+        animation: &animation::KeyFramesAnimation<T>,
+    ) -> f32 {
+        let period = f64::from(animation.total_duration) * self.fps as f64;
+        // Reduce the scene index before converting it to seconds. For example,
+        // frame 54 at 60 fps starts cycle four of a 0.3 s loop, but 0.9 % 0.3
+        // in f32 is almost 0.3.
+        let frames = period.round();
+        if frames > self.index as f64 {
+            return self.seconds();
+        }
+        let frames = frames as usize;
+        if frames > 0 && self.frame_to_second(frames) == animation.total_duration {
+            return self.frame_to_second(self.index % frames);
+        }
+
+        // A period may span fractional frames (0.3 s at 24 fps, 1/3 s at 25 fps).
+        // Recover the source clock only if the fraction round-trips to our f32.
+        if let Some((length, rate)) = animation.fractional_period() {
+            let ticks = self.index as u128 * u128::from(rate);
+            let phase = ticks % (self.fps as u128 * u128::from(length));
+            return (phase as f64 / (self.fps as f64 * f64::from(rate))) as f32;
+        }
+        ((self.index as f64 % period) / self.fps as f64) as f32
     }
 
     pub fn visualize_audio_frame(&self, input: VisualizeFrameInput) -> Vec<f32> {
@@ -239,7 +294,8 @@ impl Frame {
     /// **Important: it won't work with system fonts in the editor, but would work with them in the renderer**.
     ///
     /// Line breaking rules are compatible with CSS line breaking rules with not support for word
-    /// break in any form.
+    /// break in any form. With the `thai` feature lines also break between Thai words, which
+    /// have no spaces between them. Join words that belong together with `U+2060`.
     /// If font can not be resolved returns `None`.
     ///
     /// ```no_run
@@ -340,11 +396,11 @@ impl Frame {
     /// Returns the actual text width in pixels of the provided text for a certain font query.
     /// If the font is not resolved returns `None` (make sure that system fonts are not resolvable
     /// in the web preview edtitor).
-    pub fn text_width<'a>(
+    pub fn text_width(
         &mut self,
-        ctx: &crate::FFramesContext<'a, '_>,
-        font_query: FontQuery,
-        value: &'a str,
+        ctx: &crate::FFramesContext<'_, '_>,
+        font_query: FontQuery<'_>,
+        value: &str,
     ) -> Option<usize> {
         let font_source = ctx.font_source?;
         let Some(text_cache) = self.text_cache.as_ref() else {
@@ -446,8 +502,8 @@ impl Frame {
     /// Video frame is decoded and timebase (fps) is synced with the target fframe's video frame.
     /// Each frame shows the source frame at `(seconds - start_from) * speed`.
     ///
-    /// **Make sure this function is not working in the editor for now. Editor will automatically fallback to
-    /// `{your_video_file}.{your_extension}_fallback.{jpg|png}` image file for preview if it exists
+    /// The browser decodes video through `WebCodecs`. While seeking, the player
+    /// can show `input.editor_fallback_image` until the requested frame arrives.
     pub fn get_synced_video_frame<'media>(
         &self,
         ctx: &crate::FFramesContext<'_, 'media>,
@@ -463,9 +519,7 @@ impl Frame {
         let offset = self.index - start_from_frame;
         self.worker_local_video_decoders
             .get_synced_frame(video, offset as i64, ctx, input)
-            .map_err(|e| {
-                crate::log::warn!("can not decode a video frame: {e:?}");
-            })
+            .inspect_err(report_video_error)
             .ok()
             .flatten()
     }
@@ -476,7 +530,7 @@ impl Frame {
     /// a part of a file, use [`Clip`](crate::Clip).
     ///
     /// Returns `None` if the file is not found, `seconds` is after its last frame, or the
-    /// frame fails to decode. The editor decodes on the grid of the video's fps and shows
+    /// frame fails to decode. The editor samples the source at the requested time and shows
     /// `editor_fallback_image` until the frame is decoded.
     pub fn video_frame_at<'f>(
         &self,
@@ -502,12 +556,40 @@ impl Frame {
         let video = ctx.get_video(file_name)?;
         self.worker_local_video_decoders
             .get_frame_at_source(video, seconds, loop_start, key, ctx, editor_fallback_image)
-            .map_err(|e| {
-                crate::log::warn!("can not decode a video frame: {e:?}");
-            })
+            .inspect_err(report_video_error)
             .ok()
             .flatten()
     }
+}
+
+fn report_video_error(error: &crate::error::FFramesError) {
+    // Every frame of the file is missing, so `inspect` shows it too.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let crate::error::FFramesError::MediaError(
+        crate::media::FFramesMediaError::LibAVVideoDecodingError((
+            crate::ffmpeg_sys_fframes::AVERROR_DECODER_NOT_FOUND,
+            message,
+        )),
+    ) = error
+    {
+        crate::diagnostics::report(crate::diagnostics::Diagnostic::RendererWarning {
+            message: message.clone(),
+        });
+    }
+    crate::log::warn!("can not decode a video frame: {error:?}");
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn a_missing_video_decoder_is_a_diagnostic() {
+    use crate::diagnostics::{Diagnostic, collect};
+    let message = "no decoder for clip.mov".to_owned();
+    let error = crate::media::FFramesMediaError::LibAVVideoDecodingError((
+        crate::ffmpeg_sys_fframes::AVERROR_DECODER_NOT_FOUND,
+        message.clone(),
+    ));
+    let ((), diagnostics) = collect(|| report_video_error(&error.into()));
+    assert_eq!(diagnostics, [Diagnostic::RendererWarning { message }]);
 }
 
 #[cfg(test)]

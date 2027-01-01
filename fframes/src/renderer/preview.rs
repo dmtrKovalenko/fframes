@@ -39,6 +39,30 @@ impl RgbaFrame {
         }
     }
 
+    /// Copies premultiplied RGBA pixels from borrowed rows, such as a GPU
+    /// mapping. Each row must contain complete pixels and exclude padding.
+    /// Contiguous rows may be passed together as one slice.
+    pub fn from_premultiplied_rows<'a>(
+        width: u32,
+        height: u32,
+        rows: impl IntoIterator<Item = &'a [u8]>,
+    ) -> Self {
+        let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+        for row in rows {
+            // Convert each chunk while it is still in the CPU cache.
+            for chunk in row.chunks(16 * 1024) {
+                let start = pixels.len();
+                pixels.extend_from_slice(chunk);
+                super::pix_fmt::unpremultiply_rgba(&mut pixels[start..]);
+            }
+        }
+        Self {
+            width,
+            height,
+            pixels,
+        }
+    }
+
     pub fn into_image(self) -> image::RgbaImage {
         image::RgbaImage::from_raw(self.width, self.height, self.pixels)
             .expect("RgbaFrame pixel buffer matches its size")
@@ -63,7 +87,13 @@ impl RgbaFrame {
     }
 
     pub fn save_png(&self, path: impl AsRef<Path>) -> FFramesRendererResult<()> {
-        let path = path.as_ref();
+        self.save_png_to_path(path.as_ref())
+    }
+
+    // Keep image encoder dispatch in the engine. A generic entry point alone
+    // makes each video's CLI compile the encoders again for its path types.
+    #[inline(never)]
+    fn save_png_to_path(&self, path: &Path) -> FFramesRendererResult<()> {
         image::save_buffer(
             path,
             &self.pixels,
@@ -242,14 +272,44 @@ pub struct FrameReport {
     pub diagnostics: Vec<ReportedDiagnostic>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct ReportedDiagnostic {
     pub severity: diagnostics::Severity,
     /// Same key in different frames means the same problem (see `Diagnostic::group_key`).
     pub key: String,
     pub message: String,
-    #[serde(flatten)]
     pub diagnostic: Diagnostic,
+}
+
+impl Serialize for ReportedDiagnostic {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Report<'a> {
+            severity: diagnostics::Severity,
+            key: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            message: Option<&'a str>,
+            #[serde(flatten)]
+            diagnostic: &'a Diagnostic,
+        }
+
+        // These bring the same field, and strict readers reject a duplicate one.
+        let has_message = matches!(
+            self.diagnostic,
+            Diagnostic::CaptionError { .. }
+                | Diagnostic::MissingFont { .. }
+                | Diagnostic::MissingGlyph { .. }
+                | Diagnostic::RendererWarning { .. }
+                | Diagnostic::Panic { .. }
+        );
+        Report {
+            severity: self.severity,
+            key: &self.key,
+            message: (!has_message).then_some(self.message.as_str()),
+            diagnostic: &self.diagnostic,
+        }
+        .serialize(serializer)
+    }
 }
 
 impl From<Diagnostic> for ReportedDiagnostic {
@@ -323,7 +383,7 @@ impl<'a, 'media: 'a, TVideo: Video> Previewer<'a, 'media, TVideo> {
             timeline_index,
             worker: Worker::new(10),
             converter_text_cache_capacity: 10,
-            svgr_images: crate::SvgrImages::new(default_svgr_rasterizer()),
+            svgr_images: crate::SvgrImages::unbound(default_svgr_rasterizer()),
         })
     }
 
@@ -736,20 +796,21 @@ impl<'p, 'media: 'p, TVideo: Video> Conversion<'p, 'media, TVideo> {
                 self.ctx.duration_in_frames
             )));
         }
-        let svgr = self.svgr_images.enter(&self.options, self.font_db, || {
-            super::render_frame_guarded(
-                self.video,
-                Frame::__internal_make_for_renderer(
-                    frame,
-                    frame,
-                    self.ctx.time_base.fps,
-                    worker.text_cache.clone(),
-                    worker.decoders.clone(),
-                ),
-                &self.ctx,
-            )
-        })?;
-        Ok(svgr.into_svg_tree(&self.options, &mut worker.converter_cache, self.font_db)?)
+        self.svgr_images
+            .enter_frame(&self.options, self.font_db, || {
+                let svgr = super::render_frame_guarded(
+                    self.video,
+                    Frame::__internal_make_for_renderer(
+                        frame,
+                        frame,
+                        self.ctx.time_base.fps,
+                        worker.text_cache.clone(),
+                        worker.decoders.clone(),
+                    ),
+                    &self.ctx,
+                )?;
+                Ok(svgr.into_svg_tree(&self.options, &mut worker.converter_cache, self.font_db)?)
+            })
     }
 }
 
@@ -972,6 +1033,13 @@ mod batch_tests {
             previewer.timeline().resolve_range("0.5s..1s").unwrap(),
             10..20
         );
+        #[cfg(feature = "cli")]
+        {
+            let fps = options.fps(Changing::FPS).unwrap();
+            let index = FFramesRendererRuntime::timeline_index(&video, &options, fps).unwrap();
+            assert_eq!(index.resolve_range("0.5s..1s").unwrap(), 10..20);
+            assert_eq!(index.full_range(), previewer.timeline().full_range());
+        }
 
         let zero = RenderOptions {
             override_fps: Some(0),

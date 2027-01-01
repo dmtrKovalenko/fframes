@@ -48,17 +48,21 @@ const allExamples = [
   { dir: "anamorphic-video", pkg: "anamorphic-video", bin: "anamorphic-video", frames: "50%" },
   { dir: "audio-announce", pkg: "audio-announce-example", bin: "audio_announce_example_bin", frames: "5s,30s" },
   { dir: "beta", pkg: "beta-example", bin: "beta_example_bin", frames: "CodeDemoScene@50%,IphoneScene@50%,BetaExamples@50%" },
-  // Preset layouts, typed highlights, wrapping and simultaneous cues.
-  { dir: "captions", pkg: "captions-example", bin: "captions-example", frames: "1.5s,5.2s,7s" },
+  // Preset layouts, typed highlights, wrapping, simultaneous cues and Thai.
+  { dir: "captions", pkg: "captions-example", bin: "captions-example", frames: "1.5s,5.2s,7s,9s" },
   { dir: "conference-splash-screen", pkg: "conference-splash-screen-example", bin: "conference_splash_screen_bin", frames: "SponsorScene@50%,SpeakerScene@50%" },
   { dir: "fframes-intro", pkg: "fframes-intro", bin: "fframes-intro", frames: "CodeScene@50%,ShaderScene@2.6s,BenchmarkScene@12.4s,OutroScene@7s", skia: true },
   { dir: "hello-world", pkg: "hello-world-example", bin: "hello_world_example_bin", frames: "5s,20s" },
+  // The same inputs and snapshots as the browser render in fframes-editor/tests/projects.py.
+  { dir: "hello-world", name: "hello-world-edited", pkg: "hello-world-example", bin: "hello_world_example_bin", frames: "5s,20s", args: ["--params-json", join(root, "e2e/params/hello-world.json")] },
   { dir: "low-poly-art", pkg: "low-poly-art-example", bin: "low_poly_art_example_bin", frames: "Owl@3s,Owl@8s" },
   // tiger.json at four points of its loop: crouching, the take-off, in the air, landing
   { dir: "lottie", pkg: "lottie", bin: "lottie", frames: "Code@2s,Code@3.5s,Code@3.7s,Code@3.9s" },
   { dir: "made-of-motion", pkg: "made-of-motion", bin: "made-of-motion", frames: "Portrait@50%,Orbit@50%,Fframes@50%", skia: true },
   { dir: "marketing", pkg: "marketing-example", bin: "marketing-example", frames: "3s,10s,18s" },
   { dir: "neon-triangle", pkg: "neon-triangle-example", bin: "neon_triangle_example_bin", frames: "2s,4s", skia: true },
+  // The path tracer: `cpu` and `skia-cpu` trace on the CPU, `gpu` in compute shaders.
+  { dir: "paper-light", pkg: "paper-light", bin: "paper-light", frames: "0.5s,2s,4.5s", args: ["--denoise"] },
   { dir: "pixel-memory", pkg: "pixel-example", bin: "pixel_memory_example_bin", frames: "StartScene@1.2s,ParallaxGridPhotos[0]@7s,SinglePhotoFloat[0]@50%,SpiralHeapGallery@50%", args: ["--song", "revenge.mp3", "--seed", "48"] },
   { dir: "podcast", pkg: "podcast-example", bin: "podcast_example_bin", frames: "10s,40s" },
   // Painted koi and the two circular reveals, first into ink and then back into color.
@@ -91,27 +95,32 @@ const build = ["build", "--release", "--bins", ...packages];
 if (spawnSync("cargo", build, { cwd: root, stdio: "inherit" }).status !== 0)
   process.exit(1);
 
-rmSync(selectedExample ? join(out, selectedExample) : out, {
-  recursive: true,
-  force: true,
-});
+if (!selectedExample) rmSync(out, { recursive: true, force: true });
 const failed = [];
 const created = [];
-for (const { dir, bin, frames, skia, args = [] } of examples) {
+for (const {
+  dir,
+  name: folder = dir,
+  bin,
+  frames,
+  skia,
+  args = [],
+} of examples) {
   if (skia && renderer === "cpu") continue;
-  const frameDir = join(out, dir);
+  const frameDir = join(out, folder);
+  rmSync(frameDir, { recursive: true, force: true });
   const argv = [...args, "--renderer", renderer, "--scale", "0.5"];
   argv.push("frame", frames, "-o", frameDir);
   const binary = join(target, "release", bin + exe);
   if (!run(binary, argv, join(root, "examples", dir))) {
-    failed.push(`${dir}: ${frames}`);
+    failed.push(`${folder}: ${frames}`);
     continue;
   }
 
   for (const file of readdirSync(frameDir)) {
-    const name = `${dir}/${file}`;
+    const name = `${folder}/${file}`;
     const actual = join(frameDir, file);
-    const snapshot = join(root, "e2e", "snapshots", dir, file);
+    const snapshot = join(root, "e2e", "snapshots", folder, file);
     if (!existsSync(snapshot)) {
       mkdirSync(dirname(snapshot), { recursive: true });
       copyFileSync(actual, snapshot);

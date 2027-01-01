@@ -7,7 +7,7 @@ use super::{FrameRenderer, encoder::av_error_to_string, stream};
 use crate::media::ffmpeg_sys_fframes::SwsFlags::SWS_BICUBIC;
 use crate::media::ffmpeg_sys_fframes::*;
 use crate::{Color, usvgr};
-use std::ffi::{CStr, CString};
+use std::ffi::{CStr, c_void};
 use std::path::Path;
 use std::ptr::NonNull;
 
@@ -34,17 +34,25 @@ impl AvBuffer {
     pub unsafe fn from_external(
         data: *mut u8,
         size: usize,
-        free: unsafe extern "C" fn(*mut std::ffi::c_void, *mut u8),
+        free: unsafe extern "C" fn(*mut c_void, *mut u8),
     ) -> Option<Self> {
-        unsafe {
-            Self::from_raw(av_buffer_create(
-                data,
-                size,
-                Some(free),
-                std::ptr::null_mut(),
-                0,
-            ))
-        }
+        unsafe { Self::from_external_with_opaque(data, size, std::ptr::null_mut(), free) }
+    }
+
+    /// Like [`Self::from_external`], passing the storage owner to `free`.
+    /// On failure the caller retains ownership of both pointers.
+    ///
+    /// # Safety
+    /// `data` must remain valid for `size` bytes. The storage and `opaque`
+    /// must remain valid until `free` runs, potentially on another thread.
+    #[inline(never)]
+    pub unsafe fn from_external_with_opaque(
+        data: *mut u8,
+        size: usize,
+        opaque: *mut c_void,
+        free: unsafe extern "C" fn(*mut c_void, *mut u8),
+    ) -> Option<Self> {
+        unsafe { Self::from_raw(av_buffer_create(data, size, Some(free), opaque, 0)) }
     }
 
     /// Transfers this reference to a libav owner, such as an `AVFrame::buf` slot.
@@ -133,6 +141,16 @@ impl VideoFrame {
     /// `frame` must come from `av_frame_alloc` and must not be freed by anything else.
     pub unsafe fn from_raw(frame: *mut AVFrame) -> Option<Self> {
         NonNull::new(frame).map(Self)
+    }
+
+    /// An independent header (in particular, PTS) referencing the same pixel
+    /// buffers. Only used with immutable software frames on their way to the encoder.
+    #[cfg(feature = "cpu_renderer")]
+    #[inline(never)]
+    pub(super) fn share_pixels(&self) -> Option<Self> {
+        // SAFETY: The live frame owns its buffers. av_frame_clone returns
+        // either a new owned AVFrame referencing them or null on failure.
+        unsafe { Self::from_raw(av_frame_clone(self.as_ptr())) }
     }
 
     /// A frame of a hardware frames pool (`av_hwframe_get_buffer`). What its `data` points
@@ -259,14 +277,13 @@ pub struct VideoEncoderInfo<'a> {
 }
 
 impl<'a> VideoEncoderInfo<'a> {
-    /// The encoder that will be opened for `output` (only the extension matters).
+    /// The encoder that will be opened for `output` (only the extension matters) and `options`.
     pub fn for_output(
         output: &Path,
         (width, height, fps): (i32, i32, i32),
         options: &'a EncoderOptions<'a>,
     ) -> RenderEncodingResult<Self> {
-        let c_filename = CString::new(output.to_string_lossy().as_ref())
-            .map_err(RenderEncodingError::CStringError)?;
+        let c_filename = super::ffmpeg_helper::c_path(output)?;
 
         let (codec, global_header) = unsafe {
             let format = av_guess_format(std::ptr::null(), c_filename.as_ptr(), std::ptr::null());
@@ -275,7 +292,11 @@ impl<'a> VideoEncoderInfo<'a> {
             }
 
             (
-                stream::find_encoder(options.preferred_encoder, (*format).video_codec, false)?,
+                stream::find_encoder(
+                    options.preferred_encoder,
+                    options.codec.unwrap_or((*format).video_codec),
+                    false,
+                )?,
                 (*format).flags & AVFMT_GLOBALHEADER != 0,
             )
         };
@@ -335,6 +356,28 @@ impl<'a> VideoEncoderInfo<'a> {
             .is_none_or(|formats| formats.contains(&format))
     }
 
+    /// `libx264` and `libx265` refuse frames that cut a chroma sample, with an error that
+    /// does not name the size. Other encoders, such as FFV1, take them.
+    fn check_chroma_dimensions(&self, format: AVPixelFormat) -> RenderEncodingResult<()> {
+        let descriptor = unsafe { av_pix_fmt_desc_get(format).as_ref() };
+        let Some(descriptor) = descriptor.filter(|_| matches!(self.name(), "libx264" | "libx265"))
+        else {
+            return Ok(());
+        };
+        let align = |size: i32, log2: u8| (size as u32).next_multiple_of(1 << log2);
+        let width = align(self.width, descriptor.log2_chroma_w);
+        let height = align(self.height, descriptor.log2_chroma_h);
+        if (width, height) == (self.width as u32, self.height as u32) {
+            return Ok(());
+        }
+        Err(RenderEncodingError::Internal(format!(
+            "{} can not encode {}x{} as {format:?}, use for example {width}x{height}",
+            self.name(),
+            self.width,
+            self.height,
+        )))
+    }
+
     /// Opens the encoder for `input` the way the render will and closes it again. This is
     /// how a backend finds out that hardware frames it could deliver are not accepted on
     /// this machine (no such encoder in the driver, unsupported size or format) while it
@@ -351,7 +394,11 @@ impl<'a> VideoEncoderInfo<'a> {
             let result = stream::open_video_encoder(
                 context,
                 self.codec,
-                (self.width, self.height, self.fps),
+                (
+                    self.width,
+                    self.height,
+                    stream::EncoderRate::Integer(self.fps),
+                ),
                 self.global_header,
                 self.options,
                 input,
@@ -411,12 +458,13 @@ impl EncoderInput {
         }
     }
 
-    /// The pixel format the user requested, as long as the encoder takes it.
+    /// The pixel format the user requested, as long as the encoder takes it in this size.
     pub fn requested(encoder: &VideoEncoderInfo<'_>) -> RenderEncodingResult<Self> {
         let format = encoder.requested_pixel_format();
         if !encoder.supports(format) {
             return Err(RenderEncodingError::InvalidPixFmt(format));
         }
+        encoder.check_chroma_dimensions(format)?;
         Ok(Self::for_options(encoder.options))
     }
 
@@ -488,6 +536,25 @@ pub fn hardware_device(device_type: AVHWDeviceType) -> RenderEncodingResult<AvBu
     }
 }
 
+/// The Vulkan device of the process, shared by the video decoders of a render that draws
+/// their frames on the GPU ([`VideoDecodersWorker::with_gpu_frames`](crate::VideoDecodersWorker::with_gpu_frames)),
+/// the rendering backend and the encoder (feature `vulkan`). Opens it on first use and
+/// keeps it for the life of the process: libav devices opened by several threads at the
+/// same time crash some drivers (NVIDIA's `vkCreateDevice`).
+#[cfg(feature = "vulkan")]
+pub fn shared_vulkan_device() -> RenderEncodingResult<AvBuffer> {
+    unsafe {
+        let mut device = std::ptr::null_mut();
+        let status = crate::media::shared_vulkan_device(&raw mut device);
+        if status < 0 {
+            return Err(ffmpeg_error(status));
+        }
+
+        AvBuffer::from_raw(device)
+            .ok_or_else(|| RenderEncodingError::CantAllocate("hardware device".to_owned()))
+    }
+}
+
 /// Where the planes of a software frame are inside its pixel buffer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FrameLayout {
@@ -498,6 +565,51 @@ pub struct FrameLayout {
 }
 
 impl FrameLayout {
+    /// Check every byte range before handing plane pointers to libav. A
+    /// packed layout can have two planes side by side in the same rows.
+    fn validate(&self, format: AVPixelFormat, width: i32, height: i32) -> RenderEncodingResult<()> {
+        let invalid = || RenderEncodingError::Internal("invalid video frame layout".into());
+        if width <= 0 || height <= 0 || self.size > isize::MAX as usize {
+            return Err(invalid());
+        }
+        let mut widths = [0; 4];
+        let mut sizes = [0; 4];
+        // SAFETY: Both libav functions fill arrays of four entries.
+        unsafe {
+            let status = av_image_fill_linesizes(widths.as_mut_ptr(), format, width);
+            if status < 0 {
+                return Err(ffmpeg_error(status));
+            }
+            let strides = widths.map(|w| w as isize);
+            let status =
+                av_image_fill_plane_sizes(sizes.as_mut_ptr(), format, height, strides.as_ptr());
+            if status < 0 {
+                return Err(ffmpeg_error(status));
+            }
+        }
+        for (i, plane) in self.planes.iter().enumerate() {
+            let Some((offset, stride)) = *plane else {
+                if sizes[i] != 0 {
+                    return Err(invalid());
+                }
+                continue;
+            };
+            if sizes[i] == 0 || stride < widths[i] || offset >= self.size {
+                return Err(invalid());
+            }
+            // Palette data has a size but no row stride.
+            let rows = sizes[i].checked_div(widths[i] as usize).unwrap_or(1);
+            let padding = (stride - widths[i]) as usize;
+            let extent = (rows - 1)
+                .checked_mul(padding)
+                .and_then(|n| sizes[i].checked_add(n));
+            if extent.is_none_or(|n| n > self.size - offset) {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
+
     /// The layout libav uses for frames of `format`: lines padded for SIMD access.
     pub fn of(format: AVPixelFormat, width: i32, height: i32) -> RenderEncodingResult<Self> {
         const ALIGN: i32 = 64;
@@ -540,6 +652,59 @@ impl FrameLayout {
     }
 }
 
+#[test]
+fn pool_checks_the_last_byte_of_side_by_side_planes() {
+    let format = AVPixelFormat::AV_PIX_FMT_YUV420P;
+    let mut layout = FrameLayout {
+        size: 96,
+        planes: [Some((0, 8)), Some((64, 8)), Some((68, 8)), None],
+    };
+    assert!(FramePool::with_layout(format, 8, 8, layout).is_ok());
+    layout.size -= 1;
+    assert!(FramePool::with_layout(format, 8, 8, layout).is_err());
+    layout.size += 1;
+    for invalid in [None, Some((usize::MAX, 8)), Some((68, 3)), Some((68, -8))] {
+        layout.planes[2] = invalid;
+        assert!(FramePool::with_layout(format, 8, 8, layout).is_err());
+    }
+}
+
+#[test]
+fn external_allocator_lives_until_the_last_pooled_frame_is_released() {
+    use std::sync::Arc;
+
+    unsafe extern "C" fn allocate(_: *mut c_void, size: usize) -> *mut AVBufferRef {
+        unsafe { av_buffer_alloc(size) }
+    }
+
+    unsafe extern "C" fn release(opaque: *mut c_void) {
+        drop(unsafe { Arc::from_raw(opaque.cast::<u8>()) });
+    }
+
+    let owner = Arc::new(0_u8);
+    let format = AVPixelFormat::AV_PIX_FMT_YUV420P;
+    let layout = FrameLayout::of(format, 8, 8).unwrap();
+    let create = |layout| unsafe {
+        FramePool::with_allocator(
+            format,
+            8,
+            8,
+            layout,
+            Arc::into_raw(owner.clone()).cast_mut().cast(),
+            allocate,
+            release,
+        )
+    };
+    assert!(create(FrameLayout { size: 1, ..layout }).is_err());
+    assert_eq!(Arc::strong_count(&owner), 1);
+    let pool = create(layout).unwrap();
+    let (frame, _) = pool.get_with_opaque().unwrap();
+    drop(pool);
+    assert_eq!(Arc::strong_count(&owner), 2);
+    drop(frame);
+    assert_eq!(Arc::strong_count(&owner), 1);
+}
+
 /// Hands out software [`VideoFrame`]s of one format and size. The pixel buffers go back to
 /// the pool once the encoder is done with a frame, so a render does not allocate per frame.
 pub struct FramePool {
@@ -564,6 +729,7 @@ impl FramePool {
     }
 
     /// A pool with a custom plane layout, for sources that produce all planes in one buffer.
+    /// Rejects missing planes, undersized strides and planes extending beyond the buffer.
     pub fn with_layout(
         format: AVPixelFormat,
         width: i32,
@@ -571,21 +737,71 @@ impl FramePool {
         layout: FrameLayout,
     ) -> RenderEncodingResult<Self> {
         let pool = unsafe { av_buffer_pool_init(layout.size, None) };
+        unsafe { Self::from_raw(pool, format, width, height, layout) }
+    }
+
+    /// Uses a custom allocator, for example to share the buffers with a GPU.
+    /// Takes ownership of `opaque` even on failure. On success, `release` runs
+    /// once the pool and all outstanding buffers have been released.
+    ///
+    /// # Safety
+    /// `allocate` must return an owned, writable libav buffer of at least the
+    /// requested size or null. The callbacks, buffers and allocator state must
+    /// be safe to use from any thread. `opaque` must be valid until released.
+    #[inline(never)]
+    pub unsafe fn with_allocator(
+        format: AVPixelFormat,
+        width: i32,
+        height: i32,
+        layout: FrameLayout,
+        opaque: *mut c_void,
+        allocate: unsafe extern "C" fn(*mut c_void, usize) -> *mut AVBufferRef,
+        release: unsafe extern "C" fn(*mut c_void),
+    ) -> RenderEncodingResult<Self> {
+        // Keep the libav calls in fframes when a renderer links the shared engine.
+        unsafe {
+            let pool = av_buffer_pool_init2(layout.size, opaque, Some(allocate), Some(release));
+            if pool.is_null() {
+                release(opaque);
+            }
+            Self::from_raw(pool, format, width, height, layout)
+        }
+    }
+
+    unsafe fn from_raw(
+        pool: *mut AVBufferPool,
+        format: AVPixelFormat,
+        width: i32,
+        height: i32,
+        layout: FrameLayout,
+    ) -> RenderEncodingResult<Self> {
         if pool.is_null() {
             return Err(RenderEncodingError::CantAllocate("frame pool".to_owned()));
         }
 
-        Ok(Self {
+        let frames = Self {
             pool,
             format,
             width,
             height,
             layout,
-        })
+        };
+        frames.layout.validate(format, width, height)?;
+        Ok(frames)
     }
 
     pub fn layout(&self) -> &FrameLayout {
         &self.layout
+    }
+
+    /// Get a frame and the original opaque pointer supplied by its allocator.
+    /// The caller borrows the storage owner for the lifetime of the frame.
+    #[inline(never)]
+    pub fn get_with_opaque(&self) -> RenderEncodingResult<(VideoFrame, *mut c_void)> {
+        let frame = self.get()?;
+        // SAFETY: get() puts a reference from this pool in the first buffer slot.
+        let opaque = unsafe { av_buffer_pool_buffer_get_opaque((*frame.as_ptr()).buf[0]) };
+        Ok((frame, opaque))
     }
 
     /// A writable frame. Its pixels are whatever the previous user of the buffer left.
@@ -893,6 +1109,32 @@ mod tests {
         assert_eq!(releases, 1);
     }
 
+    #[cfg(feature = "h264")]
+    #[test]
+    fn libx264_needs_whole_chroma_samples() {
+        use AVPixelFormat::{AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUV444P};
+
+        for (encoder, pixel_format, suggestion) in [
+            ("libx264", AV_PIX_FMT_YUV420P, Some("1200x676")),
+            ("libx264", AV_PIX_FMT_YUV444P, None),
+            ("ffv1", AV_PIX_FMT_YUV420P, None),
+        ] {
+            let options = EncoderOptions {
+                preferred_encoder: Some(encoder),
+                pixel_format,
+                ..Default::default()
+            };
+            let info =
+                VideoEncoderInfo::for_output(Path::new("out.mkv"), (1200, 675, 30), &options)
+                    .unwrap();
+            match (EncoderInput::requested(&info), suggestion) {
+                (Ok(_), None) => {}
+                (Err(error), Some(size)) => assert!(error.to_string().contains(size), "{error}"),
+                (result, _) => panic!("{encoder} {pixel_format:?}: {result:?}"),
+            }
+        }
+    }
+
     fn is_hardware(encoder: &str) -> bool {
         let options = EncoderOptions {
             preferred_encoder: Some(encoder),
@@ -910,6 +1152,27 @@ mod tests {
         assert!(!is_hardware("libx264"));
         #[cfg(feature = "h265")]
         assert!(!is_hardware("libx265"));
+    }
+
+    #[cfg(any(feature = "h264", feature = "h265"))]
+    #[test]
+    fn default_options_encode_full_chroma() {
+        for encoder in [
+            #[cfg(feature = "h264")]
+            "libx264",
+            #[cfg(feature = "h265")]
+            "libx265",
+        ] {
+            let options = EncoderOptions {
+                preferred_encoder: Some(encoder),
+                pixel_format: AVPixelFormat::AV_PIX_FMT_YUV444P,
+                ..Default::default()
+            };
+            let info =
+                VideoEncoderInfo::for_output(Path::new("out.mp4"), (64, 64, 30), &options).unwrap();
+            info.try_open(&EncoderInput::for_options(&options))
+                .unwrap_or_else(|err| panic!("{encoder}: {err}"));
+        }
     }
 
     // `FFmpeg` 9 marks them `AV_CODEC_CAP_HYBRID`, `FFmpeg` 8 gave `h264_videotoolbox` no flag

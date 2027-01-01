@@ -170,6 +170,7 @@ impl Model {
             buffers: &buffers,
             images: &images,
             textures: HashMap::new(),
+            geometries: HashMap::new(),
             scene: Scene::new(),
             node_ids: HashMap::new(),
             mesh_nodes: Vec::new(),
@@ -217,12 +218,7 @@ impl Model {
 
     /// The bounds of the model in its rest pose.
     pub fn bounds(&self) -> Aabb {
-        self.scene
-            .nodes()
-            .filter(|(_, node)| node.parent().is_none())
-            .fold(Aabb::EMPTY, |aabb, (id, _)| {
-                aabb.union(self.scene.bounds(id))
-            })
+        self.scene.bounds_of(self.scene.nodes().map(|(id, _)| id))
     }
 }
 
@@ -232,6 +228,8 @@ struct Loader<'a, 'g> {
     images: &'a [Option<Arc<image::RgbaImage>>],
     /// The textures by image index and color space (`true` for sRGB).
     textures: HashMap<(usize, bool), Arc<Texture>>,
+    /// The geometries by mesh index and primitive index. Nodes with the same mesh share them.
+    geometries: HashMap<(usize, usize), Arc<Geometry>>,
     scene: Scene,
     /// The scene ids of the glTF nodes, by glTF node index.
     node_ids: HashMap<usize, NodeId>,
@@ -256,7 +254,7 @@ impl<'g> Loader<'_, 'g> {
             mesh.primitives()
                 .filter(|p| p.mode() == gltf::mesh::Mode::Triangles)
                 .map(|primitive| {
-                    let mut node = self.mesh_node(&primitive);
+                    let mut node = self.mesh_node(mesh.index(), &primitive);
                     if let Some(mesh) = node.mesh_mut() {
                         mesh.morph_weights = weights.to_vec();
                     }
@@ -305,6 +303,9 @@ impl<'g> Loader<'_, 'g> {
             let inverse_bind_matrices = reader
                 .read_inverse_bind_matrices()
                 .map_or_default(|m| m.map(|m| Mat4::from_cols_array_2d(&m)).collect());
+            // without a skeleton, the scene finds the common ancestor of the joints
+            let skeleton = skin.skeleton();
+            let root = skeleton.and_then(|node| self.node_ids.get(&node.index()).copied());
             let joints = skin
                 .joints()
                 .map(|j| self.node_ids.get(&j.index()).copied().unwrap_or(NodeId(0)))
@@ -318,6 +319,7 @@ impl<'g> Loader<'_, 'g> {
                     && mesh.geometry.skin.is_some()
                 {
                     mesh.skin = Some(skin.clone());
+                    self.scene[target].skeleton = root;
                 }
             }
         }
@@ -376,10 +378,17 @@ impl<'g> Loader<'_, 'g> {
         }
     }
 
-    /// A mesh node of a primitive. A primitive without normals is flat shaded, as the
-    /// glTF specification asks.
-    fn mesh_node(&mut self, primitive: &gltf::Primitive) -> Node {
-        let geometry = self.geometry(primitive);
+    /// A mesh node of a primitive of the mesh `mesh`. A primitive without normals is flat
+    /// shaded, as the glTF specification asks.
+    fn mesh_node(&mut self, mesh: usize, primitive: &gltf::Primitive) -> Node {
+        let key = (mesh, primitive.index());
+        let geometry = if let Some(geometry) = self.geometries.get(&key) {
+            Arc::clone(geometry)
+        } else {
+            let geometry = Arc::new(self.geometry(primitive));
+            self.geometries.insert(key, Arc::clone(&geometry));
+            geometry
+        };
         let mut material = self.material(&primitive.material());
         material.flat_shading |= primitive.get(&gltf::Semantic::Normals).is_none();
         Node::mesh(geometry, material)

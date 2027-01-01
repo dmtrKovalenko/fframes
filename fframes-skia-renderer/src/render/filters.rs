@@ -190,9 +190,8 @@ fn input_colorspace(
 ///
 /// Special cases (mirroring svgr/resvg, the reference renderer for usvgr
 /// trees):
-/// - `feDisplacementMap`: per the filter spec its `in` image must remain in
-///   its current colorspace, so the primitive operates in input1's
-///   colorspace rather than its own `color-interpolation-filters` value.
+/// - `feDisplacementMap` keeps the colorspace of the displaced image (`in`).
+///   Only the displacement map (`in2`) uses `color-interpolation-filters`.
 /// - `feFlood`/`feImage`/`feTile`: generators whose output is defined in
 ///   sRGB (flood colors and image pixels are sRGB values; tile copies
 ///   pixels verbatim).
@@ -245,8 +244,29 @@ fn distant_light_direction(light: &filter::DistantLight) -> skia_safe::Point3 {
     )
 }
 
-fn lighting_color(color: usvgr::Color) -> skia_safe::Color {
-    skia_safe::Color::from_rgb(color.red, color.green, color.blue)
+/// An sRGB color in the colorspace `cs` of the primitive that uses it.
+fn filter_color(color: usvgr::Color, cs: ColorInterpolation) -> skia_safe::Color4f {
+    let channel = |v: u8| {
+        let c = f32::from(v) / 255.0;
+        match cs {
+            ColorInterpolation::SRGB => c,
+            ColorInterpolation::LinearRGB if c <= 0.04045 => c / 12.92,
+            ColorInterpolation::LinearRGB => ((c + 0.055) / 1.055).powf(2.4),
+        }
+    };
+    skia_safe::Color4f::new(
+        channel(color.red),
+        channel(color.green),
+        channel(color.blue),
+        1.0,
+    )
+}
+
+/// Skia's lighting filters take byte channels.
+fn lighting_color(color: usvgr::Color, cs: ColorInterpolation) -> skia_safe::Color {
+    let c = filter_color(color, cs);
+    let byte = |v: f32| (v * 255.0).round() as u8;
+    skia_safe::Color::from_rgb(byte(c.r), byte(c.g), byte(c.b))
 }
 
 /// Convert a single usvgr filter primitive to a Skia `ImageFilter`.
@@ -358,12 +378,8 @@ fn convert_primitive(
 
         Kind::DropShadow(fe) => {
             let input = resolve_input(fe.input(), cs, results, last_result);
-            let color = skia_safe::Color4f::new(
-                f32::from(fe.color().red) / 255.0,
-                f32::from(fe.color().green) / 255.0,
-                f32::from(fe.color().blue) / 255.0,
-                fe.opacity().get(),
-            );
+            let mut color = filter_color(fe.color(), cs);
+            color.a = fe.opacity().get();
             image_filters::drop_shadow(
                 skia_safe::Vector::new(fe.dx(), fe.dy()),
                 (fe.std_dev_x().get(), fe.std_dev_y().get()),
@@ -495,7 +511,12 @@ fn convert_primitive(
             // SVG `in` (input1) is the image being displaced, `in2` (input2)
             // is the displacement map.
             let color = resolve_input(fe.input1(), cs, results, last_result);
-            let displacement = resolve_input(fe.input2(), cs, results, last_result);
+            let displacement = resolve_input(
+                fe.input2(),
+                primitive.color_interpolation(),
+                results,
+                last_result,
+            );
             image_filters::displacement_map(
                 (
                     convert_color_channel(fe.x_channel_selector()),
@@ -510,7 +531,7 @@ fn convert_primitive(
 
         Kind::DiffuseLighting(fe) => {
             let input = resolve_input(fe.input(), cs, results, last_result);
-            let color = lighting_color(fe.lighting_color());
+            let color = lighting_color(fe.lighting_color(), cs);
             match fe.light_source() {
                 filter::LightSource::DistantLight(light) => image_filters::distant_lit_diffuse(
                     distant_light_direction(&light),
@@ -544,7 +565,7 @@ fn convert_primitive(
 
         Kind::SpecularLighting(fe) => {
             let input = resolve_input(fe.input(), cs, results, last_result);
-            let color = lighting_color(fe.lighting_color());
+            let color = lighting_color(fe.lighting_color(), cs);
             match fe.light_source() {
                 filter::LightSource::DistantLight(light) => image_filters::distant_lit_specular(
                     distant_light_direction(&light),
