@@ -196,13 +196,26 @@ mod tests {
         db.load_font_file(fixture(DM_SANS)).unwrap();
         let mut face = db.faces().next().unwrap().clone();
         let language = face.families[0].1;
-        for name in ["Zulu", "Alpha", "Alpha", "DM Sans"] {
+        face.families[0].0 = "明朝".into();
+        // fontdb matches exact spellings, including both Unicode forms of É.
+        for name in ["Zulu", "École", "Alpha", "E\u{301}cole", "Alpha", "明朝"] {
             face.families.push((name.into(), language));
         }
         let font = Font::from_face(&face).unwrap();
         assert_eq!(font.source, "system");
-        assert_eq!(font.aliases, ["Alpha", "Zulu"]);
-        assert!(!serde_json::to_string(&font).unwrap().contains(".ttf"));
+        let inventory = Inventory {
+            load_system_fonts: true,
+            fonts: vec![font],
+        };
+        let report = serde_json::to_value(&inventory).unwrap();
+        assert_eq!(report["fonts"][0]["family"], "明朝");
+        assert_eq!(
+            report["fonts"][0]["aliases"],
+            json!(["Alpha", "E\u{301}cole", "Zulu", "École"])
+        );
+        assert!(!report.to_string().contains(".ttf"));
+        let text = inventory.text();
+        assert!(text.contains("明朝") && text.contains("École"));
     }
 
     #[cfg(not(feature = "tracing"))]
