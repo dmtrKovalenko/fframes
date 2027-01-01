@@ -421,6 +421,24 @@ cargo fframes new my-cpu-video --backend cpu --yes
 cd my-cpu-video && cargo run --release -- frame 1s
 ```
 
+### Check a finished export
+
+Run `verify` from the same project with the range and settings you used to render it.
+Omit the range for a full export. For example, these commands render and check 30 frames.
+
+```sh
+cargo run --release -- render 10..40 --draft -o cut.mp4
+cargo run --release -- verify cut.mp4 10..40 --draft --json
+```
+
+`verify` decodes the video stream with the linked FFmpeg libraries. It exits 1 on a
+decode error, a wrong frame count or size, or presentation timestamps that disagree with
+the project's constant frame rate. The file stays intact. Repeat `--scale` if you used it.
+In JSON, `decoded_frames` counts actual frames and `checked_fps` is null for a single
+frame or when timestamps are missing or too coarse. The check does not compare visual
+content or validate audio. Older projects can check for the command with
+`cargo run --release -- --help`.
+
 ### Keeping 3D and SVG textures on the GPU
 
 Enable `["3d", "wgpu"]` on `fframes` and select the matching `fframes_skia_renderer` feature.
