@@ -276,7 +276,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
     let tree_receiver = Arc::new(Mutex::new(tree_receiver));
     let frame_receiver = Arc::new(Mutex::new(frame_receiver));
 
-    let results = thread::scope(|scope| {
+    let (results, audio) = thread::scope(|scope| {
         let mark_failed = |result: FFramesRendererResult<()>| {
             if result.is_err() {
                 failed.store(true, Ordering::Relaxed);
@@ -362,14 +362,27 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
 
         drop(frame_receiver);
 
-        handles
+        // Use the configured worker count. Even a single frame generator
+        // can feed parallel render and encode stages on hardware exports.
+        // Join every worker before propagating a preparation error.
+        let audio = concatenator::prepare_render_audio(
+            output,
+            timeline.audio_map.as_ref(),
+            render_options,
+            ctx,
+            &logger,
+            &failed,
+            workers,
+        );
+        let results = handles
             .into_iter()
             .map(|handle| {
                 handle.join().map_err(|e| {
                     FFramesRendererError::Internal(format!("Rendering thread panicked: {e:?}"))
                 })?
             })
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        (results, audio)
     });
 
     if gpu_video_frames {
@@ -426,17 +439,16 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
         .finish()
         .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
 
-    unsafe {
-        concatenator::concat_rendered_segments(
-            files.as_slice(),
-            output,
-            timeline.audio_map.as_ref(),
-            render_options,
-            ctx,
-            &logger,
-        )
-        .map_err(FFramesRendererError::ConcatChunkError)?;
+    let finish = audio?;
+    // The mix can finish before the last video frame. Honor a cancellation
+    // since then before the muxer opens and truncates the destination.
+    if ctx
+        .abort_signal
+        .is_some_and(fframes::AbortSignal::is_aborted)
+    {
+        return Err(FFramesRendererError::Aborted);
     }
+    finish(&files)?;
 
     logger.success(output, Some(directory));
     Ok(())
