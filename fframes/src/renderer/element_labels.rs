@@ -99,13 +99,6 @@ pub(super) fn labelled_elements_in(tree: &usvgr::Tree, size: usvgr::Size) -> Vec
     elements
 }
 
-fn escape_xml(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
 /// Draws `elements` of `tree` over `frame` (a render of the same tree): path outlines, boxes
 /// around groups, images and text, and the `id` of each.
 pub fn draw_labels(
@@ -138,7 +131,6 @@ pub(super) fn draw_labels_in(
     // Lines and type keep the same size in pixels however large the frame is rendered.
     let unit = size.width() / frame.width as f32;
     let font_size = 12. * unit;
-    let family = escape_xml(&sheet::label_font_family(fontdb, font_family));
 
     let mut shapes = String::new();
     let mut labels = String::new();
@@ -179,7 +171,7 @@ pub(super) fn draw_labels_in(
         } else {
             (element.x + 2. * unit, element.y + font_size)
         };
-        let text = escape_xml(&element.id);
+        let text = sheet::escape_xml(&element.id);
         let width = text.chars().count() as f32 * font_size * 0.6 + 6. * unit;
         let anchor_x = if element.kind == "path" {
             x - width / 2.
@@ -188,7 +180,7 @@ pub(super) fn draw_labels_in(
         };
         let _ = write!(
             labels,
-            r##"<rect x="{}" y="{}" width="{width}" height="{}" rx="{}" fill="#000000" fill-opacity="0.7" /><text x="{}" y="{}" font-size="{font_size}" font-family="{family}" fill="#ffffff">{text}</text>"##,
+            r##"<rect x="{}" y="{}" width="{width}" height="{}" rx="{}" fill="#000000" fill-opacity="0.7" /><text x="{}" y="{}" font-size="{font_size}" fill="#ffffff">{text}</text>"##,
             anchor_x,
             y - font_size * 0.95,
             font_size * 1.3,
@@ -205,7 +197,7 @@ pub(super) fn draw_labels_in(
         size.width(),
         size.height()
     );
-    let overlay = usvgr::Tree::from_str(&svg, &usvgr::Options::default(), fontdb)
+    let overlay = sheet::label_tree(&svg, fontdb, font_family)
         .map_err(|err| FFramesRendererError::Internal(format!("element labels: {err}")))?;
     let mut pixmap = sheet::to_pixmap(frame)?;
     let ctx = svgr::Context::new_from_pixmap_unsafe(&pixmap);
