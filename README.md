@@ -338,6 +338,10 @@ just preview hello-world
 just preview teej-podcast --software-decode
 ```
 
+With the comment panel closed, press `?` or `F1` to see common shortcuts without
+changing playback. Press `Tab` to switch between playback and review. Press `Esc`
+or click to close the shortcut sheet.
+
 The preview timeline sits below landscape and square videos and to the left of portrait videos.
 The bottom timeline grows into extra vertical space. Hover over its top edge to reveal
 the resize handle. Drag to resize the filmstrip and waveforms, or double-click the

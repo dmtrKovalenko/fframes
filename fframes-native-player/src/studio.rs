@@ -1022,6 +1022,7 @@ impl StudioLayout {
             }
         }
 
+        let status_edge = self.transport.center_x() + 105.;
         if let Some(rect) = copy {
             Self::draw_copy_button(ui, state, rect, &review.copy_label());
         } else if width >= 720. && !tip_under_clock {
@@ -1043,7 +1044,7 @@ impl StudioLayout {
                 .left
                 - 22.;
             let start = end - tabular_width(&frame_font, &status);
-            if start > self.transport.center_x() + 105. {
+            if start > status_edge {
                 draw_tabular(
                     canvas,
                     &status,
@@ -1056,6 +1057,14 @@ impl StudioLayout {
         }
         for (control, rect) in self.buttons() {
             controls.draw_button(canvas, control, rect, state, 1., 1.);
+            if control == Control::Forward && !review.is_open() && state.shortcuts.is_none() {
+                // The gap before the status label also fits beside the compact controls.
+                let label = "? Help";
+                let x = rect.right + 4.;
+                let room = status_edge - x - 5.;
+                let size = 12. * (room / frame_font.measure_str(label, None).0).min(1.);
+                ui.text(label, x, center + 4., size, QUIET, true);
+            }
         }
         ui.fill(
             Rect::from_xywh(0., self.transport.bottom - 1., self.transport.width(), 1.),
@@ -1771,6 +1780,7 @@ mod tests {
             fps: 30,
             fullscreen: false,
             pointer: None,
+            shortcuts: None,
             shown_fps: None,
             cpu: false,
             motion: crate::motion::Motion::new(
