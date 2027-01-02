@@ -23,6 +23,8 @@ num = "0.4.1"
 konst = "0.3.16"
 rangemap = "1.0.3"
 ttf-parser = "0.25.1"
+unicode-bidi = "0.3"
+simplecss = "0.2"
 # Thai words for line wrapping, see the `thai` feature.
 charabia = { version = "0.10", default-features = false, features = ["thai"], optional = true }
 lru = "0.18.5"

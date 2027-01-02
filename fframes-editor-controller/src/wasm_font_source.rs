@@ -58,6 +58,7 @@ pub struct WasmFontSource {
     pub static_fonts: Vec<StaticFontFace>,
     pub data: HashMap<FaceInfo, Cow<'static, [u8]>>,
     db: std::sync::OnceLock<fframes::usvgr::fontdb::Database>,
+    layouts: std::sync::OnceLock<Arc<fframes::TextLayouts>>,
     pub(crate) svg_cache: std::sync::OnceLock<Arc<fframes::EditorSvgCache>>,
 }
 
@@ -67,6 +68,7 @@ impl WasmFontSource {
             static_fonts: vec![],
             data: HashMap::new(),
             db: std::sync::OnceLock::new(),
+            layouts: std::sync::OnceLock::new(),
             svg_cache: std::sync::OnceLock::new(),
         }
     }
@@ -96,6 +98,7 @@ impl WasmFontSource {
         }
 
         self.db.take();
+        self.layouts.take();
         self.svg_cache.take();
         self.data.insert(face_info.clone(), data);
         Some(face_info)
@@ -130,6 +133,10 @@ impl<'a> fframes::FontFace<'a> for WasmFontFace<'a> {
 }
 
 impl<'a> fframes::FontSource<'a> for WasmFontSource {
+    fn text_layouts(&self) -> Option<(&fframes::usvgr::fontdb::Database, &fframes::TextLayouts)> {
+        Some((self.font_db()?, self.layouts.get_or_init(Arc::default)))
+    }
+
     fn editor_svg_cache(&self) -> Option<&fframes::EditorSvgCache> {
         Some(self.svg_cache.get_or_init(Arc::default))
     }
