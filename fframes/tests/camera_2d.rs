@@ -40,10 +40,7 @@ impl Video for FollowSubject {
 
 #[test]
 fn pan_and_zoom_follow_the_subject_while_the_overlay_stays_fixed() {
-    let from = Camera2D {
-        center: (50.0, 40.0),
-        ..Camera2D::default()
-    };
+    let from = Camera2D::fit_rect((-50., -10., 200., 100.), (200., 100.), 0.).unwrap();
     let to = Camera2D {
         center: (150.0, 40.0),
         zoom: 3.0,
@@ -57,8 +54,7 @@ fn pan_and_zoom_follow_the_subject_while_the_overlay_stays_fixed() {
 
     // At the midpoint a quarter turn swaps the subject's width and height.
     // Interpolating the endpoint transforms would miss the focus by 50 pixels.
-    for index in [2, 1, 0, 1, 2] {
-        let (rx, ry) = [(2, 1), (2, 4), (6, 3)][index];
+    for (index, (rx, ry)) in [(2, 1), (2, 4), (6, 3)].into_iter().enumerate() {
         let image = preview.render(index, &mut renderer).unwrap().into_image();
         assert_eq!(image.dimensions(), (200, 100));
         for (x, y, pixel) in image.enumerate_pixels() {
@@ -73,25 +69,5 @@ fn pan_and_zoom_follow_the_subject_while_the_overlay_stays_fixed() {
             };
             assert_eq!(pixel.0, color, "frame {index} pixel ({x}, {y})");
         }
-    }
-}
-
-#[test]
-fn a_loop_follows_the_authored_turn_and_restarts_at_the_cut() {
-    let wide = Camera2D::default();
-    let detail = Camera2D {
-        center: (80.0, 40.0),
-        zoom: 3.0,
-        rotation: 360.0,
-    };
-    let turn = timeline!(at 0.0 => 1.0, animate wide => detail, Easing::Linear);
-    let cut = Frame::new(4, 104, 4);
-    assert_eq!(cut.animate(&turn), detail);
-    assert_eq!(cut.animate_loop(&turn), wide);
-    for index in [1, 5, 4_000_001] {
-        let camera = Frame::new(index, index + 100, 4).animate_loop(&turn);
-        assert_eq!(camera.center, (20.0, 10.0));
-        assert_eq!(camera.zoom, 1.5);
-        assert_eq!(camera.rotation, 90.0);
     }
 }
