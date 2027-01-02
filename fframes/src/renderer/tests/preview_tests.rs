@@ -198,6 +198,41 @@ impl Video for Labelled {
     }
 }
 
+#[cfg(all(feature = "cpu_renderer", any(feature = "h264", feature = "h265")))]
+#[test]
+fn lower_bitrate_produces_a_smaller_export() {
+    for encoder in [
+        #[cfg(feature = "h264")]
+        "libx264",
+        #[cfg(feature = "h265")]
+        "libx265",
+    ] {
+        let path = std::env::temp_dir().join(format!("fframes-rate-{}.mp4", uuid::Uuid::new_v4()));
+        let size = |bitrate| {
+            crate::render(
+                &path,
+                &Labelled,
+                crate::cpu::CpuRenderingBackend::default(),
+                &RenderOptions {
+                    video_encoder_options: crate::EncoderOptions {
+                        preferred_encoder: Some(encoder),
+                        bitrate: Some(bitrate),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            std::fs::metadata(&path).unwrap().len()
+        };
+
+        let low = size(5_000);
+        let high = size(500_000);
+        std::fs::remove_file(path).unwrap();
+        assert!(low < high, "{encoder}: {low} versus {high}");
+    }
+}
+
 #[test]
 fn elements_with_ids_are_listed_and_labelled() {
     use crate::renderer::element_labels::{draw_labels, labelled_elements};
