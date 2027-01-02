@@ -529,13 +529,9 @@ impl FrameGenerator {
             self.text.clone(),
             self.decoders.clone(),
         );
-        Ok(
-            fframes::render_frame_guarded(video, frame, ctx)?.into_svg_tree(
-                options,
-                &mut self.cache,
-                fonts,
-            )?,
-        )
+        let svg = fframes::render_frame_guarded(video, frame, ctx)?;
+        self.decoders.finish_export_frame(ctx.time_base.fps);
+        Ok(svg.into_svg_tree(options, &mut self.cache, fonts)?)
     }
 }
 

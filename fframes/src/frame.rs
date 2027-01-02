@@ -574,6 +574,11 @@ impl Frame {
         )
     }
 
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn open_video_decoders(&self) -> usize {
+        self.worker_local_video_decoders.open_decoders()
+    }
+
     /// `video_frame_at` with the decoder of `key`. Different keys never share a decoder.
     /// With a `loop_start`, seconds past the end of the file wrap to it.
     pub(crate) fn video_frame_at_keyed<'f>(

@@ -3,6 +3,8 @@ mod alpha_render_tests;
 #[cfg(all(feature = "cpu_renderer", feature = "vpx"))]
 mod container_tests;
 #[cfg(feature = "cpu_renderer")]
+mod decoder_tests;
+#[cfg(feature = "cpu_renderer")]
 mod gif_render_tests;
 #[cfg(all(feature = "cpu_renderer", feature = "lottie"))]
 mod lottie_tests;
