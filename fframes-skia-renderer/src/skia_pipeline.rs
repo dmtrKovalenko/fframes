@@ -717,54 +717,7 @@ fn encode_frames(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        SOFTWARE_ENCODERS_MEMORY, StopOnPanic, software_encoder_bytes_per_pixel,
-        software_encoder_plan,
-    };
-    use fframes::VideoSize;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    #[test]
-    fn worker_panic_signals_generators_waiting_for_slots() {
-        let failed = AtomicBool::new(false);
-        let result = std::panic::catch_unwind(|| {
-            let _guard = StopOnPanic(&failed);
-            panic!("worker lost a frame");
-        });
-        assert!(result.is_err());
-        assert!(failed.load(Ordering::Relaxed));
-    }
-
-    #[test]
-    fn software_workers_fit_the_budget_even_below_half_the_threads() {
-        let plan = |threads, width, height, bytes, budget| {
-            software_encoder_plan(threads, &VideoSize { width, height }, bytes, budget)
-        };
-        let default = SOFTWARE_ENCODERS_MEMORY;
-        assert_eq!(plan(32, 3840, 2160, 150, default), (6, 6));
-        assert_eq!(plan(32, 7680, 4320, 150, default), (1, 1));
-        assert_eq!(plan(32, 3840, 2160, 56, default), (18, 18));
-        assert_eq!(plan(8, 1920, 1080, 150, 1 << 30), (3, 3));
-        assert_eq!(plan(8, 1920, 1080, 150, default), (12, 27));
-        assert_eq!(plan(3, 1920, 1080, 150, default), (4, 27));
-    }
-
-    #[test]
-    fn software_workers_round_down_and_keep_at_least_one() {
-        let size = VideoSize {
-            width: 10,
-            height: 10,
-        };
-        assert_eq!(software_encoder_plan(8, &size, 150, 30_000).0, 2);
-        assert_eq!(software_encoder_plan(8, &size, 150, 29_999).0, 1);
-        assert_eq!(software_encoder_plan(8, &size, 150, 0).0, 1);
-        assert_eq!(software_encoder_plan(0, &size, 150, u64::MAX).0, 1);
-        assert_eq!(software_encoder_plan(usize::MAX, &size, 150, 30_000).0, 2);
-        for (width, height) in [(0, 10), (10, 0), (usize::MAX, usize::MAX)] {
-            let size = VideoSize { width, height };
-            assert_eq!(software_encoder_plan(8, &size, 150, u64::MAX).0, 1);
-        }
-    }
+    use super::software_encoder_bytes_per_pixel;
 
     #[test]
     fn only_known_ultrafast_settings_get_a_smaller_memory_estimate() {

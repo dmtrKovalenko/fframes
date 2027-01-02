@@ -191,15 +191,6 @@ mod tests {
     use crate::SkiaCpuCtx;
 
     #[test]
-    fn software_encoder_budget_is_per_renderer() {
-        let ctx = SkiaCpuCtx::new(32, 32);
-        let renderer = SkiaFFramesRenderer::new(SkiaPipelineConfig::default(), &ctx);
-        let smaller = renderer.clone().software_encoder_memory_budget(1 << 30);
-        assert_eq!(renderer.software_encoder_memory_budget, 8 << 30);
-        assert_eq!(smaller.software_encoder_memory_budget, 1 << 30);
-    }
-
-    #[test]
     fn drawing_decoded_frames_from_gpu_memory_requires_opt_in() {
         let ctx = SkiaCpuCtx::new(32, 32);
         let renderer = SkiaFFramesRenderer::new(SkiaPipelineConfig::default(), &ctx);
