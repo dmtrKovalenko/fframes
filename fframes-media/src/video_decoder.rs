@@ -276,6 +276,8 @@ const MAX_PIXEL_STRETCH: i64 = 4;
 /// have padding there.
 const SWS_DST_PADDING: usize = 64;
 
+mod yuv422;
+
 impl SwsScaler {
     unsafe fn init_sws_context(
         video_stream_info: &VideoStreamInfo,
@@ -512,6 +514,10 @@ impl SwsScaler {
         // Reserve the SIMD tail without zeroing a full frame before swscale fills it.
         let capacity = self.frame_data_len + SWS_DST_PADDING;
         rgba_dst.reserve(capacity.saturating_sub(rgba_dst.len()));
+
+        if self.convert_bt709_422(source_frame, rgba_dst)? {
+            return Ok(());
+        }
 
         // sws_scale reads four plane pointers even for packed RGBA.
         let mut planes = [ptr::null_mut(); 4];
