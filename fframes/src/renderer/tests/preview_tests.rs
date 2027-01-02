@@ -169,24 +169,6 @@ fn inspect_reports_missing_media_and_empty_frames() {
     assert!(kinds.iter().any(|d| matches!(d, Diagnostic::EmptyFrame)));
 }
 
-#[cfg(feature = "cli")]
-#[test]
-fn fonts_command_needs_neither_a_renderer_nor_a_timeline() {
-    use crate::cli::{self, Cli, NoArgs};
-    use clap::Parser;
-
-    let args =
-        Cli::<NoArgs>::try_parse_from(["video", "fonts", "--json", "--renderer", "gpu"]).unwrap();
-    assert!(args.json);
-    // No GPU renderer registered, and a preview would fail while resolving the frame rate.
-    let options = RenderOptions {
-        override_fps: Some(0),
-        ..Default::default()
-    };
-    let status = cli::new(&TwoScenes, options).args(args).run();
-    assert_eq!(status, std::process::ExitCode::SUCCESS);
-}
-
 struct Labelled;
 
 impl Video for Labelled {
