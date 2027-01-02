@@ -504,6 +504,44 @@ fn convert_frame(decoder: &mut FFmpegDecoder, index: i64, size: Option<(u32, u32
 }
 
 #[test]
+fn a_sideways_recording_decodes_upright_after_aspect_correction() {
+    use fframes_media::DecodeMode;
+
+    let video = VideoFixture::with_size(0, FPS, 1, (96, 64));
+    let path = video.0.join("portrait.mp4");
+    // The same frame with 4:3 pixels and a counterclockwise quarter turn.
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-display_rotation:v:0", "90", "-i"])
+        .arg(video.path())
+        .args(["-c", "copy", "-aspect", "2:1"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    unsafe {
+        let mut source =
+            FFmpegDecoder::new_with_mode(&video.path(), FPS, 1, DecodeMode::Software).unwrap();
+        let pixels = convert_frame(&mut source, 0, Some((128, 64)));
+        let landscape = image::RgbaImage::from_raw(128, 64, pixels).unwrap();
+
+        let mut decoder =
+            FFmpegDecoder::new_with_mode(&path, FPS, 1, DecodeMode::Software).unwrap();
+        assert!(decoder.decode_up_to(0).unwrap());
+        let portrait = decoder
+            .get_raw_frame()
+            .convert_last_decoded_frame_into_svg_image(None)
+            .unwrap();
+        assert_eq!((portrait.width, portrait.height), (64, 128));
+        assert!(portrait.data.as_ref() == image::imageops::rotate270(&landscape).as_raw());
+    }
+}
+
+#[test]
 fn frames_can_be_requested_at_a_larger_size_than_before() {
     let video = VideoFixture::new(0);
     // The 32x32 stream at its own size, grown and shrunk, four frames each.

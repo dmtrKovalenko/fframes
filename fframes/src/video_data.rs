@@ -66,19 +66,23 @@ pub fn set_video_frame_resolver(resolver: VideoFrameResolver) {
     VIDEO_FRAME_RESOLVER.with(|r| r.set(Some(resolver)));
 }
 
+/// A decoded video frame at its display size. Native decoding corrects non-square
+/// pixels, then applies quarter turns and reflections from the stream's display
+/// matrix. A phone recording stored sideways is already upright. Other transforms
+/// and changes to the matrix during playback are ignored.
 pub trait FFramesSyncedVideoFrame<'media> {
     /// Converts the frame to RGBA at its display dimensions.
     /// Native renderers share the pixels between consecutive requests at the same size.
     #[allow(clippy::wrong_self_convention)]
     fn into_image(&self) -> ImageData<'media>;
-    /// Converts and scales the frame to RGBA in one pass on native backends.
+    /// Converts and scales to RGBA at the requested final width and height.
     /// Use the destination size to avoid allocating and uploading a larger image.
     /// The editor returns the original image and the SVG element controls its size.
     #[allow(clippy::wrong_self_convention)]
     fn into_resized_image(&self, options: &FrameConvertOptions) -> Option<ImageData<'media>>;
-    /// Get the height of the frame with non-square pixels stretched to square ones
+    /// The display height before any requested resize.
     fn height(&self) -> u32;
-    /// Get the width of the frame with non-square pixels stretched to square ones
+    /// The display width before any requested resize.
     fn width(&self) -> u32;
     /// Source time in seconds. The browser reports the requested position
     /// because it resolves the actual decoded picture after Rust draws the frame.
