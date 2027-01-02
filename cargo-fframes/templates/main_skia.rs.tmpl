@@ -6,10 +6,9 @@
 use fframes_dylib as _;
 use fframes::{EncoderOptions, RenderOptions, StaticMediaProvider, cli};
 use fframes_skia_renderer::{
-    SkiaFFramesRenderer, SkiaPipelineConcurrencyPolicy, SkiaPipelineConfig,
-    {{skia_module}}::{{skia_ctx}},
+    SkiaPipelineConcurrencyPolicy, SkiaPipelineConfig, cli::SkiaRenderers,
 };
-use {{lib_name}}::{ {{Struct}}Media, {{Struct}}Video, HEIGHT, WIDTH };
+use {{lib_name}}::{{{Struct}}Media, {{Struct}}Video};
 use fframes::cli::clap; // the derive below expands to `clap::...`
 use std::process::ExitCode;
 
@@ -26,7 +25,6 @@ fn main() -> ExitCode {
     let media = {{Struct}}Media::prepare().expect("media");
     let title = args.app.title.clone();
     let video = {{Struct}}Video::new(&media, &title);
-    let gpu = {{skia_ctx}}::new(WIDTH, HEIGHT).expect("GPU context{{skia_hint}}");
 
     cli::new(
         &video,
@@ -41,17 +39,11 @@ fn main() -> ExitCode {
         },
     )
     .args(args)
-    // Frame previews (frame, strip, onion) render with the same Skia backend.
-    .backend(
-        SkiaFFramesRenderer::{{skia_constructor}}(
-            &gpu,
-            SkiaPipelineConfig {
-                concurrency_policy: SkiaPipelineConcurrencyPolicy::MaxPerformance,
-                ..Default::default()
-            },
-        )
-        .expect("skia renderer"),
-    )
+    // Default to the GPU, but let the CLI select a CPU renderer before creating a GPU context.
+    .renderers(SkiaRenderers::gpu(SkiaPipelineConfig {
+        concurrency_policy: SkiaPipelineConcurrencyPolicy::MaxPerformance,
+        ..Default::default()
+    }))
     // `preview` opens the real-time GPU player.
     .preview(fframes_native_player::cli_preview)
     .run()
