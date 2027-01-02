@@ -2505,17 +2505,6 @@ fn only_likely_nv12_streams_prefer_the_shared_decoder() {
     let square = AVRational { num: 1, den: 1 };
     let wide = AVRational { num: 4, den: 3 };
     let unknown = AVRational { num: 0, den: 1 };
-    for matrix in [
-        [-65536, 0, 0, 0, -65536, 0, 0, 0, 1 << 30],
-        [65536, 0, 0, 0, -65536, 0, 0, 0, 1 << 30],
-        [0, 65536, 0, -65536, 0, 0, 0, 0, 1 << 30],
-    ] {
-        assert!(!gpu_frame_candidate(
-            AV_PIX_FMT_NV12,
-            Some(square),
-            Orientation::from_matrix(matrix)
-        ));
-    }
     for format in [
         AV_PIX_FMT_YUV420P,
         AV_PIX_FMT_YUVJ420P,

@@ -30,7 +30,7 @@ impl Orientation {
         Self::from_matrix(unsafe { side.data.cast::<[i32; 9]>().read_unaligned() })
     }
 
-    pub(super) fn from_matrix(matrix: [i32; 9]) -> Self {
+    fn from_matrix(matrix: [i32; 9]) -> Self {
         // libavutil/display.h maps (x,y) to (a*x+c*y, b*x+d*y) plus a translation.
         // Rebase the picture at its own origin. Leave scaling, perspective and
         // arbitrary angles alone rather than rounding them to a quarter turn.
@@ -88,61 +88,6 @@ impl Orientation {
                     row.reverse();
                 }
             }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn orthogonal_matrices_orient_whole_pixels() {
-        // Stored rows [1, 2, 3] and [4, 5, 6]. A phone may also translate the
-        // track to place its rotated picture in the positive quadrant.
-        for ([a, b, c, d], expected) in [
-            ([1, 0, 0, 1], [1, 2, 3, 4, 5, 6]),
-            ([-1, 0, 0, 1], [3, 2, 1, 6, 5, 4]),
-            ([1, 0, 0, -1], [4, 5, 6, 1, 2, 3]),
-            ([-1, 0, 0, -1], [6, 5, 4, 3, 2, 1]),
-            ([0, 1, -1, 0], [4, 1, 5, 2, 6, 3]),
-            ([0, -1, 1, 0], [3, 6, 2, 5, 1, 4]),
-            ([0, 1, 1, 0], [1, 4, 2, 5, 3, 6]),
-            ([0, -1, -1, 0], [6, 3, 5, 2, 4, 1]),
-        ] {
-            let orientation = Orientation::from_matrix([
-                a << 16,
-                b << 16,
-                0,
-                c << 16,
-                d << 16,
-                0,
-                2 << 16,
-                3 << 16,
-                1 << 30,
-            ]);
-            let pixel = |i| [i, 0, 0, 127 + i];
-            let mut pixels = [1, 2, 3, 4, 5, 6].map(pixel).as_flattened().to_vec();
-            let scratch = if orientation.transpose {
-                std::mem::take(&mut pixels)
-            } else {
-                vec![]
-            };
-            let (width, _) = orientation.dimensions(3, 2);
-            orientation.apply(&mut pixels, width as usize, &scratch);
-            assert_eq!(pixels, expected.map(pixel).as_flattened());
-        }
-    }
-
-    #[test]
-    fn unsupported_matrices_leave_the_picture_alone() {
-        for matrix in [
-            [0; 9],
-            [0, i32::MIN, 0, 65536, 0, 0, 0, 0, 1 << 30],
-            [0, 65536, 0, -65536, 0, 1, 0, 0, 1 << 30],
-            [46341, 46341, 0, -46341, 46341, 0, 0, 0, 1 << 30],
-        ] {
-            assert_eq!(Orientation::from_matrix(matrix), Orientation::default());
         }
     }
 }

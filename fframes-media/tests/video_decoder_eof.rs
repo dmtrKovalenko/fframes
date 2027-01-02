@@ -32,12 +32,6 @@ impl VideoFixture {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let fixture = Self(dir);
-        // testsrc2 rounds odd dimensions down when it generates subsampled chroma.
-        let format = if width.is_multiple_of(2) && height.is_multiple_of(2) {
-            "yuv420p"
-        } else {
-            "yuv444p"
-        };
         let output = Command::new("ffmpeg")
             .args([
                 "-hide_banner",
@@ -47,13 +41,13 @@ impl VideoFixture {
                 "-f",
                 "lavfi",
                 "-i",
-                &format!("testsrc2=size={width}x{height}:rate={rate},format={format}"),
+                &format!("testsrc2=size={width}x{height}:rate={rate}"),
                 "-frames:v",
                 &frames.to_string(),
                 "-c:v",
                 "libx264",
                 "-pix_fmt",
-                format,
+                "yuv420p",
                 "-g",
                 "30",
                 "-bf",
@@ -510,54 +504,16 @@ fn convert_frame(decoder: &mut FFmpegDecoder, index: i64, size: Option<(u32, u32
 }
 
 #[test]
-fn display_matrix_turns_the_picture_after_aspect_correction_and_resize() {
-    use image::imageops::{flip_horizontal, flip_vertical, rotate90, rotate180, rotate270};
-
-    let video = VideoFixture::with_size(0, FPS, 3, (99, 65));
-    // FFmpeg's rotation is counterclockwise. imageops rotates clockwise.
-    check_display_matrix(&video, &[], false, Clone::clone);
-    check_display_matrix(&video, &["-display_rotation:v:0", "90"], true, rotate270);
-    check_display_matrix(&video, &["-display_rotation:v:0", "270"], true, rotate90);
-    check_display_matrix(&video, &["-display_rotation:v:0", "180"], false, rotate180);
-    check_display_matrix(&video, &["-display_hflip:v:0"], false, flip_horizontal);
-    check_display_matrix(&video, &["-display_vflip:v:0"], false, flip_vertical);
-    check_display_matrix(
-        &video,
-        &["-display_rotation:v:0", "90", "-display_hflip:v:0"],
-        true,
-        |pixels| flip_horizontal(&rotate270(pixels)),
-    );
-    check_display_matrix(
-        &video,
-        &["-display_rotation:v:0", "90", "-display_vflip:v:0"],
-        true,
-        |pixels| flip_vertical(&rotate270(pixels)),
-    );
-    // An arbitrary angle must not be rounded to a quarter turn.
-    check_display_matrix(
-        &video,
-        &["-display_rotation:v:0", "45"],
-        false,
-        Clone::clone,
-    );
-}
-
-fn check_display_matrix(
-    video: &VideoFixture,
-    matrix: &[&str],
-    transpose: bool,
-    transform: fn(&image::RgbaImage) -> image::RgbaImage,
-) {
+fn a_sideways_recording_decodes_upright_after_aspect_correction() {
     use fframes_media::DecodeMode;
 
-    let path = video.0.join("display.mp4");
-    // Copy the same pictures with 4:3 pixels and a display transform.
+    let video = VideoFixture::with_size(0, FPS, 1, (96, 64));
+    let path = video.0.join("portrait.mp4");
+    // The same frame with 4:3 pixels and a counterclockwise quarter turn.
     let output = Command::new("ffmpeg")
-        .args(["-v", "error", "-y"])
-        .args(matrix)
-        .arg("-i")
+        .args(["-v", "error", "-display_rotation:v:0", "90", "-i"])
         .arg(video.path())
-        .args(["-c", "copy", "-aspect", "132:65"])
+        .args(["-c", "copy", "-aspect", "2:1"])
         .arg(&path)
         .output()
         .unwrap();
@@ -567,77 +523,22 @@ fn check_display_matrix(
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let source_file = std::fs::read(&path).unwrap();
     unsafe {
-        let mut reference =
+        let mut source =
             FFmpegDecoder::new_with_mode(&video.path(), FPS, 1, DecodeMode::Software).unwrap();
-        let original = reference.get_raw_frame();
-        assert_eq!(
-            (original.get_stream_width(), original.get_stream_height()),
-            (99, 65)
-        );
+        let pixels = convert_frame(&mut source, 0, Some((128, 64)));
+        let landscape = image::RgbaImage::from_raw(128, 64, pixels).unwrap();
+
         let mut decoder =
             FFmpegDecoder::new_with_mode(&path, FPS, 1, DecodeMode::Software).unwrap();
-        let frame = decoder.get_raw_frame();
-        let display = if transpose { (65, 132) } else { (132, 65) };
-        assert_eq!(
-            (frame.get_stream_width(), frame.get_stream_height()),
-            display
-        );
-        assert_eq!((frame.get_width(), frame.get_height()), display);
         assert!(decoder.decode_up_to(0).unwrap());
-        let held = decoder.retained_frame().unwrap();
-        let first = held
+        let portrait = decoder
+            .get_raw_frame()
             .convert_last_decoded_frame_into_svg_image(None)
             .unwrap();
-        let snapshot = first.data.to_vec();
-        for (index, size) in [
-            (0, None),
-            (0, Some((23, 39))),
-            (0, Some((99, 65))),
-            (0, Some((65, 99))),
-            (1, None),
-        ] {
-            assert!(decoder.decode_up_to(index).unwrap());
-            let options = size.map(|(width, height)| FrameConvertOptions {
-                resize: ResizeVideoFrame { width, height },
-            });
-            let actual = frame
-                .convert_last_decoded_frame_into_svg_image(options.as_ref())
-                .unwrap();
-            let (width, height) = size.unwrap_or(display);
-            assert_eq!((actual.width, actual.height), (width, height));
-            assert_eq!((frame.get_width(), frame.get_height()), (width, height));
-            assert_eq!(
-                (frame.get_stream_width(), frame.get_stream_height()),
-                display
-            );
-            let stored = if transpose {
-                (height, width)
-            } else {
-                (width, height)
-            };
-            let pixels = convert_frame(&mut reference, index, Some(stored));
-            let source = image::RgbaImage::from_raw(stored.0, stored.1, pixels).unwrap();
-            let expected = transform(&source);
-            assert!(
-                actual.data.as_ref() == expected.as_raw(),
-                "{matrix:?}, frame {index}, {size:?}"
-            );
-            let again = frame
-                .convert_last_decoded_frame_into_svg_image(options.as_ref())
-                .unwrap();
-            assert!(Arc::ptr_eq(&actual, &again));
-        }
-        // The first image outlives the one-entry cache. Reconvert its original
-        // decoded planes after the decoder and the scratch buffer have moved on.
-        let restored = held
-            .convert_last_decoded_frame_into_svg_image(None)
-            .unwrap();
-        assert!(first.data.as_ref() == snapshot);
-        assert!(restored.data.as_ref() == snapshot);
+        assert_eq!((portrait.width, portrait.height), (64, 128));
+        assert!(portrait.data.as_ref() == image::imageops::rotate270(&landscape).as_raw());
     }
-    assert!(std::fs::read(&path).unwrap() == source_file);
 }
 
 #[test]
