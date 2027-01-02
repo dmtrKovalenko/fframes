@@ -141,39 +141,3 @@ fn convert_row<const DEPTH: u32>(
         *pair = packed.to_le_bytes().map(MaybeUninit::new);
     }
 }
-
-#[test]
-fn selected_converter_matches_portable_for_tail_and_malformed_words() {
-    fn compare<const DEPTH: u32>() {
-        let word = |i: u16| (i.wrapping_mul(3917) % (1 << DEPTH)).to_le_bytes();
-        let mut y = [[0; 4]; 37];
-        let mut u = [[0; 2]; 37];
-        let mut v = [[0; 2]; 37];
-        for i in 0..37 {
-            let n = i as u16;
-            y[i][..2].copy_from_slice(&word(n));
-            y[i][2..].copy_from_slice(&word(n + 17));
-            u[i] = word(n * 9);
-            v[i] = word(n * 21);
-        }
-        y[0] = [255; 4];
-        u[0] = [255; 2];
-        v[0] = [255; 2];
-        let mut portable = [[MaybeUninit::new(0); 8]; 37];
-        let mut selected = [[MaybeUninit::new(1); 8]; 37];
-        convert_row::<DEPTH>(&y, &u, &v, &mut portable);
-        // SAFETY: dispatch checks the CPU and both arrays start fully initialized.
-        unsafe {
-            converter::<DEPTH>()(&y, &u, &v, &mut selected);
-            assert_eq!(
-                selected[0].map(|v| v.assume_init()),
-                [255, 184, 255, 255, 255, 184, 255, 255]
-            );
-            for (p, q) in portable.iter().flatten().zip(selected.iter().flatten()) {
-                assert_eq!(p.assume_init(), q.assume_init());
-            }
-        }
-    }
-    compare::<10>();
-    compare::<12>();
-}

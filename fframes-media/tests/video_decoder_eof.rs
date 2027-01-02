@@ -607,6 +607,19 @@ fn preview_decoding_preserves_frames_and_color_across_seeks() {
 }
 
 #[test]
+fn prores_preserves_the_last_step_before_white() {
+    // Limited-range BT.709 10-bit 4:2:2. Luma 938 on the left, 940 on the right.
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/prores-whites.mov");
+    let mut decoder =
+        unsafe { FFmpegDecoder::new_with_mode(&path, FPS, 1, fframes_media::DecodeMode::Software) }
+            .unwrap();
+    let rgba = convert_frame(&mut decoder, 0, None);
+    let pixels = rgba.as_chunks::<4>().0;
+    assert_eq!(pixels[0], [254, 254, 254, 255]);
+    assert_eq!(pixels[16], [255, 255, 255, 255]);
+}
+
+#[test]
 fn premultiplied_quicktime_alpha_is_not_applied_again() {
     use fframes_media::ffmpeg_sys_fframes::avformat_version;
 
