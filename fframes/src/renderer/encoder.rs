@@ -184,8 +184,14 @@ pub struct EncoderOptions<'a> {
     /// maximum quantizer difference between frames
     /// @default 4
     pub max_qdiff: i32,
-    /// Size of group of picture
-    /// @default 12
+    /// Maximum group of pictures (GOP) size in frames.
+    ///
+    /// The built-in `libx265` settings use closed GOPs so readers seeking just
+    /// before a keyframe can still reach the preceding frames. This can reduce
+    /// compression efficiency. Setting [`Self::codec_params`] replaces these
+    /// settings. Include `("flags", "+cgop")` to keep closed GOPs or
+    /// `("x265-params", "open-gop=1")` to request open GOPs.
+    /// @default 24
     pub gop_size: i32,
     /// The shortest part of the video encoded as a separate encoder run (see
     /// [`EncoderOptions::min_segment_frames`]). `None` keeps parts at most a second long so

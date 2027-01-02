@@ -203,6 +203,7 @@ fn default_codec_options(encoder: &str) -> Option<&'static [(&'static str, &'sta
         "libx265" => Some(&[
             ("x265-params", "log-level=none"),
             ("preset", "ultrafast"),
+            ("flags", "+cgop"),
             ("tune", "animation"),
             ("crf", "23"),
         ]),
