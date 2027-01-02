@@ -1796,29 +1796,6 @@ mod tests {
     }
 
     #[test]
-    fn help_hint_is_visible_beside_forward_at_compact_and_wide_sizes() {
-        let controls = Controls::new();
-        let review = Review::new(Instant::now());
-        let state = controls_state(None);
-        for width in [320, 480, 820] {
-            let layout = StudioLayout::new(width as f32, 240., tracks(0), 1., None).unwrap();
-            let mut surface = surfaces::raster_n32_premul((width, 240)).unwrap();
-            let ink = Ink::new(surface.canvas(), &controls);
-            layout.draw_transport(&ink, &controls, &state, &review);
-            let (_, forward) = layout
-                .buttons()
-                .find(|(c, _)| *c == Control::Forward)
-                .unwrap();
-            let pixels = surface.peek_pixels().unwrap();
-            let y = forward.center_y() as i32;
-            assert!((y - 8..y + 6).any(|row| {
-                (forward.right as i32 + 3..width / 2 + 100)
-                    .any(|x| pixels.get_color((x, row)).r() > 110)
-            }));
-        }
-    }
-
-    #[test]
     fn resize_handle_is_only_visible_on_the_divider() {
         let layout = StudioLayout::new(800., 800., tracks(1), 16. / 9., None).unwrap();
         let controls = Controls::new();

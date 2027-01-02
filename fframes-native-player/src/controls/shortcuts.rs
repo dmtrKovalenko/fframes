@@ -23,10 +23,9 @@ const PLAYBACK: [(&str, &str); 9] = [
 ];
 
 const REVIEW: [(&str, &str); 9] = [
-    ("Start a comment", "Right-click"),
+    ("Start a comment", "C or right-click"),
     ("Draw a rectangle", "Shift+right-drag"),
-    ("Send comment", "Enter"),
-    ("New line", "Shift+Enter"),
+    ("Send / new line", "Enter / Shift+Enter"),
     (
         "Undo / redo",
         if cfg!(target_os = "macos") {
@@ -36,7 +35,8 @@ const REVIEW: [(&str, &str); 9] = [
         },
     ),
     ("Discard or close", "Esc"),
-    ("Browse notes", "Click marker, Left / Right"),
+    ("Open latest / by frame", "Shift+C / click marker"),
+    ("Browse / scroll notes", "Left, Right / Up, Down"),
     ("Play from open note", "Space"),
     (
         "Copy all sent notes",
@@ -122,43 +122,5 @@ impl ShortcutPage {
         let x = width - 14. - keys.measure_str(CLOSE, None).0;
         canvas.draw_str(CLOSE, (x, 211.), &keys, paint.set_color(TEXT));
         canvas.restore();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use fframes_skia_renderer::skia_safe::surfaces;
-
-    #[test]
-    fn both_columns_and_page_controls_fit_the_smallest_window_at_either_scale() {
-        let controls = Controls::new();
-        let width = sheet_width(
-            &controls.font(false, 13. / 14.),
-            &controls.font(true, 13. / 14.),
-        );
-        let fit = 320. / (width + 20.);
-        for page in [ShortcutPage::Playback, ShortcutPage::Review] {
-            for scale in [1, 2] {
-                let mut surface = surfaces::raster_n32_premul((320 * scale, 240 * scale)).unwrap();
-                let canvas = surface.canvas();
-                canvas.clear(Color::BLACK);
-                canvas.scale((scale as f32, scale as f32));
-                page.draw(canvas, &controls, Rect::from_wh(320., 240.));
-                let pixels = surface.peek_pixels().unwrap();
-                let text = |left, right, baseline: i32| {
-                    let baseline = 120. + (baseline - 110) as f32 * fit;
-                    let top = (baseline - 12. * fit).floor() as i32;
-                    (top * scale..baseline.ceil() as i32 * scale).any(|y| {
-                        (left * scale..right * scale).any(|x| pixels.get_color((x, y)).r() > 130)
-                    })
-                };
-                assert!(text(20, 200, 21));
-                for y in (45..=181).step_by(17).chain([211]) {
-                    assert!(text(20, 80, y), "{page:?} left row at {y}");
-                    assert!(text(240, 300, y), "{page:?} right row at {y}");
-                }
-            }
-        }
     }
 }

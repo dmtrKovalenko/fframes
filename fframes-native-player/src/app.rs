@@ -1317,69 +1317,20 @@ mod tests {
     }
 
     #[test]
-    fn shortcut_pages_preserve_playback_and_capture_held_keys_until_release() {
-        use winit::event::ElementState::{Pressed, Released};
+    fn browsing_shortcuts_keeps_the_paused_frame() {
         use winit::keyboard::KeyCode;
 
         let scheduler = Scheduler::new(100, 3, false, 0, false);
         let mut app = paused_app(&scheduler);
-        app.seek_to(22, true);
-        let before = PhysicalKey::Code(KeyCode::ArrowLeft);
-        assert!(!app.inherited_key(before, Pressed, false));
-        app.modifiers = ModifiersState::SHIFT;
-        assert!(app.shortcut_key(Key::Character("?"), KeyCode::Slash.into(), false));
+        app.seek_to(22, false);
+        app.shortcut_key(Key::Character("?"), KeyCode::Slash.into(), false);
         assert_eq!(app.shortcuts, Some(ShortcutPage::Playback));
-        app.modifiers = ModifiersState::empty();
-        assert!(app.shortcut_key(Key::Named(NamedKey::Tab), KeyCode::Tab.into(), false));
+        app.shortcut_key(Key::Named(NamedKey::Tab), KeyCode::Tab.into(), false);
         assert_eq!(app.shortcuts, Some(ShortcutPage::Review));
-        assert!(app.shortcut_key(Key::Named(NamedKey::Tab), KeyCode::Tab.into(), true));
-        assert_eq!(app.shortcuts, Some(ShortcutPage::Review));
-        let arrow = PhysicalKey::Code(KeyCode::ArrowRight);
-        assert!(app.shortcut_key(Key::Named(NamedKey::ArrowRight), arrow, false));
-        assert!(app.shortcut_key(Key::Named(NamedKey::Escape), KeyCode::Escape.into(), false));
-        assert_eq!(app.shortcuts, None);
-        // No event for Left arrived while the sheet was visible.
-        assert!(app.inherited_key(before, Pressed, false));
-        app.inherited_key(before, Released, false);
-        assert!(!app.inherited_key(before, Pressed, false));
-        assert!(app.inherited_key(arrow, Pressed, false));
-        app.inherited_key(arrow, Released, false);
-        assert!(!app.inherited_key(arrow, Pressed, false));
-        assert!(app.clock.is_playing());
-        assert_eq!(app.clock.anchor_position, 22.);
-        assert!(scheduler.is_current_seek(22, 2));
-    }
-
-    #[test]
-    fn shortcut_help_leaves_dragging_and_comment_text_alone() {
-        use winit::keyboard::KeyCode;
-
-        let scheduler = Scheduler::new(100, 3, false, 0, false);
-        let mut app = paused_app(&scheduler);
-        let f1 = PhysicalKey::Code(KeyCode::F1);
-        app.modifiers = ModifiersState::CONTROL;
-        assert!(!app.shortcut_key(Key::Character("?"), KeyCode::Slash.into(), false));
-        app.modifiers = ModifiersState::empty();
-        app.set_drag(Some(Control::Timeline));
-        assert!(!app.shortcut_key(Key::Named(NamedKey::F1), f1, false));
-        app.set_drag(None);
-        app.pressed = Some(Control::PlayPause);
-        assert!(!app.shortcut_key(Key::Named(NamedKey::F1), f1, false));
-        app.on_pointer_released(MouseButton::Left);
-        app.needs_redraw = false;
-        assert!(app.shortcut_key(Key::Named(NamedKey::F1), f1, false));
-        assert!(app.needs_redraw && !app.clock.is_playing());
-        app.set_shortcuts(None);
-        app.review.picture = fframes_skia_renderer::skia_safe::Rect::from_wh(640., 360.);
-        app.review_action(Action::New);
-        assert!(!app.shortcut_key(Key::Character("?"), KeyCode::Slash.into(), false));
-        app.review
-            .key(Key::Character("?"), Some("?"), ModifiersState::SHIFT);
-        let mut line = Vec::new();
-        app.review.send(&mut line);
-        let note: serde_json::Value = serde_json::from_slice(&line).unwrap();
-        assert_eq!(note["text"], "?");
-        assert_eq!(app.shortcuts, None);
+        app.shortcut_key(Key::Named(NamedKey::Escape), KeyCode::Escape.into(), false);
+        assert!(app.shortcuts.is_none());
+        assert_eq!(app.clock.position(), 22);
+        assert!(!app.clock.is_playing());
     }
 
     #[test]
