@@ -1412,6 +1412,7 @@ dependencies = [
  "hello-world-example",
  "raw-window-metal",
  "rtrb",
+ "rustix 1.0.5",
  "serde",
  "serde_json",
  "softbuffer",

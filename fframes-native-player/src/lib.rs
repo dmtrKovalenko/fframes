@@ -35,7 +35,10 @@
 //!   flushes one `fframes.review` JSON line per submission. Copy all above the
 //!   timeline or Cmd/Ctrl+Shift+C copies every sent JSON line in submission order.
 //!   Drawings and selections include an `image_path` to the annotated PNG in the
-//!   temporary review directory. Comments and marks fade within five seconds of their
+//!   temporary review directory by default. Set `FFRAMES_REVIEW_DIR` to a new folder
+//!   to keep submitted notes in `review.jsonl` with relative links to the PNGs beside it.
+//!   Stdout and Copy all always use absolute paths.
+//!   Comments and marks fade within five seconds of their
 //!   frame, limited to the scene. Click a card or timeline marker to read the full
 //!   comment and seek to its frame. Space resumes playback from a sent comment.
 //! - scroll the audio lanes to browse overlapping clips

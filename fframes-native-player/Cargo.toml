@@ -23,6 +23,10 @@ unicode-segmentation = "1"
 cpal = { version = "0.18", optional = true }
 rtrb = { version = "0.4.1", optional = true }
 
+# Keep writes and rollback attached to a review folder even if it moves.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 # The CAMetalLayer of the window, presented to by Metal and by Vulkan (MoltenVK).
 [target.'cfg(target_os = "macos")'.dependencies]
 fframes = { workspace = true, features = ["preview-videotoolbox"] }

@@ -10,3 +10,7 @@ PN = "PN"
 metalness = "metalness"
 lod = "lod"
 iy = "iy"
+
+[type.rust.extend-identifiers]
+# The write-only Unix file flag exposed by rustix.
+WRONLY = "WRONLY"

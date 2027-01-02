@@ -1,17 +1,17 @@
 //! One image per submitted, annotated frame. Paths stay valid after the player exits.
 
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 #[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fframes_skia_renderer::skia_safe::{EncodedImageFormat, Rect, Surface};
 
-use super::Comment;
+use super::{Comment, archive::Archive};
 
-pub(super) fn directory() -> PathBuf {
+fn directory() -> PathBuf {
     #[cfg(unix)]
     let temp = PathBuf::from("/tmp");
     #[cfg(not(unix))]
@@ -20,19 +20,35 @@ pub(super) fn directory() -> PathBuf {
 }
 
 impl Comment {
-    pub(super) fn attach(&mut self, mut surface: Surface, dir: &Path) -> io::Result<()> {
+    pub(super) fn attach(
+        &mut self,
+        mut surface: Surface,
+        archive: Option<&Archive>,
+    ) -> io::Result<()> {
         let picture = Rect::from_wh(self.width as f32, self.height as f32);
         self.draw_marks(surface.canvas(), picture, 1., None);
         let png = surface
             .image_snapshot()
             .encode(None, EncodedImageFormat::PNG, None)
             .ok_or_else(|| io::Error::other("cannot encode review PNG"))?;
-        self.image_path = Some(save_png(dir, png.as_bytes())?);
+        // A session folder can move while the frame renders or encodes. Only
+        // the default temporary destination may be created on demand.
+        let dir = if let Some(archive) = archive {
+            archive.check()?;
+            archive.directory.clone()
+        } else {
+            let temp = directory();
+            ensure_temp_dir(&temp)?;
+            temp
+        };
+        let (path, file) = save_png(&dir, png.as_bytes(), archive)?;
+        self.image_path = Some(path);
+        self.pending_image = Some(file);
         Ok(())
     }
 }
 
-fn save_png(dir: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+fn ensure_temp_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     let created = fs::DirBuilder::new().mode(0o700).create(dir);
     #[cfg(not(unix))]
@@ -42,27 +58,72 @@ fn save_png(dir: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     {
         return Err(error);
     }
+    Ok(())
+}
+
+// Windows denies replacement while the handle is open. On Unix compare
+// the directory entry with the file we created, even when cleaning up.
+pub(super) fn check_file(path: &Path, file: &File) -> io::Result<()> {
+    let visible = path.symlink_metadata()?;
+    let open = file.metadata()?;
+    if !visible.is_file() || !open.is_file() {
+        return Err(io::Error::other("review file is unavailable"));
+    }
+    #[cfg(unix)]
+    if (open.dev(), open.ino()) != (visible.dev(), visible.ino()) {
+        return Err(io::Error::other("review file was replaced"));
+    }
+    Ok(())
+}
+
+pub(super) fn discard(path: &Path, file: File, archive: Option<&Archive>) -> io::Result<()> {
+    #[cfg(not(unix))]
+    let _ = archive;
+    #[cfg(unix)]
+    if let Some(archive) = archive {
+        return archive.discard_image(path, &file);
+    }
+    check_file(path, &file)?;
+    drop(file);
+    fs::remove_file(path)
+}
+
+pub(super) fn create_new(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     options.mode(0o600);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1);
+    }
+    options.open(path)
+}
+
+fn save_png(dir: &Path, bytes: &[u8], archive: Option<&Archive>) -> io::Result<(PathBuf, File)> {
     let time = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?
         .as_nanos();
     for offset in 0..100 {
-        let path = dir.join(format!("{}.png", time + offset));
-        let mut file = match options.open(&path) {
+        let name = format!("{}.png", time + offset);
+        let path = dir.join(&name);
+        let opened = match archive {
+            #[cfg(unix)]
+            Some(archive) => Archive::create_file(&archive.folder, &name),
+            _ => create_new(&path),
+        };
+        let mut file = match opened {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         };
         if let Err(error) = file.write_all(bytes) {
-            drop(file);
-            let _ = fs::remove_file(&path);
+            let _ = discard(&path, file, archive);
             return Err(error);
         }
-        return Ok(path);
+        return Ok((path, file));
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
@@ -109,7 +170,7 @@ mod tests {
         let Mode::Draft(note) = &mut review.mode else {
             unreachable!()
         };
-        note.attach(frame, &directory()).unwrap();
+        note.attach(frame, None).unwrap();
         let mut output = Vec::new();
         review.send(&mut output);
         assert_eq!(output, review.export().as_bytes());
@@ -142,7 +203,7 @@ mod tests {
             unreachable!()
         };
         let frame = surfaces::raster_n32_premul((160, 90)).unwrap();
-        note.attach(frame, &directory()).unwrap();
+        note.attach(frame, None).unwrap();
         let path = note.image_path.clone().unwrap();
         review.send(&mut [0u8; 0][..]);
         assert!(review.editing());
