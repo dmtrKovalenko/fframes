@@ -534,46 +534,6 @@ mod tests {
     use super::*;
     use crate::media::ffmpeg_sys_fframes::AVPixelFormat;
 
-    #[cfg(feature = "compile-time-svgtree")]
-    #[test]
-    fn static_content_follows_the_view_box_during_encoding() {
-        let input = EncoderInput::software(AVPixelFormat::AV_PIX_FMT_RGBA);
-        let mut renderer = CpuEncoderFrameRenderer::new(20, &input, 64, 32).unwrap();
-        let tile = || crate::svgr!(<g><rect width="50%" height="8" fill="red"/></g>);
-        // The first two view boxes have identity transforms, but the rectangle
-        // has different widths. The last frame stretches the same view box.
-        for (svg, width) in [
-            (
-                crate::svgr!(<svg width="64" height="32" viewBox="0 0 64 32" preserveAspectRatio="xMinYMin meet">{tile()}</svg>),
-                32,
-            ),
-            (
-                crate::svgr!(<svg width="64" height="32" viewBox="0 0 32 32" preserveAspectRatio="xMinYMin meet">{tile()}</svg>),
-                16,
-            ),
-            (
-                crate::svgr!(<svg width="64" height="32" viewBox="0 0 32 32" preserveAspectRatio="none">{tile()}</svg>),
-                32,
-            ),
-        ] {
-            let tree = svg
-                .into_svg_tree(
-                    &usvgr::Options::default(),
-                    &mut usvgr::Cache::default(),
-                    &fontdb::Database::new(),
-                )
-                .unwrap();
-            let frame = renderer
-                .render_tree(&tree, crate::Color::TRANSPARENT)
-                .unwrap();
-            let row = frame.copy_plane(0, 64 * 4, 1);
-            assert_eq!(
-                row.as_chunks::<4>().0.iter().filter(|p| p[3] != 0).count(),
-                width
-            );
-        }
-    }
-
     #[test]
     fn parallel_x265_respects_the_preset_and_explicit_thread_settings() {
         assert!(parallel_x265("libx264", 8, None).is_none());

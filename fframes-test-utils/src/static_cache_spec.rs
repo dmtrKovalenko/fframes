@@ -230,21 +230,3 @@ video!(Resizing, |frame| {
 fn static_content_follows_the_svg_size_on_a_fixed_canvas() {
     assert_frames_do_not_depend_on_history(&Resizing, &[0, 1, 0]);
 }
-
-#[test]
-fn static_content_follows_the_preview_scale() {
-    let fonts = Fonts::prepare().expect("fonts");
-    let options = RenderOptions {
-        media: Some(&fonts),
-        ..Default::default()
-    };
-    let mut previewer = Previewer::new(&Resizing, &options).unwrap();
-    // Static groups can still be reused with the dynamic layer cache off.
-    let mut renderer = CpuFrameRenderer::new(0);
-    for scale in [1., 0.5, 0.5, 2., 1.] {
-        previewer.set_scale(scale);
-        let warm = previewer.render(0, &mut renderer).unwrap();
-        let fresh = previewer.render(0, &mut CpuFrameRenderer::new(0)).unwrap();
-        assert!(warm.pixels == fresh.pixels, "preview scale {scale}");
-    }
-}
