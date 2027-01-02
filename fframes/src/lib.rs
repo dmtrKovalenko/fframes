@@ -138,6 +138,7 @@ mod stagger;
 mod svgr;
 #[cfg(not(target_arch = "wasm32"))]
 mod svgr_image;
+mod svgr_motion_blur;
 mod text;
 mod text_motion;
 mod time_base;

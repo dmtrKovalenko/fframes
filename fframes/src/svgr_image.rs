@@ -205,6 +205,24 @@ pub(crate) fn render_svgr(svgr: Svgr<'_>, width: u32, height: u32) -> Option<Ima
     with_scope(|scope| scope.render(svgr, width, height))
 }
 
+/// An SVG sample is converted immediately. Keep the frame's existing image aliases
+/// visible, but release aliases created by the sample before building the next one.
+pub(crate) fn with_sample_images<R>(draw: impl FnOnce() -> Option<R>) -> Option<R> {
+    #[cfg(feature = "compile-time-svgtree")]
+    return draw();
+
+    #[cfg(not(feature = "compile-time-svgtree"))]
+    with_scope(|scope| {
+        let sample = Scope {
+            // Plain `enter` has no frame map. Even there, the sample can resolve
+            // its own images. Existing aliases share their pixels via Arc.
+            hrefs: Some(scope.hrefs.clone().unwrap_or_default()),
+            ..*scope
+        };
+        scope.images.enter_scope(&sample, draw)
+    })
+}
+
 fn with_scope<R>(f: impl FnOnce(&Scope<'_>) -> Option<R>) -> Option<R> {
     let scope = ACTIVE.get();
     if scope.is_null() {
