@@ -8,6 +8,7 @@ use crate::VideoDecodersWorker;
 use crate::VideoSize;
 use crate::{FFramesContext, ScenesWithAudio, TimeBase};
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -25,8 +26,10 @@ pub struct RenderOptions<'a, 'media> {
     /// Native renders refuse to overwrite local videos listed by
     /// [`MediaProvider::get_all_video_data`], even those unused in this range.
     /// The CPU and Skia backends also check scheduled segments in a supplied
-    /// temporary directory. Keep exports and segments outside imported media
-    /// folders so previous exports do not become sources.
+    /// temporary directory. For HLS, this includes numbered transport streams
+    /// beside each playlist. Use literal HLS paths when videos are registered.
+    /// Keep exports and segments outside imported media folders so previous
+    /// exports do not become sources.
     ///
     /// This checks local paths and `file:` URLs before writing. For non-UTF-8
     /// inputs it also protects the replacement spelling used by the decoder.
@@ -431,10 +434,64 @@ pub(super) fn check_video_sources(
     // Index the bounded set of planned files. Check each source only once
     // and release any Windows metadata handles before rendering starts.
     let mut destinations = HashMap::new();
-    for output in outputs {
-        let path = output.as_ref();
-        if let Some(id) = local_file_id(path)? {
+    let mut playlists = HashMap::<PathBuf, HashMap<String, OsString>>::new();
+    let mut check = |path: &Path| -> FFramesRendererResult<()> {
+        if let Some(id) = file_id(path)? {
             destinations.insert(id, path.to_owned());
+        }
+        Ok(())
+    };
+    for output in outputs {
+        let Some(path) = local_path(output.as_ref()) else {
+            continue;
+        };
+        check(path)?;
+        if let Some(stem) = hls_stem(path, "m3u8") {
+            // A template can change even the directory in which FFmpeg writes.
+            if path.as_os_str().as_encoded_bytes().contains(&b'%') {
+                return Err(super::FFramesRendererError::Custom(
+                    "Use a literal HLS path without % to protect registered source videos.".into(),
+                ));
+            }
+            check(&path.with_added_extension("tmp"))?;
+            let dir = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            playlists
+                .entry(dir.to_owned())
+                .or_default()
+                .insert(stem.to_string_lossy().to_lowercase(), stem.to_owned());
+        }
+    }
+
+    // FFmpeg writes <playlist stem><number>.ts. The segment count depends
+    // on keyframes. Scan each directory once, including links to a source.
+    for (dir, stems) in playlists {
+        if !dir.try_exists()? {
+            continue;
+        }
+        for entry in std::fs::read_dir(&dir)? {
+            let segment = entry?.path();
+            let Some(stem) = hls_stem(&segment, "ts") else {
+                continue;
+            };
+            let name = stem.to_string_lossy().to_lowercase();
+            for (i, c) in name.char_indices().rev() {
+                if !c.is_ascii_digit() {
+                    break;
+                }
+                if c == '0' && i + 1 != name.len() {
+                    continue;
+                }
+                if let Some(stem) = stems.get(&name[..i]) {
+                    // Use the muxer's spelling on case-sensitive volumes.
+                    let mut file = stem.clone();
+                    file.push(&name[i..]);
+                    file.push(".ts");
+                    check(&dir.join(file))?;
+                }
+            }
         }
     }
     if destinations.is_empty() {
@@ -452,6 +509,13 @@ pub(super) fn check_video_sources(
         }
     }
     Ok(())
+}
+
+fn hls_stem<'a>(path: &'a Path, extension: &str) -> Option<&'a std::ffi::OsStr> {
+    if !path.extension()?.eq_ignore_ascii_case(extension) {
+        return None;
+    }
+    path.file_stem()
 }
 
 // A replacement character could point the user to a different existing file.
@@ -480,19 +544,17 @@ type LocalFileId = same_file::Handle;
 type LocalFileId = PathBuf;
 
 fn local_file_id(path: &Path) -> FFramesRendererResult<Option<LocalFileId>> {
+    local_path(path).map_or(Ok(None), file_id)
+}
+
+fn local_path(path: &Path) -> Option<&Path> {
     // libavformat strips one "file:" prefix, including on non-UTF-8 paths.
     // Skip other protocols but keep Windows drive letters.
     let bytes = path.as_os_str().as_encoded_bytes();
     if let Some(filename) = bytes.strip_prefix(b"file:") {
-        #[cfg(unix)]
-        let filename = {
-            use std::os::unix::ffi::OsStrExt;
-            std::ffi::OsStr::from_bytes(filename)
-        };
-        #[cfg(not(unix))]
-        let filename =
-            std::str::from_utf8(filename).map_err(super::FFramesRendererError::Utf8Error)?;
-        return file_id(Path::new(filename));
+        // SAFETY: the bytes come from this OsStr and the split is just after an ASCII colon.
+        let filename = unsafe { std::ffi::OsStr::from_encoded_bytes_unchecked(filename) };
+        return Some(Path::new(filename));
     }
     if let Some(colon) = bytes.iter().position(|&b| b == b':')
         && colon > 1
@@ -500,9 +562,9 @@ fn local_file_id(path: &Path) -> FFramesRendererResult<Option<LocalFileId>> {
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(b))
     {
-        return Ok(None);
+        return None;
     }
-    file_id(path)
+    Some(path)
 }
 
 fn file_id(path: &Path) -> FFramesRendererResult<Option<LocalFileId>> {

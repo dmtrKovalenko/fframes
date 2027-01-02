@@ -161,7 +161,9 @@ fn override_fps_sets_the_rendered_frame_rate() {
 
 #[test]
 fn a_render_cannot_overwrite_its_source_video() {
-    let path = std::env::temp_dir().join(format!("fframes-source-{}.mp4", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fframes-source-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("source.mp4");
     fframes::render(
         &path,
         &SmokeVideo { source: None },
@@ -195,5 +197,5 @@ fn a_render_cannot_overwrite_its_source_video() {
         "{error}"
     );
     assert!(std::fs::read(&path).unwrap() == original);
-    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
 }
