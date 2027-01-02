@@ -1,4 +1,4 @@
-use super::{CaptionError, CaptionMetadata, CaptionTrack, WordState};
+use super::{CaptionCue, CaptionError, CaptionMetadata, CaptionTrack, WordState};
 use crate::{FFramesContext, FontQuery, Frame, Svgr, diagnostics, svgr};
 use parking_lot::Mutex;
 use std::{
@@ -192,11 +192,44 @@ struct PreparedCue {
     height: f64,
 }
 
+enum Overflow {
+    Report,
+    Fail,
+}
+
+impl Overflow {
+    fn handle(&self, index: usize, message: String) -> Result<(), CaptionError> {
+        match self {
+            Self::Report => {
+                diagnostics::report(diagnostics::Diagnostic::CaptionError { message });
+                Ok(())
+            }
+            Self::Fail => Err(CaptionError::invalid(
+                format!("cues[{index}].layout"),
+                message,
+            )),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct PreparedTrack {
     identity: Arc<()>,
-    cues: Vec<PreparedCue>,
+    cues: Vec<Result<PreparedCue, String>>,
     inner: CaptionRect,
+}
+
+fn describe_cue(index: usize, cue: &CaptionCue) -> String {
+    let text = format!("{:.60}", cue.phrase()).replace(['\n', '\r'], " ");
+    format!("cue {index} {text:?} ({:.2}s..{:.2}s)", cue.start, cue.end)
+}
+
+fn too_wide(index: usize, cue: &CaptionCue, text: &str, width: f64, available: f64) -> String {
+    let word = format!("{text:.60}");
+    format!(
+        "{} contains {word:?} ({width:.1} px wide). Available width is {available:.1} px.",
+        describe_cue(index, cue)
+    )
 }
 
 #[derive(Debug)]
@@ -211,6 +244,10 @@ enum CaptionSource {
 /// Named media is resolved from the context and the cache follows loaded track revisions.
 /// Missing fonts and overflow are reported through frame diagnostics by `render`; use
 /// `try_render` or `words_at` when the caller wants an explicit error.
+///
+/// Only active cues can report layout errors. In [`CaptionMode::Word`], only the
+/// active timed word has to fit. If the remaining cues do not fit
+/// together, the renderer reports the overlap and draws none of them.
 #[derive(Debug)]
 pub struct Captions {
     source: CaptionSource,
@@ -414,8 +451,8 @@ impl Captions {
         )?;
         let space = font.text_width(" ") as f64;
         let line_height = self.font_size as f64 * self.line_height;
-        let mut cues = Vec::with_capacity(track.cues().len());
-        for (cue_index, cue) in track.cues().iter().enumerate() {
+        let prepare_cue = |(cue_index, cue): (usize, &CaptionCue)| {
+            let single_word = self.mode == CaptionMode::Word && !cue.words.is_empty();
             let tokens: Vec<(&str, PreparedToken, bool, bool)> = if cue.words.is_empty() {
                 cue.text
                     .lines()
@@ -452,13 +489,8 @@ impl Captions {
             let mut lines: Vec<(Vec<PreparedWord>, f64)> = vec![(Vec::new(), 0.0)];
             for (text, token, space_before, break_before) in tokens {
                 let width = font.text_width(text) as f64;
-                if width > inner.width {
-                    return Err(CaptionError::invalid(
-                        format!("cues[{cue_index}].layout"),
-                        format!(
-                            "word {text:?} exceeds caption width; increase width or reduce font size"
-                        ),
-                    ));
+                if !single_word && width > inner.width {
+                    return Err(too_wide(cue_index, cue, text, width, inner.width));
                 }
                 if break_before && !lines[lines.len() - 1].0.is_empty() {
                     lines.push((Vec::new(), 0.0));
@@ -504,16 +536,16 @@ impl Captions {
                     *line_width += separator + width;
                 }
             }
-            let height = lines.len() as f64 * line_height;
-            let displayed_height = if self.mode == CaptionMode::Word && !cue.words.is_empty() {
+            let height = if single_word {
                 line_height
             } else {
-                height
+                lines.len() as f64 * line_height
             };
-            if displayed_height > inner.height {
-                return Err(CaptionError::invalid(
-                    format!("cues[{cue_index}].layout"),
-                    "wrapped phrase exceeds caption height; enlarge the area or reduce font size",
+            if height > inner.height {
+                return Err(format!(
+                    "{} needs {height:.1} px of height. Available height is {:.1} px.",
+                    describe_cue(cue_index, cue),
+                    inner.height
                 ));
             }
             let words = lines
@@ -527,29 +559,40 @@ impl Captions {
                     })
                 })
                 .collect();
-            cues.push(PreparedCue { words, height });
-        }
+            Ok(PreparedCue { words, height })
+        };
         Ok(PreparedTrack {
             identity: track.cache_identity().clone(),
-            cues,
+            cues: track.cues().iter().enumerate().map(prepare_cue).collect(),
             inner,
         })
     }
 
     /// Word state and positioned advance boxes at explicit track seconds. The full phrase
     /// is laid out once, so changing active words cannot make other words move.
+    /// Only active cues can return a layout error.
     pub fn words_at<'a, 'ctx, 'media: 'a>(
         &'a self,
         seconds: f64,
         frame: &mut Frame,
         ctx: &FFramesContext<'ctx, 'media>,
     ) -> Result<Vec<CaptionWordView<'a>>, CaptionError> {
+        self.layout_words(seconds, frame, ctx, Overflow::Fail)
+    }
+
+    fn layout_words<'a, 'media: 'a>(
+        &'a self,
+        seconds: f64,
+        frame: &mut Frame,
+        ctx: &FFramesContext<'_, 'media>,
+        overflow: Overflow,
+    ) -> Result<Vec<CaptionWordView<'a>>, CaptionError> {
         if !seconds.is_finite() {
             return Err(CaptionError::invalid("time", "seconds must be finite"));
         }
         let track = self.track(ctx)?;
-        let active: Vec<_> = track.active_cues(seconds).collect();
-        if active.is_empty() {
+        let mut cues = track.active_cues(seconds).peekable();
+        if cues.peek().is_none() {
             return Ok(Vec::new());
         }
         let mut cached = self.layout.lock();
@@ -557,7 +600,8 @@ impl Captions {
             .as_ref()
             .is_none_or(|layout| !Arc::ptr_eq(&layout.identity, track.cache_identity()))
         {
-            // Failed preparation leaves any previous revision intact and retries next time.
+            // A failure of the whole track (font, bounds, style) leaves any previous revision
+            // intact and retries next time. Cues that do not fit are part of the cached layout.
             // The identity token stays allocated with the cached layout, preventing reuse.
             let prepared = self.prepare(track, frame, ctx)?;
             *cached = Some(prepared);
@@ -565,27 +609,63 @@ impl Captions {
         let layout = cached
             .as_ref()
             .ok_or_else(|| CaptionError::invalid("layout", "layout preparation failed"))?;
-        let height = |index: usize| {
-            if self.mode == CaptionMode::Word && !track.cues()[index].words.is_empty() {
-                self.font_size as f64 * self.line_height
+        let mut active = Vec::new();
+        for (index, cue) in cues {
+            // Word mode draws exactly one timed word. Gaps and words that
+            // cannot be drawn must not reserve a line in the stack.
+            let single = if self.mode == CaptionMode::Word && !cue.words.is_empty() {
+                let i = cue.words.partition_point(|word| word.end <= seconds);
+                if cue.words.get(i).is_none_or(|word| word.start > seconds) {
+                    continue;
+                }
+                Some(i)
             } else {
-                layout.cues[index].height
+                None
+            };
+            let prepared = match &layout.cues[index] {
+                Ok(prepared) => prepared,
+                Err(message) => {
+                    overflow.handle(index, message.clone())?;
+                    continue;
+                }
+            };
+            if let Some(i) = single {
+                let width = prepared.words[i].rect.width;
+                if width > layout.inner.width {
+                    let message =
+                        too_wide(index, cue, &cue.words[i].text, width, layout.inner.width);
+                    overflow.handle(index, message)?;
+                    continue;
+                }
             }
-        };
+            active.push((index, cue, prepared, single));
+        }
         let gap = self.font_size as f64 * 0.3;
-        let total = active.iter().map(|(i, _)| height(*i)).sum::<f64>()
+        let total = active
+            .iter()
+            .map(|(_, _, prepared, _)| prepared.height)
+            .sum::<f64>()
             + active.len().saturating_sub(1) as f64 * gap;
         if total > layout.inner.height {
+            let names = active
+                .iter()
+                .map(|(i, cue, _, _)| describe_cue(*i, cue))
+                .collect::<Vec<_>>();
             return Err(CaptionError::invalid(
                 "layout.overlap",
-                "simultaneous cues exceed caption height; enlarge the area or use separate components",
+                format!(
+                    "{} together need {total:.1} px of height. Available height is {:.1} px.",
+                    names.join(", "),
+                    layout.inner.height
+                ),
             ));
         }
         let mut top = layout.inner.y + layout.inner.height - total;
         let mut views = Vec::new();
-        for (cue_index, cue) in active {
-            let single_word = self.mode == CaptionMode::Word && !cue.words.is_empty();
-            for (token_index, word) in layout.cues[cue_index].words.iter().enumerate() {
+        for (cue_index, cue, prepared, single) in active {
+            let tokens = single.map_or(0..prepared.words.len(), |i| i..i + 1);
+            for token_index in tokens {
+                let word = &prepared.words[token_index];
                 let (text, word_index) = match &word.token {
                     PreparedToken::Word(index) => (cue.words[*index].text.as_str(), Some(*index)),
                     PreparedToken::Text(range) => (&cue.text[range.clone()], None),
@@ -596,10 +676,7 @@ impl Captions {
                         cue.words[index].progress_at(seconds),
                     )
                 });
-                if single_word && state != WordState::Active {
-                    continue;
-                }
-                let rect = if single_word {
+                let rect = if single.is_some() {
                     CaptionRect::new(
                         layout.inner.x + (layout.inner.width - word.rect.width) / 2.0,
                         top,
@@ -629,7 +706,7 @@ impl Captions {
                     end: word_index.map(|index| cue.words[index].end),
                 });
             }
-            top += height(cue_index) + gap;
+            top += prepared.height + gap;
         }
         Ok(views)
     }
@@ -640,15 +717,18 @@ impl Captions {
         frame: &mut Frame,
         ctx: &FFramesContext<'ctx, 'media>,
     ) -> Svgr<'a> {
-        match self.try_render(frame, ctx) {
-            Ok(svg) => svg,
-            Err(error) => {
-                diagnostics::report(diagnostics::Diagnostic::CaptionError {
-                    message: error.to_string(),
-                });
-                Svgr::empty()
-            }
+        self.render_with(frame, ctx, |_, content| content)
+    }
+
+    fn clock_seconds(&self, frame: &Frame) -> Result<f64, CaptionError> {
+        if frame.fps == 0 {
+            return Err(CaptionError::invalid("clock.fps", "FPS must be positive"));
         }
+        let index = match self.clock {
+            CaptionClock::Global => frame.global_index,
+            CaptionClock::Scene => frame.index,
+        };
+        Ok(index as f64 / frame.fps as f64)
     }
 
     pub fn try_render<'a, 'ctx, 'media: 'a>(
@@ -676,7 +756,7 @@ impl Captions {
         frame: &mut Frame,
         ctx: &FFramesContext<'ctx, 'media>,
     ) -> Svgr<'a> {
-        report_render_result(self.try_render_at(seconds, frame, ctx))
+        self.render_at_with(seconds, frame, ctx, |_, content| content)
     }
 
     /// Customize every visible word at explicit track seconds.
@@ -690,7 +770,7 @@ impl Captions {
     where
         F: for<'frame> FnMut(&CaptionWordScope<'a, 'frame>, Svgr<'a>) -> Svgr<'a>,
     {
-        report_render_result(self.try_render_at_with(seconds, frame, ctx, render_word))
+        report_render_result(self.render_words(seconds, frame, ctx, Overflow::Report, render_word))
     }
 
     /// Customize active words at explicit track seconds. Other words keep their preset SVG.
@@ -704,7 +784,7 @@ impl Captions {
     where
         F: for<'frame> FnMut(&CaptionWordScope<'a, 'frame>, Svgr<'a>) -> Svgr<'a>,
     {
-        report_render_result(self.try_highlight_at_with(seconds, frame, ctx, highlight))
+        self.render_at_with(seconds, frame, ctx, active_only(highlight))
     }
 
     pub fn try_highlight_at_with<'a, 'ctx, 'media: 'a, F>(
@@ -712,18 +792,12 @@ impl Captions {
         seconds: f64,
         frame: &mut Frame,
         ctx: &FFramesContext<'ctx, 'media>,
-        mut highlight: F,
+        highlight: F,
     ) -> Result<Svgr<'a>, CaptionError>
     where
         F: for<'frame> FnMut(&CaptionWordScope<'a, 'frame>, Svgr<'a>) -> Svgr<'a>,
     {
-        self.try_render_at_with(seconds, frame, ctx, |scope, content| {
-            if scope.is_active() {
-                highlight(scope, content)
-            } else {
-                content
-            }
-        })
+        self.try_render_at_with(seconds, frame, ctx, active_only(highlight))
     }
 
     /// Customize every visible word. The callback returns SVG in word-local coordinates.
@@ -739,15 +813,9 @@ impl Captions {
     where
         F: for<'frame> FnMut(&CaptionWordScope<'a, 'frame>, Svgr<'a>) -> Svgr<'a>,
     {
-        match self.try_render_with(frame, ctx, render_word) {
-            Ok(svg) => svg,
-            Err(error) => {
-                diagnostics::report(diagnostics::Diagnostic::CaptionError {
-                    message: error.to_string(),
-                });
-                Svgr::empty()
-            }
-        }
+        report_render_result(self.clock_seconds(frame).and_then(|seconds| {
+            self.render_words(seconds, frame, ctx, Overflow::Report, render_word)
+        }))
     }
 
     pub fn try_render_with<'a, 'ctx, 'media: 'a, F>(
@@ -759,14 +827,7 @@ impl Captions {
     where
         F: for<'frame> FnMut(&CaptionWordScope<'a, 'frame>, Svgr<'a>) -> Svgr<'a>,
     {
-        if frame.fps == 0 {
-            return Err(CaptionError::invalid("clock.fps", "FPS must be positive"));
-        }
-        let index = match self.clock {
-            CaptionClock::Global => frame.global_index,
-            CaptionClock::Scene => frame.index,
-        };
-        self.try_render_at_with(index as f64 / frame.fps as f64, frame, ctx, render_word)
+        self.try_render_at_with(self.clock_seconds(frame)?, frame, ctx, render_word)
     }
 
     /// Customize only active timed words. Other visible words retain their preset drawing.
@@ -780,33 +841,19 @@ impl Captions {
     where
         F: for<'frame> FnMut(&CaptionWordScope<'a, 'frame>, Svgr<'a>) -> Svgr<'a>,
     {
-        match self.try_highlight_with(frame, ctx, highlight) {
-            Ok(svg) => svg,
-            Err(error) => {
-                diagnostics::report(diagnostics::Diagnostic::CaptionError {
-                    message: error.to_string(),
-                });
-                Svgr::empty()
-            }
-        }
+        self.render_with(frame, ctx, active_only(highlight))
     }
 
     pub fn try_highlight_with<'a, 'ctx, 'media: 'a, F>(
         &'a self,
         frame: &mut Frame,
         ctx: &FFramesContext<'ctx, 'media>,
-        mut highlight: F,
+        highlight: F,
     ) -> Result<Svgr<'a>, CaptionError>
     where
         F: for<'frame> FnMut(&CaptionWordScope<'a, 'frame>, Svgr<'a>) -> Svgr<'a>,
     {
-        self.try_render_with(frame, ctx, |scope, content| {
-            if scope.is_active() {
-                highlight(scope, content)
-            } else {
-                content
-            }
-        })
+        self.try_render_with(frame, ctx, active_only(highlight))
     }
 
     /// Custom drawing at explicit caption-clock seconds, for mapped source timing.
@@ -815,13 +862,24 @@ impl Captions {
         seconds: f64,
         frame: &mut Frame,
         ctx: &FFramesContext<'ctx, 'media>,
-        mut render_word: F,
+        render_word: F,
     ) -> Result<Svgr<'a>, CaptionError>
     where
         F: for<'frame> FnMut(&CaptionWordScope<'a, 'frame>, Svgr<'a>) -> Svgr<'a>,
     {
-        // words_at releases its layout lock before the callback can execute or re-enter.
-        let words = self.words_at(seconds, frame, ctx)?;
+        self.render_words(seconds, frame, ctx, Overflow::Fail, render_word)
+    }
+
+    fn render_words<'a, 'media: 'a>(
+        &'a self,
+        seconds: f64,
+        frame: &mut Frame,
+        ctx: &FFramesContext<'_, 'media>,
+        overflow: Overflow,
+        mut render_word: impl FnMut(&CaptionWordScope<'a, '_>, Svgr<'a>) -> Svgr<'a>,
+    ) -> Result<Svgr<'a>, CaptionError> {
+        // layout_words releases its layout lock before the callback can execute or re-enter.
+        let words = self.layout_words(seconds, frame, ctx, overflow)?;
         let invocation = NEXT_RENDER.fetch_add(1, Ordering::Relaxed);
         Ok(words
             .into_iter()
@@ -909,6 +967,21 @@ impl Captions {
             );
         }
         nodes.into_iter().collect()
+    }
+}
+
+fn active_only<'a, F>(
+    mut highlight: F,
+) -> impl FnMut(&CaptionWordScope<'a, '_>, Svgr<'a>) -> Svgr<'a>
+where
+    F: for<'frame> FnMut(&CaptionWordScope<'a, 'frame>, Svgr<'a>) -> Svgr<'a>,
+{
+    move |scope, content| {
+        if scope.is_active() {
+            highlight(scope, content)
+        } else {
+            content
+        }
     }
 }
 

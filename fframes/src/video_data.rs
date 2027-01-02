@@ -12,7 +12,7 @@ pub use fframes_media::{FrameConvertOptions, PlaybackSpeed, ResizeVideoFrame, Vi
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, Weak},
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -66,19 +66,23 @@ pub fn set_video_frame_resolver(resolver: VideoFrameResolver) {
     VIDEO_FRAME_RESOLVER.with(|r| r.set(Some(resolver)));
 }
 
+/// A decoded video frame at its display size. Native decoding corrects non-square
+/// pixels, then applies quarter turns and reflections from the stream's display
+/// matrix. A phone recording stored sideways is already upright. Other transforms
+/// and changes to the matrix during playback are ignored.
 pub trait FFramesSyncedVideoFrame<'media> {
     /// Converts the frame to RGBA at its display dimensions.
     /// Native renderers share the pixels between consecutive requests at the same size.
     #[allow(clippy::wrong_self_convention)]
     fn into_image(&self) -> ImageData<'media>;
-    /// Converts and scales the frame to RGBA in one pass on native backends.
+    /// Converts and scales to RGBA at the requested final width and height.
     /// Use the destination size to avoid allocating and uploading a larger image.
     /// The editor returns the original image and the SVG element controls its size.
     #[allow(clippy::wrong_self_convention)]
     fn into_resized_image(&self, options: &FrameConvertOptions) -> Option<ImageData<'media>>;
-    /// Get the height of the frame with non-square pixels stretched to square ones
+    /// The display height before any requested resize.
     fn height(&self) -> u32;
-    /// Get the width of the frame with non-square pixels stretched to square ones
+    /// The display width before any requested resize.
     fn width(&self) -> u32;
     /// Source time in seconds. The browser reports the requested position
     /// because it resolves the actual decoded picture after Rust draws the frame.
@@ -251,7 +255,9 @@ impl<'media> FFramesSyncedVideoFrame<'media> for crate::media::FFmpegFrameBuf {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-type DecoderSlot = Arc<Mutex<Option<fframes_media::FFmpegDecoder>>>;
+type DecoderCell = Mutex<Option<fframes_media::FFmpegDecoder>>;
+#[cfg(not(target_arch = "wasm32"))]
+type DecoderSlot = Arc<DecoderCell>;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
@@ -263,6 +269,13 @@ struct DecoderEntry {
     slot: DecoderSlot,
 }
 
+/// Only a reversed clip can opt into keeping decoded frames during export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SourceKey {
+    Forward(u64),
+    Reverse { key: u64, frame: usize },
+}
+
 /// What a decoder of a file is used for. Each key has its own decoder, so two uses of
 /// one file at different positions do not seek the same decoder back and forth.
 #[cfg(not(target_arch = "wasm32"))]
@@ -272,6 +285,7 @@ enum DecoderKey {
     Speed(PlaybackSpeed),
     /// `video_frame_at` with this key (one per `Clip`).
     Source(u64),
+    Reverse(u64),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -294,10 +308,50 @@ struct DecoderPool {
     sources: HashMap<PathBuf, Vec<(DecoderKey, DecoderEntry)>>,
     generation: u64,
     accesses: u64,
+    reverse_bytes: usize,
+    reverse_slots: Vec<(Weak<DecoderCell>, usize)>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl DecoderPool {
+    /// Only a few software decoders may retain preroll. `FFmpeg` keeps freed
+    /// buffers in each codec's own pool, so retire the idle decoder as well
+    /// as the frames. Leave this frame's other layers and busy slots alone.
+    fn reverse_budget(
+        &mut self,
+        slot: &DecoderSlot,
+        frame: usize,
+    ) -> (usize, Option<fframes_media::FFmpegDecoder>) {
+        const SLOT_BYTES: usize = 64 * 1024 * 1024;
+        if self.reverse_bytes == 0 {
+            return (0, None);
+        }
+        // Favor one useful window for large pictures over two that cannot
+        // each fit two frames when a render uses many decoder workers.
+        let capacity = (self.reverse_bytes / SLOT_BYTES).clamp(1, 2);
+        let slots = &mut self.reverse_slots;
+        let current = Arc::downgrade(slot);
+        slots.retain(|(s, _)| s.strong_count() != 0 && !s.ptr_eq(&current));
+        let mut retired = None;
+        if slots.len() == capacity {
+            let Some(idle) = slots
+                .iter()
+                .position(|(s, last)| last.abs_diff(frame) > 1 && s.strong_count() == 1)
+            else {
+                return (0, None);
+            };
+            if let Some(old) = slots[idle].0.upgrade() {
+                let Ok(mut guard) = old.try_lock() else {
+                    return (0, None);
+                };
+                retired = guard.take();
+            }
+            slots.remove(idle);
+        }
+        slots.push((current, frame));
+        (self.reverse_bytes.min(SLOT_BYTES), retired)
+    }
+
     fn slot(&mut self, path: &Path, key: impl Into<DecoderKey>) -> DecoderSlot {
         let key = key.into();
         self.accesses += 1;
@@ -401,6 +455,16 @@ impl VideoDecodersWorker {
         }
     }
 
+    /// Share at most 512 MiB of reverse history between the export's decoder
+    /// workers, with at most 64 MiB of decoded planes per active reverse slot.
+    #[doc(hidden)]
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn for_export(workers: usize) -> Self {
+        let worker = Self::default();
+        worker.pool.lock().unwrap().reverse_bytes = 512 * 1024 * 1024 / workers.max(1);
+        worker
+    }
+
     /// Decoders of a render that draws on the GPU of the Vulkan device shared with them
     /// (`shared_vulkan_device`). Only the Skia backend with the
     /// `vulkan-video` feature turns this on, for the frames it can draw from the GPU.
@@ -463,7 +527,7 @@ impl VideoDecodersWorker {
         media_ref: &VideoMedia,
         seconds: f64,
         loop_start: Option<f64>,
-        _key: u64,
+        _key: SourceKey,
         ctx: &FFramesContext<'_, '_>,
         editor_fallback_image: Option<&'f ImageData<'f>>,
     ) -> crate::error::Result<Option<SourceFrame<'f>>> {
@@ -582,11 +646,15 @@ impl VideoDecodersWorker {
         VideoMedia { path, .. }: &VideoMedia,
         seconds: f64,
         loop_start: Option<f64>,
-        key: u64,
+        key: SourceKey,
         ctx: &FFramesContext<'_, '_>,
         _editor_fallback_image: Option<&'f ImageData<'f>>,
     ) -> Result<Option<SourceFrame<'f>>> {
-        let slot = self.pool.lock()?.slot(path, DecoderKey::Source(key));
+        let decoder_key = match key {
+            SourceKey::Forward(id) => DecoderKey::Source(id),
+            SourceKey::Reverse { key, .. } => DecoderKey::Reverse(key),
+        };
+        let slot = self.pool.lock()?.slot(path, decoder_key);
         let mut guard = slot.lock()?;
         unsafe {
             let decoder = match guard.as_mut() {
@@ -598,6 +666,14 @@ impl VideoDecodersWorker {
                     self.mode,
                 )?),
             };
+            if let SourceKey::Reverse { frame, .. } = key
+                && self.mode == fframes_media::DecodeMode::Configured
+                && decoder.supports_reverse_history()
+            {
+                let (bytes, retired) = self.pool.lock()?.reverse_budget(&slot, frame);
+                drop(retired);
+                decoder.enable_reverse_history(bytes);
+            }
             let has_frame = match loop_start {
                 Some(loop_start) => decoder.decode_at_seconds_looping(seconds, loop_start)?,
                 None => decoder.decode_at_seconds(seconds)?,

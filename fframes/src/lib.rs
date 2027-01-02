@@ -84,7 +84,7 @@
 //! - `captions`: [`captions`], per-word SVG rendering over the media subtitles API.
 //! - `compile-time-svgtree`: [`svgr!`] builds the SVG tree at compile time and hashes static
 //!   subtrees. Required by the Skia backend and by [`Shader`].
-//! - `exif`: EXIF orientation of loaded images.
+//! - `exif`: EXIF fields of loaded images, see `ImageData::get_exif_data`.
 //! - `3d`: [`three_d`], 3D scenes with the building blocks of three.js, rendered into an
 //!   `<image>` of the frame. Runs on the CPU, also in the editor.
 //! - `wgpu`: `wgpu_layer` puts textures rendered with wgpu into frames, and the Skia
@@ -117,12 +117,14 @@ mod audio_effects;
 mod audio_map;
 mod audio_mix;
 mod audio_window_functions;
+mod camera_2d;
 mod clip;
 mod color;
 mod duration;
 mod fframes_context;
 mod font_data;
 mod frame;
+mod frame_sequence;
 mod line_break;
 #[cfg(feature = "lottie")]
 mod lottie;
@@ -132,10 +134,13 @@ mod named_range;
 pub mod params;
 mod scenes;
 mod shader;
+mod stagger;
 mod svgr;
 #[cfg(not(target_arch = "wasm32"))]
 mod svgr_image;
+mod svgr_motion_blur;
 mod text;
+mod text_motion;
 mod time_base;
 mod time_spec;
 mod video;
@@ -164,12 +169,14 @@ pub use audio_effects::*;
 pub use audio_map::*;
 pub use audio_mix::*;
 pub use audio_window_functions::*;
+pub use camera_2d::*;
 pub use clip::*;
 pub use color::*;
 pub use duration::*;
 pub use fframes_context::*;
 pub use font_data::*;
 pub use frame::*;
+pub use frame_sequence::*;
 #[cfg(feature = "lottie")]
 pub use lottie::*;
 #[cfg(all(feature = "wgpu", not(target_arch = "wasm32")))]
@@ -180,11 +187,13 @@ pub use media_provider::*;
 pub use named_range::*;
 pub use scenes::*;
 pub use shader::*;
+pub use stagger::*;
 pub use svgr::*;
 #[cfg(not(target_arch = "wasm32"))]
 pub use svgr_image::*;
 pub use svgr_macro::*;
 pub use text::*;
+pub use text_motion::*;
 pub use time_base::{FrameRate, TimeBase};
 pub use time_spec::*;
 pub use transform::*;

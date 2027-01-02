@@ -1,18 +1,20 @@
-use std::{ops::Range, sync::Arc};
-
-use super::{Encoder, Stream};
-use crate::ffmpeg_sys_fframes::*;
-use crate::renderer::{EncoderFrame, FFramesLogger, RenderEncodingResult};
-use crate::{
-    AudioMixOptions, AudioMixer, AudioTimelineSamples, AudioTimelineUnit, FFramesContext,
-    ResolvedAudioMap,
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::{Arc, atomic::AtomicBool},
 };
 
-#[cfg(feature = "cpu_renderer")]
-use {
-    super::{AvPacketAutoFree, RenderEncodingError, allocate_output, copy_segments},
-    crate::{AbortSignal, RenderOptions},
-    std::path::{Path, PathBuf},
+use super::{
+    AvPacketAutoFree, Encoder, RenderEncodingError, Stream, allocate_output,
+    concat_rendered_segments, copy_segments,
+};
+use crate::ffmpeg_sys_fframes::*;
+use crate::renderer::{
+    EncoderFrame, FFramesLogger, FFramesRendererError, FFramesRendererResult, RenderEncodingResult,
+};
+use crate::{
+    AbortSignal, AudioMixOptions, AudioMixer, AudioTimelineSamples, AudioTimelineUnit,
+    FFramesContext, RenderOptions, ResolvedAudioMap,
 };
 
 /// A sequential mix, in the actual encoder's sample rate. It can pause between
@@ -159,29 +161,66 @@ impl Encoder {
     }
 }
 
-/// Encodes audio on the calling thread while the CPU workers render video.
-/// No codec or muxer is shared between threads. Open the output only after
-/// all segments succeed and keep the original video-then-audio packet order.
-#[cfg(feature = "cpu_renderer")]
-pub(in crate::renderer) struct PreparedAudio<'m> {
+/// Mix on the caller while the video workers run. The returned function
+/// opens the destination and muxes the completed segments on that same thread.
+/// Call it only after every worker and any segment retries have succeeded.
+pub fn prepare_render_audio(
+    output: &Path,
+    map: Option<&ResolvedAudioMap<AudioTimelineSamples>>,
+    options: &RenderOptions,
+    ctx: &FFramesContext,
+    logger: &Arc<dyn FFramesLogger>,
+    failed: &AtomicBool,
+    workers: usize,
+) -> FFramesRendererResult<impl FnOnce(&[PathBuf]) -> FFramesRendererResult<()>> {
+    let prepared = map
+        .filter(|_| workers > 1)
+        .map(|map| {
+            PreparedAudio::prepare(
+                output,
+                map,
+                options,
+                ctx,
+                logger.as_ref(),
+                failed,
+                PreparedAudio::PACKET_BUDGET,
+            )
+        })
+        .transpose()
+        .map_err(|err| match err {
+            RenderEncodingError::Aborted => FFramesRendererError::Aborted,
+            err => FFramesRendererError::ConcatChunkError(err),
+        })?;
+
+    Ok(move |files: &[PathBuf]| {
+        if let Some(audio) = prepared {
+            audio.finish(files, output, ctx.time_base.fps as i32, logger.as_ref())
+        } else {
+            // Single-worker renders mix here. Without a map the output is video-only.
+            unsafe { concat_rendered_segments(files, output, map, options, ctx, logger) }
+        }
+        .map_err(FFramesRendererError::ConcatChunkError)
+    })
+}
+
+struct PreparedAudio<'m> {
     encoder: Encoder,
     frames: Option<AudioFrames<'m>>,
     packets: Vec<AvPacketAutoFree>,
 }
 
-#[cfg(feature = "cpu_renderer")]
 impl<'m> PreparedAudio<'m> {
     // Stop between audio frames. The final frame can emit several packets.
     // Count packet headers as well so runs of very small packets stay bounded.
-    pub(in crate::renderer) const PACKET_BUDGET: usize = 16 * 1024 * 1024;
+    const PACKET_BUDGET: usize = 16 * 1024 * 1024;
 
-    pub(in crate::renderer) fn prepare(
+    fn prepare(
         output: &Path,
         audio_map: &ResolvedAudioMap<AudioTimelineSamples>,
         options: &RenderOptions,
         ctx: &FFramesContext<'_, 'm>,
         logger: &dyn FFramesLogger,
-        failed: &std::sync::atomic::AtomicBool,
+        failed: &AtomicBool,
         mut budget: usize,
     ) -> RenderEncodingResult<Self> {
         unsafe {
@@ -234,7 +273,7 @@ impl<'m> PreparedAudio<'m> {
         }
     }
 
-    pub(in crate::renderer) fn finish(
+    fn finish(
         mut self,
         files: &[PathBuf],
         output: &Path,
@@ -242,7 +281,13 @@ impl<'m> PreparedAudio<'m> {
         logger: &dyn FFramesLogger,
     ) -> RenderEncodingResult<()> {
         unsafe {
-            copy_segments(&mut self.encoder, files, output, fps)?;
+            copy_segments(
+                &mut self.encoder,
+                files,
+                output,
+                fps,
+                super::SegmentTiming::Rendered,
+            )?;
             let stream = self
                 .encoder
                 .audio_stream

@@ -645,6 +645,11 @@ impl SkiaBackend for SkiaVulkanCtx {
         width: i32,
         height: i32,
     ) -> FFramesRendererResult<(DirectContext, Box<dyn crate::HardwareFrameTarget>)> {
+        // `input` was negotiated on the device of the encoder, see `backend_for_encoder`.
+        if let Some(Some(backend)) = self.encoder_backend.get() {
+            return backend.hardware_frame_target(input, width, height);
+        }
+
         let (gpu, target) =
             crate::frame_export::vulkan_frames::VulkanFrameTarget::new(self, input, width, height)?;
         Ok((gpu, Box::new(target)))

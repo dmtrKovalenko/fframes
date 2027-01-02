@@ -57,7 +57,7 @@ enum SegmentOutput {
     Incomplete { end: usize, packets: i64 },
 }
 
-/// The hardware encoders of a render that are open at once.
+/// Encoder slots held by segments. Software encoders can have a fixed limit.
 ///
 /// A hardware encoder is a session on a device the whole system shares, and the device
 /// refuses a session above its limit: `VideoToolbox` on Apple silicon has 32 for all
@@ -69,18 +69,18 @@ enum SegmentOutput {
 /// are opened at once than were open at that moment. The limit goes up by one again after
 /// as many segments finished as it allows at once, because other programs release their
 /// sessions too.
-/// What a segment does with its session of the device.
+/// Whether an admitted segment can start producing frames.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Session {
     /// A thread opens the encoder of the segment.
     Opening,
-    /// The segment has its encoder.
+    /// The segment can produce frames. Software encoders open on first submission.
     Open,
 }
 
 #[derive(Default)]
 struct Encoders {
-    /// The segments that take a session of the device, by their first frame.
+    /// The segments holding an encoder slot, by their first frame.
     sessions: HashMap<usize, Session>,
     /// An encoder of this render opened, so its options are valid.
     opened_once: bool,
@@ -91,8 +91,10 @@ struct Encoders {
 }
 
 impl Encoders {
-    fn has_room(&self) -> bool {
-        self.limit.is_none_or(|limit| self.sessions.len() < limit)
+    fn has_room(&self, software_limit: Option<usize>) -> bool {
+        self.limit
+            .or(software_limit)
+            .is_none_or(|limit| self.sessions.len() < limit)
     }
 
     /// The device refused an encoder while `others` were open or opening.
@@ -138,6 +140,7 @@ pub struct SegmentWriter<'a, 'o, 'm> {
     tile_columns: usize,
     /// Segments that encode at once and all segments, see [`Self::with_scheduler`].
     segments: Option<(usize, usize)>,
+    software_limit: Option<usize>,
     open: Mutex<HashMap<usize, SegmentSlot>>,
     finished: Mutex<BTreeMap<usize, SegmentOutput>>,
     encoders: Mutex<Encoders>,
@@ -165,6 +168,7 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
             is_hardware_encoder: false,
             tile_columns: 1,
             segments: None,
+            software_limit: None,
             open: Mutex::new(HashMap::new()),
             finished: Mutex::default(),
             encoders: Mutex::new(Encoders::default()),
@@ -183,6 +187,10 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
     #[must_use]
     pub fn with_scheduler(mut self, scheduler: &FrameScheduler) -> Self {
         self.segments = Some((scheduler.initial_runs(), scheduler.segments()));
+        // Skip the per-frame lock when every segment fits simultaneously.
+        self.software_limit = self
+            .software_limit
+            .filter(|&limit| limit < scheduler.segments());
         self
     }
 
@@ -195,6 +203,18 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
         };
         let left = total.saturating_sub(self.finished.lock().unwrap().len());
         segment_threads(get_thread_count(), at_once.min(left), self.tile_columns)
+    }
+
+    /// Reserve one slot per software segment before generating its frames. All
+    /// generators must call [`Self::ensure_encoder`] before each frame and their
+    /// count must not exceed `limit`, so at least one admitted segment can drain.
+    /// Hardware encoders use their own session limit.
+    #[must_use]
+    pub fn with_software_encoder_limit(mut self, limit: usize) -> Self {
+        if !self.is_hardware_encoder {
+            self.software_limit = Some(limit.max(1));
+        }
+        self
     }
 
     /// Opens the encoders for the frames a backend negotiated, see [`Self::encoder_info`].
@@ -226,6 +246,25 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
     fn segment_path(&self, segment: usize) -> PathBuf {
         self.directory
             .join(format!("{segment:010}.{}", self.extension))
+    }
+
+    /// Check all scheduled paths before any worker can replace a source in
+    /// a reused segment directory. A private temporary directory starts empty.
+    pub fn check_video_sources(
+        &self,
+        scheduler: &FrameScheduler,
+        output: &Path,
+    ) -> super::FFramesRendererResult<()> {
+        if self.render_options.tmp_files_directory.is_some()
+            && let Some(media) = self.render_options.media
+        {
+            let segments = scheduler.segment_starts().map(|id| self.segment_path(id));
+            // Creating the directory can also make a previously dangling
+            // path like `chunks/../source.mov` resolve to the final output.
+            let paths = std::iter::once(output.to_owned()).chain(segments);
+            super::renderer::check_video_sources(paths, media)?;
+        }
+        Ok(())
     }
 
     /// Encodes a claimed frame.
@@ -265,9 +304,9 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
             .convert(rgba)
     }
 
-    /// Opens the hardware encoder of the segment of `claim` before its first frame is
-    /// produced. The threads that produce frames call it for every claim, before they
-    /// render the frame.
+    /// Admit this segment before generating a frame. Hardware encoders open here.
+    /// For software encoding a reservation covers queued frames through the end
+    /// of the segment's flush, even if its generator starts another segment.
     ///
     /// While the device has no session left (see [`Encoders`]) it blocks until another
     /// segment finished or `stopped` is set, so a segment without an encoder has no frames
@@ -279,7 +318,7 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
         claim: FrameClaim,
         stopped: &AtomicBool,
     ) -> RenderEncodingResult<()> {
-        if !self.is_hardware_encoder {
+        if !self.is_hardware_encoder && self.software_limit.is_none() {
             return Ok(());
         }
 
@@ -292,7 +331,7 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
                 }
                 match encoders.sessions.get(&id) {
                     Some(Session::Open) => return Ok(()),
-                    None if encoders.has_room() => break,
+                    None if encoders.has_room(self.software_limit) => break,
                     // no room, or another thread opens the encoder of this segment
                     _ => {}
                 }
@@ -302,6 +341,10 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
                     .wait_timeout(encoders, Duration::from_millis(20))
                     .unwrap()
                     .0;
+            }
+            if !self.is_hardware_encoder {
+                encoders.sessions.insert(id, Session::Open);
+                return Ok(());
             }
             encoders.sessions.insert(id, Session::Opening);
 
@@ -482,7 +525,10 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
 
     /// The finished segment files in timeline order.
     pub fn finish(self) -> RenderEncodingResult<Vec<PathBuf>> {
-        if !self.open.lock().unwrap().is_empty() {
+        // A software segment can hold a reservation before its first frame arrives.
+        if !self.open.into_inner().unwrap().is_empty()
+            || !self.encoders.into_inner().unwrap().sessions.is_empty()
+        {
             return Err(RenderEncodingError::Internal(
                 "some video segments did not receive all of their frames".to_owned(),
             ));

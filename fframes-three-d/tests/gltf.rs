@@ -93,6 +93,8 @@ fn loads_gltf_like_three_js() {
     assert_eq!(scene[double].children().len(), 2);
 
     instance.play(&mut scene, model.animation("Go").unwrap(), 0.5);
+    // The translation moves one triangle along X and the morph moves the other along Z.
+    assert_eq!(scene.posed_bounds(instance.root).max, vec3(2.0, 1.0, 0.5));
     assert!((scene[single].position - vec3(1.0, 0.0, 0.0)).length() < 1e-6);
     for &child in scene[double].children() {
         let weights = &scene[child].as_mesh().unwrap().morph_weights;

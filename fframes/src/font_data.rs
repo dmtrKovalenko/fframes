@@ -134,6 +134,12 @@ pub fn query_font(
 }
 
 pub trait FontSource<'a>: Sync + Send + std::fmt::Debug {
+    /// The font database and per-source outline cache for SVG text animation.
+    /// Sources without a database leave the original text unchanged.
+    fn text_layouts(&self) -> Option<(&usvgr::fontdb::Database, &crate::TextLayouts)> {
+        None
+    }
+
     /// The editor's registered faces for nested SVG rendering.
     #[cfg(target_arch = "wasm32")]
     fn font_db(&self) -> Option<&usvgr::fontdb::Database> {

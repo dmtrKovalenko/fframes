@@ -180,6 +180,14 @@ impl Review {
             || font.measure_str(&note.text, None).0 > width - if editing { 65. } else { 30. };
         let tip = match self.feedback {
             Some((Feedback::Input(message), _)) => Some(message),
+            _ if editing
+                && self
+                    .archive
+                    .as_ref()
+                    .is_some_and(|archive| archive.incomplete) =>
+            {
+                Some(super::archive::STOPPED)
+            }
             _ if editing && note.annotations.is_empty() && !multiline => {
                 Some("Feel free to draw something for a model")
             }

@@ -11,8 +11,8 @@ use usvgr::fontdb;
 use uuid::Uuid;
 
 use super::{
-    EncoderFrameRenderer, EncoderInput, FrameRenderer, FrameScheduler, RgbaFrameConverter,
-    SegmentWriter, VideoEncoderInfo, VideoFrame, concatenator,
+    EncoderFrameRenderer, EncoderInput, EncoderOptions, FrameRenderer, FrameScheduler,
+    RgbaFrameConverter, SegmentWriter, VideoEncoderInfo, VideoFrame, concatenator,
     fframes_logger::FFramesLogger,
     get_thread_count,
     render_backend::FFramesRenderBackend,
@@ -58,12 +58,12 @@ impl Default for CpuRenderingBackend {
 fn parallel_x265<'a>(
     codec: &str,
     segments: usize,
-    params: Option<&[(&'a str, &'a str)]>,
+    options: &EncoderOptions<'a>,
 ) -> Option<Vec<(&'a str, &'a str)>> {
     if segments < 8 || codec != "libx265" {
         return None;
     }
-    let params = params.or_else(|| super::stream::default_codec_options(codec))?;
+    let params = super::stream::video_codec_options(codec, options)?;
     if params.iter().any(|(key, _)| *key == "threads") {
         return None;
     }
@@ -163,14 +163,14 @@ impl<'a> PictureCache<'a> {
 /// that is converted into the encoder's pixel format with [`RgbaFrameConverter`].
 pub struct CpuEncoderFrameRenderer {
     pixmap: svgr::tiny_skia::Pixmap,
-    cache: SvgrCache,
-    pixmap_pool: PixmapPool,
+    renderer: super::CpuFrameRenderer,
     context: svgr::Context,
     converter: RgbaFrameConverter,
 }
 
 impl CpuEncoderFrameRenderer {
-    /// `cache_capacity` is the number of static subtrees kept rasterized between frames.
+    /// `cache_capacity` sets the LRU capacity for dynamic layers. Static groups
+    /// have a separate cache, even at zero.
     pub fn new(
         cache_capacity: usize,
         input: &EncoderInput,
@@ -183,8 +183,7 @@ impl CpuEncoderFrameRenderer {
         Ok(Self {
             context: svgr::Context::new_from_pixmap_unsafe(&pixmap),
             pixmap,
-            cache: SvgrCache::new(cache_capacity),
-            pixmap_pool: PixmapPool::new(),
+            renderer: super::CpuFrameRenderer::new(cache_capacity),
             converter: RgbaFrameConverter::for_input(input, width as i32, height as i32)?,
         })
     }
@@ -203,14 +202,8 @@ impl EncoderFrameRenderer for CpuEncoderFrameRenderer {
             background.a,
         ));
 
-        svgr::render(
-            tree,
-            super::fit_transform(tree, self.pixmap.width(), self.pixmap.height()),
-            &mut self.pixmap.as_mut(),
-            &mut self.cache,
-            &self.pixmap_pool,
-            &self.context,
-        );
+        self.renderer
+            .render_into(tree, &mut self.pixmap, &self.context);
 
         self.converter
             .convert(self.pixmap.data())
@@ -252,6 +245,16 @@ impl FFramesRenderBackend for CpuRenderingBackend {
 
     fn frame_renderer(&self) -> Option<impl FrameRenderer + '_> {
         Some(super::CpuFrameRenderer::new(self.cache_capacity))
+    }
+
+    fn encoder_frame_renderer(
+        &self,
+        input: &EncoderInput,
+        width: u32,
+        height: u32,
+    ) -> FFramesRendererResult<impl EncoderFrameRenderer + '_> {
+        CpuEncoderFrameRenderer::new(self.cache_capacity, input, width, height)
+            .map_err(|err| FFramesRendererError::from_chunk(0, err))
     }
 
     fn render<'a, 'media: 'a, TVideo: Video + Sync + Sized>(
@@ -310,11 +313,7 @@ impl FFramesRenderBackend for CpuRenderingBackend {
                 .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
         let encoder_input = EncoderInput::requested(&encoder)
             .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
-        let params = parallel_x265(
-            encoder.name(),
-            scheduler.initial_runs(),
-            encoder.options.codec_params,
-        );
+        let params = parallel_x265(encoder.name(), scheduler.initial_runs(), encoder.options);
         let mut segment_options = render_options.clone();
         if let Some(params) = &params {
             segment_options.video_encoder_options.codec_params = Some(params);
@@ -328,6 +327,7 @@ impl FFramesRenderBackend for CpuRenderingBackend {
         )
         .with_encoder_input(encoder_input)
         .with_scheduler(&scheduler);
+        writer.check_video_sources(&scheduler, output)?;
         let failed = AtomicBool::new(false);
         let svgr_images = SvgrImages::new(self.svgr_rasterizer());
         // When there are more workers than segments, let helpers share a segment's
@@ -338,7 +338,7 @@ impl FFramesRenderBackend for CpuRenderingBackend {
                 .is_some_and(crate::MediaProvider::has_video_sources)
         {
             (0..scheduler.initial_runs())
-                .map(|_| Mutex::new(VideoDecodersWorker::default()))
+                .map(|_| Mutex::new(VideoDecodersWorker::for_export(scheduler.initial_runs())))
                 .collect::<Vec<_>>()
         } else {
             Vec::new()
@@ -350,16 +350,14 @@ impl FFramesRenderBackend for CpuRenderingBackend {
             } else {
                 worker % shared_decoders.len()
             };
-            let worker_local_decoders = VideoDecodersWorker::default();
+            let worker_local_decoders = VideoDecodersWorker::for_export(scheduler.workers());
             let break_lines_cache = TextCache::new(self.text_cache_capacity);
             let mut converter_cache = usvgr::Cache::new_with_text_cache(self.text_cache_capacity);
-            let mut renderer = CpuEncoderFrameRenderer::new(
-                self.cache_capacity,
+            let mut renderer = self.encoder_frame_renderer(
                 writer.encoder_input(),
                 video_size.width as u32,
                 video_size.height as u32,
-            )
-            .map_err(|err| FFramesRendererError::from_chunk(worker, err))?;
+            )?;
 
             let mut pictures = PictureCache::default();
             let mut rendered_frames = 0;
@@ -419,7 +417,7 @@ impl FFramesRenderBackend for CpuRenderingBackend {
             Ok(())
         };
 
-        let audio = std::thread::scope(|scope| {
+        let finish = std::thread::scope(|scope| {
             let workers: Vec<_> = (0..scheduler.workers())
                 .map(|worker| {
                     let (render_worker, failed) = (&render_worker, &failed);
@@ -433,55 +431,30 @@ impl FFramesRenderBackend for CpuRenderingBackend {
                 })
                 .collect();
 
-            // Use the calling thread while it would otherwise wait for the
-            // drawing workers. Respect single-worker renders and keep the
-            // video error if an audio prefetch was interrupted by one.
-            let audio = timeline
-                .audio_map
-                .as_ref()
-                .filter(|_| scheduler.workers() > 1)
-                .map(|map| {
-                    concatenator::PreparedAudio::prepare(
-                        output,
-                        map,
-                        render_options,
-                        ctx,
-                        logger.as_ref(),
-                        &failed,
-                        concatenator::PreparedAudio::PACKET_BUDGET,
-                    )
-                })
-                .transpose();
+            // Join the workers before propagating an interrupted audio mix,
+            // so the original video error wins.
+            let finish = concatenator::prepare_render_audio(
+                output,
+                timeline.audio_map.as_ref(),
+                render_options,
+                ctx,
+                &logger,
+                &failed,
+                scheduler.workers(),
+            );
             for worker in workers {
                 worker.join().map_err(|_| {
                     FFramesRendererError::Internal("Rendering thread panicked".to_owned())
                 })??;
             }
-            audio.map_err(|err| match err {
-                RenderEncodingError::Aborted => FFramesRendererError::Aborted,
-                err => FFramesRendererError::ConcatChunkError(err),
-            })
+            finish
         })?;
 
         let files = writer
             .finish()
             .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
 
-        if let Some(audio) = audio {
-            audio.finish(&files, output, ctx.time_base.fps as i32, logger.as_ref())
-        } else {
-            unsafe {
-                concatenator::concat_rendered_segments(
-                    &files,
-                    output,
-                    timeline.audio_map.as_ref(),
-                    render_options,
-                    ctx,
-                    &logger,
-                )
-            }
-        }
-        .map_err(FFramesRendererError::ConcatChunkError)?;
+        finish(&files)?;
 
         let mut retained = render_options.tmp_files_directory;
         if retained.is_none()
@@ -534,17 +507,21 @@ mod tests {
 
     #[test]
     fn parallel_x265_respects_the_preset_and_explicit_thread_settings() {
-        assert!(parallel_x265("libx264", 8, None).is_none());
-        assert!(parallel_x265("libx265", 7, None).is_none());
-        let defaults = parallel_x265("libx265", 8, None).unwrap();
+        let mut options = EncoderOptions::default();
+        assert!(parallel_x265("libx264", 8, &options).is_none());
+        assert!(parallel_x265("libx265", 7, &options).is_none());
+        let defaults = parallel_x265("libx265", 8, &options).unwrap();
         assert!(defaults.contains(&("x265-params", "log-level=none:pools=4")));
         assert!(defaults.contains(&("crf", "23")));
+
+        options.codec_params = Some(&[("preset", "slow")]);
         assert_eq!(
-            parallel_x265("libx265", 8, Some(&[("preset", "slow")])).unwrap(),
+            parallel_x265("libx265", 8, &options).unwrap(),
             [("preset", "slow"), ("x265-params", "pools=4")]
         );
-        for explicit in [("x265-params", "pools=none"), ("threads", "0")] {
-            assert!(parallel_x265("libx265", 8, Some(&[explicit])).is_none());
+        for explicit in [&[("x265-params", "pools=none")], &[("threads", "0")]] {
+            options.codec_params = Some(explicit);
+            assert!(parallel_x265("libx265", 8, &options).is_none());
         }
     }
 

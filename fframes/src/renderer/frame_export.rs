@@ -837,9 +837,28 @@ impl Drop for FramePool {
     }
 }
 
-/// Converts premultiplied RGBA8 pixels into frames of a software pixel format on the CPU:
-/// the built-in SIMD converter for yuv420p, swscale for every other format. Alpha formats
-/// receive straight colors; formats without alpha keep the colors composited over black.
+// Error diffusion makes a static background shimmer when another part of the
+// picture changes. Even swscale's Bayer mode falls back to it at odd widths.
+// Use a 4×4 Bayer threshold anchored to the pixel, independent of other pixels.
+fn rgb8_index([r, g, b, a]: [u8; 4], x: usize, y: usize, premultiplied: bool) -> u8 {
+    const BAYER: [[u16; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+    let threshold = 2 * BAYER[y % 4][x % 4] + 1;
+    let level = |c: u8, step: u8| {
+        let c = if premultiplied {
+            c
+        } else {
+            ((u16::from(c) * u16::from(a) + 127) / 255) as u8
+        };
+        let offset = (threshold * u16::from(step) / 32) as u8;
+        c.saturating_add(offset) / step
+    };
+    // FFmpeg's fixed 3:3:2 palette has levels 0..252 for red and green, 0..255 for blue.
+    (level(r, 36) << 5) | (level(g, 36) << 2) | level(b, 85)
+}
+
+/// Converts premultiplied RGBA8 pixels into software frames on the CPU. Uses the built-in
+/// SIMD converter for YUV420P, ordered dithering for RGB8 and swscale for other formats.
+/// Alpha formats receive straight colors. Other formats composite over black.
 pub struct RgbaFrameConverter {
     pool: FramePool,
     sws: *mut SwsContext,
@@ -869,7 +888,10 @@ impl RgbaFrameConverter {
         }
 
         let pool = FramePool::new(format, width, height)?;
-        let sws = if format == AVPixelFormat::AV_PIX_FMT_YUV420P {
+        let sws = if matches!(
+            format,
+            AVPixelFormat::AV_PIX_FMT_YUV420P | AVPixelFormat::AV_PIX_FMT_RGB8
+        ) {
             std::ptr::null_mut()
         } else {
             let sws = unsafe {
@@ -923,7 +945,9 @@ impl RgbaFrameConverter {
         premultiplied: bool,
     ) -> RenderEncodingResult<VideoFrame> {
         let (width, height) = (self.pool.width, self.pool.height);
-        let byte_len = width as usize * height as usize * 4;
+        let byte_len = (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(4);
         if rgba.len() < byte_len {
             return Err(RenderEncodingError::Internal(format!(
                 "{} bytes of RGBA do not make a {width}x{height} frame",
@@ -942,7 +966,17 @@ impl RgbaFrameConverter {
         let frame = self.pool.get()?;
         unsafe {
             let raw = &*frame.as_ptr();
-            if self.sws.is_null() {
+            if self.pool.format == AVPixelFormat::AV_PIX_FMT_RGB8 {
+                let (pixels, _) = rgba[..byte_len].as_chunks::<4>();
+                for (y, row) in pixels.chunks_exact(width as usize).enumerate() {
+                    // The pool validates the stride and owns this writable plane.
+                    // RGB8 stores one byte per pixel, followed by any row padding.
+                    let dst = raw.data[0].add(y * raw.linesize[0] as usize);
+                    for (x, &pixel) in row.iter().enumerate() {
+                        dst.add(x).write(rgb8_index(pixel, x, y, premultiplied));
+                    }
+                }
+            } else if self.sws.is_null() {
                 super::pix_fmt::fill_yuv420_from_rgba_pixmap_accelerated(
                     self.matrix,
                     width,

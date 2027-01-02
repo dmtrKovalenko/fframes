@@ -15,6 +15,9 @@
 //! }
 //! ```
 //!
+//! With the comment panel closed, press `?` or `F1` to see common shortcuts.
+//! Press `Tab` to switch pages and `Esc` to close the sheet.
+//!
 //! Controls (vim keys or arrows):
 //! - `Space` (or click the video): play/pause
 //! - `h`/`l` or `←`/`→`: seek one second back/forward
@@ -27,6 +30,9 @@
 //! - drag the top edge of the bottom timeline to resize it, double-click to restore automatic sizing
 //! - the buttons beside play step by one frame in wide windows. The curved arrows seek one second
 //! - `[` / `]`: previous/next scene start, `t`: restore the timeline
+//! - With the comment panel closed, `C` pauses and opens a comment at the picture center.
+//!   `Shift+C` opens the latest sent comment. Use the left and right arrows to browse
+//!   comments in submission order and the up and down arrows to scroll within a comment.
 //! - Right-click to comment or right-drag to draw. Shift-drag selects a rectangle.
 //!   Left-drag to draw. Cmd/Ctrl+Z undoes text and marks, Cmd/Ctrl+Shift+Z redoes them.
 //!   Click away to discard a blank draft. Option+Delete and Ctrl+W delete a word.
@@ -35,7 +41,10 @@
 //!   flushes one `fframes.review` JSON line per submission. Copy all above the
 //!   timeline or Cmd/Ctrl+Shift+C copies every sent JSON line in submission order.
 //!   Drawings and selections include an `image_path` to the annotated PNG in the
-//!   temporary review directory. Comments and marks fade within five seconds of their
+//!   temporary review directory by default. Set `FFRAMES_REVIEW_DIR` to a new folder
+//!   to keep submitted notes in `review.jsonl` with relative links to the PNGs beside it.
+//!   Stdout and Copy all always use absolute paths.
+//!   Comments and marks fade within five seconds of their
 //!   frame, limited to the scene. Click a card or timeline marker to read the full
 //!   comment and seek to its frame. Space resumes playback from a sent comment.
 //! - scroll the audio lanes to browse overlapping clips

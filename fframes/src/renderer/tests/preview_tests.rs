@@ -109,6 +109,42 @@ fn frame_command_keeps_outputs_for_colliding_time_specs() {
     std::fs::remove_dir_all(output).unwrap();
 }
 
+#[cfg(feature = "cli")]
+#[test]
+fn waveform_labels_use_the_project_font_when_the_default_name_contains_quotes() {
+    use crate::cli::{self, Cli, NoArgs};
+    use clap::Parser;
+
+    let media = crate::DynamicMediaProvider::default().with_font(crate::RawFontData {
+        file_name: "DMSans-Medium.ttf".into(),
+        data: std::sync::Arc::new(include_bytes!(
+            "../../../../cargo-fframes/templates/DMSans-Medium.ttf"
+        )),
+    });
+    let options = RenderOptions {
+        media: Some(&media),
+        default_font: "D'Nealian & \"Quoted\"",
+        ..Default::default()
+    };
+    let path = std::env::temp_dir().join(format!("waveform-{}.png", uuid::Uuid::new_v4()));
+    let args = Cli::<NoArgs>::try_parse_from([
+        "video",
+        "audio",
+        "analyze",
+        "--waveform",
+        path.to_str().unwrap(),
+    ])
+    .unwrap();
+    let status = cli::new(&TwoScenes, options).args(args).run();
+    assert_eq!(status, std::process::ExitCode::SUCCESS);
+    let image = image::open(&path).unwrap().into_rgb8();
+    std::fs::remove_file(path).unwrap();
+
+    // Only scene names are drawn above the waveform.
+    let background = image.get_pixel(0, 0);
+    assert!(image.rows().take(28).flatten().any(|p| p != background));
+}
+
 #[test]
 fn previews_paint_the_background_and_fit_the_output_size() {
     let video = TwoScenes;
@@ -195,6 +231,41 @@ impl Video for Labelled {
                 <rect x="0" y="0" width="5" height="5" fill="#000000" />
             </svg>
         )
+    }
+}
+
+#[cfg(all(feature = "cpu_renderer", any(feature = "h264", feature = "h265")))]
+#[test]
+fn lower_bitrate_produces_a_smaller_export() {
+    for encoder in [
+        #[cfg(feature = "h264")]
+        "libx264",
+        #[cfg(feature = "h265")]
+        "libx265",
+    ] {
+        let path = std::env::temp_dir().join(format!("fframes-rate-{}.mp4", uuid::Uuid::new_v4()));
+        let size = |bitrate| {
+            crate::render(
+                &path,
+                &Labelled,
+                crate::cpu::CpuRenderingBackend::default(),
+                &RenderOptions {
+                    video_encoder_options: crate::EncoderOptions {
+                        preferred_encoder: Some(encoder),
+                        bitrate: Some(bitrate),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            std::fs::metadata(&path).unwrap().len()
+        };
+
+        let low = size(5_000);
+        let high = size(500_000);
+        std::fs::remove_file(path).unwrap();
+        assert!(low < high, "{encoder}: {low} versus {high}");
     }
 }
 

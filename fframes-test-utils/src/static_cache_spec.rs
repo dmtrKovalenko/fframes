@@ -216,3 +216,17 @@ video!(MovingUse, |frame| {
 fn what_a_moving_use_draws_follows_it() {
     assert_frames_do_not_depend_on_history(&MovingUse, &[0, 1, 7, 30, 45, 46]);
 }
+
+video!(Resizing, |frame| {
+    let factor = if frame.index == 0 { 1 } else { 2 };
+    fframes::svgr!(
+        <svg xmlns="http://www.w3.org/2000/svg" width={WIDTH * factor} height={HEIGHT * factor}>
+            <g transform="translate(112,56)">{card()}</g>
+        </svg>
+    )
+});
+
+#[test]
+fn static_content_follows_the_svg_size_on_a_fixed_canvas() {
+    assert_frames_do_not_depend_on_history(&Resizing, &[0, 1, 0]);
+}

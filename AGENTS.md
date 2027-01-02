@@ -789,6 +789,7 @@ See `examples/teej-podcast/src/main.rs`.
 | `onion RANGE -n 6` | frames blended into one image, shows the path of a movement |
 | `svg TIME` | the frame as SVG after conversion |
 | `timeline` | size, fps, scenes with frame and second ranges, audio tracks |
+| `fonts [--json]` | list available font faces by family, weight and style, with their media or system source |
 | `inspect [RANGE] [--every 0.25s] [--pops]` | missing media/fonts/glyphs, text cut by the canvas edge, NaN transforms, panics; exit code 2 on errors. `--pops` also renders every frame small and warns about pops: parts that change in one frame between still frames (an element appearing, vanishing or jumping in front of another) |
 | `audio render/analyze/at` | WAV of the mix, loudness report and waveform, tracks playing at a time |
 | `preview [TIME] [--paused] [--mute] [--json]` | real-time GPU window (`fframes_native_player`), blocks until closed |
@@ -863,7 +864,8 @@ a scene name.
   A backend of your own picks the encoder input inside `FFramesRenderBackend::render`:
   `EncoderInput::requested` (a software format) or `EncoderInput::hardware_frames` goes into
   `SegmentWriter::with_encoder_input`, and the frames (`fframes::VideoFrame`) into
-  `SegmentWriter::submit_frame`.
+  `SegmentWriter::submit_frame`. GIF export draws through `encoder_frame_renderer`; the default
+  converts the RGBA of `frame_renderer`.
 - `--renderer skia-cpu|gpu` needs `.renderers(SkiaRenderers::default())` before `.run()`
   (`fframes_skia_renderer::cli`, feature `cli`): it builds the Skia backend that is asked for
   (Metal on macOS, Vulkan elsewhere). `SkiaRenderers::gpu(SkiaPipelineConfig { .. })` also

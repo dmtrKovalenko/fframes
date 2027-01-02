@@ -53,6 +53,10 @@ pub trait MediaProvider<'a>: Send + Sync + Debug {
         Vec::new()
     }
 
+    /// List the source videos a native render must avoid overwriting.
+    /// A [`CombinedMediaProvider`] keeps the first listed video for each name.
+    /// Providers that only resolve videos on demand can leave this empty,
+    /// but unlisted paths cannot be checked before rendering.
     fn get_all_video_data(&self) -> Vec<(&media::VideoMedia, &str)> {
         Vec::new()
     }
@@ -343,6 +347,16 @@ impl<'a, const N: usize> MediaProvider<'a> for CombinedMediaProvider<'a, N> {
         self.0
             .iter()
             .find_map(|provider| provider.editor_video_source(path))
+    }
+
+    fn get_all_video_data(&self) -> Vec<(&media::VideoMedia, &str)> {
+        // resolve_video uses the first provider with a given name.
+        let mut names = std::collections::HashSet::new();
+        self.0
+            .iter()
+            .flat_map(|provider| provider.get_all_video_data())
+            .filter(|(_, name)| names.insert(*name))
+            .collect()
     }
 
     fn has_video_sources(&self) -> bool {

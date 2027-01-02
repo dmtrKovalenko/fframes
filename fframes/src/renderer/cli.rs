@@ -35,7 +35,9 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 pub use clap;
+mod fonts;
 mod params;
+mod text_overlap;
 pub use crate::params::ArgExt;
 
 const TIME_SPECS: &str = "\
@@ -131,7 +133,16 @@ pub enum Command {
     Svg(SvgArgs),
     /// Scenes, duration and audio tracks.
     Timeline,
+    /// List the font faces available to this video without rendering any frames.
+    ///
+    /// Includes embedded and runtime media fonts plus system fonts when enabled.
+    /// Weights are nominal. The list is independent of `--renderer`. Use `inspect`
+    /// to check frames for missing fonts and glyphs. With `-v`, system font
+    /// warnings can include local file paths on stderr.
+    Fonts,
     /// Check frames for missing media and fonts, clipped text and panics without rendering.
+    ///
+    /// The optional --text-overlap and --pops checks also render pixels.
     Inspect(InspectArgs),
     /// Render, measure and query the audio mix.
     #[command(subcommand)]
@@ -167,6 +178,7 @@ pub struct RenderArgs {
     /// Only render this range, e.g. `Intro`, `10s..20s`.
     pub range: Option<String>,
     /// Output file, `out.mp4` unless the video sets another default.
+    /// Use a new `.gif` path for a silent loop of up to 10 seconds, sampled at up to 30 FPS.
     #[arg(short, long)]
     pub output: Option<PathBuf>,
     /// Fast low quality preview: half resolution (unless --scale) and fastest encoder preset.
@@ -253,6 +265,10 @@ pub struct InspectArgs {
     /// Check every single frame.
     #[arg(long)]
     pub all_frames: bool,
+    /// Check every frame and warn when two different opaque text labels overlap in place
+    /// for at least 0.2 seconds. Tests CPU-rendered glyphs in unscaled video pixels.
+    #[arg(long, conflicts_with = "every")]
+    pub text_overlap: bool,
     /// Report frames entirely off canvas and other informational findings too.
     #[arg(long)]
     pub info: bool,
@@ -525,8 +541,8 @@ impl<'r, 'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend, A: Arg
     /// Parses the command line (unless `args` was given) and runs the command.
     pub fn run(mut self) -> ExitCode {
         let args = self.args.get_or_insert_with(Cli::<A>::parse);
-        if matches!(args.command, Some(Command::Preview(_))) {
-            // The player opens its own window backend.
+        if matches!(args.command, Some(Command::Preview(_) | Command::Fonts)) {
+            // The player opens its own window backend. Listing fonts needs no backend.
             return self.execute();
         }
         let renderer = args
@@ -589,6 +605,10 @@ impl<'r, 'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend, A: Arg
                 drop(backend);
                 preview(video, &options, player, args)
             }
+            Command::Fonts => {
+                fonts::print(json, cli.verbose > 0, &options);
+                Ok(ExitCode::SUCCESS)
+            }
             command => {
                 let mut frame_renderer = backend.frame_renderer();
                 let mut fallback;
@@ -614,7 +634,7 @@ impl<'r, 'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend, A: Arg
                             inspect(json, &mut previewer, frame_renderer, args)
                         }
                         Command::Audio(args) => audio(json, &previewer, args),
-                        Command::Preview(_) | Command::Render(_) => unreachable!(),
+                        Command::Preview(_) | Command::Render(_) | Command::Fonts => unreachable!(),
                     })
             }
         };
@@ -1386,7 +1406,7 @@ fn inspect<'a, 'm: 'a, V: Video>(
 ) -> CliResult {
     let timeline = previewer.timeline().clone();
     let range = timeline.resolve_range(&args.range).map_err(err)?;
-    let step = if args.all_frames {
+    let step = if args.all_frames || args.text_overlap {
         1
     } else {
         // `every` is a duration: resolve it as an offset from the start.
@@ -1410,40 +1430,54 @@ fn inspect<'a, 'm: 'a, V: Video>(
     frames.dedup();
 
     let mut findings: Vec<Finding> = Vec::new();
-    previewer
-        .inspect_each(&frames, |report| {
-            let frame = report.frame;
-            for diagnostic in report.diagnostics {
-                if diagnostic.severity == Severity::Info && !args.info {
-                    continue;
-                }
-                match findings.iter_mut().find(|f| f.key == diagnostic.key) {
-                    Some(finding) => {
-                        finding.last_frame = frame;
-                        finding.last_seconds = report.seconds;
-                        finding.frames += 1;
-                        for scene in &report.scenes {
-                            if !finding.scenes.contains(scene) {
-                                finding.scenes.push(scene.clone());
-                            }
+    let mut collect = |report: FrameReport| {
+        let frame = report.frame;
+        for diagnostic in report.diagnostics {
+            if diagnostic.severity == Severity::Info && !args.info {
+                continue;
+            }
+            match findings.iter_mut().find(|f| f.key == diagnostic.key) {
+                Some(finding) => {
+                    finding.last_frame = frame;
+                    finding.last_seconds = report.seconds;
+                    finding.frames += 1;
+                    for scene in &report.scenes {
+                        if !finding.scenes.contains(scene) {
+                            finding.scenes.push(scene.clone());
                         }
                     }
-                    None => findings.push(Finding {
-                        severity: diagnostic.severity,
-                        key: diagnostic.key,
-                        message: diagnostic.message,
-                        first_frame: frame,
-                        last_frame: frame,
-                        first_seconds: report.seconds,
-                        last_seconds: report.seconds,
-                        frames: 1,
-                        scenes: report.scenes.clone(),
-                    }),
                 }
+                None => findings.push(Finding {
+                    severity: diagnostic.severity,
+                    key: diagnostic.key,
+                    message: diagnostic.message,
+                    first_frame: frame,
+                    last_frame: frame,
+                    first_seconds: report.seconds,
+                    last_seconds: report.seconds,
+                    frames: 1,
+                    scenes: report.scenes.clone(),
+                }),
             }
-            Ok(())
-        })
-        .map_err(err)?;
+        }
+        Ok(())
+    };
+    if args.text_overlap {
+        let mut overlaps = text_overlap::Overlaps::default();
+        previewer
+            .inspect_each_with(
+                &frames,
+                |tree| text_overlap::scan(&tree, V::WIDTH as u32, V::HEIGHT as u32),
+                |report, hits| {
+                    overlaps.check(&timeline, &report, hits.unwrap_or_default());
+                    collect(report)
+                },
+            )
+            .map_err(err)?;
+        findings.extend(overlaps.findings);
+    } else {
+        previewer.inspect_each(&frames, collect).map_err(err)?;
+    }
     let pop_scanned_frames = if args.pops {
         findings.extend(scan_pops(json, previewer, renderer, range.clone())?);
         Some(range.len())
@@ -1816,7 +1850,7 @@ fn waveform_image<'a, 'm: 'a, V: Video>(
             top + wave_h,
             x + 3.,
             top - 8,
-            name.replace('&', "&amp;").replace('<', "&lt;")
+            sheet::escape_xml(name)
         );
     }
     for (_, seconds) in cues.iter().filter(|(_, s)| *s >= 0. && *s <= duration) {
@@ -1844,9 +1878,8 @@ fn waveform_image<'a, 'm: 'a, V: Video>(
         t += tick;
     }
 
-    let family = previewer.options().default_font;
     let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" font-family="'{family}', sans-serif">
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">
 <rect width="100%" height="100%" fill="#18181b"/>
 <path d="M0 {mid}H{width}" stroke="#3f3f46"/>
 <path d="{wave}" stroke="#38bdf8" stroke-width="1"/>
@@ -1858,9 +1891,8 @@ fn waveform_image<'a, 'm: 'a, V: Video>(
         legend = height - 30,
     );
 
-    let tree =
-        crate::usvgr::Tree::from_str(&svg, &crate::usvgr::Options::default(), previewer.font_db())
-            .map_err(err)?;
+    let tree = sheet::label_tree(&svg, previewer.font_db(), previewer.options().default_font)
+        .map_err(err)?;
     CpuFrameRenderer::new(0)
         .render_tree(&tree, crate::Color::BLACK, width as u32, height as u32)
         .map_err(err)

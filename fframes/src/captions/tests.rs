@@ -251,6 +251,42 @@ fn missing_fonts_can_recover_and_bad_layout_is_reported() {
     );
 }
 
+#[test]
+fn an_oversized_word_leaves_the_other_speaker_and_the_next_word_visible() {
+    use crate::diagnostics::{Diagnostic, collect};
+
+    let track = CaptionTrack::new([
+        CaptionCue::text(0.0, 1.0, "OK"),
+        CaptionCue::words(
+            0.0,
+            2.0,
+            [
+                CaptionWord::new("Oversized", 0.0, 1.0),
+                CaptionWord::new("Hi", 1.0, 2.0),
+            ],
+        ),
+    ])
+    .unwrap();
+    let captions = Captions::new(track, CaptionRect::new(0.0, 0.0, 60.0, 20.0))
+        .font("Test", 10)
+        .mode(CaptionMode::Word);
+    let fonts = Fonts::default();
+    let ctx = context(Some(&fonts), None);
+    let mut visible = Vec::new();
+    let ((), findings) = collect(|| {
+        for index in [0, 10] {
+            captions.render_with(&mut Frame::new(index, index, 10), &ctx, |scope, content| {
+                visible.push(scope.word.text);
+                content
+            });
+        }
+    });
+    assert_eq!(visible, ["OK", "Hi"]);
+    assert!(
+        matches!(findings.as_slice(), [Diagnostic::CaptionError { message }] if message.contains("Oversized"))
+    );
+}
+
 crate::include_media_dir!(struct Embedded, "fframes/src/captions/fixtures");
 
 #[test]

@@ -220,6 +220,7 @@ fn an_encoder_that_does_not_open_fails_the_render() {
 #[cfg(feature = "vulkan-video")]
 mod vulkan_video {
     use super::*;
+    use fframes::FFramesRenderBackend;
 
     #[derive(Debug)]
     struct TwoColors720;
@@ -292,16 +293,33 @@ mod vulkan_video {
             &options.video_encoder_options,
         )
         .unwrap();
-        let backend =
-            SkiaFFramesRenderer::new_vulkan(&vulkan, SkiaPipelineConfig::default()).unwrap();
-        let hardware = info.name() == encoder
-            && backend
-                .negotiate_encoder_input(&info)
-                .is_ok_and(|input| input.is_hardware());
-        if !hardware {
+        // Ask the driver through a shared device, so a broken device selection fails below.
+        let supported = info.name() == encoder
+            && SkiaVulkanCtx::new_shared_with_encoder(TwoColors720::WIDTH, TwoColors720::HEIGHT)
+                .is_ok_and(|shared| {
+                    SkiaFFramesRenderer::new_vulkan(&shared, SkiaPipelineConfig::default())
+                        .unwrap()
+                        .negotiate_encoder_input(&info)
+                        .is_ok_and(|input| input.is_hardware())
+                });
+        if !supported {
             eprintln!("skipping {encoder}: the driver has no such encoder");
             return;
         }
+
+        let backend =
+            SkiaFFramesRenderer::new_vulkan(&vulkan, SkiaPipelineConfig::default()).unwrap();
+        let input = backend.negotiate_encoder_input(&info).unwrap();
+        assert!(input.is_hardware(), "{encoder} did not get hardware frames");
+        // the negotiated input also works for frames drawn without `render`
+        backend
+            .encoder_frame_renderer(
+                &input,
+                TwoColors720::WIDTH as u32,
+                TwoColors720::HEIGHT as u32,
+            )
+            .map(drop)
+            .unwrap();
 
         fframes::render(&output, &TwoColors720, backend, &options)
             .unwrap_or_else(|err| panic!("{encoder}: {err:?}"));

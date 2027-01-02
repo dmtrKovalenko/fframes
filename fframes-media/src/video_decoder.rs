@@ -1,9 +1,12 @@
+mod orientation;
+
 use crate::FFramesMediaError;
 use crate::error::Result;
 use crate::gpu_frames::{GpuFrames, GpuVideoFrame};
 use crate::video_types::{FrameConvertOptions, PlaybackSpeed, VideoColorInfo};
 use ffmpeg_sys_fframes::SwsFlags::{SWS_BICUBIC, SWS_BILINEAR};
 use ffmpeg_sys_fframes::*;
+use orientation::Orientation;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_void};
@@ -119,6 +122,7 @@ struct VideoStreamInfo {
     stream_index: i32,
     width: i32,
     height: i32,
+    orientation: Orientation,
     display_width: i32,
     display_height: i32,
     color_space: AVColorSpace,
@@ -236,6 +240,7 @@ impl VideoStreamInfo {
 
 #[derive(Debug)]
 struct SwsScaler {
+    // Conversion writes rows in storage order. Only the final image uses display axes.
     width: i32,
     height: i32,
     sws_ctx: *mut SwsContext,
@@ -246,6 +251,8 @@ struct SwsScaler {
     frame_data_len: usize,
     video_stream_info: VideoStreamInfo,
     linesize: [i32; 4],
+    /// Only allocated for a quarter turn or a reflected quarter turn.
+    transpose_buffer: Vec<u8>,
 }
 
 // The scaler exclusively owns its SwsContext. All conversions use it under one mutex.
@@ -268,6 +275,8 @@ const MAX_PIXEL_STRETCH: i64 = 4;
 /// per row, so it can write up to 60 bytes past the last row. Frames allocated by `FFmpeg`
 /// have padding there.
 const SWS_DST_PADDING: usize = 64;
+
+mod yuv422;
 
 impl SwsScaler {
     unsafe fn init_sws_context(
@@ -387,15 +396,15 @@ impl SwsScaler {
     }
 
     fn new(video_stream_info: VideoStreamInfo) -> Self {
-        let (width, height) = (
+        let (width, height) = video_stream_info.orientation.dimensions(
             video_stream_info.display_width,
             video_stream_info.display_height,
         );
         let frame_data_len = width as usize * height as usize * PIX_FMT_SIZE;
 
-        let linesize: [i32; 4] = Self::calculate_linesize(width);
         SwsScaler {
-            linesize,
+            linesize: [0; 4],
+            transpose_buffer: Vec::new(),
             frame_data_len,
             height,
             width,
@@ -406,6 +415,12 @@ impl SwsScaler {
             source_color: None,
             video_stream_info,
         }
+    }
+
+    fn display_size(&self) -> (i32, i32) {
+        self.video_stream_info
+            .orientation
+            .dimensions(self.width, self.height)
     }
 
     unsafe fn reinit_sws_context(
@@ -420,13 +435,19 @@ impl SwsScaler {
         let new_height = options.map_or(self.video_stream_info.display_height, |o| {
             o.resize.height as i32
         });
+        // The caller requests display dimensions. Scale in the stored orientation
+        // so even a rotated thumbnail only needs a thumbnail-sized conversion.
+        let (scale_width, scale_height) = self
+            .video_stream_info
+            .orientation
+            .dimensions(new_width, new_height);
 
         let ctx = Self::init_sws_context(
             &self.video_stream_info,
             pix_fmt,
             source_color,
-            new_width,
-            new_height,
+            scale_width,
+            scale_height,
         )?;
         sws_freeContext(self.sws_ctx);
         self.sws_ctx = ctx;
@@ -435,12 +456,12 @@ impl SwsScaler {
         self.source_has_alpha =
             !desc.is_null() && unsafe { (*desc).flags } & AV_PIX_FMT_FLAG_ALPHA as u64 != 0;
         self.source_color = Some(source_color);
-        self.width = new_width;
-        self.height = new_height;
+        self.width = scale_width;
+        self.height = scale_height;
         self.options = options;
 
         self.frame_data_len = new_width as usize * new_height as usize * PIX_FMT_SIZE;
-        self.linesize = Self::calculate_linesize(new_width);
+        self.linesize = Self::calculate_linesize(scale_width);
         Ok(())
     }
 
@@ -471,9 +492,32 @@ impl SwsScaler {
             self.reinit_sws_context(source_pix_fmt, source_color, options)?;
         }
 
+        let orientation = self.video_stream_info.orientation;
+        if orientation.transpose {
+            let mut scratch = std::mem::take(&mut self.transpose_buffer);
+            let result = self.scale(source_frame, &mut scratch);
+            self.transpose_buffer = scratch;
+            result?;
+        } else {
+            self.scale(source_frame, rgba_dst)?;
+        }
+        orientation.apply(
+            rgba_dst,
+            self.display_size().0 as usize,
+            &self.transpose_buffer,
+        );
+        Ok(())
+    }
+
+    // Every conversion path produces the same row layout before orientation.
+    unsafe fn scale(&mut self, source_frame: *mut AVFrame, rgba_dst: &mut Vec<u8>) -> Result<()> {
         // Reserve the SIMD tail without zeroing a full frame before swscale fills it.
         let capacity = self.frame_data_len + SWS_DST_PADDING;
         rgba_dst.reserve(capacity.saturating_sub(rgba_dst.len()));
+
+        if self.convert_bt709_422(source_frame, rgba_dst)? {
+            return Ok(());
+        }
 
         // sws_scale reads four plane pointers even for packed RGBA.
         let mut planes = [ptr::null_mut(); 4];
@@ -567,11 +611,44 @@ pub struct FFmpegDecoder {
     /// Workers that request frames out of order take one of these instead of seeking back.
     recent: VecDeque<*mut AVFrame>,
     recent_capacity: usize,
+    /// Only set for software exports of a reversed clip.
+    reverse_bytes: Option<usize>,
+    /// The PTS immediately before the oldest retained reverse frame.
+    preceding_pts: Option<i64>,
     seeks: u64,
 }
 
 /// Frames the preview keeps for out-of-order requests, see `FFmpegDecoder::recent`.
 const RECENT_FRAMES: usize = 8;
+const REVERSE_FRAMES: usize = 32;
+
+/// Count the plane buffers (including stride and padding) and side data.
+/// A surface or an unfamiliar layout is not eligible for reverse history.
+unsafe fn frame_bytes(frame: *const AVFrame) -> Option<usize> {
+    unsafe {
+        // Read only the fields we need. Like color_tags, allow raw frames
+        // with color codes that have no corresponding Rust enum variants.
+        if !(*frame).hw_frames_ctx.is_null()
+            || !(*frame).opaque_ref.is_null()
+            || (*frame).nb_extended_buf != 0
+            || (*frame).buf[0].is_null()
+        {
+            return None;
+        }
+        let mut bytes = 0usize;
+        for buffer in (*frame).buf {
+            if !buffer.is_null() {
+                bytes = bytes.checked_add((*buffer).size)?;
+            }
+        }
+        for i in 0..(*frame).nb_side_data {
+            let side = *(*frame).side_data.add(i as usize);
+            let size = (*side).buf.as_ref().map_or((*side).size, |buf| buf.size);
+            bytes = bytes.checked_add(size)?;
+        }
+        (bytes > 0).then_some(bytes)
+    }
+}
 
 unsafe impl Send for FFmpegDecoder {}
 unsafe impl Sync for FFmpegDecoder {}
@@ -700,11 +777,11 @@ impl FFmpegFrameBuf {
     }
 
     pub fn get_width(&self) -> u32 {
-        self.converted.lock().unwrap().scaler.width as u32
+        self.converted.lock().unwrap().scaler.display_size().0 as u32
     }
 
     pub fn get_height(&self) -> u32 {
-        self.converted.lock().unwrap().scaler.height as u32
+        self.converted.lock().unwrap().scaler.display_size().1 as u32
     }
 
     /// Converts the current frame to an immutable, premultiplied RGBA image.
@@ -749,10 +826,11 @@ impl FFmpegFrameBuf {
                 premultiply_alpha(&mut pixels);
             }
         }
+        let (width, height) = scaler.display_size();
         let image = Arc::new(PreloadedImageData {
             id: encode_video_resource(&self.resource_name, pts),
-            width: scaler.width as u32,
-            height: scaler.height as u32,
+            width: width as u32,
+            height: height as u32,
             data: Cow::Owned(pixels),
         });
         converted.images.push_back(ScaledFrameImage {
@@ -1068,7 +1146,7 @@ impl FFmpegDecoder {
                 has_decoded_frame: false,
                 awaiting_seek_packet: false,
                 recent: VecDeque::new(),
-                // Export workers own their decoders and read in order.
+                // Export decoders start without history. Reversed clips opt in.
                 recent_capacity: if matches!(
                     mode,
                     DecodeMode::Configured | DecodeMode::GpuFrames { .. }
@@ -1077,6 +1155,8 @@ impl FFmpegDecoder {
                 } else {
                     RECENT_FRAMES
                 },
+                reverse_bytes: None,
+                preceding_pts: None,
                 seeks: 0,
             };
 
@@ -1144,9 +1224,10 @@ impl FFmpegDecoder {
                 (*stream).sample_aspect_ratio,
                 (*video_dec_ctx).sample_aspect_ratio,
             );
+            let orientation = Orientation::from_stream((*stream).codecpar);
             let mut gpu_frames = if let DecodeMode::GpuFrames { max_frames } = mode
                 && cfg!(feature = "vulkan")
-                && gpu_frame_candidate((*video_dec_ctx).pix_fmt, aspect)
+                && gpu_frame_candidate((*video_dec_ctx).pix_fmt, aspect, orientation)
             {
                 GpuFrames::reserve_nv12((*video_dec_ctx).width, (*video_dec_ctx).height, max_frames)
             } else {
@@ -1188,12 +1269,12 @@ impl FFmpegDecoder {
             ) {
                 Some(AVRational { num, den }) => {
                     let ratio = f64::from(num) / f64::from(den);
-                    (
+                    orientation.dimensions(
                         (f64::from(width) * ratio.max(1.0)).round() as i32,
                         (f64::from(height) / ratio.min(1.0)).round() as i32,
                     )
                 }
-                None => (width, height),
+                None => orientation.dimensions(width, height),
             };
             Ok((
                 video_dec_ctx,
@@ -1202,6 +1283,7 @@ impl FFmpegDecoder {
                     stream_index: video_stream_idx,
                     width,
                     height,
+                    orientation,
                     display_width,
                     display_height,
                     color_space,
@@ -1252,6 +1334,9 @@ impl FFmpegDecoder {
             self.awaiting_seek_packet = true;
             self.seeks += 1;
             self.forget_recent();
+            if self.reverse_bytes.is_some() {
+                self.recent_capacity = REVERSE_FRAMES;
+            }
             av_packet_unref(self.pkt);
 
             Ok(())
@@ -1280,36 +1365,89 @@ impl FFmpegDecoder {
         self.seeks
     }
 
+    /// Only software export decoders may hold extra frame references.
+    #[doc(hidden)]
+    pub fn supports_reverse_history(&self) -> bool {
+        self.video_stream_info.hw_pix_fmt.is_none()
+            && (self.recent_capacity == 0 || self.reverse_bytes.is_some())
+    }
+
+    /// Enable a bounded history for the lifetime of a reversed clip's decoder.
+    #[doc(hidden)]
+    pub fn enable_reverse_history(&mut self, bytes: usize) {
+        if bytes > 0 && self.reverse_bytes.is_none() && self.supports_reverse_history() {
+            self.reverse_bytes = Some(bytes);
+            // A budget can become available halfway through a run. We
+            // didn't check the earlier timestamps, so wait for a seek.
+            if !self.has_decoded_frame {
+                self.recent_capacity = REVERSE_FRAMES;
+            }
+        }
+    }
+
     /// Keeps a reference to the frame that was just received.
     unsafe fn remember(&mut self, frame: *mut AVFrame) {
         if self.recent_capacity == 0 {
             return;
         }
+        if let Some(budget) = self.reverse_bytes {
+            let pts = unsafe { (*frame).pts };
+            let Some(bytes) = (unsafe { frame_bytes(frame) }) else {
+                self.forget_recent();
+                return;
+            };
+            // Size this run for its largest picture, including changes midstream.
+            let limit = budget / bytes;
+            if limit < 2
+                || pts == AV_NOPTS_VALUE
+                || self
+                    .recent
+                    .back()
+                    .is_some_and(|&last| unsafe { (*last).pts } >= pts)
+            {
+                self.forget_recent();
+                return;
+            }
+            self.recent_capacity = self.recent_capacity.min(limit);
+        }
+        while self.recent.len() >= self.recent_capacity {
+            let mut oldest = self.recent.pop_front().unwrap();
+            if self.reverse_bytes.is_some() {
+                self.preceding_pts = Some(unsafe { (*oldest).pts });
+            }
+            unsafe { av_frame_free(&raw mut oldest) };
+        }
         let clone = unsafe { av_frame_clone(frame) };
         if clone.is_null() {
+            // The following frames would no longer be consecutive.
+            self.forget_recent();
             return;
-        }
-        if self.recent.len() == self.recent_capacity
-            && let Some(mut oldest) = self.recent.pop_front()
-        {
-            unsafe { av_frame_free(&raw mut oldest) };
         }
         self.recent.push_back(clone);
     }
 
     fn forget_recent(&mut self) {
+        self.preceding_pts = None;
         for mut frame in self.recent.drain(..) {
             unsafe { av_frame_free(&raw mut frame) };
+        }
+        if self.reverse_bytes.is_some() {
+            // A new suffix after a gap or a backwards PTS could overlap an
+            // earlier frame. Only a fresh seek starts a trustworthy run.
+            self.recent_capacity = 0;
         }
     }
 
     /// The frame the stream shows at `target_pts`, if the recent frames cover it. They
     /// are consecutive, so the first one at or after the target is the right one.
     fn recent_frame(&self, target_pts: i64) -> Option<*mut AVFrame> {
-        let covered = self
-            .recent
-            .front()
-            .is_some_and(|&oldest| unsafe { (*oldest).pts } <= target_pts);
+        // A fractional trim can fall between the last evicted PTS and
+        // the oldest retained one. Only the latter is still available.
+        let covered = self.preceding_pts.is_some_and(|pts| pts < target_pts)
+            || self
+                .recent
+                .front()
+                .is_some_and(|&oldest| unsafe { (*oldest).pts } <= target_pts);
         if !covered {
             return None;
         }
@@ -1731,7 +1869,11 @@ fn sample_aspect_ratio(stream: AVRational, codec: AVRational) -> Option<AVRation
 /// Probe results describe the source, not the Vulkan surface. An 8-bit 4:2:0
 /// stream is commonly reported as planar YUV even when the driver returns NV12.
 /// Keep the configured decoder order if the format is unknown or incompatible.
-fn gpu_frame_candidate(format: AVPixelFormat, aspect: Option<AVRational>) -> bool {
+fn gpu_frame_candidate(
+    format: AVPixelFormat,
+    aspect: Option<AVRational>,
+    orientation: Orientation,
+) -> bool {
     use AVPixelFormat::{
         AV_PIX_FMT_NV12, AV_PIX_FMT_NV21, AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUVJ420P,
     };
@@ -1739,6 +1881,8 @@ fn gpu_frame_candidate(format: AVPixelFormat, aspect: Option<AVRational>) -> boo
         format,
         AV_PIX_FMT_YUV420P | AV_PIX_FMT_YUVJ420P | AV_PIX_FMT_NV12 | AV_PIX_FMT_NV21
     ) && aspect.is_none_or(|ratio| ratio.num == ratio.den)
+        // Direct sampling cannot flip or rotate, even when the dimensions match.
+        && orientation == Orientation::default()
 }
 
 unsafe fn find_hw_acceleration_for_codec(
@@ -2133,6 +2277,7 @@ mod color_tests {
             stream_index: 0,
             width,
             height,
+            orientation: Orientation::default(),
             display_width: width,
             display_height: height,
             color_space: space,
@@ -2453,6 +2598,7 @@ mod color_tests {
 #[test]
 fn only_likely_nv12_streams_prefer_the_shared_decoder() {
     use AVPixelFormat::*;
+    let identity = Orientation::default();
     let square = AVRational { num: 1, den: 1 };
     let wide = AVRational { num: 4, den: 3 };
     let unknown = AVRational { num: 0, den: 1 };
@@ -2464,15 +2610,18 @@ fn only_likely_nv12_streams_prefer_the_shared_decoder() {
     ] {
         assert!(gpu_frame_candidate(
             format,
-            sample_aspect_ratio(square, wide)
+            sample_aspect_ratio(square, wide),
+            identity
         ));
         assert!(gpu_frame_candidate(
             format,
-            sample_aspect_ratio(unknown, unknown)
+            sample_aspect_ratio(unknown, unknown),
+            identity
         ));
         assert!(!gpu_frame_candidate(
             format,
-            sample_aspect_ratio(unknown, wide)
+            sample_aspect_ratio(unknown, wide),
+            identity
         ));
     }
     for format in [
@@ -2482,7 +2631,7 @@ fn only_likely_nv12_streams_prefer_the_shared_decoder() {
         AV_PIX_FMT_YUVA420P,
         AV_PIX_FMT_NONE,
     ] {
-        assert!(!gpu_frame_candidate(format, Some(square)));
+        assert!(!gpu_frame_candidate(format, Some(square), identity));
     }
 }
 

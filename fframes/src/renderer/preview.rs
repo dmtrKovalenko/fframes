@@ -161,16 +161,59 @@ pub fn fit_transform(tree: &usvgr::Tree, width: u32, height: u32) -> usvgr::Tran
 pub struct CpuFrameRenderer {
     cache: svgr::SvgrCache,
     pixmap_pool: svgr::PixmapPool,
+    viewport: Option<Viewport>,
+}
+
+#[cfg(feature = "cpu_renderer")]
+#[derive(Clone, Copy, PartialEq)]
+struct Viewport {
+    canvas: (u32, u32),
+    document: usvgr::Size,
+    view_box: usvgr::NonZeroRect,
+    aspect: usvgr::AspectRatio,
 }
 
 #[cfg(feature = "cpu_renderer")]
 impl CpuFrameRenderer {
-    /// `cache_capacity` is the number of static subtrees kept rasterized between frames.
+    /// `cache_capacity` sets the LRU capacity for dynamic layers. Static groups
+    /// have a separate cache, even at zero.
     pub fn new(cache_capacity: usize) -> Self {
         Self {
             cache: svgr::SvgrCache::new(cache_capacity),
             pixmap_pool: svgr::PixmapPool::new(),
+            viewport: None,
         }
+    }
+
+    pub(super) fn render_into(
+        &mut self,
+        tree: &usvgr::Tree,
+        pixmap: &mut svgr::tiny_skia::Pixmap,
+        ctx: &svgr::Context,
+    ) {
+        let (width, height) = (pixmap.width(), pixmap.height());
+        let view_box = tree.view_box();
+        let viewport = Viewport {
+            canvas: (width, height),
+            document: tree.size(),
+            view_box: view_box.rect,
+            aspect: view_box.aspect,
+        };
+        // svgr caches static groups at canvas scale, keyed only by their SVG
+        // hash. Even an unchanged scale can have different clipping bounds
+        // or resolve percentages against a different viewBox.
+        if self.viewport.is_some_and(|old| old != viewport) {
+            self.cache.clear_static_cache();
+        }
+        self.viewport = Some(viewport);
+        svgr::render(
+            tree,
+            fit_transform(tree, width, height),
+            &mut pixmap.as_mut(),
+            &mut self.cache,
+            &self.pixmap_pool,
+            ctx,
+        );
     }
 }
 
@@ -206,14 +249,7 @@ impl FrameRenderer for CpuFrameRenderer {
         }
 
         let ctx = svgr::Context::new_from_pixmap_unsafe(&pixmap);
-        svgr::render(
-            tree,
-            fit_transform(tree, width, height),
-            &mut pixmap.as_mut(),
-            &mut self.cache,
-            &self.pixmap_pool,
-            &ctx,
-        );
+        self.render_into(tree, &mut pixmap, &ctx);
 
         Ok(RgbaFrame::from_premultiplied(width, height, pixmap.take()))
     }
@@ -701,21 +737,47 @@ impl<'a, 'media: 'a, TVideo: Video> Previewer<'a, 'media, TVideo> {
         threads: usize,
         mut each: impl FnMut(FrameReport) -> FFramesRendererResult<()>,
     ) -> FFramesRendererResult<()> {
+        // Only the problems are needed, so the trees are dropped on the threads.
+        self.inspect_map(frames, threads, Schedule::Parts, drop, |report, _| {
+            each(report)
+        })
+    }
+
+    /// Measure each tree on its conversion thread, with a bounded number of measurements
+    /// waiting in memory. A panicked frame has a report but no measurement.
+    #[cfg(feature = "cli")]
+    pub(super) fn inspect_each_with<T: Send>(
+        &mut self,
+        frames: &[usize],
+        measure: impl Fn(usvgr::Tree) -> T + Sync,
+        each: impl FnMut(FrameReport, Option<T>) -> FFramesRendererResult<()>,
+    ) -> FFramesRendererResult<()> {
+        self.inspect_map(frames, convert_threads(), Schedule::Ahead, measure, each)
+    }
+
+    fn inspect_map<T: Send>(
+        &mut self,
+        frames: &[usize],
+        threads: usize,
+        schedule: Schedule,
+        measure: impl Fn(usvgr::Tree) -> T + Sync,
+        mut each: impl FnMut(FrameReport, Option<T>) -> FFramesRendererResult<()>,
+    ) -> FFramesRendererResult<()> {
         let batch = Batch {
             fast_shapes: false,
             inspect: true,
             threads,
-            schedule: Schedule::Parts,
+            schedule,
         };
         let index = self.timeline_index.clone();
-        // Only the problems are needed, so the trees are dropped on the threads.
-        self.convert_each(frames, batch, drop, |frame, tree, found| {
-            match tree {
+        self.convert_each(frames, batch, measure, |frame, tree, found| {
+            let measured = match tree {
+                Ok(value) => Some(value),
                 // The panic is already reported as a diagnostic.
-                Ok(()) | Err(FFramesRendererError::FramePanicked(_)) => {}
+                Err(FFramesRendererError::FramePanicked(_)) => None,
                 Err(err) => return Err(err),
-            }
-            each(report(&index, frame, found))
+            };
+            each(report(&index, frame, found), measured)
         })
     }
 }

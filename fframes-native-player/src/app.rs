@@ -9,7 +9,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{CursorIcon, Fullscreen, Window, WindowId};
 
-use crate::controls::{Control, ControlsState};
+use crate::controls::{Control, ControlsState, ShortcutPage};
 use crate::error::PlayerError;
 use crate::motion::{Intent, Motion, Timing};
 use crate::options::PlayerBackend;
@@ -156,10 +156,12 @@ pub(crate) struct App<'s> {
     /// The latest paused seek, including steps made while a frame is being prepared.
     scrub_target: Option<usize>,
     studio_open: bool,
+    shortcuts: Option<ShortcutPage>,
     scroll: StudioScroll,
     review: Review,
     modifiers: ModifiersState,
     inherited_keys: HashSet<PhysicalKey>,
+    down_keys: HashSet<PhysicalKey>,
 
     stats_since: Instant,
     /// New frames drawn into the window since `stats_since`. Frames taken from the
@@ -223,10 +225,12 @@ impl<'s> App<'s> {
             divider: TimelineDivider::default(),
             scrub_target: None,
             studio_open: true,
+            shortcuts: None,
             scroll: StudioScroll::default(),
             review: Review::new(now).with_output(config.review_output),
             modifiers: ModifiersState::default(),
             inherited_keys: HashSet::new(),
+            down_keys: HashSet::new(),
             stats_since: now,
             frames_shown: 0,
             presented: None,
@@ -391,6 +395,45 @@ impl<'s> App<'s> {
         }
     }
 
+    fn set_shortcuts(&mut self, page: Option<ShortcutPage>) {
+        if page.is_some() {
+            // The sheet may close before an already-held key repeats even once.
+            self.inherited_keys.extend(self.down_keys.drain());
+        }
+        self.shortcuts = page;
+        self.needs_redraw = true;
+        self.hovered = None;
+        self.divider.last_press = None;
+        if page.is_none() && self.cursor_inside {
+            self.on_pointer_moved(self.cursor);
+        } else if let Some(window) = &self.window {
+            window.set_cursor(CursorIcon::Default);
+        }
+    }
+
+    fn shortcut_key(&mut self, key: Key<&str>, physical: PhysicalKey, repeat: bool) -> bool {
+        if self.review.is_open() || self.drag.is_some() || self.pressed.is_some() {
+            return false;
+        }
+        let plain = self.modifiers.is_empty() || self.modifiers == ModifiersState::SHIFT;
+        let toggle = (key == Key::Character("?") && plain)
+            || (key == Key::Named(NamedKey::F1) && self.modifiers.is_empty());
+        if self.shortcuts.is_none() && (!toggle || repeat) {
+            return false;
+        }
+        // A held arrow must not start seeking when the sheet is dismissed.
+        self.inherited_key(physical, ElementState::Pressed, true);
+        if !repeat {
+            if toggle || key == Key::Named(NamedKey::Escape) {
+                self.set_shortcuts(self.shortcuts.is_none().then_some(ShortcutPage::Playback));
+            } else if plain && key == Key::Named(NamedKey::Tab) {
+                self.shortcuts = self.shortcuts.map(ShortcutPage::next);
+                self.needs_redraw = true;
+            }
+        }
+        true
+    }
+
     fn update_stats(&mut self) {
         let now = Instant::now();
         let stats_elapsed = now.duration_since(self.stats_since).as_secs_f64();
@@ -401,9 +444,9 @@ impl<'s> App<'s> {
         }
     }
 
-    // On focus gain winit synthesizes presses for keys held in the previous window.
-    // X11 can report the first real repeat as a fresh press, so wait for release.
-    fn inherited_key(&mut self, key: PhysicalKey, state: ElementState, synthetic: bool) -> bool {
+    // Keys held in another window or the shortcuts sheet must be released first.
+    // X11 can report the first real repeat after focus gain as a fresh press.
+    fn inherited_key(&mut self, key: PhysicalKey, state: ElementState, capture: bool) -> bool {
         // Windows reports both Enter keys as VK_RETURN on focus gain, then
         // sends the extended scan code for a keypad release.
         #[cfg(windows)]
@@ -414,12 +457,18 @@ impl<'s> App<'s> {
             other => other,
         };
         match state {
-            ElementState::Released => self.inherited_keys.remove(&key),
-            ElementState::Pressed if synthetic => {
+            ElementState::Released => {
+                self.down_keys.remove(&key);
+                self.inherited_keys.remove(&key)
+            }
+            ElementState::Pressed if capture => {
                 self.inherited_keys.insert(key);
                 true
             }
-            ElementState::Pressed => self.inherited_keys.contains(&key),
+            ElementState::Pressed => {
+                self.down_keys.insert(key);
+                self.inherited_keys.contains(&key)
+            }
         }
     }
 
@@ -437,6 +486,10 @@ impl<'s> App<'s> {
     }
 
     fn review_action(&mut self, action: Action) {
+        self.review_action_at(action, self.pointer());
+    }
+
+    fn review_action_at(&mut self, action: Action, anchor: Point) {
         let editing = self.review.editing();
         match action {
             Action::New => {
@@ -451,7 +504,7 @@ impl<'s> App<'s> {
                     self.config.video_size,
                     frame,
                     &self.config.studio.index,
-                    self.pointer(),
+                    anchor,
                 );
             }
             Action::View(index) => {
@@ -484,6 +537,9 @@ impl<'s> App<'s> {
 
     fn handle_key(&mut self, event_loop: &ActiveEventLoop, event: KeyEvent) {
         if event.state != ElementState::Pressed {
+            return;
+        }
+        if self.shortcut_key(event.logical_key.as_ref(), event.physical_key, event.repeat) {
             return;
         }
 
@@ -544,6 +600,7 @@ impl<'s> App<'s> {
                 let tenth = i64::from(digit.as_bytes()[0] - b'0');
                 self.seek_to_frame(self.config.duration_in_frames as i64 * tenth / 10);
             }
+            Key::Character("c" | "C") if !event.repeat => self.comment_shortcut(event.physical_key),
             _ => {}
         }
     }
@@ -631,6 +688,7 @@ impl<'s> App<'s> {
         self.was_animating = animating;
 
         let hide_cursor = !self.review.is_open()
+            && self.shortcuts.is_none()
             && !self.studio_open
             && !self.controls_visible
             && self.cursor_inside;
@@ -737,6 +795,10 @@ impl<'s> App<'s> {
         self.cursor_inside = true;
         self.last_pointer_activity = Instant::now();
 
+        if self.shortcuts.is_some() {
+            return;
+        }
+
         if self.drag == Some(Control::ResizeTimeline) {
             if let Some(height) = self.divider.drag(self.pointer())
                 && let Some(presenter) = &mut self.presenter
@@ -816,6 +878,25 @@ impl<'s> App<'s> {
         {
             window.request_redraw();
         }
+    }
+
+    fn comment_shortcut(&mut self, key: PhysicalKey) {
+        if self.drag.is_some() || self.pressed.is_some() {
+            return;
+        }
+        if self.modifiers.is_empty() && self.presented.is_some() && !self.review.picture.is_empty()
+        {
+            self.review_action_at(Action::New, self.review.picture.center());
+        } else if self.modifiers == ModifiersState::SHIFT
+            && let Some(index) = self.review.sent_count().checked_sub(1)
+        {
+            self.review_action(Action::View(index));
+        } else {
+            return;
+        }
+        // The panel inherits the key that opened it. Repeats must neither type
+        // into a new draft nor copy sent notes if Ctrl is pressed after Shift+C.
+        self.inherited_keys.insert(key);
     }
 
     fn on_right_pressed(&mut self) {
@@ -944,7 +1025,9 @@ impl<'s> App<'s> {
             duration_in_frames: self.config.duration_in_frames,
             fps: self.config.fps,
             fullscreen: self.is_fullscreen(),
+            shortcuts: self.shortcuts,
             pointer: (!self.review.is_open()
+                && self.shortcuts.is_none()
                 && self.cursor_inside
                 && self.studio_open
                 && self.drag.is_none())
@@ -1046,6 +1129,9 @@ impl ApplicationHandler<FrameReady> for App<'_> {
             Err(err) => return self.fail(event_loop, err),
         }
 
+        if let Err(err) = self.review.open_archive() {
+            return self.fail(event_loop, err);
+        }
         self.window = Some(window);
         self.needs_redraw = true;
     }
@@ -1097,6 +1183,12 @@ impl ApplicationHandler<FrameReady> for App<'_> {
                 self.needs_redraw = true;
             }
             WindowEvent::KeyboardInput { event, .. } => self.handle_key(event_loop, event),
+            WindowEvent::MouseInput { state, .. } if self.shortcuts.is_some() => {
+                if state.is_pressed() {
+                    self.set_shortcuts(None);
+                }
+            }
+            WindowEvent::MouseWheel { .. } if self.shortcuts.is_some() => {}
             WindowEvent::CursorMoved { position, .. } => self.on_pointer_moved(position),
             WindowEvent::MouseWheel { delta, .. }
                 if self.cursor_inside && (self.studio_open || self.review.is_open()) =>
@@ -1125,9 +1217,11 @@ impl ApplicationHandler<FrameReady> for App<'_> {
                 }
             }
             WindowEvent::Focused(false) => {
+                self.down_keys.clear();
                 self.inherited_keys.clear();
                 self.divider.last_press = None;
                 self.set_drag(None);
+                self.pressed = None;
                 if let Some(action) = self.review.focus_lost() {
                     self.review_action(action);
                 }
@@ -1250,6 +1344,23 @@ mod tests {
     }
 
     #[test]
+    fn browsing_shortcuts_keeps_the_paused_frame() {
+        use winit::keyboard::KeyCode;
+
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        app.seek_to(22, false);
+        app.shortcut_key(Key::Character("?"), KeyCode::Slash.into(), false);
+        assert_eq!(app.shortcuts, Some(ShortcutPage::Playback));
+        app.shortcut_key(Key::Named(NamedKey::Tab), KeyCode::Tab.into(), false);
+        assert_eq!(app.shortcuts, Some(ShortcutPage::Review));
+        app.shortcut_key(Key::Named(NamedKey::Escape), KeyCode::Escape.into(), false);
+        assert!(app.shortcuts.is_none());
+        assert_eq!(app.clock.position(), 22);
+        assert!(!app.clock.is_playing());
+    }
+
+    #[test]
     fn fullscreen_restores_the_timeline_and_plain_restore_is_idempotent() {
         let scheduler = Scheduler::new(100, 3, false, 0, false);
         let mut app = paused_app(&scheduler);
@@ -1263,6 +1374,32 @@ mod tests {
         app.set_studio(true);
         assert!(app.intent().studio);
         assert!(!app.intent().dock);
+    }
+
+    #[test]
+    fn keyboard_comment_reopens_on_the_frame_that_was_showing() {
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        let key = PhysicalKey::Code(winit::keyboard::KeyCode::KeyC);
+        app.presented = Some(37);
+        app.review.picture =
+            fframes_skia_renderer::skia_safe::Rect::from_xywh(60., 35., 480., 270.);
+
+        app.comment_shortcut(key);
+        app.inherited_key(key, ElementState::Released, false);
+        app.review.commit("Check the cut");
+        let mut output = Vec::new();
+        app.review.send(&mut output);
+        let note: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(note["frame"], 37);
+        assert_eq!(note["anchor"], serde_json::json!([960, 540]));
+
+        app.seek_to(52, true);
+        app.presented = Some(52);
+        app.modifiers = ModifiersState::SHIFT;
+        app.comment_shortcut(key);
+        assert!(app.review.is_open());
+        assert_eq!(app.clock.position(), 37);
     }
 
     #[test]

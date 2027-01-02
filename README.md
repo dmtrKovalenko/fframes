@@ -95,6 +95,20 @@ impl Video for HelloWorldVideo<'_> {
 
 </details>
 
+## Animated GIFs
+
+Run `cargo run --release -- render 2s..6s -o preview.gif` with the CPU or Skia renderer.
+In Rust, pass a new `.gif` path to `fframes::render`. Existing files are never replaced.
+
+Select up to 10 seconds. The GIF samples up to 30 frames per second and preserves lower
+rates. At 60 FPS, `120..360` and `2s..6s` both export 120 pictures over four seconds.
+An explicit `RenderOptions::override_fps` sets the timeline rate before this selection.
+
+The GIF loops forever without audio. It uses FFmpeg’s fixed 256-color palette with
+ordered dithering and composites transparency over black. GIF delays use hundredths
+of a second. A final delay shorter than 20 ms extends the previous picture instead.
+A single picture lasts at least 20 ms.
+
 ## Native preview
 
 Play your project with `cargo run --release -- preview`. Click the video to pause, then use
@@ -331,12 +345,19 @@ cargo fframes new my-video
 cd my-video && cargo run --release -- preview
 ```
 
+For a project without a GPU, follow the [CPU starter](skills/fframes-video/references/cpu-workflow.md)
+to add a timed SVG element and review the result as stills and a short draft.
+
 From this repository, preview any example with `just preview <example>`:
 
 ```sh
 just preview hello-world
 just preview teej-podcast --software-decode
 ```
+
+With the comment panel closed, press `?` or `F1` to see common shortcuts without
+changing playback. Press `Tab` to switch between playback and review. Press `Esc`
+or click to close the shortcut sheet.
 
 The preview timeline sits below landscape and square videos and to the left of portrait videos.
 The bottom timeline grows into extra vertical space. Hover over its top edge to reveal
@@ -360,15 +381,18 @@ the start of the displayed line and `Ctrl+U` deletes to the previous line break.
 Use `Shift+Enter` or `Option+Enter` for a new line. Press `Enter`
 or click the arrow to send. The picture stays paused. Press `Esc` to discard a draft.
 
-The JSON field `anchor` holds the original right-click position as `[x, y]` in video
-pixels. Drawing and undoing marks leave the anchor in place.
+With the comment panel closed, press `C` to pause and comment at the picture center.
+The JSON field `anchor` holds that center or the original right-click position as
+`[x, y]` in video pixels. Drawing and undoing marks leave the anchor in place.
 
 During playback and scrubbing, comments and their marks fade in and out within five
 seconds on either side of the annotated frame. The window ends at scene boundaries.
 A comment made during a crossfade appears only while both scenes overlap. Click a
 comment card or an orange timeline marker to open the full note and jump to its frame.
-The left and right arrow keys browse sent comments, including multiple comments on
-the same frame. Press `Space` to resume playback.
+With the panel closed, press `Shift+C` to open the latest comment. The left and right
+arrow keys browse comments in submission order, including multiple comments on the
+same frame. Use the up and down arrows to scroll within a long comment. Press `Esc`
+to close a comment or `Space` to resume playback.
 
 In a terminal, each send shows the note and frame first, followed by the video,
 scene, timecode, pin and any annotated PNG. Set `NO_COLOR=1` for plain text. Pipe stdout or use
@@ -396,6 +420,33 @@ comment’s marks. Both stdout and **Copy all** include the absolute `image_path
 temporary directory. The image stays local after the preview closes. An agent on a
 different machine needs a copy of the file. Text-only comments omit `image_path`.
 Freehand points stay in memory for playback. The rendered video is unchanged.
+
+To save a review for another machine or a later session, set `FFRAMES_REVIEW_DIR` to
+a **new directory** under an existing folder. Choose a location outside your source
+tree to avoid committing private notes or frames.
+
+```sh
+FFRAMES_REVIEW_DIR="$HOME/take-1" cargo run --release -- preview --paused
+```
+
+The player creates `take-1/review.jsonl` and saves annotated PNGs beside it. Each
+submitted note gets one JSON line, even when the terminal shows formatted text.
+In the file, resolve `image_path` relative to the folder. The live stdout stream
+and **Copy all** keep using absolute paths. Close the player before moving the
+folder or editing its log. Check the contents before sharing, as each PNG
+includes the entire frame.
+
+Each run needs a fresh path. The player never overwrites a session or reloads its
+notes. Discarded drafts stay out of the file. If you pipe stdout, keep the reader
+open. A send requires both the local file and stdout to succeed. If a send fails,
+the draft stays open for retry. Restore a moved folder before trying again.
+A reader may receive a line before a final flush fails and see the same comment
+ID again on retry.
+
+If the player cannot roll back the last write, it stops accepting sends. Select
+the draft text with `Cmd/Ctrl+A`, copy it with `Cmd/Ctrl+C` and paste it somewhere
+safe before closing the window. Check the last line of `review.jsonl` and its
+image, then start a new session with a fresh path.
 
 On macOS the studio tries VideoToolbox for supported source videos and falls back to software
 for unsupported formats. `preview --software-decode` uses the CPU for decoding while keeping
@@ -453,11 +504,21 @@ exact-size render target. Small or mostly empty thumbnails can use the CPU conve
 to avoid an extra GPU pass. Opaque backgrounds skip the conversion. Metal previews
 on unified memory also support padded rows, including odd widths and portrait sizes.
 
-The renderer preserves the selected codec and quality settings. When libx264 is selected
-and `codec_params` is `None`, fframes uses its ultrafast preset. At 4K the scheduler
-can run more of these encoders in parallel. If memory is limited, lower
-`SkiaPipelineConfig::encoder_threads` or set `FFRAMES_NUM_THREADS` when using the default
-configuration. This keeps the same segment boundaries and codec settings.
+### Reducing memory during Skia exports
+
+For software encoding, Skia normally schedules up to 1.5 times
+`SkiaPipelineConfig::encoder_threads` workers, subject to an estimated 8 GiB budget.
+To lower it, chain `.software_encoder_memory_budget(1 << 30)` on the
+`SkiaFFramesRenderer` you pass to `.backend(...)`. With eight threads at 1080p,
+this 1 GiB budget gives x264 medium three workers instead of twelve.
+You can also lower `FFRAMES_NUM_THREADS` when using the default configuration.
+
+The estimate uses the scaled output dimensions and 150 bytes per pixel per encoder,
+or 56 for known x264 ultrafast settings (including `codec_params: None` on libx264).
+Each segment holds a slot until its encoder closes. The scheduler allows at least
+one encoder even if its estimate exceeds the budget. Codec settings, queued frames
+and media can push total memory use higher. Segment boundaries, explicit codec options
+and hardware encoding stay the same.
 
 ## Requirements
 
@@ -561,8 +622,12 @@ troubleshooting please refer the [ffmpeg compilation guide](https://trac.ffmpeg.
 - **Build fails in the Skia bindings with a bindgen or libclang error** (only when Skia is compiled from source, e.g. with
   both `metal` and `vulkan` enabled): point `LIBCLANG_PATH` at a working libclang,
   on macOS Xcode's: `export LIBCLANG_PATH=$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib`.
-- **Text renders in the wrong font:** `inspect` reports `No match for ... font-family`; put the font file in the
-  project's `media/` folder and use its exact family name.
+- **Text renders in the wrong font.** If `inspect` reports `No match for ... font-family`,
+  run `cargo run --release -- fonts` in your video project to see registered family names,
+  styles and nominal weights. Compare `fonts --json` locally and on the render machine.
+  Each face comes from `media` (embedded or loaded at runtime) or `system` (only when
+  `RenderOptions::load_system_fonts` is enabled). For reproducible renders, put the font in
+  `media/` and use its exact family name. The list cannot tell which face drew a glyph.
 
 </details>
 

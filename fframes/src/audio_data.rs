@@ -70,6 +70,7 @@ pub struct VisualizeFrameInput<'a> {
     pub audio: &'a AudioData<'a>,
     /// Number of samples per FFT. Silence follows the end of the file.
     pub sample_size: SampleSize,
+    /// Set to zero to use only the current frame's spectrum.
     pub smooth_level: usize,
     pub window: Option<audio_window_functions::WindowFunction>,
 }
@@ -160,6 +161,23 @@ pub fn center_spectrum_low_frequencies(spectrum: &[f32]) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_smoothing_uses_only_the_current_scene_frame() {
+        // Four samples per frame. The first frame is silent, the second has one cycle.
+        let audio = AudioData::Preloaded(media::PreloadedAudioData {
+            samples: vec![0., 0., 0., 0., 0., 1., 0., -1.].into(),
+            sample_rate: 120,
+            right: None,
+        });
+        let spectrum = crate::Frame::new(1, 101, 30).visualize_audio_frame(VisualizeFrameInput {
+            audio: &audio,
+            sample_size: SampleSize::S4,
+            smooth_level: 0,
+            window: None,
+        });
+        assert_eq!(spectrum, [0., 2.]);
+    }
 
     #[test]
     fn test_prettify_spectrum() {

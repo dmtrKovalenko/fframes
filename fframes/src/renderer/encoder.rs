@@ -162,10 +162,13 @@ pub struct EncoderOptions<'a> {
     ///
     /// @default `AV_SAMPLE_FMT_FLTP`
     pub sample_format: AVSampleFormat,
-    /// Target audio bitrate in bits,
-    /// For video streams sometimes may not be needed and set dynamically based on the other codec
-    /// params, like crf for libx264 and libx265.
-    /// If not provided 192kb used for audios streams and set dynamically for video streams.
+    /// Target bitrate in bits per second. Audio defaults to `192_000`.
+    ///
+    /// With [`Self::codec_params`] unset, `libx264` and `libx265` use CRF 23 unless
+    /// you request a positive bitrate. An explicit `crf` takes precedence.
+    /// Both encoders use whole kilobits per second, so the smallest nonzero
+    /// target is `1_000` bits per second. Each [segment](Self::segment_frames)
+    /// targets an average and may exceed it.
     pub bitrate: Option<i64>,
     /// Number of bits the bitstream is allowed to diverge from the reference.
     /// @default 0
@@ -181,8 +184,14 @@ pub struct EncoderOptions<'a> {
     /// maximum quantizer difference between frames
     /// @default 4
     pub max_qdiff: i32,
-    /// Size of group of picture
-    /// @default 12
+    /// Maximum group of pictures (GOP) size in frames.
+    ///
+    /// The built-in `libx265` settings use closed GOPs so readers seeking just
+    /// before a keyframe can still reach the preceding frames. This can reduce
+    /// compression efficiency. Setting [`Self::codec_params`] replaces these
+    /// settings. Include `("flags", "+cgop")` to keep closed GOPs or
+    /// `("x265-params", "open-gop=1")` to request open GOPs.
+    /// @default 24
     pub gop_size: i32,
     /// The shortest part of the video encoded as a separate encoder run (see
     /// [`EncoderOptions::min_segment_frames`]). `None` keeps parts at most a second long so

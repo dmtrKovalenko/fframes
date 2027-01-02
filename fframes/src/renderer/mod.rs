@@ -10,6 +10,8 @@ pub mod concatenator;
 
 mod encoder_frame;
 mod ffmpeg_helper;
+mod gif;
+pub use gif::{GIF_MAX_FPS, GIF_MAX_SECONDS};
 mod frame_export;
 pub use frame_export::*;
 mod renderer_font_source;

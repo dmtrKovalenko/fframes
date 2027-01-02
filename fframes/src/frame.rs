@@ -7,7 +7,7 @@ use crate::{
     WrappedTextStructure, animation, get_visualization,
     text::{BreakLinesOpts, text_fit_impl, text_wrap_impl},
     text_get_width_impl,
-    video_data::{FFramesSyncedVideoFrame, VideoDecodersWorker},
+    video_data::{FFramesSyncedVideoFrame, SourceKey, VideoDecodersWorker},
 };
 
 /// Contains all the temporal information about the current frame and the mutable links to the
@@ -159,8 +159,10 @@ impl Frame {
     }
 
     fn animate_impl<T: animation::Animatable + Default>(
+        &self,
         animation: &animation::KeyFramesAnimation<T>,
         second: f32,
+        local_index: Option<usize>,
     ) -> T {
         let started = animation
             .keyframes
@@ -172,6 +174,11 @@ impl Frame {
         else {
             return animation.final_value;
         };
+        if let Some(index) = local_index
+            && let Some(value) = keyframe.linear_frame(index, self.fps)
+        {
+            return value;
+        }
 
         keyframe.sample(second)
     }
@@ -179,6 +186,10 @@ impl Frame {
     /// Samples a timeline at the current scene time. Holds the first `from`
     /// before the animation and the last interpolated endpoint in gaps.
     /// During overlaps, the latest active keyframe takes precedence.
+    /// Linear integer moves round the exact position to the nearest pixel,
+    /// with ties toward the higher coordinate, when both ends round-trip
+    /// through this frame clock (absolute frame numbers below 2²³ at up to
+    /// 2²⁴ fps). Other timings and `animate_runtime` use floating-point progress.
     ///
     /// ```rust
     /// use fframes::{Frame, animation::Easing, timeline};
@@ -190,7 +201,7 @@ impl Frame {
         &self,
         animation: &animation::KeyFramesAnimation<T>,
     ) -> T {
-        Self::animate_impl(animation, self.seconds())
+        self.animate_impl(animation, self.seconds(), Some(self.index))
     }
 
     /// Repeats a timeline from zero to its latest end, including any initial delay.
@@ -215,6 +226,8 @@ impl Frame {
     ///
     /// For a loop of exactly `n` frames, set the end to `frame.frame_to_second(n)`.
     /// Adding individual frame durations can round to a different period.
+    /// At whole-frame phases, integer positions round as in [`Self::animate`].
+    /// At fractional phases they use floating-point progress.
     /// For fractional frames, try integer rates through 120 fps, then
     /// milliseconds, then rates up to 1000 fps. If the first matching group
     /// gives different periods, use the stored seconds exactly.
@@ -234,25 +247,27 @@ impl Frame {
         if duration <= 0.0 || self.fps == 0 {
             return animation.final_value;
         }
-        let second = self.loop_seconds(animation);
-        Self::animate_impl(animation, second)
+        let (second, index) = self.loop_phase(animation);
+        self.animate_impl(animation, second, index)
     }
 
-    fn loop_seconds<T: animation::Animatable + Default>(
+    // Even a fractional period can return to a whole-frame phase after several cycles.
+    fn loop_phase<T: animation::Animatable + Default>(
         &self,
         animation: &animation::KeyFramesAnimation<T>,
-    ) -> f32 {
+    ) -> (f32, Option<usize>) {
         let period = f64::from(animation.total_duration) * self.fps as f64;
         // Reduce the scene index before converting it to seconds. For example,
         // frame 54 at 60 fps starts cycle four of a 0.3 s loop, but 0.9 % 0.3
         // in f32 is almost 0.3.
         let frames = period.round();
         if frames > self.index as f64 {
-            return self.seconds();
+            return (self.seconds(), Some(self.index));
         }
         let frames = frames as usize;
         if frames > 0 && self.frame_to_second(frames) == animation.total_duration {
-            return self.frame_to_second(self.index % frames);
+            let index = self.index % frames;
+            return (self.frame_to_second(index), Some(index));
         }
 
         // A period may span fractional frames (0.3 s at 24 fps, 1/3 s at 25 fps).
@@ -260,13 +275,23 @@ impl Frame {
         if let Some((length, rate)) = animation.fractional_period() {
             let ticks = self.index as u128 * u128::from(rate);
             let phase = ticks % (self.fps as u128 * u128::from(length));
-            return (phase as f64 / (self.fps as f64 * f64::from(rate))) as f32;
+            let index = if phase.is_multiple_of(u128::from(rate)) {
+                usize::try_from(phase / u128::from(rate)).ok()
+            } else {
+                None
+            };
+            return (
+                (phase as f64 / (self.fps as f64 * f64::from(rate))) as f32,
+                index,
+            );
         }
-        ((self.index as f64 % period) / self.fps as f64) as f32
+        let phase = self.index as f64 % period;
+        let index = (phase.fract() == 0.0).then_some(phase as usize);
+        ((phase / self.fps as f64) as f32, index)
     }
 
     pub fn visualize_audio_frame(&self, input: VisualizeFrameInput) -> Vec<f32> {
-        if self.index < input.smooth_level * 2 + 1 {
+        if input.smooth_level == 0 || self.index < input.smooth_level * 2 + 1 {
             return get_visualization(self.index, self.fps, &input);
         }
 
@@ -539,7 +564,14 @@ impl Frame {
         seconds: f64,
         editor_fallback_image: Option<&'f crate::media::ImageData<'f>>,
     ) -> Option<Arc<impl FFramesSyncedVideoFrame<'f> + use<'f>>> {
-        self.video_frame_at_keyed(ctx, file_name, seconds, None, 0, editor_fallback_image)
+        self.video_frame_at_keyed(
+            ctx,
+            file_name,
+            seconds,
+            None,
+            SourceKey::Forward(0),
+            editor_fallback_image,
+        )
     }
 
     /// `video_frame_at` with the decoder of `key`. Different keys never share a decoder.
@@ -550,7 +582,7 @@ impl Frame {
         file_name: &str,
         seconds: f64,
         loop_start: Option<f64>,
-        key: u64,
+        key: SourceKey,
         editor_fallback_image: Option<&'f crate::media::ImageData<'f>>,
     ) -> Option<crate::video_data::SourceFrame<'f>> {
         let video = ctx.get_video(file_name)?;

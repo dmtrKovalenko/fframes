@@ -32,7 +32,9 @@ pub enum SkiaPipelineConcurrencyPolicy {
 pub struct SkiaPipelineConfig {
     /// How many frames can wait between the pipeline stages.
     pub buffer_queue_size: usize,
-    /// The number of threads that build frame trees and encode the rendered frames.
+    /// Base thread count for frame generation and encoding. Software encoding
+    /// schedules up to 1.5 times this many workers in each stage, subject to
+    /// [the encoder budget](crate::SkiaFFramesRenderer::software_encoder_memory_budget).
     pub encoder_threads: usize,
     pub concurrency_policy: SkiaPipelineConcurrencyPolicy,
     /// Per-worker SVG text and Skia geometry cache limits.
@@ -61,13 +63,32 @@ impl SkiaPipelineConfig {
     }
 }
 
-/// Memory budget for the software encoders running at once.
-const SOFTWARE_ENCODERS_MEMORY: usize = 8 << 30;
+/// Estimate of how much memory to allow for software encoder workers by default.
+pub(crate) const SOFTWARE_ENCODERS_MEMORY: u64 = 8 << 30;
+
+/// The worker count and the maximum number of live software encoders. A
+/// previous segment can still be draining when its worker starts the next.
+/// Keep at least one even if the estimate exceeds the budget or overflows.
+fn software_encoder_plan(
+    workers: usize,
+    size: &fframes::VideoSize,
+    bytes_per_pixel: u64,
+    budget: u64,
+) -> (usize, usize) {
+    let limit = (size.width as u64)
+        .checked_mul(size.height as u64)
+        .and_then(|pixels| pixels.checked_mul(bytes_per_pixel))
+        .and_then(|bytes| budget.checked_div(bytes))
+        .unwrap_or(0);
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX).max(1);
+    let target = workers.saturating_add(workers / 2).max(1);
+    (target.min(limit), limit)
+}
 
 /// x264 ultrafast has no rate-control lookahead. Budgeting for medium's
 /// buffered frames leaves cores idle at 4K. Only lower the estimate for
 /// known settings since custom codec options can turn buffering back on.
-fn software_encoder_bytes_per_pixel(name: &str, params: Option<&[(&str, &str)]>) -> usize {
+fn software_encoder_bytes_per_pixel(name: &str, params: Option<&[(&str, &str)]>) -> u64 {
     // With no codec options fframes opens libx264 with the ultrafast preset.
     let ultrafast = name == "libx264"
         && params.is_none_or(|params| {
@@ -93,6 +114,7 @@ pub(crate) struct Pipeline<'p, 'a, 'media, TVideo: Video + Sync + Send, TBackend
     pub(crate) pipeline_config: SkiaPipelineConfig,
     pub(crate) frame_export: SkiaFrameExport,
     pub(crate) gpu_video_frames: bool,
+    pub(crate) software_encoder_memory_budget: u64,
     pub(crate) skia: &'p TBackend,
     pub(crate) timeline: &'a ResolvedRenderingTimeline<'a, AudioTimelineSamples>,
     pub(crate) usvg_options: &'a usvgr::Options<'a>,
@@ -126,6 +148,18 @@ impl BufferPool {
     }
 }
 
+// A generator can be waiting for a segment whose frame was lost when a
+// worker panicked. Signal it before joining the worker threads.
+struct StopOnPanic<'a>(&'a AtomicBool);
+
+impl Drop for StopOnPanic<'_> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 /// Renders a video through three pools of threads connected by bounded queues:
 ///
 /// ```text
@@ -150,6 +184,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
         pipeline_config,
         frame_export,
         gpu_video_frames,
+        software_encoder_memory_budget,
         skia,
         timeline,
         usvg_options,
@@ -168,7 +203,8 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
         .into_owned();
     let tmp_path = std::env::temp_dir().join(format!("fframes-skia-{}", uuid::Uuid::new_v4()));
     let directory = render_options.tmp_files_directory.unwrap_or(&tmp_path);
-    if !directory.exists() {
+    // A private directory must start empty. Only supplied directories may be reused.
+    if render_options.tmp_files_directory.is_none() || !directory.exists() {
         std::fs::create_dir(directory)?;
     }
 
@@ -194,29 +230,21 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
             })
         })
         .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
-    let hardware_encoder = writer.is_hardware_encoder();
 
-    // Generators own the segments, so their count also caps how many segments encode at
-    // once. Half of the threads keeps the GPU fed and is enough for hardware encoders: they
-    // encode on the device, and every one is a session of which the device allows only so
-    // many (`SegmentWriter::ensure_encoder` makes the segments above that number wait). A
-    // software encoder runs each segment on one thread and uses almost all the CPU of a
-    // render, so we start more segments than threads: while some encoders wait for a frame,
-    // the rest keep the cores busy. With 1.5x the threads, the 1080p60 x264 fframes-intro
-    // renders twice as fast as with half. Account for buffered frames before
-    // increasing the count above half of the threads.
-    let generators = (workers / 2).max(1);
-    let generators = if hardware_encoder {
-        generators
+    // Hardware encoders run on the device. Half the workers keep it fed, and
+    // SegmentWriter::ensure_encoder waits when all sessions are occupied.
+    // Software encoders usually use one CPU thread per segment. Extra segments
+    // keep cores busy while other encoders wait for frames, up to the budget.
+    let (generators, writer) = if writer.is_hardware_encoder() {
+        ((workers / 2).max(1), writer)
     } else {
-        let frame_bytes = ctx
-            .current_video_size
-            .width
-            .saturating_mul(ctx.current_video_size.height)
-            .saturating_mul(bytes_per_pixel);
-        (workers + workers / 2)
-            .min(SOFTWARE_ENCODERS_MEMORY / frame_bytes.max(1))
-            .max(generators)
+        let (generators, limit) = software_encoder_plan(
+            workers,
+            &ctx.current_video_size,
+            bytes_per_pixel,
+            software_encoder_memory_budget,
+        );
+        (generators, writer.with_software_encoder_limit(limit))
     };
     // The scheduler and segments work in output frames; `frame_offset` maps them back to
     // video frames when only a range is rendered.
@@ -253,6 +281,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
     let writer = writer
         .with_encoder_input(encoder_input)
         .with_scheduler(&scheduler);
+    writer.check_video_sources(&scheduler, output)?;
 
     #[cfg(feature = "debug")]
     let metrics = crate::metrics::PipelineMetrics::new(
@@ -277,7 +306,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
     let tree_receiver = Arc::new(Mutex::new(tree_receiver));
     let frame_receiver = Arc::new(Mutex::new(frame_receiver));
 
-    let results = thread::scope(|scope| {
+    let (results, audio) = thread::scope(|scope| {
         let mark_failed = |result: FFramesRendererResult<()>| {
             if result.is_err() {
                 failed.store(true, Ordering::Relaxed);
@@ -293,6 +322,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
             #[cfg(feature = "debug")]
             let metrics = metrics.generator_metrics.clone();
             handles.push(scope.spawn(move || {
+                let _guard = StopOnPanic(failed);
                 mark_failed(svgr_images.enter(usvg_options, font_db, || {
                     generate_frames(
                         worker,
@@ -324,6 +354,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
             #[cfg(feature = "debug")]
             let metrics = metrics.renderer_metrics.clone();
             handles.push(scope.spawn(move || {
+                let _guard = StopOnPanic(failed);
                 mark_failed(render_frames(
                     skia,
                     frame_export,
@@ -350,6 +381,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
             #[cfg(feature = "debug")]
             let metrics = metrics.encoder_metrics.clone();
             handles.push(scope.spawn(move || {
+                let _guard = StopOnPanic(failed);
                 mark_failed(encode_frames(
                     &frame_receiver,
                     writer,
@@ -363,14 +395,27 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
 
         drop(frame_receiver);
 
-        handles
+        // Use the configured worker count. Even a single frame generator
+        // can feed parallel render and encode stages on hardware exports.
+        // Join every worker before propagating a preparation error.
+        let audio = concatenator::prepare_render_audio(
+            output,
+            timeline.audio_map.as_ref(),
+            render_options,
+            ctx,
+            &logger,
+            &failed,
+            workers,
+        );
+        let results = handles
             .into_iter()
             .map(|handle| {
                 handle.join().map_err(|e| {
                     FFramesRendererError::Internal(format!("Rendering thread panicked: {e:?}"))
                 })?
             })
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        (results, audio)
     });
 
     if gpu_video_frames {
@@ -401,7 +446,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
             ctx.current_video_size.height as u32,
         )?
         .with_cache_config(pipeline_config.cache);
-        let mut generator = FrameGenerator::new(pipeline_config.cache.text_capacity, None);
+        let mut generator = FrameGenerator::new(pipeline_config.cache.text_capacity, None, 1);
         for range in incomplete {
             for frame in range.clone() {
                 let claim = FrameClaim {
@@ -427,17 +472,16 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
         .finish()
         .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
 
-    unsafe {
-        concatenator::concat_rendered_segments(
-            files.as_slice(),
-            output,
-            timeline.audio_map.as_ref(),
-            render_options,
-            ctx,
-            &logger,
-        )
-        .map_err(FFramesRendererError::ConcatChunkError)?;
+    let finish = audio?;
+    // The mix can finish before the last video frame. Honor a cancellation
+    // since then before the muxer opens and truncates the destination.
+    if ctx
+        .abort_signal
+        .is_some_and(fframes::AbortSignal::is_aborted)
+    {
+        return Err(FFramesRendererError::Aborted);
     }
+    finish(&files)?;
 
     logger.success(output, Some(directory));
     Ok(())
@@ -450,10 +494,10 @@ struct FrameGenerator {
 }
 
 impl FrameGenerator {
-    fn new(text_capacity: usize, gpu_frame_limit: Option<usize>) -> Self {
+    fn new(text_capacity: usize, gpu_frame_limit: Option<usize>, workers: usize) -> Self {
         // Trees in flight own their pixels. Only shared GPU video frames
         // need a larger decode pool.
-        let mut decoders = VideoDecodersWorker::default();
+        let mut decoders = VideoDecodersWorker::for_export(workers);
         if let Some(limit) = gpu_frame_limit {
             decoders = decoders.with_gpu_frames(limit);
         }
@@ -511,10 +555,11 @@ fn generate_frames<'a, 'media: 'a, TVideo: Video + Sync + Send>(
     failed: &AtomicBool,
     #[cfg(feature = "debug")] metrics: Arc<crate::metrics::ThreadMetrics>,
 ) -> FFramesRendererResult<()> {
-    let mut generator = FrameGenerator::new(text_cache_capacity, gpu_frame_limit);
+    let mut generator =
+        FrameGenerator::new(text_cache_capacity, gpu_frame_limit, scheduler.workers());
 
     while let Some(claim) = scheduler.claim(worker) {
-        // blocks while the device has no session for the encoder of the segment
+        // Wait for a slot before creating any frames for the segment.
         writer
             .ensure_encoder(claim, failed)
             .map_err(|err| FFramesRendererError::RenderChunkError(claim.segment, err))?;

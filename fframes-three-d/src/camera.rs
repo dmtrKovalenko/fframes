@@ -203,19 +203,73 @@ impl Camera {
 
     /// The position of a world point on a `width` x `height` image.
     ///
-    /// `x` and `y` are pixels, `z` is the distance in front of the camera in meters. `None`
-    /// when the point is behind the camera. Use it to put SVG labels, lines and particles
-    /// on 3D objects: `camera.project(scene.world_position(head), 1920.0, 1080.0)`.
+    /// `x` and `y` are pixels. `z` is signed depth in meters, positive in front of
+    /// the camera. A perspective camera returns `None` at depths of 1 µm or less.
+    /// An orthographic camera also projects points behind it.
+    ///
+    /// Coordinates can fall outside the image and the near and far planes.
+    /// Use [`Camera::project_in_view`] to skip labels outside a view.
     pub fn project(&self, world: Vec3, width: f32, height: f32) -> Option<Vec3> {
-        let clip = self.view_projection(width / height) * world.extend(1.0);
-        if clip.w <= 1e-6 {
+        self.project_point(world, width, height, false)
+    }
+
+    /// Projects a world point into a view placed at `origin` (top left) with
+    /// dimensions `size`. Use the displayed image rectangle in SVG units, with
+    /// the same aspect ratio as the render. The returned `x` and `y` include the
+    /// offset. The signed depth `z` is in meters, as in [`Camera::project`].
+    ///
+    /// Returns `None` for a nonpositive size, non-finite projection or an anchor
+    /// outside the view's six clip planes. Only the anchor is tested. Geometry
+    /// can still cover it and a label can extend beyond the image.
+    ///
+    /// ```rust
+    /// use fframes::three_d::{Camera, Vec3, vec2};
+    ///
+    /// // For a point on a moving node, use scene.local_to_world(node, local).
+    /// let camera = Camera::default();
+    /// let label = camera.project_in_view(Vec3::ZERO, vec2(100.0, 20.0), vec2(320.0, 180.0));
+    /// assert_eq!(label.unwrap().truncate(), vec2(260.0, 110.0));
+    /// ```
+    pub fn project_in_view(&self, world: Vec3, origin: Vec2, size: Vec2) -> Option<Vec3> {
+        if !size.is_finite() || size.min_element() <= 0.0 || !origin.is_finite() {
+            return None;
+        }
+        let point = self.project_point(world, size.x, size.y, true)? + origin.extend(0.0);
+        point.is_finite().then_some(point)
+    }
+
+    fn project_point(
+        &self,
+        world: Vec3,
+        width: f32,
+        height: f32,
+        clip_to_view: bool,
+    ) -> Option<Vec3> {
+        let view = self.view_matrix();
+        let world = world.extend(1.0);
+        let clip = self.projection_matrix(width / height) * view * world;
+        // Keep the historical cutoff for `project`. For an inset, the near plane sets
+        // the minimum visible depth, even when it is less than one micrometer.
+        let min_w = if clip_to_view { 0.0 } else { 1e-6 };
+        if clip.w <= min_w {
+            return None;
+        }
+        // Check depth in camera space. With a distant far plane, clip.z can round
+        // to clip.w even for anchors well beyond that plane.
+        let depth = -(view * world).z;
+        if clip_to_view
+            && (!clip.is_finite()
+                || clip.x.abs() > clip.w
+                || clip.y.abs() > clip.w
+                || !(self.near..=self.far).contains(&depth))
+        {
             return None;
         }
         let ndc = clip / clip.w;
         Some(Vec3::new(
             (ndc.x * 0.5 + 0.5) * width,
             (0.5 - ndc.y * 0.5) * height,
-            -(self.view_matrix() * world.extend(1.0)).z,
+            depth,
         ))
     }
 

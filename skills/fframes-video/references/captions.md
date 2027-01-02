@@ -88,9 +88,10 @@ are stacked in order. Nothing moves when the active word changes.
 
 In `render_frame` insert `{self.captions.render(&mut frame, ctx)}`. `render` resolves the
 track from the media provider, lays it out on first use (and again if the provider gets a
-new track under that name), and returns the SVG for the frame. Missing font, a word wider
-than the rectangle, or more lines than fit are reported as `inspect` errors and the captions
-are left out of that frame; `try_render` returns them as `CaptionError` instead.
+new track under that name), and returns the SVG for the frame. A missing font prevents
+the whole track from rendering. If a cue is too wide or tall, `render` skips it and reports
+its text, time and required space only while it is active. If the remaining cues cannot
+fit together, none are drawn. Use `try_render` or `words_at` to return the error directly.
 
 Modes:
 
@@ -98,8 +99,8 @@ Modes:
   (`upcoming_fill`, `active_fill`, `spoken_fill`).
 - `Karaoke`: like Highlight, the active word fills left to right with its progress.
 - `Reveal`: words appear as they are spoken and stay; upcoming words are hidden.
-- `Word`: only the active word, centred horizontally on the bottom edge of the rectangle
-  like the other modes; nothing during gaps.
+- `Word`: only the active word, centred horizontally on the bottom edge of the rectangle.
+  Gaps take up no space. An oversized timed word is skipped only during its own interval.
 
 A VTT phrase has no word timing: every mode shows the whole phrase in `spoken_fill`.
 

@@ -1,14 +1,14 @@
 use std::path::Path;
 
-use crate::SkiaFrameExport;
 use crate::backends::SkiaBackend;
 use crate::skia_pipeline;
 use crate::skia_pipeline::Pipeline;
 pub use crate::skia_pipeline::{SkiaPipelineConcurrencyPolicy, SkiaPipelineConfig};
+use crate::{SkiaEncoderFrameRenderer, SkiaFrameExport};
 use fframes::{AudioTimelineSamples, FrameRenderer, ResolvedRenderingTimeline, Video, usvgr};
 use fframes::{
-    EncoderInput, FFramesRenderBackend, FFramesRendererResult, RenderEncodingResult,
-    VideoEncoderInfo,
+    EncoderFrameRenderer, EncoderInput, FFramesRenderBackend, FFramesRendererResult,
+    RenderEncodingResult, VideoEncoderInfo,
 };
 
 #[derive(Clone)]
@@ -17,6 +17,7 @@ pub struct SkiaFFramesRenderer<'a, T: SkiaBackend + Sync + Send> {
     pub(crate) backend: &'a T,
     pub(crate) frame_export: SkiaFrameExport,
     pub(crate) gpu_video_frames: bool,
+    software_encoder_memory_budget: u64,
 }
 
 impl<'a, TSkiaBackend: SkiaBackend> SkiaFFramesRenderer<'a, TSkiaBackend> {
@@ -33,6 +34,7 @@ impl<'a, TSkiaBackend: SkiaBackend> SkiaFFramesRenderer<'a, TSkiaBackend> {
             backend: skia_backend_context,
             frame_export: SkiaFrameExport::default(),
             gpu_video_frames: false,
+            software_encoder_memory_budget: skia_pipeline::SOFTWARE_ENCODERS_MEMORY,
         }
     }
 
@@ -62,6 +64,19 @@ impl<'a, TSkiaBackend: SkiaBackend> SkiaFFramesRenderer<'a, TSkiaBackend> {
             .map(|(_, input)| input)
     }
 
+    /// Set the estimated memory budget in bytes for simultaneous software encoders.
+    /// The default is 8 GiB. Even a zero budget allows one encoder.
+    ///
+    /// For example, `.software_encoder_memory_budget(1 << 30)` allows three encoders
+    /// for 1080p x264 medium at 150 bytes per pixel. Codec settings, queued frames
+    /// and media can push total memory use above the estimate.
+    /// Hardware encoding, segment boundaries and explicit codec options are unchanged.
+    #[must_use]
+    pub fn software_encoder_memory_budget(mut self, bytes: u64) -> Self {
+        self.software_encoder_memory_budget = bytes;
+        self
+    }
+
     /// Opt in to drawing decoded NV12 frames directly from GPU memory on a shared
     /// Vulkan device with a hardware encoder. Disabled by default because Skia's
     /// centered chroma sampling can change sharp color edges. Ineligible frames
@@ -89,6 +104,18 @@ impl<TBackend: SkiaBackend> FFramesRenderBackend for SkiaFFramesRenderer<'_, TBa
     /// Skia renders the trees of `FFramesContext::render_svgr`, see [`crate::SkiaSvgrRasterizer`].
     fn svgr_rasterizer(&self) -> Option<Box<dyn fframes::SvgrRasterizer + '_>> {
         Some(Box::new(self.svgr_rasterizer_impl()))
+    }
+
+    fn encoder_frame_renderer(
+        &self,
+        input: &EncoderInput,
+        width: u32,
+        height: u32,
+    ) -> FFramesRendererResult<impl EncoderFrameRenderer + '_> {
+        Ok(
+            SkiaEncoderFrameRenderer::new(self.backend, self.frame_export, input, width, height)?
+                .with_cache_config(self.pipeline_config.cache),
+        )
     }
 
     fn render_frame<'a, 'media: 'a, TVideo: Video + Sync + Sized>(
@@ -149,6 +176,7 @@ impl<TBackend: SkiaBackend> FFramesRenderBackend for SkiaFFramesRenderer<'_, TBa
             pipeline_config: self.pipeline_config,
             frame_export: self.frame_export,
             gpu_video_frames: self.gpu_video_frames,
+            software_encoder_memory_budget: self.software_encoder_memory_budget,
             render_options,
             skia: self.backend,
             timeline,
