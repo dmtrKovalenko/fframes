@@ -224,7 +224,7 @@ mod tests {
         attach(&mut review);
         review.send(&mut [0u8; 0][..]);
         let log = dir.join("review.jsonl");
-        assert!(fs::read(&log).unwrap().is_empty());
+        assert_eq!(fs::read_to_string(&log).unwrap(), "");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
 
         attach(&mut review);
