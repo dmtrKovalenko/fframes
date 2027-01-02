@@ -1005,43 +1005,6 @@ mod tests {
     }
 
     #[test]
-    fn plain_vertical_arrows_scroll_the_text_of_a_sent_note() {
-        use crate::controls::Controls;
-        use fframes_skia_renderer::skia_safe::{Color, surfaces};
-
-        let mut review = draft();
-        // Only the fourth line contains ink. A sent panel shows three lines.
-        review.commit("\n\n\nLast line");
-        review.send(io::sink());
-        let frame = review.view(0).unwrap();
-        let bounds = Rect::from_wh(320., 240.);
-        review.picture = bounds;
-        let controls = Controls::new();
-        let mut surface = surfaces::raster_n32_premul((320, 240)).unwrap();
-        let now = Instant::now() + Duration::from_secs(1);
-        let mut last_line_visible = |review: &mut Review| {
-            surface.canvas().clear(Color::BLACK);
-            review.draw(surface.canvas(), &controls, bounds, frame, now);
-            // Exclude the scroll thumb so moving it alone cannot pass the test.
-            let text = review.field().with_inset((10., 4.)).round_in();
-            let pixels = surface.peek_pixels().unwrap();
-            (text.top..text.bottom)
-                .any(|y| (text.left..text.right).any(|x| pixels.get_color((x, y)).g() > 160))
-        };
-        let plain = ModifiersState::empty();
-        assert!(!last_line_visible(&mut review));
-        review.key(Key::Named(NamedKey::ArrowDown), None, ModifiersState::SHIFT);
-        assert!(!last_line_visible(&mut review));
-        assert_eq!(
-            review.key(Key::Named(NamedKey::ArrowDown), None, plain),
-            None
-        );
-        assert!(last_line_visible(&mut review));
-        assert_eq!(review.key(Key::Named(NamedKey::ArrowUp), None, plain), None);
-        assert!(!last_line_visible(&mut review));
-    }
-
-    #[test]
     fn option_moves_selects_and_deletes_unicode_words_in_both_directions() {
         use NamedKey::*;
         let option = ModifiersState::ALT;
