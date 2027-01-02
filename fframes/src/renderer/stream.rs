@@ -231,7 +231,7 @@ pub(super) fn video_codec_options<'a>(
     })
 }
 
-unsafe fn encoder_name<'a>(codec: *const AVCodec) -> std::borrow::Cow<'a, str> {
+pub(super) unsafe fn encoder_name<'a>(codec: *const AVCodec) -> std::borrow::Cow<'a, str> {
     unsafe {
         if (*codec).name.is_null() {
             std::borrow::Cow::Borrowed("unknown")
