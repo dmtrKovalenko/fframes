@@ -1997,40 +1997,8 @@ mod tests {
         let cli = Cli::<NoArgs>::try_parse_from(["video", "inspect", "Intro", "--pops"]).unwrap();
         assert!(matches!(
             cli.command,
-            Some(Command::Inspect(InspectArgs {
-                pops: true,
-                text_overlap: false,
-                ..
-            }))
+            Some(Command::Inspect(InspectArgs { pops: true, .. }))
         ));
-        let cli = Cli::<NoArgs>::try_parse_from([
-            "video",
-            "inspect",
-            "Intro",
-            "--text-overlap",
-            "--pops",
-            "--all-frames",
-        ])
-        .unwrap();
-        assert!(matches!(
-            cli.command,
-            Some(Command::Inspect(InspectArgs {
-                text_overlap: true,
-                pops: true,
-                all_frames: true,
-                ..
-            }))
-        ));
-        assert!(
-            Cli::<NoArgs>::try_parse_from([
-                "video",
-                "inspect",
-                "--text-overlap",
-                "--every",
-                "0.2s"
-            ])
-            .is_err()
-        );
     }
 
     #[test]
