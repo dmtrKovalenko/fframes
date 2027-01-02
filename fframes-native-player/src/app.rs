@@ -437,6 +437,10 @@ impl<'s> App<'s> {
     }
 
     fn review_action(&mut self, action: Action) {
+        self.review_action_at(action, self.pointer());
+    }
+
+    fn review_action_at(&mut self, action: Action, anchor: Point) {
         let editing = self.review.editing();
         match action {
             Action::New => {
@@ -451,7 +455,7 @@ impl<'s> App<'s> {
                     self.config.video_size,
                     frame,
                     &self.config.studio.index,
-                    self.pointer(),
+                    anchor,
                 );
             }
             Action::View(index) => {
@@ -544,6 +548,7 @@ impl<'s> App<'s> {
                 let tenth = i64::from(digit.as_bytes()[0] - b'0');
                 self.seek_to_frame(self.config.duration_in_frames as i64 * tenth / 10);
             }
+            Key::Character("c" | "C") if !event.repeat => self.comment_shortcut(event.physical_key),
             _ => {}
         }
     }
@@ -816,6 +821,25 @@ impl<'s> App<'s> {
         {
             window.request_redraw();
         }
+    }
+
+    fn comment_shortcut(&mut self, key: PhysicalKey) {
+        if self.drag.is_some() || self.pressed.is_some() {
+            return;
+        }
+        if self.modifiers.is_empty() && self.presented.is_some() && !self.review.picture.is_empty()
+        {
+            self.review_action_at(Action::New, self.review.picture.center());
+        } else if self.modifiers == ModifiersState::SHIFT
+            && let Some(index) = self.review.sent_count().checked_sub(1)
+        {
+            self.review_action(Action::View(index));
+        } else {
+            return;
+        }
+        // The panel inherits the key that opened it. Repeats must neither type
+        // into a new draft nor copy sent notes if Ctrl is pressed after Shift+C.
+        self.inherited_keys.insert(key);
     }
 
     fn on_right_pressed(&mut self) {
@@ -1131,6 +1155,7 @@ impl ApplicationHandler<FrameReady> for App<'_> {
                 self.inherited_keys.clear();
                 self.divider.last_press = None;
                 self.set_drag(None);
+                self.pressed = None;
                 if let Some(action) = self.review.focus_lost() {
                     self.review_action(action);
                 }
@@ -1266,6 +1291,32 @@ mod tests {
         app.set_studio(true);
         assert!(app.intent().studio);
         assert!(!app.intent().dock);
+    }
+
+    #[test]
+    fn keyboard_comment_reopens_on_the_frame_that_was_showing() {
+        let scheduler = Scheduler::new(100, 3, false, 0, false);
+        let mut app = paused_app(&scheduler);
+        let key = PhysicalKey::Code(winit::keyboard::KeyCode::KeyC);
+        app.presented = Some(37);
+        app.review.picture =
+            fframes_skia_renderer::skia_safe::Rect::from_xywh(60., 35., 480., 270.);
+
+        app.comment_shortcut(key);
+        app.inherited_key(key, ElementState::Released, false);
+        app.review.commit("Check the cut");
+        let mut output = Vec::new();
+        app.review.send(&mut output);
+        let note: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(note["frame"], 37);
+        assert_eq!(note["anchor"], serde_json::json!([960, 540]));
+
+        app.seek_to(52, true);
+        app.presented = Some(52);
+        app.modifiers = ModifiersState::SHIFT;
+        app.comment_shortcut(key);
+        assert!(app.review.is_open());
+        assert_eq!(app.clock.position(), 37);
     }
 
     #[test]

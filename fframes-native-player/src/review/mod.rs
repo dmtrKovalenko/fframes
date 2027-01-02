@@ -528,6 +528,12 @@ impl Review {
                 Key::Named(NamedKey::ArrowRight) if i + 1 < self.comments.len() => {
                     Some(Action::View(i + 1))
                 }
+                Key::Named(arrow @ (NamedKey::ArrowUp | NamedKey::ArrowDown))
+                    if mods.is_empty() =>
+                {
+                    self.scroll(if arrow == NamedKey::ArrowUp { 1. } else { -1. });
+                    None
+                }
                 _ => None,
             };
         }
