@@ -163,14 +163,14 @@ impl<'a> PictureCache<'a> {
 /// that is converted into the encoder's pixel format with [`RgbaFrameConverter`].
 pub struct CpuEncoderFrameRenderer {
     pixmap: svgr::tiny_skia::Pixmap,
-    cache: SvgrCache,
-    pixmap_pool: PixmapPool,
+    renderer: super::CpuFrameRenderer,
     context: svgr::Context,
     converter: RgbaFrameConverter,
 }
 
 impl CpuEncoderFrameRenderer {
-    /// `cache_capacity` is the number of static subtrees kept rasterized between frames.
+    /// `cache_capacity` sets the LRU capacity for dynamic layers. Static groups
+    /// have a separate cache, even at zero.
     pub fn new(
         cache_capacity: usize,
         input: &EncoderInput,
@@ -183,8 +183,7 @@ impl CpuEncoderFrameRenderer {
         Ok(Self {
             context: svgr::Context::new_from_pixmap_unsafe(&pixmap),
             pixmap,
-            cache: SvgrCache::new(cache_capacity),
-            pixmap_pool: PixmapPool::new(),
+            renderer: super::CpuFrameRenderer::new(cache_capacity),
             converter: RgbaFrameConverter::for_input(input, width as i32, height as i32)?,
         })
     }
@@ -203,14 +202,8 @@ impl EncoderFrameRenderer for CpuEncoderFrameRenderer {
             background.a,
         ));
 
-        svgr::render(
-            tree,
-            super::fit_transform(tree, self.pixmap.width(), self.pixmap.height()),
-            &mut self.pixmap.as_mut(),
-            &mut self.cache,
-            &self.pixmap_pool,
-            &self.context,
-        );
+        self.renderer
+            .render_into(tree, &mut self.pixmap, &self.context);
 
         self.converter
             .convert(self.pixmap.data())
