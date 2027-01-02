@@ -273,7 +273,7 @@ fn an_oversized_word_leaves_the_other_speaker_and_the_next_word_visible() {
     let fonts = Fonts::default();
     let ctx = context(Some(&fonts), None);
     let mut visible = Vec::new();
-    let (_, findings) = collect(|| {
+    let ((), findings) = collect(|| {
         for index in [0, 10] {
             captions.render_with(&mut Frame::new(index, index, 10), &ctx, |scope, content| {
                 visible.push(scope.word.text);
