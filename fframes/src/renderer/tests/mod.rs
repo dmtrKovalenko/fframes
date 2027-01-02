@@ -7,6 +7,7 @@ mod lottie_tests;
 mod preview_tests;
 #[cfg(feature = "cpu_renderer")]
 mod svgr_image_tests;
+#[cfg(feature = "cpu_renderer")]
 mod text_motion_tests;
 #[cfg(all(feature = "cpu_renderer", feature = "lottie"))]
 mod track_matte_tests;
