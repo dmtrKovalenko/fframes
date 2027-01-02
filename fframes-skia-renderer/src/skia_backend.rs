@@ -54,6 +54,16 @@ impl<'a, TSkiaBackend: SkiaBackend> SkiaFFramesRenderer<'a, TSkiaBackend> {
         self
     }
 
+    /// What a render with this backend opens `encoder` with: hardware frames when the
+    /// encoder can read what the GPU drew, a software pixel format otherwise.
+    pub fn negotiate_encoder_input(
+        &self,
+        encoder: &VideoEncoderInfo<'_>,
+    ) -> RenderEncodingResult<EncoderInput> {
+        crate::frame_export::negotiate(self.backend, self.frame_export, encoder)
+            .map(|(_, input)| input)
+    }
+
     /// Set the estimated memory budget in bytes for simultaneous software encoders.
     /// The default is 8 GiB. Even a zero budget allows one encoder.
     ///
@@ -94,13 +104,6 @@ impl<TBackend: SkiaBackend> FFramesRenderBackend for SkiaFFramesRenderer<'_, TBa
     /// Skia renders the trees of `FFramesContext::render_svgr`, see [`crate::SkiaSvgrRasterizer`].
     fn svgr_rasterizer(&self) -> Option<Box<dyn fframes::SvgrRasterizer + '_>> {
         Some(Box::new(self.svgr_rasterizer_impl()))
-    }
-
-    fn negotiate_encoder_input(
-        &self,
-        encoder: &VideoEncoderInfo<'_>,
-    ) -> RenderEncodingResult<EncoderInput> {
-        crate::frame_export::negotiate(self.backend, self.frame_export, encoder)
     }
 
     fn encoder_frame_renderer(

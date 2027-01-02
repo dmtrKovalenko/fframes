@@ -107,24 +107,30 @@ pub(crate) fn trial_frame(
     frame.map(drop)
 }
 
-pub(crate) fn negotiate<TBackend: SkiaBackend + ?Sized>(
-    backend: &TBackend,
+/// Picks what the encoder selected for a render is opened with, and the backend that
+/// renders for it. All of the render has to run on the returned backend: hardware frames
+/// only exist on its device.
+pub(crate) fn negotiate<'b, TBackend: SkiaBackend>(
+    backend: &'b TBackend,
     mode: SkiaFrameExport,
     encoder: &VideoEncoderInfo<'_>,
-) -> RenderEncodingResult<EncoderInput> {
+) -> RenderEncodingResult<(&'b TBackend, EncoderInput)> {
     let mut hardware_error = None;
-    if mode == SkiaFrameExport::Auto
-        && let Some(input) = backend.negotiate_hardware_frames(encoder)
-    {
-        match encoder.try_open(&input) {
-            Ok(()) => return Ok(input),
-            Err(err) => hardware_error = Some(err),
+    if mode == SkiaFrameExport::Auto {
+        let backend = backend.backend_for_encoder(encoder).unwrap_or(backend);
+        if let Some(input) = backend.negotiate_hardware_frames(encoder) {
+            match encoder.try_open(&input) {
+                Ok(()) => return Ok((backend, input)),
+                Err(err) => hardware_error = Some(err),
+            }
         }
     }
 
     // An encoder that takes nothing but hardware frames fails here too. The error from
     // its hardware frames says why.
-    EncoderInput::requested(encoder).map_err(|err| hardware_error.unwrap_or(err))
+    EncoderInput::requested(encoder)
+        .map(|input| (backend, input))
+        .map_err(|err| hardware_error.unwrap_or(err))
 }
 
 /// Writes the uniforms of a runtime effect by name, wherever its layout puts them.
@@ -227,7 +233,7 @@ impl SubmittedFrame {
 }
 
 /// Skia as a `fframes::EncoderFrameRenderer`: draws frames on one GPU context and returns
-/// them the way [`fframes::FFramesRenderBackend::negotiate_encoder_input`] negotiated.
+/// them the way [`crate::SkiaFFramesRenderer::negotiate_encoder_input`] negotiated.
 /// Keeps the surfaces, GPU context and render cache between frames.
 pub struct SkiaEncoderFrameRenderer<'b> {
     /// Only taken when the renderer is dropped.

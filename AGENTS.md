@@ -833,9 +833,10 @@ a scene name.
   (`SkiaFFramesRenderer::frame_export(SkiaFrameExport::Auto)`, the default):
   1. hardware frames, the encoder reads the texture Skia drew and nothing is read back:
      `h264_videotoolbox`/`hevc_videotoolbox` with `new_metal`, and `h264_vulkan`/`hevc_vulkan`
-     with `SkiaVulkanCtx::new_shared_with_encoder(W, H)` and
-     `fframes_skia_renderer = { features = ["vulkan-video"] }` (the driver needs Vulkan Video
-     encode). Only when the requested `pixel_format` is `yuv420p` (the default) or `nv12`;
+     with `new_vulkan` and `fframes_skia_renderer = { features = ["vulkan-video"] }` (the
+     driver needs Vulkan Video encode). The selected encoder is enough: a render with a Vulkan
+     encoder runs on the Vulkan device of FFmpeg. wgpu layers are not shared with that device,
+     3D renders reach it as pixels. Only when the requested `pixel_format` is `yuv420p` (the default) or `nv12`;
   2. conversion on the GPU for `yuv420p`, `nv12`, `nv21`, `yuva420p`, `yuv422p` and `yuv444p`: only
      the converted planes are read back;
   3. RGBA readback and conversion on the CPU for every other pixel format
@@ -860,10 +861,11 @@ a scene name.
     to compare both paths. The tests report a skip without Vulkan Video H.264
     encoding and decoding.
 
-  A backend of your own implements
-  `FFramesRenderBackend::negotiate_encoder_input` (a software format or
-  `EncoderInput::hardware_frames`) and `encoder_frame_renderer`, which returns libav frames
-  (`fframes::VideoFrame`) for `SegmentWriter::submit_frame`.
+  A backend of your own picks the encoder input inside `FFramesRenderBackend::render`:
+  `EncoderInput::requested` (a software format) or `EncoderInput::hardware_frames` goes into
+  `SegmentWriter::with_encoder_input`, and the frames (`fframes::VideoFrame`) into
+  `SegmentWriter::submit_frame`. GIF export draws through `encoder_frame_renderer`; the default
+  converts the RGBA of `frame_renderer`.
 - `--renderer skia-cpu|gpu` needs `.renderers(SkiaRenderers::default())` before `.run()`
   (`fframes_skia_renderer::cli`, feature `cli`): it builds the Skia backend that is asked for
   (Metal on macOS, Vulkan elsewhere). `SkiaRenderers::gpu(SkiaPipelineConfig { .. })` also

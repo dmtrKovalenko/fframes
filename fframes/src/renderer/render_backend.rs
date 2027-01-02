@@ -1,7 +1,5 @@
-use super::frame_export::{
-    EncoderFrameRenderer, EncoderInput, RgbaEncoderFrameRenderer, VideoEncoderInfo,
-};
-use super::renderer_error::{FFramesRendererError, RenderEncodingResult};
+use super::frame_export::{EncoderFrameRenderer, EncoderInput, RgbaEncoderFrameRenderer};
+use super::renderer_error::FFramesRendererError;
 use super::{fframes_logger::FFramesLogger, renderer_error::FFramesRendererResult};
 use crate::{AudioTimelineSamples, RenderOptions, ResolvedRenderingTimeline, Video, usvgr};
 use std::{path::Path, sync::Arc};
@@ -32,22 +30,9 @@ pub trait FFramesRenderBackend {
         None::<std::convert::Infallible>
     }
 
-    /// Picks what the video encoders of a render are opened with, before any of them
-    /// exists. A backend that can produce the encoder's frames natively answers with the
-    /// format it delivers: another software format it converts to on the GPU, or
-    /// hardware frames ([`EncoderInput::hardware_frames`]) the encoder reads without the
-    /// pixels ever being copied into memory.
-    ///
-    /// The default keeps the pixel format requested in `EncoderOptions`.
-    fn negotiate_encoder_input(
-        &self,
-        encoder: &VideoEncoderInfo<'_>,
-    ) -> RenderEncodingResult<EncoderInput> {
-        EncoderInput::requested(encoder)
-    }
-
-    /// Rasterizes frames into what the encoder takes (`input` is the outcome of
-    /// [`Self::negotiate_encoder_input`]), one renderer per rendering thread.
+    /// Rasterizes frames into what the encoder takes (`input` is what the
+    /// encoder was opened with), one renderer per rendering thread. GIF export calls it too,
+    /// with a software format.
     ///
     /// The default renders RGBA with [`Self::frame_renderer`] and converts it on the CPU.
     fn encoder_frame_renderer(

@@ -344,7 +344,7 @@ GPU for Skia); `None` means the built-in CPU renderer.
 
 The Skia backend picks the fastest way to hand frames to the encoder on its own: hardware
 frames (`*_videotoolbox` encoders with `new_metal`; `h264_vulkan`/`hevc_vulkan` with
-`SkiaVulkanCtx::new_shared_with_encoder` and the `vulkan-video` feature), else conversion to
+`new_vulkan` and the `vulkan-video` feature), else conversion to
 the encoder's YUV format on the GPU, else on the CPU. `.frame_export(SkiaFrameExport::CpuConversion)`
 on the renderer turns that off.
 

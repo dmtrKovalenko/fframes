@@ -224,7 +224,7 @@ impl<'a, 'o, 'm> SegmentWriter<'a, 'o, 'm> {
     }
 
     /// The video encoder the segments will be encoded with, to negotiate its input
-    /// (`FFramesRenderBackend::negotiate_encoder_input`).
+    /// ([`Self::with_encoder_input`]).
     pub fn encoder_info(&self) -> RenderEncodingResult<VideoEncoderInfo<'a>> {
         VideoEncoderInfo::for_output(
             &self.segment_path(0),

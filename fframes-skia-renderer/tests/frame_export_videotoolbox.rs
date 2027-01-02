@@ -3,8 +3,8 @@
 use fframes::ffmpeg_sys_fframes::AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX;
 use fframes::media::FFmpegDecoder;
 use fframes::{
-    AudioMap, Color, Duration, EncoderOptions, FFramesContext, FFramesRenderBackend, Frame,
-    RenderOptions, Svgr, Video, VideoEncoderInfo, YuvMatrix,
+    AudioMap, Color, Duration, EncoderOptions, FFramesContext, Frame, RenderOptions, Svgr, Video,
+    VideoEncoderInfo, YuvMatrix,
 };
 use fframes_skia_renderer::metal::SkiaMetalCtx;
 use fframes_skia_renderer::{

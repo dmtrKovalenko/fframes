@@ -417,9 +417,8 @@ impl<'a> VideoEncoderInfo<'a> {
     }
 }
 
-/// What the video encoders of a render are opened with, the outcome of
-/// `FFramesRenderBackend::negotiate_encoder_input`. Every [`VideoFrame`] submitted to the
-/// render has to match it.
+/// What the video encoders of a render are opened with. The rendering backend picks it
+/// for the selected encoder. Every [`VideoFrame`] submitted to the render has to match it.
 #[derive(Debug, Clone)]
 pub struct EncoderInput {
     /// `AVCodecContext::pix_fmt`: a software format, or a hardware one together with

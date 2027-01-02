@@ -257,10 +257,10 @@ mod vulkan_video {
     /// Renders through a Vulkan Video encoder and checks the decoded colors. Skipped where
     /// the driver has no such encoder.
     fn renders_through(encoder: &str) {
-        let Ok(vulkan) =
-            SkiaVulkanCtx::new_shared_with_encoder(TwoColors720::WIDTH, TwoColors720::HEIGHT)
-        else {
-            eprintln!("skipping: FFmpeg has no Vulkan device");
+        // The encoder alone has to be enough to get hardware frames, so this is not
+        // `new_shared_with_encoder`.
+        let Ok(vulkan) = SkiaVulkanCtx::new(TwoColors720::WIDTH, TwoColors720::HEIGHT) else {
+            eprintln!("skipping: no Vulkan device");
             return;
         };
 
@@ -293,16 +293,33 @@ mod vulkan_video {
             &options.video_encoder_options,
         )
         .unwrap();
-        let backend =
-            SkiaFFramesRenderer::new_vulkan(&vulkan, SkiaPipelineConfig::default()).unwrap();
-        let hardware = info.name() == encoder
-            && backend
-                .negotiate_encoder_input(&info)
-                .is_ok_and(|input| input.is_hardware());
-        if !hardware {
+        // Ask the driver through a shared device, so a broken device selection fails below.
+        let supported = info.name() == encoder
+            && SkiaVulkanCtx::new_shared_with_encoder(TwoColors720::WIDTH, TwoColors720::HEIGHT)
+                .is_ok_and(|shared| {
+                    SkiaFFramesRenderer::new_vulkan(&shared, SkiaPipelineConfig::default())
+                        .unwrap()
+                        .negotiate_encoder_input(&info)
+                        .is_ok_and(|input| input.is_hardware())
+                });
+        if !supported {
             eprintln!("skipping {encoder}: the driver has no such encoder");
             return;
         }
+
+        let backend =
+            SkiaFFramesRenderer::new_vulkan(&vulkan, SkiaPipelineConfig::default()).unwrap();
+        let input = backend.negotiate_encoder_input(&info).unwrap();
+        assert!(input.is_hardware(), "{encoder} did not get hardware frames");
+        // the negotiated input also works for frames drawn without `render`
+        backend
+            .encoder_frame_renderer(
+                &input,
+                TwoColors720::WIDTH as u32,
+                TwoColors720::HEIGHT as u32,
+            )
+            .map(drop)
+            .unwrap();
 
         fframes::render(&output, &TwoColors720, backend, &options)
             .unwrap_or_else(|err| panic!("{encoder}: {err:?}"));

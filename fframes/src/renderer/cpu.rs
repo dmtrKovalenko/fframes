@@ -311,8 +311,7 @@ impl FFramesRenderBackend for CpuRenderingBackend {
         let encoder =
             VideoEncoderInfo::for_output(output, size, &render_options.video_encoder_options)
                 .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
-        let encoder_input = self
-            .negotiate_encoder_input(&encoder)
+        let encoder_input = EncoderInput::requested(&encoder)
             .map_err(|err| FFramesRendererError::RenderChunkError(0, err))?;
         let params = parallel_x265(encoder.name(), scheduler.initial_runs(), encoder.options);
         let mut segment_options = render_options.clone();
