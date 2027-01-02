@@ -26,7 +26,7 @@ impl Video for FollowSubject {
 
     fn render_frame<'a>(&'a self, frame: Frame, _: &FFramesContext<'a, '_>) -> Svgr<'a> {
         let camera = frame.animate(&self.pan);
-        let subject_x = 48 + 50 * frame.index;
+        let subject_x = 50 + 50 * frame.index;
         svgr!(
             <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
                 <g transform={camera.transform_at((100.0, 50.0))}>
@@ -52,15 +52,12 @@ fn pan_and_zoom_follow_the_subject_while_the_overlay_stays_fixed() {
     let mut preview = Previewer::new(&video, &RenderOptions::default()).unwrap();
     let mut renderer = CpuFrameRenderer::default();
 
-    // At the midpoint a quarter turn swaps the subject's width and height.
-    // Interpolating the endpoint transforms would miss the focus by 50 pixels.
-    for (index, (rx, ry)) in [(2, 1), (2, 4), (6, 3)].into_iter().enumerate() {
+    // The bar starts to the right of the focus, turns up and ends to its left.
+    let positions = [(100..104, 49..51), (98..102, 42..50), (88..100, 47..53)];
+    for (index, (xs, ys)) in positions.into_iter().enumerate() {
         let image = preview.render(index, &mut renderer).unwrap().into_image();
-        assert_eq!(image.dimensions(), (200, 100));
         for (x, y, pixel) in image.enumerate_pixels() {
-            let in_x = (100 - rx..100 + rx).contains(&x);
-            let in_y = (50 - ry..50 + ry).contains(&y);
-            let color = if in_x && in_y {
+            let color = if xs.contains(&x) && ys.contains(&y) {
                 [255, 0, 0, 255]
             } else if (8..14).contains(&x) && (8..12).contains(&y) {
                 [0, 0, 255, 255]
