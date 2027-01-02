@@ -400,12 +400,12 @@ impl DecoderPool {
         })
     }
 
-    fn finish_frame(&mut self, concurrent_jobs: usize) -> Vec<DecoderSlot> {
+    /// Takes out the decoders that no job used for more than `grace` jobs.
+    fn finish_frame(&mut self, grace: u64) -> Vec<DecoderSlot> {
         // Count completed jobs, not timeline positions. Scrubs, loops and out-of-order
         // workers share the same grace period. Keep all layers of an active composition.
         self.generation += 1;
         let generation = self.generation;
-        let grace = concurrent_jobs.max(1) as u64 + 1;
         let mut retired = Vec::new();
         self.sources.retain(|_, decoders| {
             retired.extend(
@@ -487,15 +487,41 @@ impl VideoDecodersWorker {
         }
     }
 
-    /// Retire idle decoder sessions outside the pool lock, including after a seek
-    /// into a scene that contains no video files.
+    /// Retire idle decoder sessions, including after a seek into a scene that
+    /// contains no video files.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn finish_preview_frame(&self, concurrent_jobs: usize) {
+        self.retire_idle(concurrent_jobs.max(1) as u64 + 1);
+    }
+
+    /// Close the decoders an export worker did not use for two seconds of frames. A
+    /// decoder seeks for a longer jump anyway, and a long timeline of different videos
+    /// would keep all of them open until the end of the render.
+    #[doc(hidden)]
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn finish_export_frame(&self, fps: usize) {
+        self.retire_idle(2 * fps as u64);
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn open_decoders(&self) -> usize {
+        self.pool
+            .lock()
+            .unwrap()
+            .sources
+            .values()
+            .map(Vec::len)
+            .sum()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn retire_idle(&self, grace: u64) {
         let retired = self
             .pool
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .finish_frame(concurrent_jobs);
+            .finish_frame(grace);
+        // Close them outside the pool lock.
         drop(retired);
     }
 
@@ -880,14 +906,14 @@ mod decoder_pool_tests {
             for i in 0..12 {
                 pool.slot(Path::new(&format!("layer-{i}.mp4")), normal);
             }
-            drop(pool.finish_frame(5));
+            drop(pool.finish_frame(6));
         }
         assert!(!pool.sources.contains_key(second));
         assert!(Arc::ptr_eq(&held, &pool.slot(first, normal)));
         assert_eq!(pool.sources.len(), 13);
         drop(held);
         for _ in 0..9 {
-            drop(pool.finish_frame(5));
+            drop(pool.finish_frame(6));
         }
         assert!(pool.sources.is_empty());
     }

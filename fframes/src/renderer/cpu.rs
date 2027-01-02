@@ -381,6 +381,7 @@ impl FFramesRenderBackend for CpuRenderingBackend {
 
                 let video_frame = claim.frame + frame_offset;
                 let frame = svgr_images.enter_frame(usvg_options, font_db, || {
+                    let decoders = shared.as_deref().unwrap_or(&worker_local_decoders);
                     let svg = super::render_frame_guarded(
                         video,
                         Frame::__internal_make_for_renderer(
@@ -388,10 +389,11 @@ impl FFramesRenderBackend for CpuRenderingBackend {
                             video_frame,
                             ctx.time_base.fps,
                             break_lines_cache.clone(),
-                            shared.as_deref().unwrap_or(&worker_local_decoders).clone(),
+                            decoders.clone(),
                         ),
                         ctx,
                     )?;
+                    decoders.finish_export_frame(ctx.time_base.fps);
 
                     // The images are retained until conversion. Release the decoder lock
                     // so other workers can prepare frames while this one draws.
