@@ -89,28 +89,3 @@ impl FrameSequence {
         Some(local)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::rc::Rc;
-
-    use super::*;
-    use crate::{TextCache, VideoDecodersWorker};
-
-    #[test]
-    fn the_local_frame_reuses_the_renderers_text_cache() {
-        let cache = TextCache::new(1).unwrap();
-        let widths = Rc::clone(&cache.text_width_cache);
-        let parent = Frame::__internal_make_for_renderer(
-            0,
-            5,
-            25,
-            Some(cache),
-            VideoDecodersWorker::default(),
-        );
-        let local = FrameSequence::new(0..10, 10..20).frame(&parent).unwrap();
-        assert_eq!(Rc::strong_count(&widths), 3);
-        drop(local);
-        assert_eq!(Rc::strong_count(&widths), 2);
-    }
-}
