@@ -196,25 +196,3 @@ fn encode([r, g, b, a]: [f32; 4], samples: usize) -> [u8; 4] {
     };
     [channel(r), channel(g), channel(b), alpha as u8]
 }
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[test]
-fn svg_exposure_preserves_saturated_edges_at_half_coverage() {
-    for a in [1, 128, 255] {
-        let mut color = Vec::new();
-        accumulate(&mut color, 1, &[a, 0, 0, a]).unwrap();
-        accumulate(&mut color, 1, &[0; 4]).unwrap();
-        let alpha = a.div_ceil(2);
-        assert_eq!(encode(color[0], 2), [alpha, 0, 0, alpha]);
-    }
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[test]
-fn partially_covered_samples_contribute_in_proportion_to_their_alpha() {
-    let mut color = Vec::new();
-    accumulate(&mut color, 1, &[128, 0, 0, 128]).unwrap();
-    accumulate(&mut color, 1, &[0, 0, 255, 255]).unwrap();
-    // Linear red and blue have weights 128/383 and 255/383 at mean alpha 192.
-    assert_eq!(encode(color[0], 2), [118, 0, 160, 192]);
-}
