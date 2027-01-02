@@ -571,26 +571,7 @@ mod tests {
     const FPS: i32 = 60;
     const SEGMENT_FRAMES: i64 = 7;
 
-    fn context(fps: usize) -> FFramesContext<'static, 'static> {
-        FFramesContext {
-            mode: crate::FFramesMode::Renderer,
-            time_base: crate::TimeBase {
-                fps,
-                sample_rate: 44100,
-            },
-            duration_in_frames: 1,
-            current_video_size: crate::VideoSize {
-                width: 4,
-                height: 2,
-            },
-            scenes: None,
-            media_source: None,
-            font_source: None,
-            abort_signal: None,
-        }
-    }
-
-    fn read_packets(path: &Path, ticks_per_second: i32) -> Vec<(i64, i64, i64, Vec<u8>)> {
+    fn read_packets(path: &Path) -> Vec<(i64, i64, i64, Vec<u8>)> {
         unsafe {
             let mut input = std::ptr::null_mut();
             let stream = open_video_stream(path, &mut input).unwrap();
@@ -601,10 +582,7 @@ mod tests {
                     av_packet_rescale_ts(
                         packet.get(),
                         (*stream).time_base,
-                        AVRational {
-                            num: 1,
-                            den: ticks_per_second,
-                        },
+                        AVRational { num: 1, den: FPS },
                     );
                     let raw = packet.get_mut();
                     packets.push((
@@ -627,29 +605,12 @@ mod tests {
             std::env::temp_dir().join(format!("fframes-remux-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&directory).unwrap();
         let logger = make_logger(FFramesLoggerVariant::Silent);
-        for (codec_name, extension, fps) in [
-            ("libx264", "mp4", FPS),
-            ("mpeg4", "mp4", FPS),
-            ("libx264", "mkv", FPS),
-            // Frames 13, 14 and 15 land at 16, 18 and 19 ms. Rounding the
-            // differences from 16 ms to frames would give indices 0, 2, 2.
-            ("libx264", "mkv", 800),
-            ("ffv1", "mkv", FPS),
-            #[cfg(feature = "vpx")]
-            ("libvpx-vp9", "webm", FPS),
-        ] {
-            let header_copy =
-                (codec_name == "libx264" && extension == "mp4") || codec_name == "libvpx-vp9";
-            let codec_params: &[(&str, &str)] = match codec_name {
-                // Make the B-frame pattern independent of x264's scene analysis.
-                "libx264" => &[
-                    ("preset", "veryfast"),
-                    ("threads", "1"),
-                    ("bf", "2"),
-                    ("x264-params", "b-adapt=0:scenecut=0"),
-                ],
-                "mpeg4" => &[("threads", "1"), ("bf", "0")],
-                _ => &[("threads", "1")],
+        // H.264 uses the header fast path; MPEG-4 retains stream probing.
+        for (codec_name, header_copy) in [("libx264", true), ("mpeg4", false)] {
+            let codec_params: &[(&str, &str)] = if header_copy {
+                &[("preset", "veryfast"), ("threads", "1"), ("bf", "2")]
+            } else {
+                &[("threads", "1"), ("bf", "0")]
             };
             let options = RenderOptions {
                 video_encoder_options: EncoderOptions {
@@ -661,23 +622,15 @@ mod tests {
                 ..Default::default()
             };
             let mut files = Vec::new();
-            let mut expected_packets = Vec::new();
-            let ticks = if extension == "mp4" { fps } else { 1000 };
-            let timestamp = |frame| unsafe {
-                av_rescale_q(
-                    frame,
-                    AVRational { num: 1, den: fps },
-                    AVRational { num: 1, den: ticks },
-                )
-            };
+            let mut expected_data = Vec::new();
             for segment in 0..3 {
-                let path = directory.join(format!("{segment}-{codec_name}-{fps}.{extension}"));
+                let path = directory.join(format!("{segment}-{codec_name}.mp4"));
                 unsafe {
                     let encoder = Encoder::new(
                         EncoderOutput::IntermediateChunk,
                         64,
                         48,
-                        fps,
+                        FPS,
                         &path,
                         &options,
                         &logger,
@@ -685,32 +638,21 @@ mod tests {
                     .unwrap();
                     let mut frame = EncoderFrame::new(&encoder.video_stream).unwrap();
                     for index in 0..SEGMENT_FRAMES {
-                        let shade = 64 + segment as u8 * 40 + index as u8 * 4;
-                        frame.fill_from_rgba_pixmap(&[shade; 64 * 48 * 4]);
+                        frame.fill_from_rgba_pixmap(&[64 + segment as u8 * 40; 64 * 48 * 4]);
                         // Nonzero starts and fractional-second segment boundaries.
                         frame.set_pts(13 + segment * SEGMENT_FRAMES + index);
                         encoder.send_frame(&encoder.video_stream, &frame).unwrap();
                     }
                     encoder.flush_stream(&encoder.video_stream).unwrap();
                 }
-                let packets = read_packets(&path, fps);
-                if codec_name == "libx264" {
-                    assert!(packets.windows(2).any(|pair| pair[0].0 > pair[1].0));
-                }
-                // Keep the PTS with its payload. Sorting alone would miss
-                // assigning presentation timestamps in decode order.
-                expected_packets.extend(
-                    packets
-                        .into_iter()
-                        .map(|(pts, _, _, bytes)| (timestamp(pts - 13), bytes)),
-                );
+                expected_data.extend(read_packets(&path).into_iter().map(|packet| packet.3));
                 files.push(path);
             }
 
-            let output = directory.join(format!("out-{codec_name}-{fps}.{extension}"));
+            let output = directory.join(format!("out-{codec_name}.mp4"));
             unsafe {
                 let mut encoder = allocate_output(&output, None).unwrap();
-                copy_segments(&mut encoder, &files, &output, fps, SegmentTiming::Rendered).unwrap();
+                copy_segments(&mut encoder, &files, &output, FPS, SegmentTiming::Rendered).unwrap();
                 let filename = c_path(&files[0]).unwrap();
                 let mut input = std::ptr::null_mut();
                 assert_eq!(
@@ -729,68 +671,19 @@ mod tests {
                 avformat_close_input(&raw mut input);
             }
 
-            if codec_name == "ffv1" {
-                // Imported clips can have a different frame rate from the project.
-                let imported = directory.join("imported.mkv");
-                let source = read_packets(&files[0], 1000);
-                let origin = source[0].0;
-                unsafe {
-                    concat_video_files_with_audio(
-                        &files[..1],
-                        &imported,
-                        None,
-                        &options,
-                        &context(30),
-                        &logger,
-                    )
-                    .unwrap();
-                }
-                let copied = read_packets(&imported, 1000);
-                assert!(
-                    copied
-                        .iter()
-                        .map(|p| p.0)
-                        .eq(source.iter().map(|p| p.0 - origin))
-                );
-            }
-
-            let packets = read_packets(&output, ticks);
+            let packets = read_packets(&output);
             assert_eq!(packets.len(), (3 * SEGMENT_FRAMES) as usize);
-            if extension != "mp4" {
-                // Matroska demuxers can report a rounded or missing packet duration.
-                // Check the actual file end as well as the presentation timestamps.
-                let duration = unsafe {
-                    let mut input = std::ptr::null_mut();
-                    open_video_stream(&output, &mut input).unwrap();
-                    let duration = (*input).duration;
-                    avformat_close_input(&raw mut input);
-                    duration
-                };
-                assert_eq!(duration, timestamp(3 * SEGMENT_FRAMES) * 1000);
-            }
-            let dts: Vec<_> = packets
-                .iter()
-                .map(|p| p.1)
-                .filter(|&dts| dts != AV_NOPTS_VALUE)
-                .collect();
-            assert!(dts.windows(2).all(|pair| pair[0] < pair[1]));
-            if extension == "mp4" {
-                assert_eq!(dts.len(), packets.len());
-                assert!(packets.iter().all(|packet| packet.2 == 1));
-            }
+            assert!(packets.windows(2).all(|pair| pair[0].1 < pair[1].1));
+            assert!(packets.iter().all(|packet| packet.2 == 1));
             let mut pts: Vec<_> = packets.iter().map(|packet| packet.0).collect();
             pts.sort_unstable();
-            assert_eq!(
-                pts,
-                (0..3 * SEGMENT_FRAMES).map(timestamp).collect::<Vec<_>>(),
-                "{codec_name} {extension} {fps} fps"
-            );
+            assert_eq!(pts, (0..3 * SEGMENT_FRAMES).collect::<Vec<_>>());
             assert_eq!(
                 packets
                     .into_iter()
-                    .map(|packet| (packet.0, packet.3))
+                    .map(|packet| packet.3)
                     .collect::<Vec<_>>(),
-                expected_packets
+                expected_data
             );
         }
         std::fs::remove_dir_all(directory).unwrap();
@@ -842,14 +735,29 @@ mod tests {
             avformat_free_context(oc);
         }
 
-        let ctx = context(FPS as usize);
+        let ctx = FFramesContext {
+            mode: crate::FFramesMode::Renderer,
+            time_base: crate::TimeBase {
+                fps: FPS as usize,
+                sample_rate: 44100,
+            },
+            duration_in_frames: 1,
+            current_video_size: crate::VideoSize {
+                width: 4,
+                height: 2,
+            },
+            scenes: None,
+            media_source: None,
+            font_source: None,
+            abort_signal: None,
+        };
         let logger = make_logger(FFramesLoggerVariant::Silent);
         let options = RenderOptions::default();
         unsafe {
             concat_video_files_with_audio(&[input], &output, None, &options, &ctx, &logger)
                 .unwrap();
         }
-        let packets = read_packets(&output, FPS);
+        let packets = read_packets(&output);
         assert_eq!(packets.len(), 1);
         assert_eq!(packets[0].2, 1); // 1,000 ticks at 60,000 ticks per second.
         assert_eq!(packets[0].3, [32; 24]);

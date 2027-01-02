@@ -278,7 +278,7 @@ mod tests {
         DynamicMediaProvider, EncoderOptions, FFramesLoggerVariant, FFramesMode, TimeBase,
         VideoSize,
         media::PreloadedAudioData,
-        renderer::{EncoderOutput, concatenator::concat_rendered_segments, make_logger},
+        renderer::{EncoderOutput, concatenator::concat_video_files_with_audio, make_logger},
     };
 
     #[test]
@@ -342,7 +342,8 @@ mod tests {
         }
         let serial = dir.join("serial.mp4");
         unsafe {
-            concat_rendered_segments(&files, &serial, Some(&map), &options, &ctx, &logger).unwrap();
+            concat_video_files_with_audio(&files, &serial, Some(&map), &options, &ctx, &logger)
+                .unwrap();
         }
         let expected = fs::read(&serial).unwrap();
         for budget in [1, PreparedAudio::PACKET_BUDGET] {
