@@ -26,7 +26,7 @@ use std::{
 
 /// Part of every key. Change it when the layout of the cached files changes, or when a
 /// decoder gives other bytes for the same file.
-const FORMAT: &str = concat!("2:", env!("CARGO_PKG_VERSION"));
+const FORMAT: &str = concat!("3:", env!("CARGO_PKG_VERSION"));
 
 const TEMPORARY_PREFIX: &str = ".tmp-";
 /// A temporary file younger than this can belong to a compiler that still runs.
