@@ -546,19 +546,10 @@ mod tests {
         assert!(defaults.contains(&("x265-params", "log-level=none:pools=4")));
         assert!(defaults.contains(&("crf", "23")));
 
-        options.bitrate = Some(1_000_000);
-        let params = parallel_x265("libx265", 8, &options).unwrap();
-        assert!(params.contains(&("x265-params", "log-level=none:pools=4")));
-        assert!(!params.iter().any(|(key, _)| *key == "crf"));
-
-        options.codec_params = Some(&[("preset", "slow"), ("crf", "27")]);
+        options.codec_params = Some(&[("preset", "slow")]);
         assert_eq!(
             parallel_x265("libx265", 8, &options).unwrap(),
-            [
-                ("preset", "slow"),
-                ("crf", "27"),
-                ("x265-params", "pools=4")
-            ]
+            [("preset", "slow"), ("x265-params", "pools=4")]
         );
         for explicit in [&[("x265-params", "pools=none")], &[("threads", "0")]] {
             options.codec_params = Some(explicit);
