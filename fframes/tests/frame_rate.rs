@@ -10,11 +10,15 @@ use fframes::{
 
 const FRAMES: i64 = 30;
 
-fn encode(path: &std::path::Path, codec_params: &[(&str, &str)]) -> RenderEncodingResult<()> {
+fn encode(
+    path: &std::path::Path,
+    encoder: &str,
+    codec_params: Option<&[(&str, &str)]>,
+) -> RenderEncodingResult<()> {
     let options = RenderOptions {
         video_encoder_options: EncoderOptions {
-            preferred_encoder: Some("mpeg4"),
-            codec_params: Some(codec_params),
+            preferred_encoder: Some(encoder),
+            codec_params,
             ..Default::default()
         },
         ..Default::default()
@@ -42,7 +46,7 @@ fn encode(path: &std::path::Path, codec_params: &[(&str, &str)]) -> RenderEncodi
 #[test]
 fn direct_encoder_keeps_a_fractional_rate() {
     let path = std::env::temp_dir().join(format!("fframes-rate-{}.mp4", uuid::Uuid::new_v4()));
-    encode(&path, &[]).unwrap();
+    encode(&path, "mpeg4", Some(&[])).unwrap();
 
     let filename = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
     let mut input = std::ptr::null_mut();
@@ -71,6 +75,33 @@ fn direct_encoder_keeps_a_fractional_rate() {
 #[test]
 fn conflicting_time_base_does_not_open_the_output() {
     let path = std::env::temp_dir().join(format!("fframes-rate-{}.mp4", uuid::Uuid::new_v4()));
-    assert!(encode(&path, &[("time_base", "1/60")]).is_err());
+    assert!(encode(&path, "mpeg4", Some(&[("time_base", "1/60")])).is_err());
     assert!(!path.exists());
+}
+
+#[cfg(feature = "h265")]
+#[test]
+fn x265_keyframes_have_no_leading_pictures() {
+    let path = std::env::temp_dir().join(format!("fframes-gop-{}.mp4", uuid::Uuid::new_v4()));
+    encode(&path, "libx265", None).unwrap();
+    let probe = std::process::Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "packet=pts,flags"])
+        .args(["-of", "csv=p=0"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(probe.status.success(), "{probe:?}");
+
+    // A reader starting at a keyframe must not skip earlier pictures stored after it.
+    let mut key_pts = 0;
+    for packet in String::from_utf8(probe.stdout).unwrap().lines() {
+        let (pts, flags) = packet.split_once(',').unwrap();
+        let pts = pts.parse::<i64>().unwrap();
+        if flags.contains('K') {
+            key_pts = pts;
+        }
+        assert!(pts >= key_pts, "PTS {pts} precedes keyframe {key_pts}");
+    }
+    assert!(key_pts > 0, "expected a second GOP");
 }
