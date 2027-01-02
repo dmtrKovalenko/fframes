@@ -670,6 +670,11 @@ impl Encoder {
     /// afterwards.
     pub unsafe fn flush_stream(&self, stream: &stream::Stream) -> RenderEncodingResult<()> {
         unsafe {
+            // Older x265 needs one picture beyond its reorder delay to set the first DTS.
+            // A shorter stream has no reordered frames. Count them before libav counts the flush.
+            let enc = &*stream.enc;
+            let short_x265 = enc.frame_num <= i64::from(enc.has_b_frames)
+                && stream::encoder_name(enc.codec) == "libx265";
             let status = avcodec_send_frame(stream.enc, std::ptr::null());
             if status < 0 && status != AVERROR_EOF {
                 return Err(renderer_error::RenderEncodingError::CantEncodeFrame {
@@ -694,6 +699,9 @@ impl Encoder {
                     });
                 }
 
+                if short_x265 {
+                    (*packet).dts = (*packet).pts;
+                }
                 let status = self.write_packet(stream, packet);
                 if status < 0 {
                     break Err(renderer_error::RenderEncodingError::CantWriteFrame(
