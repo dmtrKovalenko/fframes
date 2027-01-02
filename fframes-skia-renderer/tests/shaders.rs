@@ -361,3 +361,85 @@ fn invalid_shaders_report_errors_and_are_skipped() {
     ));
     assert_near(canvas.pixel(50, 50), [255, 255, 255, 255]);
 }
+
+#[test]
+fn isolated_backdrops_are_transparent_without_affecting_siblings() {
+    // Yellow marks transparent input. A snapshot of the red frame turns blue.
+    let shader = Shader::sksl(
+        "uniform shader uBackdrop;
+         half4 main(float2 p) {
+             half4 c = uBackdrop.eval(p);
+             return c.a == 0 ? half4(1, 1, 0, 1) : c.bgra;
+         }",
+    );
+    let frame = Frame::new(0, 0, 30);
+    let layer = shader.draw(&frame, ShaderUniforms::new());
+    let green = fframes::rendered_image(1, 1, vec![0, 255, 0, 255]);
+    let explicit = shader.draw(&frame, ShaderUniforms::new().image("uBackdrop", &green));
+    let mut canvas = Canvas::new();
+    canvas.render(fframes::svgr!(
+        <svg width="100" height="100">
+            <defs>
+                <filter id="blur"><feGaussianBlur stdDeviation="1" /></filter>
+                <mask id="full"><rect width="100" height="100" fill="white" /></mask>
+                <clipPath id="clip"><rect x="80" width="5" height="100" /></clipPath>
+                <clipPath id="inner"><rect x="20" width="10" height="100" /></clipPath>
+            </defs>
+            <rect width="100" height="100" fill="red" />
+            <g opacity="0.5"><image href={layer.href()} width="10" height="100" /></g>
+            <g opacity="0.5">
+                <g opacity="0.5"><image href={layer.href()} x="10" width="10" height="100" /></g>
+                <g clip-path="url(#inner)">
+                    <image href={layer.href()} x="20" width="10" height="100" />
+                </g>
+                <image href={explicit.href()} x="30" width="10" height="100" />
+            </g>
+            <g mask="url(#full)"><image href={layer.href()} x="40" width="10" height="100" /></g>
+            <g filter="url(#blur)"><image href={layer.href()} x="50" width="10" height="50" /></g>
+            <g filter="url(#blur)" mask="url(#full)">
+                <image href={layer.href()} x="50" y="50" width="10" height="50" />
+            </g>
+            <g style="isolation:isolate"><image href={layer.href()} x="60" width="10" height="100" /></g>
+            <g style="mix-blend-mode:multiply"><image href={layer.href()} x="70" width="10" height="100" /></g>
+            <g clip-path="url(#clip)"><image href={layer.href()} x="80" width="10" height="100" /></g>
+            <image href={layer.href()} x="90" width="10" height="100" />
+        </svg>
+    ));
+
+    assert_near(canvas.pixel(5, 50), [255, 128, 0, 255]);
+    assert_near(canvas.pixel(15, 50), [255, 64, 0, 255]);
+    assert_near(canvas.pixel(25, 50), [255, 128, 0, 255]); // still in the outer layer
+    assert_near(canvas.pixel(35, 50), [127, 128, 0, 255]); // explicit image
+    for (x, y) in [(45, 50), (55, 25), (55, 75), (65, 50)] {
+        assert_near(canvas.pixel(x, y), [255, 255, 0, 255]);
+    }
+    assert_near(canvas.pixel(75, 50), [255, 0, 0, 255]); // yellow multiplied by red
+    assert_near(canvas.pixel(82, 50), [0, 0, 255, 255]); // clip alone keeps the backdrop
+    assert_near(canvas.pixel(87, 50), [255, 0, 0, 255]);
+    assert_near(canvas.pixel(95, 50), [0, 0, 255, 255]); // sibling on the surface
+}
+
+#[test]
+fn shaders_in_mask_contents_receive_an_empty_backdrop() {
+    let shader = Shader::sksl(
+        "uniform shader uBackdrop;
+         half4 main(float2 p) { return half4(1 - uBackdrop.eval(p).a); }",
+    );
+    let mask = shader.draw(&Frame::new(0, 0, 30), ShaderUniforms::new());
+    let mut canvas = Canvas::new();
+    canvas.render(fframes::svgr!(
+        <svg width="100" height="100">
+            <defs>
+                <mask id="luma"><image href={mask.href()} width="100" height="100" /></mask>
+                <mask id="alpha" mask-type="alpha">
+                    <image href={mask.href()} width="100" height="100" />
+                </mask>
+            </defs>
+            <rect width="100" height="100" fill="red" />
+            <g mask="url(#luma)"><rect width="50" height="100" fill="blue" /></g>
+            <g mask="url(#alpha)"><rect x="50" width="50" height="100" fill="blue" /></g>
+        </svg>
+    ));
+    assert_near(canvas.pixel(25, 50), [0, 0, 255, 255]);
+    assert_near(canvas.pixel(75, 50), [0, 0, 255, 255]);
+}
