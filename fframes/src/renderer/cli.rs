@@ -37,6 +37,7 @@ use std::time::Instant;
 pub use clap;
 mod fonts;
 mod params;
+mod text_overlap;
 pub use crate::params::ArgExt;
 
 const TIME_SPECS: &str = "\
@@ -140,6 +141,8 @@ pub enum Command {
     /// warnings can include local file paths on stderr.
     Fonts,
     /// Check frames for missing media and fonts, clipped text and panics without rendering.
+    ///
+    /// The optional --text-overlap and --pops checks also render pixels.
     Inspect(InspectArgs),
     /// Render, measure and query the audio mix.
     #[command(subcommand)]
@@ -262,6 +265,10 @@ pub struct InspectArgs {
     /// Check every single frame.
     #[arg(long)]
     pub all_frames: bool,
+    /// Check every frame and warn when two different opaque text labels overlap in place
+    /// for at least 0.2 seconds. Tests CPU-rendered glyphs in unscaled video pixels.
+    #[arg(long, conflicts_with = "every")]
+    pub text_overlap: bool,
     /// Report frames entirely off canvas and other informational findings too.
     #[arg(long)]
     pub info: bool,
@@ -1399,7 +1406,7 @@ fn inspect<'a, 'm: 'a, V: Video>(
 ) -> CliResult {
     let timeline = previewer.timeline().clone();
     let range = timeline.resolve_range(&args.range).map_err(err)?;
-    let step = if args.all_frames {
+    let step = if args.all_frames || args.text_overlap {
         1
     } else {
         // `every` is a duration: resolve it as an offset from the start.
@@ -1423,40 +1430,54 @@ fn inspect<'a, 'm: 'a, V: Video>(
     frames.dedup();
 
     let mut findings: Vec<Finding> = Vec::new();
-    previewer
-        .inspect_each(&frames, |report| {
-            let frame = report.frame;
-            for diagnostic in report.diagnostics {
-                if diagnostic.severity == Severity::Info && !args.info {
-                    continue;
-                }
-                match findings.iter_mut().find(|f| f.key == diagnostic.key) {
-                    Some(finding) => {
-                        finding.last_frame = frame;
-                        finding.last_seconds = report.seconds;
-                        finding.frames += 1;
-                        for scene in &report.scenes {
-                            if !finding.scenes.contains(scene) {
-                                finding.scenes.push(scene.clone());
-                            }
+    let mut collect = |report: FrameReport| {
+        let frame = report.frame;
+        for diagnostic in report.diagnostics {
+            if diagnostic.severity == Severity::Info && !args.info {
+                continue;
+            }
+            match findings.iter_mut().find(|f| f.key == diagnostic.key) {
+                Some(finding) => {
+                    finding.last_frame = frame;
+                    finding.last_seconds = report.seconds;
+                    finding.frames += 1;
+                    for scene in &report.scenes {
+                        if !finding.scenes.contains(scene) {
+                            finding.scenes.push(scene.clone());
                         }
                     }
-                    None => findings.push(Finding {
-                        severity: diagnostic.severity,
-                        key: diagnostic.key,
-                        message: diagnostic.message,
-                        first_frame: frame,
-                        last_frame: frame,
-                        first_seconds: report.seconds,
-                        last_seconds: report.seconds,
-                        frames: 1,
-                        scenes: report.scenes.clone(),
-                    }),
                 }
+                None => findings.push(Finding {
+                    severity: diagnostic.severity,
+                    key: diagnostic.key,
+                    message: diagnostic.message,
+                    first_frame: frame,
+                    last_frame: frame,
+                    first_seconds: report.seconds,
+                    last_seconds: report.seconds,
+                    frames: 1,
+                    scenes: report.scenes.clone(),
+                }),
             }
-            Ok(())
-        })
-        .map_err(err)?;
+        }
+        Ok(())
+    };
+    if args.text_overlap {
+        let mut overlaps = text_overlap::Overlaps::default();
+        previewer
+            .inspect_each_with(
+                &frames,
+                |tree| text_overlap::scan(&tree, V::WIDTH as u32, V::HEIGHT as u32),
+                |report, hits| {
+                    overlaps.check(&timeline, &report, hits.unwrap_or_default());
+                    collect(report)
+                },
+            )
+            .map_err(err)?;
+        findings.extend(overlaps.findings);
+    } else {
+        previewer.inspect_each(&frames, collect).map_err(err)?;
+    }
     let pop_scanned_frames = if args.pops {
         findings.extend(scan_pops(json, previewer, renderer, range.clone())?);
         Some(range.len())

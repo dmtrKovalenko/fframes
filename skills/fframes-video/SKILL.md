@@ -191,6 +191,13 @@ names before using one in a command. The single-scene starter has no named scene
   look and `--ids` to identify elements. Use `F onion "0..1s" -n 6` for motion.
 - Run `F inspect` for layout and media errors. Before delivery, use `F inspect --pops`
   to find sudden changes. Check flagged regions against the intended cuts and entrances.
+- For crowded layouts, `F inspect Intro --text-overlap` checks every frame in the range.
+  It warns when two plain, opaque, solid-fill text elements with different content
+  share painted pixels for at least 0.2s while their bounds stay within one pixel of
+  the initial position. Review the location in unscaled video pixels with `F frame`.
+  The check uses CPU rendering, so it misses GPU-only effects. It skips labels inside
+  isolated groups. Large images, patterns and filtered groups can hide overlaps
+  anywhere in their bounds.
 - Check stderr for shader errors, decode failures and backend fallbacks that `inspect`
   can miss. Use `-v` for encoder details or `-vv` for libav logs. Keep stdout available
   for `--json` by logging with `fframes::log`.
@@ -212,6 +219,7 @@ times with commas.
 | `timeline` | see scenes, durations, audio tracks and their mix settings |
 | `fonts [--json]` | find registered family names, nominal weights and which fonts come from the system |
 | `inspect [RANGE] [--every 0.1s \| --all-frames] [--fail-on warning] [--pops]` | find problems without rendering pixels; `--pops` also finds elements that pop in or out |
+| `inspect [RANGE] --text-overlap [--fail-on warning]` | check every frame for sustained contact between text labels |
 | `strip [RANGE \| TIMES] -n N [--columns 4] [--width 480] [--crop x,y,w,h]` | review flow and motion in one image |
 | `frame TIMES [-o dir] [--svg] [--crop x,y,w,h] [--zoom N] [--ids]` | full-size PNGs (and the laid-out SVG) of chosen frames, sharp crops, labelled elements |
 | `onion RANGE -n N` | see a movement's trajectory and easing |
