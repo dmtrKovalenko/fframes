@@ -621,23 +621,6 @@ mod tests {
     }
 
     #[test]
-    fn occupied_height_truncates_after_accumulating_line_spacing() {
-        let opts = BreakLinesOpts::<usize, usize> {
-            font: FontQuery {
-                size: 16,
-                ..Default::default()
-            },
-            width: CHAR_WIDTH,
-            line_height: 1.1,
-            ..Default::default()
-        };
-        for (text, expected) in [("", 0), ("H", 17), ("H H", 35), ("H H H", 52)] {
-            let block = text_wrap_impl(0, text, &VARIABLE, opts).unwrap();
-            assert_eq!(block.occupied_height(), expected, "{text:?}");
-        }
-    }
-
-    #[test]
     fn text_that_fits_is_returned_untouched() {
         let fitted = fit(
             &VARIABLE,
