@@ -7,8 +7,9 @@
 //!   GPU rasterization (Skia, including flush and pixel readback) and the
 //!   RGBA -> YUV420 conversion the encoder runs on every frame.
 //! * **e2e**: the real `fframes::render` pipeline (all threads, encoding with
-//!   libx264 ultrafast, no audio) over the first `--e2e-frames` frames, for the CPU
-//!   backend and Skia (Metal on macOS, Vulkan elsewhere).
+//!   libx264 ultrafast) over the first `--e2e-frames` frames, for the CPU backend
+//!   and Skia (Metal on macOS, Vulkan elsewhere). Use `--e2e-audio` to include
+//!   the examples' top-level audio maps.
 //!
 //! ```sh
 //! DYLD_LIBRARY_PATH=/opt/homebrew/lib cargo run --release -p render-bench -- --json before.json
@@ -67,6 +68,9 @@ struct Args {
     /// Frames rendered per example in the end-to-end benchmark.
     #[clap(long, default_value_t = 480)]
     e2e_frames: usize,
+    /// Include each example's top-level audio map. Scene audio is always included.
+    #[clap(long)]
+    e2e_audio: bool,
     /// Write the results as JSON.
     #[clap(long)]
     json: Option<PathBuf>,
@@ -115,10 +119,11 @@ impl Spec {
     }
 }
 
-/// Wraps a video to render only its first `frames` frames without audio.
+/// Wraps a video to render only its first `frames` frames.
 struct Truncated<'v, V> {
     inner: &'v V,
     frames: usize,
+    audio: bool,
 }
 
 impl<V: Video> Video for Truncated<'_, V> {
@@ -132,7 +137,11 @@ impl<V: Video> Video for Truncated<'_, V> {
     }
 
     fn audio(&self) -> AudioMap<'_> {
-        AudioMap::none()
+        if self.audio {
+            self.inner.audio()
+        } else {
+            AudioMap::none()
+        }
     }
 
     fn define_scenes(&self) -> Scenes<'_> {
@@ -280,6 +289,7 @@ impl Bench<'_> {
             let truncated = Truncated {
                 inner: video,
                 frames,
+                audio: self.args.e2e_audio,
             };
             std::fs::create_dir_all(&self.args.out_dir).unwrap();
             let output = self

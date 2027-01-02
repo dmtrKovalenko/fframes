@@ -14,8 +14,8 @@ use std::{
 };
 
 mod audio;
-#[cfg(feature = "cpu_renderer")]
-pub(super) use audio::PreparedAudio;
+#[doc(hidden)]
+pub use audio::prepare_render_audio;
 
 pub struct AvPacketAutoFree {
     av_packet: *mut AVPacket,
