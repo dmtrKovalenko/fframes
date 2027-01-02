@@ -121,6 +121,19 @@ test *ARGS:
 e2e renderer *ARGS:
   node scripts/e2e.mjs {{renderer}} {{ARGS}}
 
+# A generated Skia project can render a still without opening a GPU.
+e2e-scaffold:
+  #!/usr/bin/env bash
+  set -eu
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+  cargo run --locked -p cargo-fframes -- new demo --yes --dir "$work/demo" --fframes-path "$PWD"
+  cp Cargo.lock "$work/demo/"
+  cd "$work/demo"
+  cargo run -- --renderer skia-cpu frame 1s
+  test -s frames/*.png
+
 # Render a markdown file in the terminal (defaults to the agent guidelines)
 md file="AGENTS.md":
   bat {{file}}

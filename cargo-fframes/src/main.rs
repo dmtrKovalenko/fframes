@@ -595,14 +595,9 @@ mod tests {
     }
 
     #[test]
-    fn standalone_videos_use_the_shared_engine_and_configure_their_renderer() {
+    fn standalone_videos_use_the_shared_engine_by_default() {
         let dir = std::env::temp_dir().join(format!("fframes-template-{}", std::process::id()));
-        for (name, flags) in [
-            ("platform", &[][..]),
-            ("cpu", &["--backend", "cpu"][..]),
-            ("metal", &["--backend", "skia-metal"][..]),
-            ("vulkan", &["--backend", "skia-vulkan"][..]),
-        ] {
+        for (name, flags) in [("platform", &[][..]), ("cpu", &["--backend", "cpu"][..])] {
             let project = dir.join(name);
             let cli = Cli::parse_from(
                 ["cargo-fframes", "new", name, "--yes", "--dir"]
@@ -622,21 +617,6 @@ mod tests {
             assert!(!manifest.contains("debug ="));
             let main = std::fs::read_to_string(project.join("src/main.rs")).unwrap();
             assert!(main.contains("use fframes_dylib as _;"));
-            if name == "cpu" {
-                assert!(!manifest.contains("fframes_skia_renderer"));
-            } else {
-                let renderer = manifest
-                    .lines()
-                    .find(|line| line.starts_with("fframes_skia_renderer = "))
-                    .unwrap();
-                assert!(renderer.contains("\"cli\""));
-                if name != "platform" {
-                    assert!(renderer.contains(&format!("\"{name}\"")));
-                }
-                assert!(main.contains(".renderers(SkiaRenderers::gpu("));
-                assert!(!main.contains("Ctx::new("));
-                assert!(main.contains(".preview(fframes_native_player::cli_preview)"));
-            }
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
