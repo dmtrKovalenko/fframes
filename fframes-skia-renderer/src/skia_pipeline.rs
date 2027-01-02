@@ -168,7 +168,8 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
         .into_owned();
     let tmp_path = std::env::temp_dir().join(format!("fframes-skia-{}", uuid::Uuid::new_v4()));
     let directory = render_options.tmp_files_directory.unwrap_or(&tmp_path);
-    if !directory.exists() {
+    // A private directory must start empty. Only supplied directories may be reused.
+    if render_options.tmp_files_directory.is_none() || !directory.exists() {
         std::fs::create_dir(directory)?;
     }
 
@@ -252,6 +253,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
     let writer = writer
         .with_encoder_input(encoder_input)
         .with_scheduler(&scheduler);
+    writer.check_video_sources(&scheduler, output)?;
 
     #[cfg(feature = "debug")]
     let metrics = crate::metrics::PipelineMetrics::new(

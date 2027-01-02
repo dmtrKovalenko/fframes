@@ -208,6 +208,11 @@ impl FrameScheduler {
         self.segments.count
     }
 
+    /// The first frame of each segment, independent of worker assignment.
+    pub(super) fn segment_starts(&self) -> impl Iterator<Item = usize> {
+        (0..self.segments()).map(|index| self.segments.start(index))
+    }
+
     /// Number of workers with a run of segments of their own.
     pub(super) fn initial_runs(&self) -> usize {
         self.slots.len().min(self.segments.count)

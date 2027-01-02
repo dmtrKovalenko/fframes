@@ -209,3 +209,44 @@ fn renders_and_decodes_video() {
 fn override_fps_sets_the_rendered_frame_rate() {
     render_and_check("override-fps", Some(FPS / 2));
 }
+
+#[test]
+fn a_render_cannot_overwrite_its_source_video() {
+    let dir = std::env::temp_dir().join(format!("fframes-source-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("source.mp4");
+    fframes::render(
+        &path,
+        &SmokeVideo { source: None },
+        fframes::cpu::CpuRenderingBackend::default(),
+        &RenderOptions::default(),
+    )
+    .unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let media = DynamicMediaProvider::default().with_video(
+        "input",
+        VideoMedia {
+            path: path.clone(),
+            metadata: None,
+        },
+    );
+    let error = fframes::render(
+        &path,
+        &SmokeVideo {
+            source: Some("input"),
+        },
+        fframes::cpu::CpuRenderingBackend::default(),
+        &RenderOptions {
+            media: Some(&fframes::CombinedMediaProvider::from(&media)),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+
+    assert!(
+        error.to_string().contains("source video 'input'"),
+        "{error}"
+    );
+    assert!(std::fs::read(&path).unwrap() == original);
+    std::fs::remove_dir_all(dir).unwrap();
+}
