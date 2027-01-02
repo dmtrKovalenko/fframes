@@ -33,13 +33,14 @@ fn two_insets_track_the_same_nested_mesh() {
         }
         assert!(weight > 0.0);
         let expected = origin + center / weight * 0.5;
-        let point = camera
-            .project_in_view(anchor, origin, vec2(60.0, 40.0))
-            .unwrap();
+        let size = vec2(60.0, 40.0);
+        let point = camera.project_in_view(anchor, origin, size).unwrap();
         assert!(
             point.truncate().distance(expected) < 0.1,
             "{point} vs {expected}"
         );
         assert_eq!(point.z, 5.0);
+        let clipped = camera.clip(0.05, 4.0);
+        assert_eq!(clipped.project_in_view(anchor, origin, size), None);
     }
 }
