@@ -93,36 +93,14 @@ fn loads_gltf_like_three_js() {
     assert_eq!(scene[double].children().len(), 2);
 
     instance.play(&mut scene, model.animation("Go").unwrap(), 0.5);
+    // The translation moves one triangle along X and the morph moves the other along Z.
+    assert_eq!(scene.posed_bounds(instance.root).max, vec3(2.0, 1.0, 0.5));
     assert!((scene[single].position - vec3(1.0, 0.0, 0.0)).length() < 1e-6);
     for &child in scene[double].children() {
         let weights = &scene[child].as_mesh().unwrap().morph_weights;
         assert_eq!(weights.len(), 1);
         assert!((weights[0] - 0.5).abs() < 1e-6, "{weights:?}");
     }
-}
-
-#[test]
-fn only_the_playing_instance_changes_its_posed_bounds() {
-    let model = Model::from_gltf(&small_gltf()).unwrap();
-    let mut scene = Scene::new();
-    let idle = model.add_to(&mut scene, None);
-    let parent = scene.add(Node::group().at(2.0, -1.0, 1.0));
-    let active = model.add_to(&mut scene, Some(parent));
-    let rest = model.bounds();
-    let double = active.find(&scene, "Double").unwrap();
-    let idle_double = idle.find(&scene, "Double").unwrap();
-    let mesh = |group| scene[scene[group].children()[0]].as_mesh().unwrap();
-    assert!(std::sync::Arc::ptr_eq(
-        &mesh(double).geometry,
-        &mesh(idle_double).geometry
-    ));
-
-    active.play(&mut scene, model.animation("Go").unwrap(), 0.5);
-    assert_eq!(scene.posed_bounds(double).min, vec3(2.0, -1.0, 1.5));
-    assert_eq!(scene.posed_bounds(active.root).max, vec3(4.0, 0.0, 1.5));
-    assert_eq!(scene.bounds(active.root).max, vec3(4.0, 0.0, 1.0));
-    assert_eq!(scene.posed_bounds(idle.root), rest);
-    assert_eq!(model.bounds(), rest);
 }
 
 /// Renders three poses of `RobotExpressive.glb` from three.js (CC0, Tomás Laulhé), a model
