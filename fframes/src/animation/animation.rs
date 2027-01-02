@@ -177,6 +177,12 @@ pub struct KeyFrame<'a, T: Animatable> {
 /// Integers round to nearest, with ties toward the higher index and saturation
 /// at the type limits. Use floating-point positions for subpixel motion.
 pub trait Animatable: Copy {
+    /// Optionally interpolate an exact frame fraction on a linear timeline.
+    /// Return `None` to use the usual floating-point progress instead.
+    fn apply_linear_frame(&self, _to: &Self, _elapsed: u32, _duration: u32) -> Option<Self> {
+        None
+    }
+
     /// Time after which every sample has the interpolated endpoint value.
     /// Override only when the output precision permits an earlier guarantee.
     fn spring_duration(&self, _to: &Self, spring: &spring::SpringRuntime) -> f32 {
@@ -189,6 +195,17 @@ pub trait Animatable: Copy {
 }
 
 impl Animatable for i64 {
+    fn apply_linear_frame(&self, to: &Self, elapsed: u32, duration: u32) -> Option<Self> {
+        if duration == 0 || elapsed > duration {
+            return None;
+        }
+        // The weighted sum fits in 96 bits. Round ties toward the higher
+        // coordinate, including for negative positions and descending moves.
+        let sum = i128::from(*self) * i128::from(duration - elapsed)
+            + i128::from(*to) * i128::from(elapsed);
+        Some((sum + i128::from(duration / 2)).div_euclid(i128::from(duration)) as i64)
+    }
+
     fn spring_duration(&self, to: &Self, spring: &spring::SpringRuntime) -> f32 {
         spring.integer_duration(self.abs_diff(*to))
     }
@@ -213,6 +230,12 @@ impl Animatable for i64 {
 }
 
 impl Animatable for i32 {
+    fn apply_linear_frame(&self, to: &Self, elapsed: u32, duration: u32) -> Option<Self> {
+        i64::from(*self)
+            .apply_linear_frame(&i64::from(*to), elapsed, duration)
+            .map(|value| value as i32)
+    }
+
     fn spring_duration(&self, to: &Self, spring: &spring::SpringRuntime) -> f32 {
         spring.integer_duration(u64::from(self.abs_diff(*to)))
     }
@@ -284,6 +307,29 @@ pub(crate) struct Tween<T: Animatable + Copy> {
 }
 
 impl<T: Animatable> Tween<T> {
+    pub(crate) fn linear_frame(&self, index: usize, fps: usize) -> Option<T> {
+        if !matches!(self.animation_runtime, AnimationRuntime::Linear(_))
+            || fps == 0
+            || fps > 1 << 24
+        {
+            return None;
+        }
+        // Only accept times that round-trip through the frame clock. Beyond
+        // this range adjacent frames can have the same f32 timestamp.
+        let frame_at = |second: f32| {
+            let tick = (f64::from(second) * fps as f64).round() as i32;
+            (tick.unsigned_abs() < 1 << 23 && tick as f32 / fps as f32 == second).then_some(tick)
+        };
+        let start = frame_at(self.seconds_range.start)?;
+        let end = frame_at(self.seconds_range.end)?;
+        let elapsed = i32::try_from(index).ok()?.checked_sub(start)?;
+        self.from.apply_linear_frame(
+            &self.to,
+            u32::try_from(elapsed).ok()?,
+            u32::try_from(end - start).ok()?,
+        )
+    }
+
     pub(crate) fn sample(&self, second: f32) -> T {
         let Range { start, end } = self.seconds_range;
         let duration = self.animation_runtime.get_duration();

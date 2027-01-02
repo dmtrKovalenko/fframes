@@ -721,6 +721,14 @@ fn pixel_spring_keeps_late_bounces_and_shortens_only_the_natural_end() {
 }
 
 #[test]
+fn a_linear_move_rounds_half_pixels_up_on_each_loop() {
+    // The Hello World square is 18 frames into a 120-frame move, at x = 682.5.
+    let square = timeline!(at 2.0 => 6.0, animate 600_i64 => 1150, Easing::Linear);
+    assert_eq!(Frame::new(78, 78, 30).animate(&square), 683);
+    assert_eq!(Frame::new(258, 258, 30).animate_loop(&square), 683);
+}
+
+#[test]
 fn integer_interpolation_rounds_the_coordinate_and_preserves_large_indices() {
     assert_eq!(0_i64.apply_progress(&1, 0.5), 1);
     assert_eq!(1_i64.apply_progress(&0, 0.5), 1);
