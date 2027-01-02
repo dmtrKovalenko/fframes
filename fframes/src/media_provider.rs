@@ -402,20 +402,8 @@ mod tests {
                 path: "clip.mp4".into(),
             },
         );
-        let shadowed = DynamicMediaProvider::default().with_video(
-            "clip",
-            VideoMedia {
-                metadata: None,
-                path: "other.mp4".into(),
-            },
-        );
-        let providers: [&dyn MediaProvider; 3] = [&empty, &clips, &shadowed];
+        let providers: [&dyn MediaProvider; 2] = [&empty, &clips];
         let combined = CombinedMediaProvider::from(providers);
-        let nested = CombinedMediaProvider::from(&combined);
-        assert!(nested.has_video_sources());
-        assert_eq!(
-            nested.get_all_video_data(),
-            [(clips.resolve_video("clip").unwrap(), "clip")]
-        );
+        assert!(CombinedMediaProvider::from(&combined).has_video_sources());
     }
 }

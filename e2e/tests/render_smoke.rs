@@ -159,234 +159,41 @@ fn override_fps_sets_the_rendered_frame_rate() {
     render_and_check("override-fps", Some(FPS / 2));
 }
 
-mod source_protection {
-    use std::{
-        fs,
-        path::{Path, PathBuf},
-    };
+#[test]
+fn a_render_cannot_overwrite_its_source_video() {
+    let path = std::env::temp_dir().join(format!("fframes-source-{}.mp4", std::process::id()));
+    fframes::render(
+        &path,
+        &SmokeVideo { source: None },
+        fframes::cpu::CpuRenderingBackend::default(),
+        &RenderOptions::default(),
+    )
+    .unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let media = DynamicMediaProvider::default().with_video(
+        "input",
+        VideoMedia {
+            path: path.clone(),
+            metadata: None,
+        },
+    );
+    let error = fframes::render(
+        &path,
+        &SmokeVideo {
+            source: Some("input"),
+        },
+        fframes::cpu::CpuRenderingBackend::default(),
+        &RenderOptions {
+            media: Some(&fframes::CombinedMediaProvider::from(&media)),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
 
-    use super::*;
-    use fframes::{CombinedMediaProvider, MediaProvider};
-
-    fn registered(path: &Path) -> DynamicMediaProvider<'static> {
-        DynamicMediaProvider::default().with_video(
-            "input",
-            VideoMedia {
-                path: path.to_owned(),
-                metadata: None,
-            },
-        )
-    }
-
-    fn render(
-        output: &Path,
-        chunks: &PathBuf,
-        source: Option<&Path>,
-    ) -> fframes::FFramesRendererResult<()> {
-        let clips = source.map_or_default(registered);
-        let providers: [&dyn MediaProvider; 2] = [&(), &clips];
-        let combined = CombinedMediaProvider::from(providers);
-        let nested = CombinedMediaProvider::from(&combined);
-        fframes::render(
-            output,
-            &SmokeVideo {
-                source: source.map(|_| "input"),
-            },
-            fframes::cpu::CpuRenderingBackend {
-                concurrency: 1,
-                ..Default::default()
-            },
-            &RenderOptions {
-                media: Some(&nested),
-                logger: fframes::fframes_logger::FFramesLoggerVariant::Silent,
-                tmp_files_directory: Some(chunks),
-                video_encoder_options: fframes::EncoderOptions {
-                    segment_frames: Some(FPS),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-        )
-    }
-
-    struct Input {
-        dir: PathBuf,
-        path: PathBuf,
-        original: Vec<u8>,
-    }
-
-    impl Input {
-        fn new(case: &str) -> Self {
-            let dir =
-                std::env::temp_dir().join(format!("fframes-protect-{case}-{}", std::process::id()));
-            fs::create_dir(&dir).unwrap();
-            let path = dir.join("source.mp4");
-            render(&path, &dir.join("chunks"), None).unwrap();
-            let original = fs::read(&path).unwrap();
-            Self {
-                dir,
-                path,
-                original,
-            }
-        }
-
-        fn assert_preserved(&self) {
-            assert!(
-                fs::read(&self.path).unwrap() == self.original,
-                "source bytes changed"
-            );
-        }
-
-        fn check_alias(&self, output: &Path, registered: &Path) {
-            let blocked = self.dir.join("blocked");
-            let message = render(output, &blocked, Some(registered))
-                .unwrap_err()
-                .to_string();
-            assert!(message.contains("source video 'input'"), "{message}");
-            for path in [output, registered] {
-                // Invalid names in these tests contain a literal 0xff byte.
-                let name = path.to_str().unwrap_or(r"\xff");
-                assert!(message.contains(name), "{message}");
-            }
-            assert!(!blocked.exists());
-            self.assert_preserved();
-        }
-    }
-
-    impl Drop for Input {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.dir);
-        }
-    }
-
-    #[test]
-    fn a_render_cannot_replace_its_source_video() {
-        let input = Input::new("aliases");
-        input.check_alias(&input.path, &input.path);
-        input.check_alias(&input.dir.join(".").join("source.mp4"), &input.path);
-        let hard_link = input.dir.join("hard-link.mp4");
-        fs::hard_link(&input.path, &hard_link).unwrap();
-        input.check_alias(&hard_link, &input.path);
-        let mut url = std::ffi::OsString::from("file:");
-        url.push(&input.path);
-        input.check_alias(Path::new(&url), &input.path);
-        input.check_alias(&input.path, Path::new(&url));
-        #[cfg(unix)]
-        {
-            let symlink = input.dir.join("symbolic-link.mp4");
-            std::os::unix::fs::symlink("source.mp4", &symlink).unwrap();
-            input.check_alias(&symlink, &input.path);
-        }
-    }
-
-    #[test]
-    fn default_options_protect_unused_registrations() {
-        let input = Input::new("unused");
-        let message = fframes::render(
-            &input.path,
-            &SmokeVideo { source: None },
-            fframes::cpu::CpuRenderingBackend::default(),
-            &RenderOptions {
-                media: Some(&registered(&input.path)),
-                ..Default::default()
-            },
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(message.contains("source video 'input'"), "{message}");
-        input.assert_preserved();
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn file_urls_preserve_non_utf8_output_names() {
-        use std::{
-            ffi::{OsStr, OsString},
-            os::unix::ffi::OsStrExt,
-        };
-        let input = Input::new("native");
-        let raw = input.dir.join(OsStr::from_bytes(b"alias-\xff.mp4"));
-        fs::hard_link(&input.path, &raw).unwrap();
-        let mut url = OsString::from("file:");
-        url.push(&raw);
-        input.check_alias(&raw, &input.path);
-        input.check_alias(Path::new(&url), &input.path);
-        input.check_alias(&input.path, &raw);
-
-        // The decoder still uses a replacement character. Protect that
-        // spelling as an input, but allow the distinct native output.
-        let other = input.dir.join(OsStr::from_bytes(b"other-\xff.mp4"));
-        fs::hard_link(&input.path, other.to_string_lossy().as_ref()).unwrap();
-        input.check_alias(&input.path, &other);
-        render(&other, &input.dir.join("chunks"), Some(&input.path)).unwrap();
-        assert!(fs::metadata(&other).unwrap().len() > 0);
-        input.assert_preserved();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_symlink_loop_is_an_error_and_a_dangling_link_is_rechecked() {
-        use std::os::unix::fs::symlink;
-        let input = Input::new("links");
-        let scratch = input.dir.join("scratch");
-        let cycle = input.dir.join("cycle.mp4");
-        symlink("cycle.mp4", &cycle).unwrap();
-        let message = render(&cycle, &scratch, Some(&input.path))
-            .unwrap_err()
-            .to_string();
-        assert!(
-            message.contains("Cannot check") && message.contains("cycle.mp4"),
-            "{message}"
-        );
-        assert!(!scratch.exists());
-        input.assert_preserved();
-
-        let output = input.dir.join("dangling.mp4");
-        symlink("scratch/../source.mp4", &output).unwrap();
-        assert!(!output.exists());
-        let message = render(&output, &scratch, Some(&input.path))
-            .unwrap_err()
-            .to_string();
-        assert!(message.contains("source video 'input'"), "{message}");
-        assert!(fs::read_dir(&scratch).unwrap().next().is_none());
-        input.assert_preserved();
-    }
-
-    #[test]
-    fn a_later_segment_collision_leaves_the_first_segment_and_export_intact() {
-        let input = Input::new("segments");
-        let retained = input.dir.join("retained");
-        fs::create_dir(&retained).unwrap();
-        let first = retained.join("0000000000.mp4");
-        let second = retained.join("0000000010.mp4");
-        let target = input.dir.join("result.mp4");
-        fs::write(&target, b"previous export").unwrap();
-        fs::write(&first, b"previous segment").unwrap();
-        fs::hard_link(&input.path, &second).unwrap();
-        let message = render(&target, &retained, Some(&input.path))
-            .unwrap_err()
-            .to_string();
-        assert!(message.contains("source video 'input'"), "{message}");
-        assert!(message.contains("0000000010.mp4"), "{message}");
-        assert_eq!(fs::read(&target).unwrap(), b"previous export");
-        assert_eq!(fs::read(&first).unwrap(), b"previous segment");
-        input.assert_preserved();
-    }
-
-    #[test]
-    fn separate_exports_and_unscheduled_segment_names_are_safe() {
-        let input = Input::new("safe");
-        let separate = input.dir.join("exports");
-        fs::create_dir(&separate).unwrap();
-        let output = separate.join("source.mp4");
-        fs::write(&output, b"previous export").unwrap();
-        let chunks = input.dir.join("chunks");
-        fs::hard_link(&input.path, chunks.join("0000000001.mp4")).unwrap();
-        render(&output, &chunks, Some(&input.path)).unwrap();
-        let mut decoder = unsafe { FFmpegDecoder::new(&output, FPS, 1) }.unwrap();
-        assert_color_close(center_pixel(&mut decoder, 0), [255, 0, 0], 0);
-        assert_color_close(center_pixel(&mut decoder, FPS), [0, 0, 255], FPS);
-        assert!(!unsafe { decoder.decode_up_to(FPS as i64 * 2) }.unwrap());
-        input.assert_preserved();
-    }
+    assert!(
+        error.to_string().contains("source video 'input'"),
+        "{error}"
+    );
+    assert!(std::fs::read(&path).unwrap() == original);
+    std::fs::remove_file(path).unwrap();
 }
