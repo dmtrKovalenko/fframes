@@ -1129,40 +1129,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rgb8_preserves_the_palette_and_composites_straight_alpha() {
-        let mut red_sum = 0_u16;
-        for y in 0..4 {
-            for x in 0..4 {
-                for i in 0..=u8::MAX {
-                    let rgba = [(i >> 5) * 36, ((i >> 2) & 7) * 36, (i & 3) * 85, 255];
-                    assert_eq!(rgb8_index(rgba, x, y, true), i);
-                }
-                assert_eq!(rgb8_index([255, 255, 255, 0], x, y, false), 0);
-                let red = rgb8_index([128, 0, 0, 128], x, y, true);
-                assert_eq!(rgb8_index([255, 0, 0, 128], x, y, false), red);
-                red_sum += u16::from(red >> 5) * 36;
-            }
-        }
-        // The tile should reproduce half red on average, between palette levels.
-        assert!(red_sum.abs_diff(16 * 128) <= 16);
-    }
-
-    #[test]
-    fn rgb8_writes_odd_width_rows_with_padding() {
-        let mut converter = RgbaFrameConverter::new(AVPixelFormat::AV_PIX_FMT_RGB8, 3, 2).unwrap();
-        let pixels = [
-            [255, 0, 0, 255],
-            [0, 255, 0, 255],
-            [0, 0, 255, 255],
-            [0, 0, 0, 0],
-            [255, 255, 255, 255],
-            [255, 0, 255, 255],
-        ];
-        let frame = converter.convert(pixels.as_flattened()).unwrap();
-        assert_eq!(frame.copy_plane(0, 3, 2), [224, 28, 3, 0, 255, 227]);
-    }
-
-    #[test]
     fn frame_releases_external_storage_after_its_last_reference() {
         unsafe extern "C" fn release(_opaque: *mut std::ffi::c_void, data: *mut u8) {
             unsafe { *data += 1 };

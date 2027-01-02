@@ -40,7 +40,6 @@ skia-safe = { version = "0.153.3", features = ["svg", "webp"] }
 fframes = { workspace = true, features = ["compile-time-svgtree", "3d"] }
 png = "0.17"
 svgr.workspace = true
-tempfile = "3.10"
 low-poly-art-example = { path = "../examples/low-poly-art" }
 
 [features]
