@@ -7,7 +7,7 @@ use crate::{
     WrappedTextStructure, animation, get_visualization,
     text::{BreakLinesOpts, text_fit_impl, text_wrap_impl},
     text_get_width_impl,
-    video_data::{FFramesSyncedVideoFrame, VideoDecodersWorker},
+    video_data::{FFramesSyncedVideoFrame, SourceKey, VideoDecodersWorker},
 };
 
 /// Contains all the temporal information about the current frame and the mutable links to the
@@ -539,7 +539,14 @@ impl Frame {
         seconds: f64,
         editor_fallback_image: Option<&'f crate::media::ImageData<'f>>,
     ) -> Option<Arc<impl FFramesSyncedVideoFrame<'f> + use<'f>>> {
-        self.video_frame_at_keyed(ctx, file_name, seconds, None, 0, editor_fallback_image)
+        self.video_frame_at_keyed(
+            ctx,
+            file_name,
+            seconds,
+            None,
+            SourceKey::Forward(0),
+            editor_fallback_image,
+        )
     }
 
     /// `video_frame_at` with the decoder of `key`. Different keys never share a decoder.
@@ -550,7 +557,7 @@ impl Frame {
         file_name: &str,
         seconds: f64,
         loop_start: Option<f64>,
-        key: u64,
+        key: SourceKey,
         editor_fallback_image: Option<&'f crate::media::ImageData<'f>>,
     ) -> Option<crate::video_data::SourceFrame<'f>> {
         let video = ctx.get_video(file_name)?;

@@ -400,7 +400,7 @@ pub(crate) fn render<'p, 'a, 'media: 'a, TVideo: Video + Sync + Send, TBackend: 
             ctx.current_video_size.height as u32,
         )?
         .with_cache_config(pipeline_config.cache);
-        let mut generator = FrameGenerator::new(pipeline_config.cache.text_capacity, None);
+        let mut generator = FrameGenerator::new(pipeline_config.cache.text_capacity, None, 1);
         for range in incomplete {
             for frame in range.clone() {
                 let claim = FrameClaim {
@@ -449,10 +449,10 @@ struct FrameGenerator {
 }
 
 impl FrameGenerator {
-    fn new(text_capacity: usize, gpu_frame_limit: Option<usize>) -> Self {
+    fn new(text_capacity: usize, gpu_frame_limit: Option<usize>, workers: usize) -> Self {
         // Trees in flight own their pixels. Only shared GPU video frames
         // need a larger decode pool.
-        let mut decoders = VideoDecodersWorker::default();
+        let mut decoders = VideoDecodersWorker::for_export(workers);
         if let Some(limit) = gpu_frame_limit {
             decoders = decoders.with_gpu_frames(limit);
         }
@@ -510,7 +510,8 @@ fn generate_frames<'a, 'media: 'a, TVideo: Video + Sync + Send>(
     failed: &AtomicBool,
     #[cfg(feature = "debug")] metrics: Arc<crate::metrics::ThreadMetrics>,
 ) -> FFramesRendererResult<()> {
-    let mut generator = FrameGenerator::new(text_cache_capacity, gpu_frame_limit);
+    let mut generator =
+        FrameGenerator::new(text_cache_capacity, gpu_frame_limit, scheduler.workers());
 
     while let Some(claim) = scheduler.claim(worker) {
         // blocks while the device has no session for the encoder of the segment
