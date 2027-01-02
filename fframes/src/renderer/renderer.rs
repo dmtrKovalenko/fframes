@@ -217,11 +217,18 @@ impl<'a, 'media: 'a> FFramesRendererRuntime<'a> {
     }
 }
 
-/// Renders fframes video to the output destination path. Uses the provided video and media
-/// implementations as long as the reneder backend implementation.
+/// Renders a video with the supplied backend and encoder options.
 ///
-/// The `RenderOptions::encoder_options` field might be used to configure all the final
-/// video file properties like bitrate, quality, video and audio codecs options, etc.
+/// A `.gif` path must be new. The CPU and Skia backends export a silent loop with
+/// `FFmpeg`'s fixed 256-color palette and composite transparency over black.
+/// The timeline still resolves audio-dependent durations. GIF skips audio encoding
+/// and ignores video encoder settings.
+///
+/// Select up to [ten seconds](super::GIF_MAX_SECONDS) with [`RenderOptions::frame_range`].
+/// The selection uses [`RenderOptions::override_fps`] or [`Video::FPS`] as usual.
+/// GIF samples that timeline at up to [30 FPS](super::GIF_MAX_FPS). Delays round to
+/// centiseconds. A tail shorter than 20 ms extends the preceding picture, and a
+/// single picture lasts at least 20 ms.
 pub fn render<
     'a,
     'media: 'a,
@@ -281,7 +288,6 @@ pub fn render<
         )));
     }
 
-    logger.init_frames_rendering(frame_range.len())?;
     let ctx = FFramesContext {
         time_base,
         mode: crate::FFramesMode::Renderer,
@@ -297,16 +303,33 @@ pub fn render<
         ),
     };
 
-    render_backend.render(
-        &output,
-        video,
-        logger.clone(),
-        &usvg_options,
-        options,
-        font_source.as_db_ref(),
-        &timeline,
-        &ctx,
-    )?;
+    if output
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gif"))
+    {
+        super::gif::render(
+            &output,
+            video,
+            &render_backend,
+            &logger,
+            &usvg_options,
+            font_source.as_db_ref(),
+            &ctx,
+            frame_range,
+        )?;
+    } else {
+        logger.init_frames_rendering(frame_range.len())?;
+        render_backend.render(
+            &output,
+            video,
+            logger.clone(),
+            &usvg_options,
+            options,
+            font_source.as_db_ref(),
+            &timeline,
+            &ctx,
+        )?;
+    }
 
     for (kind, name) in crate::diagnostics::take_missing_media() {
         logger.warn(&format!(

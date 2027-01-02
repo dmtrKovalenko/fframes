@@ -95,6 +95,20 @@ impl Video for HelloWorldVideo<'_> {
 
 </details>
 
+## Animated GIFs
+
+Run `cargo run --release -- render 2s..6s -o preview.gif` with the CPU or Skia renderer.
+In Rust, pass a new `.gif` path to `fframes::render`. Existing files are never replaced.
+
+Select up to 10 seconds. The GIF samples up to 30 frames per second and preserves lower
+rates. At 60 FPS, `120..360` and `2s..6s` both export 120 pictures over four seconds.
+An explicit `RenderOptions::override_fps` sets the timeline rate before this selection.
+
+The GIF loops forever without audio. It uses FFmpeg’s fixed 256-color palette with
+ordered dithering and composites transparency over black. GIF delays use hundredths
+of a second. A final delay shorter than 20 ms extends the previous picture instead.
+A single picture lasts at least 20 ms.
+
 ## Native preview
 
 Play your project with `cargo run --release -- preview`. Click the video to pause, then use
