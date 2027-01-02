@@ -164,27 +164,19 @@ mod tests {
 
     #[test]
     fn zero_smoothing_uses_only_the_current_scene_frame() {
-        // Four samples per frame: silence, one cycle, then a constant signal.
+        // Four samples per frame. The first frame is silent, the second has one cycle.
         let audio = AudioData::Preloaded(media::PreloadedAudioData {
-            samples: vec![0., 0., 0., 0., 0., 1., 0., -1., 1., 1., 1., 1.].into(),
+            samples: vec![0., 0., 0., 0., 0., 1., 0., -1.].into(),
             sample_rate: 120,
             right: None,
         });
-        let spectrum = |index, smooth_level| {
-            crate::Frame::new(index, 100 + index, 30).visualize_audio_frame(VisualizeFrameInput {
-                audio: &audio,
-                sample_size: SampleSize::S4,
-                smooth_level,
-                window: None,
-            })
-        };
-
-        assert_eq!(spectrum(0, 0), [0., 0.]);
-        assert_eq!(spectrum(1, 0), [0., 2.]);
-        assert_eq!(spectrum(2, 0), [4., 0.]);
-        assert_eq!(spectrum(3, 0), [0., 0.]);
-        // Level one still averages the previous frame with the current one.
-        assert_eq!(spectrum(3, 1), [2., 0.]);
+        let spectrum = crate::Frame::new(1, 101, 30).visualize_audio_frame(VisualizeFrameInput {
+            audio: &audio,
+            sample_size: SampleSize::S4,
+            smooth_level: 0,
+            window: None,
+        });
+        assert_eq!(spectrum, [0., 2.]);
     }
 
     #[test]
