@@ -201,6 +201,34 @@ fn reversed_clip_plays_every_frame_backwards() {
 }
 
 #[test]
+fn matroska_segments_keep_the_color_change_at_one_second() {
+    let path = std::env::temp_dir().join(format!("fframes-clock-{}.mkv", std::process::id()));
+    fframes::render(
+        &path,
+        &SmokeVideo { source: None },
+        fframes::cpu::CpuRenderingBackend::default(),
+        &RenderOptions {
+            override_fps: Some(60),
+            video_encoder_options: fframes::EncoderOptions {
+                preferred_encoder: Some("ffv1"),
+                // Seven frames at 60 fps do not span a whole number of milliseconds.
+                segment_frames: Some(7),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let mut decoder = unsafe { FFmpegDecoder::new(&path, 60, 1) }.unwrap();
+    assert_color_close(center_pixel(&mut decoder, 59), [255, 0, 0], 59);
+    assert_color_close(center_pixel(&mut decoder, 60), [0, 0, 255], 60);
+    assert_eq!(unsafe { decoder.get_raw_frame().timestamp_seconds() }, 1.0);
+    drop(decoder);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn renders_and_decodes_video() {
     render_and_check("smoke", None);
 }

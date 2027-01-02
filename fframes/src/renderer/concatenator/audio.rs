@@ -242,7 +242,13 @@ impl<'m> PreparedAudio<'m> {
         logger: &dyn FFramesLogger,
     ) -> RenderEncodingResult<()> {
         unsafe {
-            copy_segments(&mut self.encoder, files, output, fps)?;
+            copy_segments(
+                &mut self.encoder,
+                files,
+                output,
+                fps,
+                super::SegmentTiming::Rendered,
+            )?;
             let stream = self
                 .encoder
                 .audio_stream

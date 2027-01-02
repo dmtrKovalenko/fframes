@@ -199,11 +199,17 @@ unsafe fn check_webm_codecs(encoder: &Encoder) -> RenderEncodingResult<()> {
     }
 }
 
+enum SegmentTiming {
+    Rendered,
+    Source,
+}
+
 unsafe fn copy_segments(
     encoder: &mut Encoder,
     files: &[PathBuf],
     output: &Path,
     fps: i32,
+    timing: SegmentTiming,
 ) -> RenderEncodingResult<()> {
     let file = files
         .first()
@@ -220,8 +226,13 @@ unsafe fn copy_segments(
             (*output_video_stream).codecpar,
             (*input_video_stream).codecpar,
         );
-        if (*(*input_video_stream).codecpar).codec_id == AVCodecID::AV_CODEC_ID_VP9
-            && (*input_format_ctx).iformat == av_find_input_format(c"matroska".as_ptr())
+        // Rendered segments have the project's frame rate. External files may not.
+        // Preserve the existing VP9 clock and header-only path in both cases.
+        let matroska = (*input_format_ctx).iformat == av_find_input_format(c"matroska".as_ptr());
+        let rendered_matroska = matroska && matches!(timing, SegmentTiming::Rendered);
+        if rendered_matroska
+            || (matroska
+                && (*(*input_video_stream).codecpar).codec_id == AVCodecID::AV_CODEC_ID_VP9)
         {
             (*output_video_stream).avg_frame_rate = AVRational { num: fps, den: 1 };
         }
@@ -258,7 +269,10 @@ unsafe fn copy_segments(
             RenderEncodingError::CantOpenFile(output.to_owned())
         );
         write_header(encoder, true)?;
-        encoder.fill_streams_from_files(files)
+        encoder.fill_streams_from_files(
+            files,
+            rendered_matroska.then_some(AVRational { num: 1, den: fps }),
+        )
     }
 }
 
@@ -287,7 +301,11 @@ unsafe fn validate_non_monotous_dts(
 }
 
 impl Encoder {
-    unsafe fn fill_streams_from_files(&self, files: &[PathBuf]) -> Result<(), RenderEncodingError> {
+    unsafe fn fill_streams_from_files(
+        &self,
+        files: &[PathBuf],
+        matroska_frame_base: Option<AVRational>,
+    ) -> Result<(), RenderEncodingError> {
         unsafe {
             let mut last_video_mux_dts: Option<i64> = None;
             let mut next_video_start = 0i64;
@@ -373,6 +391,40 @@ impl Encoder {
                                 raw.pts = file_video_end;
                                 raw.dts = file_video_end;
                                 raw.duration = end - file_video_end;
+                            } else if let Some(frame_base) = matroska_frame_base {
+                                // Packet order is decode order, not presentation order. Convert
+                                // the PTS and origin separately before subtracting: the difference
+                                // between two rounded millisecond times can be off by a frame.
+                                let input = &*input_video_stream;
+                                let frame = |t| av_rescale_q(t, input.time_base, frame_base);
+                                let timestamp = |i| av_rescale_q(i, frame_base, output_base);
+                                let raw = packet.get_mut();
+                                if raw.pts == AV_NOPTS_VALUE {
+                                    avformat_close_input(&raw mut input_format_ctx);
+                                    return Err(RenderEncodingError::CantWriteFrame(
+                                        "Matroska video packet has no presentation timestamp"
+                                            .into(),
+                                    ));
+                                }
+                                let shift = *video_shift.get_or_insert_with(|| {
+                                    let start = match input.start_time {
+                                        AV_NOPTS_VALUE => raw.pts,
+                                        t => t,
+                                    };
+                                    frame_index - frame(start)
+                                });
+                                let pts = frame(raw.pts) + shift;
+                                raw.pts = timestamp(pts);
+                                raw.duration = timestamp(pts + 1) - raw.pts;
+                                // The first packets of each segment may have no DTS. Use the
+                                // probed reorder delay instead of shifting the missing sentinel.
+                                raw.dts = timestamp(match raw.dts {
+                                    AV_NOPTS_VALUE => {
+                                        frame_index - i64::from((*input.codecpar).video_delay)
+                                    }
+                                    t => frame(t) + shift,
+                                });
+                                frame_index += 1;
                             } else {
                                 let input_base = (*input_video_stream).time_base;
                                 av_packet_rescale_ts(packet.get(), input_base, output_base);
@@ -387,15 +439,19 @@ impl Encoder {
                                     next_video_start - start
                                 });
                                 packet.get_mut().pts += shift;
-                                packet.get_mut().dts += shift;
+                                if (*packet.get()).dts != AV_NOPTS_VALUE {
+                                    packet.get_mut().dts += shift;
+                                }
                             }
                             file_video_end =
                                 file_video_end.max((*packet.get()).pts + (*packet.get()).duration);
 
-                            if let Some(last_mux_dts) = last_video_mux_dts.as_mut() {
-                                validate_non_monotous_dts(packet.get(), last_mux_dts, self.oc);
+                            if (*packet.get()).dts != AV_NOPTS_VALUE {
+                                if let Some(last_mux_dts) = last_video_mux_dts.as_mut() {
+                                    validate_non_monotous_dts(packet.get(), last_mux_dts, self.oc);
+                                }
+                                last_video_mux_dts = Some((*packet.get()).dts);
                             }
-                            last_video_mux_dts = Some((*packet.get()).dts);
 
                             let ret = av_interleaved_write_frame(self.oc, packet.get());
                             if ret < 0 {
@@ -459,11 +515,22 @@ pub unsafe fn concat_rendered_segments(
     logger: &Arc<dyn super::fframes_logger::FFramesLogger>,
 ) -> Result<(), RenderEncodingError> {
     unsafe {
-        if audio_map.is_none() {
-            let mut encoder = allocate_output(output, None)?;
-            return copy_segments(&mut encoder, files, output, ctx.time_base.fps as i32);
-        }
-        concat_video_files_with_audio(files, output, audio_map, render_options, ctx, logger)
+        let audio_options = audio_map.map(|_| &render_options.audio_encoder_options);
+        let mut encoder = allocate_output(output, audio_options)?;
+        copy_segments(
+            &mut encoder,
+            files,
+            output,
+            ctx.time_base.fps as i32,
+            SegmentTiming::Rendered,
+        )?;
+        encoder.fill_audio_stream(
+            audio_map,
+            ctx,
+            render_options.output_frame_range(ctx.duration_in_frames),
+            render_options.audio_mix,
+            logger,
+        )
     }
 }
 
@@ -477,7 +544,13 @@ pub unsafe fn concat_video_files_with_audio(
 ) -> Result<(), RenderEncodingError> {
     unsafe {
         let mut encoder = allocate_output(output, Some(&render_options.audio_encoder_options))?;
-        copy_segments(&mut encoder, files, output, ctx.time_base.fps as i32)?;
+        copy_segments(
+            &mut encoder,
+            files,
+            output,
+            ctx.time_base.fps as i32,
+            SegmentTiming::Source,
+        )?;
         encoder.fill_audio_stream(
             audio_map,
             ctx,
@@ -579,7 +652,7 @@ mod tests {
             let output = directory.join(format!("out-{codec_name}.mp4"));
             unsafe {
                 let mut encoder = allocate_output(&output, None).unwrap();
-                copy_segments(&mut encoder, &files, &output, FPS).unwrap();
+                copy_segments(&mut encoder, &files, &output, FPS, SegmentTiming::Rendered).unwrap();
                 let filename = c_path(&files[0]).unwrap();
                 let mut input = std::ptr::null_mut();
                 assert_eq!(
