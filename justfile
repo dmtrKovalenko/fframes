@@ -125,7 +125,7 @@ e2e renderer *ARGS:
 e2e-scaffold:
   #!/usr/bin/env bash
   set -eu
-  work=$(mktemp -d)
+  work=$(mktemp -d /tmp/fframes-scaffold.XXXXXXXX)
   trap 'rm -rf "$work"' EXIT
   export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
   cargo run --locked -p cargo-fframes -- new demo --yes --dir "$work/demo" --fframes-path "$PWD"
