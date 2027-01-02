@@ -87,3 +87,67 @@ fn wrapped_text_is_drawn_with_the_face_it_was_measured_with() {
     let font = first_font(tree.root()).unwrap();
     assert_eq!(font.style(), usvgr::FontStyle::Oblique);
 }
+
+struct StackedText;
+
+impl Video for StackedText {
+    const WIDTH: usize = 40;
+    const HEIGHT: usize = 64;
+    const FPS: usize = 1;
+
+    fn audio(&self) -> AudioMap<'_> {
+        AudioMap::none()
+    }
+
+    fn duration(&self) -> Duration<'_> {
+        Duration::Frames(2)
+    }
+
+    fn render_frame<'a>(&'a self, mut frame: Frame, ctx: &FFramesContext<'a, '_>) -> Svgr<'a> {
+        // One word per line with a 17.6 px advance.
+        let mut opts = BreakLinesOpts {
+            font: FontQuery {
+                family: "DM Sans",
+                size: 16,
+                ..Default::default()
+            },
+            width: 32,
+            line_height: 1.1,
+            x: 4,
+            y: 16_usize,
+            fill: "white",
+            ..Default::default()
+        };
+        let text = if frame.index == 0 {
+            frame.text_break_lines(ctx, "On my way", opts).unwrap()
+        } else {
+            let first = frame
+                .text_break_lines_structure(ctx, "On my", opts)
+                .unwrap();
+            let top = first.as_svgr(opts);
+            opts.y += first.occupied_height();
+            let last = frame.text_break_lines(ctx, "way", opts).unwrap();
+            svgr!(<g>{top}{last}</g>)
+        };
+        svgr!(<svg xmlns="http://www.w3.org/2000/svg" width="40" height="64">{text}</svg>)
+    }
+}
+
+#[test]
+fn stacking_after_wrapped_text_keeps_the_next_baseline() {
+    let folder = MediaDirectory::read_folder(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../examples/hello-world/media"
+    ))
+    .unwrap();
+    let media = folder.process_media_source().unwrap();
+    let options = RenderOptions {
+        media: Some(&media),
+        ..Default::default()
+    };
+    let mut preview = Previewer::new(&StackedText, &options).unwrap();
+    let mut renderer = CpuFrameRenderer::default();
+    let paragraph = preview.render(0, &mut renderer).unwrap();
+    let stacked = preview.render(1, &mut renderer).unwrap();
+    assert!(stacked.pixels == paragraph.pixels);
+}
