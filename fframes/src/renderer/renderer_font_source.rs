@@ -144,6 +144,14 @@ impl RendererFontSource {
         }
     }
 
+    pub(super) fn from_media<'a>(media: Option<&'a dyn crate::MediaProvider<'a>>) -> Self {
+        let mut source = Self::new();
+        if let Some(media) = media {
+            media.populate_font_source(&mut source);
+        }
+        source
+    }
+
     pub fn as_db_ref(&self) -> &fontdb::Database {
         &self.fontdb
     }

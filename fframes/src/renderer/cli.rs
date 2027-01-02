@@ -35,6 +35,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 pub use clap;
+mod fonts;
 mod params;
 pub use crate::params::ArgExt;
 
@@ -131,6 +132,13 @@ pub enum Command {
     Svg(SvgArgs),
     /// Scenes, duration and audio tracks.
     Timeline,
+    /// List the font faces available to this video without rendering any frames.
+    ///
+    /// Includes embedded and runtime media fonts plus system fonts when enabled.
+    /// Weights are nominal. The list is independent of `--renderer`. Use `inspect`
+    /// to check frames for missing fonts and glyphs. With `-v`, system font
+    /// warnings can include local file paths on stderr.
+    Fonts,
     /// Check frames for missing media and fonts, clipped text and panics without rendering.
     Inspect(InspectArgs),
     /// Render, measure and query the audio mix.
@@ -525,8 +533,8 @@ impl<'r, 'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend, A: Arg
     /// Parses the command line (unless `args` was given) and runs the command.
     pub fn run(mut self) -> ExitCode {
         let args = self.args.get_or_insert_with(Cli::<A>::parse);
-        if matches!(args.command, Some(Command::Preview(_))) {
-            // The player opens its own window backend.
+        if matches!(args.command, Some(Command::Preview(_) | Command::Fonts)) {
+            // The player opens its own window backend. Listing fonts needs no backend.
             return self.execute();
         }
         let renderer = args
@@ -589,6 +597,10 @@ impl<'r, 'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend, A: Arg
                 drop(backend);
                 preview(video, &options, player, args)
             }
+            Command::Fonts => {
+                fonts::print(json, cli.verbose > 0, &options);
+                Ok(ExitCode::SUCCESS)
+            }
             command => {
                 let mut frame_renderer = backend.frame_renderer();
                 let mut fallback;
@@ -614,7 +626,7 @@ impl<'r, 'a, 'media: 'a, V: Video + Send + Sync, B: FFramesRenderBackend, A: Arg
                             inspect(json, &mut previewer, frame_renderer, args)
                         }
                         Command::Audio(args) => audio(json, &previewer, args),
-                        Command::Preview(_) | Command::Render(_) => unreachable!(),
+                        Command::Preview(_) | Command::Render(_) | Command::Fonts => unreachable!(),
                     })
             }
         };

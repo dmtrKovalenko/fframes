@@ -163,16 +163,10 @@ impl<'a, 'media: 'a> FFramesRendererRuntime<'a> {
         }
         let timeline = Self::resolve_audio_timeline(time_base, video, &scenes, &audio, media)?;
 
-        let mut font_source = RendererFontSource::new();
-
-        if let Some(media) = media {
-            media.populate_font_source(&mut font_source);
-        }
-
         Ok(Self {
             time_base,
             timeline,
-            font_source,
+            font_source: RendererFontSource::from_media(media),
         })
     }
 
