@@ -17,6 +17,7 @@ pub struct SkiaFFramesRenderer<'a, T: SkiaBackend + Sync + Send> {
     pub(crate) backend: &'a T,
     pub(crate) frame_export: SkiaFrameExport,
     pub(crate) gpu_video_frames: bool,
+    software_encoder_memory_budget: u64,
 }
 
 impl<'a, TSkiaBackend: SkiaBackend> SkiaFFramesRenderer<'a, TSkiaBackend> {
@@ -33,6 +34,7 @@ impl<'a, TSkiaBackend: SkiaBackend> SkiaFFramesRenderer<'a, TSkiaBackend> {
             backend: skia_backend_context,
             frame_export: SkiaFrameExport::default(),
             gpu_video_frames: false,
+            software_encoder_memory_budget: skia_pipeline::SOFTWARE_ENCODERS_MEMORY,
         }
     }
 
@@ -49,6 +51,19 @@ impl<'a, TSkiaBackend: SkiaBackend> SkiaFFramesRenderer<'a, TSkiaBackend> {
     /// backend and the encoder support is used, see [`SkiaFrameExport`].
     pub fn frame_export(mut self, frame_export: SkiaFrameExport) -> Self {
         self.frame_export = frame_export;
+        self
+    }
+
+    /// Set the estimated memory budget in bytes for simultaneous software encoders.
+    /// The default is 8 GiB. Even a zero budget allows one encoder.
+    ///
+    /// For example, `.software_encoder_memory_budget(1 << 30)` allows three encoders
+    /// for 1080p x264 medium at 150 bytes per pixel. Codec settings, queued frames
+    /// and media can push total memory use above the estimate.
+    /// Hardware encoding, segment boundaries and explicit codec options are unchanged.
+    #[must_use]
+    pub fn software_encoder_memory_budget(mut self, bytes: u64) -> Self {
+        self.software_encoder_memory_budget = bytes;
         self
     }
 
@@ -158,6 +173,7 @@ impl<TBackend: SkiaBackend> FFramesRenderBackend for SkiaFFramesRenderer<'_, TBa
             pipeline_config: self.pipeline_config,
             frame_export: self.frame_export,
             gpu_video_frames: self.gpu_video_frames,
+            software_encoder_memory_budget: self.software_encoder_memory_budget,
             render_options,
             skia: self.backend,
             timeline,

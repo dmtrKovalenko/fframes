@@ -453,11 +453,21 @@ exact-size render target. Small or mostly empty thumbnails can use the CPU conve
 to avoid an extra GPU pass. Opaque backgrounds skip the conversion. Metal previews
 on unified memory also support padded rows, including odd widths and portrait sizes.
 
-The renderer preserves the selected codec and quality settings. When libx264 is selected
-and `codec_params` is `None`, fframes uses its ultrafast preset. At 4K the scheduler
-can run more of these encoders in parallel. If memory is limited, lower
-`SkiaPipelineConfig::encoder_threads` or set `FFRAMES_NUM_THREADS` when using the default
-configuration. This keeps the same segment boundaries and codec settings.
+### Reducing memory during Skia exports
+
+For software encoding, Skia normally schedules up to 1.5 times
+`SkiaPipelineConfig::encoder_threads` workers, subject to an estimated 8 GiB budget.
+To lower it, chain `.software_encoder_memory_budget(1 << 30)` on the
+`SkiaFFramesRenderer` you pass to `.backend(...)`. With eight threads at 1080p,
+this 1 GiB budget gives x264 medium three workers instead of twelve.
+You can also lower `FFRAMES_NUM_THREADS` when using the default configuration.
+
+The estimate uses the scaled output dimensions and 150 bytes per pixel per encoder,
+or 56 for known x264 ultrafast settings (including `codec_params: None` on libx264).
+Each segment holds a slot until its encoder closes. The scheduler allows at least
+one encoder even if its estimate exceeds the budget. Codec settings, queued frames
+and media can push total memory use higher. Segment boundaries, explicit codec options
+and hardware encoding stay the same.
 
 ## Requirements
 
