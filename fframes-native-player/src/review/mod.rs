@@ -404,11 +404,7 @@ impl Review {
         self.send(io::stdout().lock());
     }
 
-    pub(crate) fn send(&mut self, out: impl Write) {
-        self.send_with_diagnostics(out, io::stderr());
-    }
-
-    fn send_with_diagnostics(&mut self, mut out: impl Write, mut diagnostics: impl Write) {
+    pub(crate) fn send(&mut self, mut out: impl Write) {
         let Mode::Draft(note) = &mut self.mode else {
             return;
         };
@@ -428,7 +424,7 @@ impl Review {
         if let Err(error) = result {
             // With 2>&1 a disconnected reader closes both streams. Diagnostics
             // must never interrupt cleanup or prevent the draft from reopening.
-            let _ = writeln!(diagnostics, "fframes review: {error}");
+            let _ = writeln!(io::stderr(), "fframes review: {error}");
             if matches!(&self.archive, Some(archive) if archive.incomplete) {
                 // The last row might still reference this PNG. Preserve both for recovery.
                 self.status(Feedback::Input(archive::STOPPED));
@@ -439,7 +435,7 @@ impl Review {
                 && error.kind() != io::ErrorKind::NotFound
             {
                 let _ = writeln!(
-                    diagnostics,
+                    io::stderr(),
                     "fframes review: cannot remove unsent image {}: {error}",
                     path.to_string_lossy().escape_debug()
                 );
