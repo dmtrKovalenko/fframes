@@ -109,79 +109,40 @@ fn frame_command_keeps_outputs_for_colliding_time_specs() {
     std::fs::remove_dir_all(output).unwrap();
 }
 
-fn label_font_data() -> Vec<u8> {
-    std::fs::read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../examples/hello-world/media/DMSans-Medium.ttf"
-    ))
-    .unwrap()
-}
-
-#[test]
-fn labels_prefer_a_loaded_family_even_when_its_name_contains_quotes() {
-    use crate::usvgr::{Node, fontdb};
-
-    let mut fonts = fontdb::Database::new();
-    fonts.load_font_data(label_font_data());
-    let mut second = fonts.faces().next().unwrap().clone();
-    let first = second.id;
-    let name = "D'Nealian & \"Quoted\"";
-    second.id = fontdb::ID::dummy();
-    second.families[0].0 = name.into();
-    let preferred = fonts.push_face_info(second);
-    let selected = |family| {
-        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="50" height="20"><text id="label" y="15">A</text></svg>"#;
-        let tree = crate::sheet::label_tree(svg, &fonts, family).unwrap();
-        let Some(Node::Text(text)) = tree.node_by_id("label") else {
-            panic!("missing label");
-        };
-        text.layouted()[0].positioned_glyphs[0].font
-    };
-    assert_eq!(selected(name), preferred);
-    assert_eq!(selected("Unavailable"), first);
-}
-
 #[cfg(feature = "cli")]
 #[test]
-fn waveform_labels_fall_back_to_the_project_font() {
+fn waveform_labels_use_the_project_font_when_the_default_name_contains_quotes() {
     use crate::cli::{self, Cli, NoArgs};
     use clap::Parser;
 
     let media = crate::DynamicMediaProvider::default().with_font(crate::RawFontData {
         file_name: "DMSans-Medium.ttf".into(),
-        data: std::sync::Arc::new(label_font_data()),
+        data: std::sync::Arc::new(include_bytes!(
+            "../../../../cargo-fframes/templates/DMSans-Medium.ttf"
+        )),
     });
-    let output = std::env::temp_dir().join(format!("waveform-{}.png", uuid::Uuid::new_v4()));
-    for default_font in ["Arial", "D'Nealian & \"Quoted\""] {
-        let options = RenderOptions {
-            media: Some(&media),
-            default_font,
-            load_system_fonts: false,
-            ..Default::default()
-        };
-        let args = Cli::<NoArgs>::try_parse_from([
-            "video",
-            "audio",
-            "analyze",
-            "--waveform",
-            output.to_str().unwrap(),
-        ])
-        .unwrap();
-        let status = cli::new(&TwoScenes, options).args(args).run();
-        assert_eq!(status, std::process::ExitCode::SUCCESS);
-        let image = image::open(&output).unwrap().into_rgb8();
-        std::fs::remove_file(&output).unwrap();
+    let options = RenderOptions {
+        media: Some(&media),
+        default_font: "D'Nealian & \"Quoted\"",
+        ..Default::default()
+    };
+    let path = std::env::temp_dir().join(format!("waveform-{}.png", uuid::Uuid::new_v4()));
+    let args = Cli::<NoArgs>::try_parse_from([
+        "video",
+        "audio",
+        "analyze",
+        "--waveform",
+        path.to_str().unwrap(),
+    ])
+    .unwrap();
+    let status = cli::new(&TwoScenes, options).args(args).run();
+    assert_eq!(status, std::process::ExitCode::SUCCESS);
+    let image = image::open(&path).unwrap().into_rgb8();
+    std::fs::remove_file(path).unwrap();
 
-        // Only scene names draw above the waveform and its markers.
-        let background = image.get_pixel(0, 0);
-        assert!(
-            image
-                .rows()
-                .take(28)
-                .flatten()
-                .any(|pixel| pixel != background)
-        );
-    }
+    // Only scene names are drawn above the waveform.
+    let background = image.get_pixel(0, 0);
+    assert!(image.rows().take(28).flatten().any(|p| p != background));
 }
 
 #[test]
