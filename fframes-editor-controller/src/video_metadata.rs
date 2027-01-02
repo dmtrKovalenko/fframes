@@ -2,7 +2,7 @@ use std::hash::{Hash, Hasher};
 
 use fframes::{
     AudioTimelineSamples, AudioTimelineUnit, NamedRange, ResolvedAudioMap, ResolvedScenesTimeline,
-    TimeBase,
+    TimeBase, TimelineMarker,
 };
 use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
 
@@ -28,6 +28,13 @@ export interface AudioRange extends TimelineRange {
     readonly offset: number;
     /** Source seconds played per second of timeline. */
     readonly rate: number;
+}
+
+/** A named cue point from `Video::markers`. */
+export interface TimelineMarker {
+    readonly name: string;
+    readonly frame: number;
+    readonly seconds: number;
 }
 "#;
 
@@ -55,6 +62,7 @@ pub struct VideoMetadata {
     audio_map: Option<Vec<AudioRange>>,
     audio_key: Option<String>,
     scenes: Option<Vec<NamedRange>>,
+    markers: Vec<TimelineMarker>,
 }
 
 impl VideoMetadata {
@@ -63,6 +71,7 @@ impl VideoMetadata {
         tb: TimeBase,
         audio_map: Option<&ResolvedAudioMap<AudioTimelineSamples>>,
         scenes: Option<&ResolvedScenesTimeline>,
+        markers: Vec<TimelineMarker>,
     ) -> Self {
         Self {
             width: TVideo::WIDTH as f64,
@@ -93,6 +102,7 @@ impl VideoMetadata {
                 format!("{:x}", hasher.finish())
             }),
             scenes: scenes.map(Into::into),
+            markers,
         }
     }
 }
@@ -127,6 +137,12 @@ impl VideoMetadata {
     #[wasm_bindgen(getter, js_name = scenesTimeline, unchecked_return_type = "TimelineRange[] | undefined")]
     pub fn scenes(&self) -> JsValue {
         serde_wasm_bindgen::to_value(&self.scenes).unwrap()
+    }
+
+    /// Named cue points from `Video::markers`, resolved to frames.
+    #[wasm_bindgen(getter, unchecked_return_type = "TimelineMarker[]")]
+    pub fn markers(&self) -> JsValue {
+        serde_wasm_bindgen::to_value(&self.markers).unwrap()
     }
 
     #[wasm_bindgen(getter)]

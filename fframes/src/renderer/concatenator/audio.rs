@@ -309,6 +309,7 @@ mod tests {
                 height: 48,
             },
             scenes: None,
+            markers: &[],
             media_source: Some(&media),
             font_source: None,
             abort_signal: None,

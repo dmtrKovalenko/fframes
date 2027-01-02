@@ -54,6 +54,7 @@ fn resolve_video_frame(filename: &str, pts: f64, preview: bool) -> Option<fframe
 struct VideoCtx<T: Video> {
     // Drop the borrowed scene references before their pinned owner.
     scenes: Option<fframes::ResolvedScenesTimeline<'static>>,
+    markers: Vec<fframes::TimelineMarker>,
     video: Pin<Rc<T>>,
     time_base: Option<fframes::TimeBase>,
     duration_in_frames: usize,
@@ -131,6 +132,7 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
         Self {
             video_ctx: RefCell::new(Rc::new(VideoCtx {
                 scenes: None,
+                markers: Vec::new(),
                 video: Rc::pin(video),
                 duration_in_frames: 0,
                 time_base: None,
@@ -202,11 +204,13 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
             duration_in_frames: duration,
             scenes,
             audio_map,
+            markers,
         } = fframes::resolve_media_timeline::<AudioTimelineSamples>(
             &duration,
             &timeline,
             &tb,
             &audio,
+            &video.markers(),
             Some(media.as_ref()),
             |file| {
                 // Keep preview available and reject incomplete mixes during export.
@@ -238,6 +242,7 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
             tb,
             audio_map.as_ref(),
             scenes.as_ref(),
+            markers.clone(),
         );
 
         // SAFETY: The scenes borrow only the pinned video. They never leave
@@ -250,6 +255,7 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
         };
         self.video_ctx.replace(Rc::new(VideoCtx {
             scenes,
+            markers,
             video,
             time_base: Some(tb),
             duration_in_frames: duration,
@@ -492,6 +498,7 @@ impl<TVideo: Video, TMedia: StaticMediaProvider<'static> + 'static> WasmEditor<T
                         time_base,
                         font_source: Some(fonts.as_ref()),
                         scenes: ctx.scenes.as_ref(),
+                        markers: &ctx.markers,
                         media_source: Some(media.as_ref()),
                         abort_signal: None,
                     },

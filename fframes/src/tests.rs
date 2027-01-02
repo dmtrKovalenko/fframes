@@ -52,6 +52,13 @@ impl Video for FakeVideo {
         ])
     }
 
+    fn markers(&self) -> crate::Markers<'_> {
+        crate::Markers::from([
+            ("title-hit", crate::Duration::Seconds(1.5)),
+            ("halfway", crate::Duration::Seconds(30.)),
+        ])
+    }
+
     fn render_frame(&self, _: Frame, _: &FFramesContext) -> crate::Svgr<'_> {
         unimplemented!()
     }
@@ -72,6 +79,7 @@ fn test_audio_map_resolve() {
         &crate::ScenesWithAudio::new(&video.define_scenes()),
         &tb,
         &audio_map,
+        &video.markers(),
         |_| Ok(1.),
     )
     .unwrap();
@@ -115,6 +123,30 @@ fn test_audio_map_resolve() {
 }
 
 #[test]
+fn resolve_timeline_places_markers_on_the_frame_clock() {
+    let video = FakeVideo {};
+    let tb = crate::TimeBase {
+        sample_rate: 1000,
+        fps: 24,
+    };
+
+    let ResolvedRenderingTimeline { markers, .. } = resolve_timeline::<AudioTimelineSamples, _>(
+        &video.duration(),
+        &crate::ScenesWithAudio::new(&video.define_scenes()),
+        &tb,
+        &video.audio(),
+        &video.markers(),
+        |_| Ok(1.),
+    )
+    .unwrap();
+
+    assert_eq!(markers[0].name, "title-hit");
+    assert_eq!(markers[0].frame, 36);
+    assert_eq!(markers[1].name, "halfway");
+    assert_eq!(markers[1].frame, 720);
+}
+
+#[test]
 fn auto_duration_prefers_scenes_and_falls_back_to_audio() {
     use crate::Duration::{Auto, Frames};
     use crate::{Scenes, ScenesWithAudio, TimeBase};
@@ -130,6 +162,7 @@ fn auto_duration_prefers_scenes_and_falls_back_to_audio() {
             &ScenesWithAudio::new(scenes),
             &time_base,
             &AudioMap::from([("track.wav", AudioTimestamp::Second(0.)..AudioTimestamp::Eof)]),
+            &crate::Markers::none(),
             |_| Ok(1.),
         )
         .unwrap()
@@ -175,6 +208,7 @@ fn a_scene_cannot_start_before_the_video() {
                 sample_rate: 48_000,
             },
             &AudioMap::none(),
+            &crate::Markers::none(),
             |_| Ok(1.),
         )
         .map(|timeline| timeline.duration_in_frames)
@@ -219,6 +253,7 @@ fn timeline_reads_each_stream_duration_from_the_same_file() {
             sample_rate: 100,
         },
         &AudioMap::from([(file, AudioTimestamp::Second(0.)..AudioTimestamp::Eof)]),
+        &crate::Markers::none(),
         Some(&media),
         |_| panic!("both streams are present"),
     )
@@ -399,6 +434,7 @@ fn cumulative_scenes_share_fractional_frames() {
             sample_rate: 48_000,
         },
         &AudioMap::none(),
+        &crate::Markers::none(),
         |_| Ok(1.),
     )
     .unwrap();

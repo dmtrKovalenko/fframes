@@ -258,11 +258,14 @@ pub async fn prepare_video_with_audio<TVideo: Video, TStaticMedia: StaticMediaPr
         duration_in_frames: duration,
         scenes,
         audio_map,
+        ..
     } = fframes::resolve_timeline::<AudioTimelineFrames, _>(
         &video_duration,
         &scene_audios,
         tb,
         &audio_map,
+        // This resolver does not return markers.
+        &fframes::Markers::none(),
         resolve_audio_duration_in_frames,
     )
     .unwrap();

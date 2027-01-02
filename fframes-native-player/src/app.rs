@@ -1182,6 +1182,7 @@ mod tests {
             audio_map: None,
             scenes: None,
             duration_in_frames: 100,
+            markers: Vec::new(),
         };
         let time = fframes::TimeBase {
             fps: 30,

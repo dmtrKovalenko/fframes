@@ -46,7 +46,8 @@ impl Studio {
             time.fps,
             timeline.duration_in_frames,
             timeline.scenes.as_ref(),
-        );
+        )
+        .with_markers(timeline.markers.clone());
         let mut clips = Vec::new();
         if let Some(audio) = &timeline.audio_map {
             for track in audio.tracks() {
@@ -1634,6 +1635,7 @@ mod tests {
             index: TimelineIndex {
                 fps: 30,
                 duration_in_frames: 100,
+                markers: Vec::new(),
                 scenes: [0..60, 50..100, 110..115]
                     .into_iter()
                     .enumerate()

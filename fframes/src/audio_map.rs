@@ -733,6 +733,7 @@ mod tests {
             mode: FFramesMode::Renderer,
             media_source: Some(&media),
             scenes: None,
+            markers: &[],
             font_source: None,
             abort_signal: None,
         };

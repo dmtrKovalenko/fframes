@@ -170,6 +170,7 @@ fn play_with_output<'a, 'media: 'a, TVideo: Video + Sync>(
         media_source: options.media,
         duration_in_frames: timeline.duration_in_frames,
         scenes: timeline.scenes.as_ref(),
+        markers: &timeline.markers,
         font_source: Some(&font_source),
         abort_signal: None,
         current_video_size: VideoSize {
@@ -379,6 +380,7 @@ mod tests {
                     duration_in_frames: 1,
                     mode: fframes::FFramesMode::Renderer,
                     scenes: None,
+                    markers: &[],
                     media_source: None,
                     font_source: None,
                     abort_signal: None,

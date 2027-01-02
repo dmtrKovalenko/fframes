@@ -1,9 +1,10 @@
 use crate::audio_map::AudioMap;
 use crate::diagnostics::MediaKind;
 use crate::error::{FFramesError, Result};
+use crate::markers::{Markers, resolve_markers};
 use crate::{
     AudioTimelineUnit, Color, Duration, FFramesContext, Frame, ResolvedAudioMap, SceneInfo, Svgr,
-    TimeBase, scenes::*,
+    TimeBase, TimelineMarker, scenes::*,
 };
 
 /// The base fframes video trait. It represents how to render a video for a struct which becomes an
@@ -64,6 +65,32 @@ pub trait Video: Sync + Sized {
     /// ```
     fn define_scenes(&self) -> Scenes<'_> {
         Scenes(None)
+    }
+
+    /// Named cue points on the timeline (`title-hit`, `cta`, ...).
+    ///
+    /// They appear in the `timeline` command, can be used as time specs (`title-hit`,
+    /// `title-hit..cta`) and are always sampled by `inspect`. From `render_frame` look them up
+    /// with [`FFramesContext::marker`].
+    ///
+    /// ```
+    /// # use fframes::{Duration, Markers, Video};
+    /// # struct Film;
+    /// # impl Video for Film {
+    /// #     const FPS: usize = 30; const WIDTH: usize = 1; const HEIGHT: usize = 1;
+    /// #     fn duration(&self) -> Duration<'_> { Duration::Seconds(10.) }
+    /// #     fn audio(&self) -> fframes::AudioMap<'_> { fframes::AudioMap::none() }
+    /// #     fn render_frame<'a>(&'a self, _: fframes::Frame, _: &fframes::FFramesContext<'a, '_>) -> fframes::Svgr<'a> { fframes::Svgr::empty() }
+    /// fn markers(&self) -> Markers<'_> {
+    ///     Markers::from([
+    ///         ("title-hit", Duration::Seconds(1.8)),
+    ///         ("cta", Duration::Seconds(12.0)),
+    ///     ])
+    /// }
+    /// # }
+    /// ```
+    fn markers(&self) -> Markers<'_> {
+        Markers::none()
     }
 
     /// This function is going to be called for each frame of the video and expects to return
@@ -160,6 +187,7 @@ pub struct ResolvedRenderingTimeline<'a, TAudioUnit: AudioTimelineUnit + std::fm
     pub audio_map: Option<ResolvedAudioMap<TAudioUnit>>,
     pub scenes: Option<ResolvedScenesTimeline<'a>>,
     pub duration_in_frames: usize,
+    pub markers: Vec<TimelineMarker>,
 }
 
 pub fn resolve_timeline<
@@ -171,6 +199,7 @@ pub fn resolve_timeline<
     scenes: &ScenesWithAudio<'a>,
     time_base: &TimeBase,
     top_level_audio_map: &AudioMap,
+    markers: &Markers<'_>,
     resolve_audio_duration: TFun,
 ) -> Result<ResolvedRenderingTimeline<'a, TAudioUnit>> {
     resolve_timeline_with_tracks(
@@ -178,6 +207,7 @@ pub fn resolve_timeline<
         scenes,
         time_base,
         top_level_audio_map,
+        markers,
         |_, file| resolve_audio_duration(file),
         &resolve_audio_duration,
     )
@@ -191,6 +221,7 @@ pub fn resolve_media_timeline<'a, 'm, TAudioUnit: AudioTimelineUnit + std::fmt::
     scenes: &ScenesWithAudio<'a>,
     time_base: &TimeBase,
     top_level_audio_map: &AudioMap,
+    markers: &Markers<'_>,
     media: Option<&'m dyn crate::MediaProvider<'m>>,
     missing_track: impl Fn(&str) -> Result<f64>,
 ) -> Result<ResolvedRenderingTimeline<'a, TAudioUnit>> {
@@ -205,6 +236,7 @@ pub fn resolve_media_timeline<'a, 'm, TAudioUnit: AudioTimelineUnit + std::fmt::
         scenes,
         time_base,
         top_level_audio_map,
+        markers,
         |kind, file| {
             if kind == MediaKind::Video {
                 let missing = || FFramesError::UserError(format!("Missing video: {file}"));
@@ -234,6 +266,7 @@ fn resolve_timeline_with_tracks<'a, TAudioUnit: AudioTimelineUnit + std::fmt::De
     scenes: &ScenesWithAudio<'a>,
     time_base: &TimeBase,
     top_level_audio_map: &AudioMap,
+    markers: &Markers<'_>,
     media_duration: impl Fn(MediaKind, &str) -> Result<f64>,
     track_duration: impl Fn(&str) -> Result<f64>,
 ) -> Result<ResolvedRenderingTimeline<'a, TAudioUnit>> {
@@ -260,9 +293,19 @@ fn resolve_timeline_with_tracks<'a, TAudioUnit: AudioTimelineUnit + std::fmt::De
         track_duration,
     )?;
 
+    let markers = resolve_markers(
+        markers,
+        time_base.fps,
+        top_level_audio_map,
+        &media_duration,
+        scene_frames,
+        duration,
+    )?;
+
     Ok(ResolvedRenderingTimeline {
         audio_map,
         scenes: resolved_scenes,
         duration_in_frames: duration,
+        markers,
     })
 }
