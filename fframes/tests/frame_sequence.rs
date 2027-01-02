@@ -58,6 +58,7 @@ fn a_reused_scene_keeps_its_drawings_in_sync_when_scrubbing() {
         (13, Some(2)),
         (15, Some(5)),
         (16, Some(2)),
+        (20, Some(4)),
         (21, None),
         (3, Some(5)),
     ] {
