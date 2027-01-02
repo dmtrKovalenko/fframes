@@ -33,6 +33,8 @@ image = { version = "0.25.6", default-features = false, features = [
 usvgr.workspace = true
 libc = "0.2.159"
 log = "0.4"
+memmap2 = "0.9"
+tempfile = "3"
 # The `tracing` feature only: `fframes::log` sends its records to tracing.
 tracing = { version = "0.1", optional = true, default-features = false, features = ["std"] }
 # The `wgpu` feature only: the editor never shares a GPU.

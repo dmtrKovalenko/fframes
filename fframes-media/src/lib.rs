@@ -29,6 +29,11 @@ thread_local! {
 #[cfg(not(target_arch = "wasm32"))]
 mod audio_decoder;
 #[cfg(not(target_arch = "wasm32"))]
+mod directory_audio;
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub use directory_audio::DirectoryAudio;
+#[cfg(not(target_arch = "wasm32"))]
 mod gpu_frames;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod libav_log;

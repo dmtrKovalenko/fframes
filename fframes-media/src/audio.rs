@@ -98,14 +98,19 @@ impl PreloadedAudioData<'_> {
 
         let mut decoder =
             AudioDecoder::new_with_channels(filename, sample_rate, ChannelMode::KeepStereo)?;
-        let (sample_rate, mut channels) = decoder.decode_all_channels()?;
+        let (sample_rate, channels) = decoder.decode_all_channels()?;
+        Ok(Self::from_channels(sample_rate, channels))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn from_channels(sample_rate: u32, mut channels: Vec<Vec<f32>>) -> Self {
         let right = (channels.len() > 1).then(|| Cow::Owned(channels.pop().unwrap_or_default()));
         let samples = channels.pop().unwrap_or_default();
 
-        Ok(PreloadedAudioData {
+        PreloadedAudioData {
             samples: Cow::Owned(samples),
             sample_rate,
             right,
-        })
+        }
     }
 }

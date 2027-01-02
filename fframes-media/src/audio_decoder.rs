@@ -303,7 +303,11 @@ impl AudioDecoder {
         }
     }
 
-    unsafe fn decode_packet(&mut self, channels: &mut [Vec<f32>]) -> Result<()> {
+    unsafe fn decode_packet(
+        &mut self,
+        channels: &mut [Vec<f32>],
+        on_samples: &mut impl FnMut(&mut [Vec<f32>]),
+    ) -> Result<()> {
         unsafe {
             let mut ret;
 
@@ -336,9 +340,16 @@ impl AudioDecoder {
 
                 if !self.started {
                     self.started = true;
-                    let silence = self.leading_silence();
-                    for channel in channels.iter_mut() {
-                        channel.resize(silence, 0.);
+                    // A late audio track can need up to an hour of silence. Send it
+                    // through the same bounded buffers as the actual audio.
+                    let mut silence = self.leading_silence();
+                    while silence > 0 {
+                        let count = silence.min(16_384);
+                        for channel in channels.iter_mut() {
+                            channel.resize(channel.len() + count, 0.);
+                        }
+                        on_samples(channels);
+                        silence -= count;
                     }
                 }
 
@@ -356,6 +367,7 @@ impl AudioDecoder {
                     (*self.frame).extended_data.cast::<*const u8>(),
                     (*self.frame).nb_samples,
                 )?;
+                on_samples(channels);
             }
 
             Ok(())
@@ -371,12 +383,21 @@ impl AudioDecoder {
 
     /// Decodes the whole file, one buffer per output channel.
     pub fn decode_all_channels(&mut self) -> Result<(u32, Vec<Vec<f32>>)> {
+        self.decode_channels_with(|_| {})
+    }
+
+    /// The directory importer can move completed samples out of the buffers.
+    /// Both consumers use the same packet, damaged-prefix and flush handling.
+    pub(crate) fn decode_channels_with(
+        &mut self,
+        mut on_samples: impl FnMut(&mut [Vec<f32>]),
+    ) -> Result<(u32, Vec<Vec<f32>>)> {
         unsafe {
             let mut samples = vec![Vec::new(); self.out_channels];
 
             while av_read_frame(self.fmt_context, self.avpkt) >= 0 {
                 if (*self.avpkt).stream_index == self.stream_idx
-                    && self.decode_packet(&mut samples).is_err()
+                    && self.decode_packet(&mut samples, &mut on_samples).is_err()
                 {
                     // Trailing garbage (ID3 tags, truncated downloads) is
                     // common; keep what decoded so far instead of failing
@@ -389,13 +410,14 @@ impl AudioDecoder {
             }
 
             // Flush the decoder
-            self.decode_packet(&mut samples)?;
+            self.decode_packet(&mut samples, &mut on_samples)?;
             av_frame_unref(self.frame);
 
             // Drain samples the resampler still buffers.
             let delay = swr_get_delay(self.swr_ctx, i64::from(self.out_sample_rate));
             if delay > 0 {
                 self.convert_into(&mut samples, delay as i32, std::ptr::null_mut(), 0)?;
+                on_samples(&mut samples);
             }
 
             Ok((self.out_sample_rate, samples))
