@@ -374,7 +374,7 @@ impl TimelineIndex {
     }
 }
 
-/// Seconds (`3.2s`, `500ms`) or clock time.
+/// Seconds (`3.2s`, `500ms`) or clock time. A four-field review timecode selects a frame.
 fn parse_seconds(spec: &str) -> Option<f64> {
     if let Some(ms) = spec.strip_suffix("ms") {
         return Some(ms.trim().parse::<f64>().ok()? / 1000.);
@@ -382,7 +382,7 @@ fn parse_seconds(spec: &str) -> Option<f64> {
     if let Some(seconds) = spec.strip_suffix('s') {
         return seconds.trim().parse().ok();
     }
-    if spec.contains(':') {
+    if matches!(spec.matches(':').count(), 1 | 2) {
         let mut seconds = 0.;
         for part in spec.split(':') {
             seconds = seconds * 60. + part.trim().parse::<f64>().ok()?;
