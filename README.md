@@ -331,6 +331,9 @@ cargo fframes new my-video
 cd my-video && cargo run --release -- preview
 ```
 
+For a project without a GPU, follow the [CPU starter](skills/fframes-video/references/cpu-workflow.md)
+to add a timed SVG element and review the result as stills and a short draft.
+
 From this repository, preview any example with `just preview <example>`:
 
 ```sh
